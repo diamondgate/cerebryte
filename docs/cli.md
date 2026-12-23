@@ -18,6 +18,8 @@ Build it with the rest of the engine ([Getting started](getting-started.md#clone
 | `cancel <job id>` | Signs a cancel and sends it | `cancelJob` |
 | `policy` | Every scheduling setting in force, its bounds and the tuning applied | `getSchedulingTuning` |
 | `metrics` | The coordinator's metrics, as Prometheus text, or as JSON with `--format json` or `--json`; with `--node <id>`, that worker's newest report, and with `--verify`, only once its signature checks out | `getMetricsText`, `getMetrics`, `getNodeMetricsReport` (with `readDirectory` for `--verify`) |
+| `tui` | A conversation with a model that reads the fleet and submits and cancels jobs; changes are approved at a prompt unless a rule of yours allows them ([below](#conversational-client)) | the operations its [tools](tui.md#tools) call |
+| `tui credentials set\|unset anthropic` | Stores the model provider's key in the login keychain, read from a prompt that does not echo, or removes it | none |
 
 Every command takes `--help`. `cerebryte help <command>` shows the same.
 
@@ -56,8 +58,9 @@ The client keeps everything in one state directory, for one fleet ([session.md](
 - `fleet-trust.json`: the fleet's trust file, written by enrollment ([roster.md](spec/roster.md#the-fleet-trust-file)).
 - `node-hardware-key`, or `node-key` with `--software-key`: the identity key, mode 0600 ([enrollment.md](spec/enrollment.md#operator-devices)). `node-hardware-key` holds blobs only this Mac's Secure Enclave can use; `node-key` is a software key readable by this user.
 - While it enrolls, the enrollment files a worker keeps, removed when enrollment completes or ends ([operations.md](operations.md#client-state)).
+- `tui-*` files and `transcripts/`, which `cerebryte tui` keeps ([tui.md](tui.md#files-in-the-state-directory)). Its three settings files are yours to edit, unlike the files above.
 
-It is chosen by `--state-directory`, else by `CEREBRYTE_STATE_DIRECTORY` when that is set and not empty, else `~/Library/Application Support/cerebryte`. A relative path is refused. The directory must be owned by this user, mode 0700, with no symbolic link in its path. `enroll` creates it, mode 0700, if it is missing, once the bundle has parsed; a bundle that does not parse, or a run without `--bundle` and no enrollment under way, creates nothing. Every other command needs it enrolled, and on a directory that holds no client database it stops with `not_enrolled` and writes nothing. Nothing of a session is written to it. Never edit its files or copy them to another Mac: to move to a new Mac, or from a software key to the Secure Enclave, enroll a new directory under a new id that supersedes the old ([enrollment.md](spec/enrollment.md#replacement)).
+It is chosen by `--state-directory`, else by `CEREBRYTE_STATE_DIRECTORY` when that is set and not empty, else `~/Library/Application Support/cerebryte`. A relative path is refused. The directory must be owned by this user, mode 0700, with no symbolic link in its path. `enroll` creates it, mode 0700, if it is missing, once the bundle has parsed; a bundle that does not parse, or a run without `--bundle` and no enrollment under way, creates nothing. Every other command needs it enrolled, and on a directory that holds no client database it stops with `not_enrolled` and writes nothing. Nothing of a session is written to it. Apart from those three, never edit its files or copy them to another Mac: to move to a new Mac, or from a software key to the Secure Enclave, enroll a new directory under a new id that supersedes the old ([enrollment.md](spec/enrollment.md#replacement)).
 
 ## Enrollment
 
@@ -225,6 +228,12 @@ The clock offset is the coordinator's clock less this one's, as the handshake sh
 
 `metrics --node <id>` reads that worker's newest report, as the worker signed it, and prints its series with the `node` label: as Prometheus text, or with `--json` as `{"node_id", "started_at", "sequence", "collected_at", "signed_at", "verified", "families"}`, the families as in the API's JSON. A sample of a name or label value the client's catalog does not hold is left out. In every format, standard error says when the report was signed, how long ago on this client's clock, its `sequence` and its `started_at`: `report_verified: node <id> signed at <time> (<n> s ago), sequence <s>, started_at <time>` with `--verify`, and without it `report_not_verified: node <id>'s report as the coordinator holds it: ...`, since the report is printed unchecked. A report signed more than `--max-age-seconds` ago, 180 by default (60 to 3 600; the coordinator's default stale bound), adds `report_old`: the node may have stopped reporting, or the coordinator may be serving an older report than its newest. Neither line changes the exit code. `--verify` reads the directory, so the roster is current, then verifies the report against it, as of when it was signed: the node asked about signed it, active, of kind `node` and holding `node.heartbeat`. A report that does not verify is not printed: the command fails with `report_unverified` and the reason (exit code 1), whatever the coordinator served in its place, altered, another node's or signed by the coordinator itself. The coordinator can withhold a report, answered 404 `not_found`, or serve an older genuine one, whose `sequence` and `signed_at` say so, but cannot forge one. `--verify` or `--max-age-seconds` without `--node` is a usage error, as is a `--node` that is no roster id, or `other`.
 
+## Conversational client
+
+`cerebryte tui` opens a terminal chat; [tui.md](tui.md) describes it. It takes the options every command takes except `--json`, plus `--continue` (go on with the conversation written to last) or `--resume` (list the kept ones). It needs a terminal. It exits 0 when you quit, 2 without a terminal or for `--continue` or `--resume` while transcripts are off, and 4 when the state directory or one of its files is not as it must be.
+
+`tui credentials set anthropic` reads the key from a prompt that does not echo, never from an argument, and `tui credentials unset anthropic` removes it. Where else the client looks for a credential is in [tui.md](tui.md#credentials).
+
 ## Output
 
 Text output is for people; scripts should use `--json`, which prints the API's JSON answer as the coordinator sent it, as described in `Sources/CerebryteAPI/openapi.yaml`. `whoami` and `enroll` make no API read, so their JSON is the client's own, with the fields of the text output. Beside the API's JSON on standard output, `submit` and `status` write what only the client knows to standard error, each as one line of JSON:
@@ -240,9 +249,9 @@ Everything the coordinator sends is printed with every character a terminal woul
 
 ## Sessions
 
-Every command but `enroll` opens one encrypted session with the coordinator ([session.md](spec/session.md#the-client)), sends everything through it, and closes it at exit, whatever the outcome. Before the handshake it checks that its roster is fresh, catching up through the directory when it is not, and that its roster lists the coordinator as an active node that may route. Nothing of a session is written to disk. A coordinator restarted while a command runs costs one new handshake; the request is sent again only when the coordinator's answer shows it was not carried out.
+Every command but `enroll` and `tui` opens one encrypted session with the coordinator ([session.md](spec/session.md#the-client)), sends everything through it, and closes it at exit, whatever the outcome. Before the handshake it checks that its roster is fresh, catching up through the directory when it is not, and that its roster lists the coordinator as an active node that may route. Nothing of a session is written to disk. A coordinator restarted while a command runs costs one new handshake; the request is sent again only when the coordinator's answer shows it was not carried out. `tui` opens one for each tool call ([tui.md](tui.md#starting-it)), and `tui credentials` opens none.
 
-Each session opened shows the coordinator's clock against this one's ([time.md](spec/time.md#sessions)). When the offset is further than `--clock-offset-warning-seconds`, 5 by default, 2 to 120, the command warns on standard error, once for each session it opens, since every signed request carries its time and verifiers refuse those too far from their own:
+Each session opened shows the coordinator's clock against this one's ([time.md](spec/time.md#sessions)). When the offset is further than `--clock-offset-warning-seconds`, 5 by default, 2 to 120, the command warns on standard error, once for each session it opens, since every signed request carries its time and verifiers refuse those too far from their own (`tui` shows it in its status line):
 
 ```text
 cerebryte: clock_offset: the coordinator's clock is <n> s from this one (bound <b> s), more than <w> s; check both clocks

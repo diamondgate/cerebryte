@@ -43,7 +43,7 @@ enum SessionRefusal: Error, Equatable {
   case handshake(SessionRejection)
   /// The frame names a session the coordinator does not hold.
   case unknown
-  /// The frame was refused, and its session ended.
+  /// The frame was refused. Its session goes on, unless the frame opened and then broke the rules.
   case frame(FrameRejection)
   /// The hello's signer is over its handshake budget, for the seconds given.
   case rateLimited(retryAfterSeconds: Int64)
@@ -326,14 +326,11 @@ final class SessionStore: Sendable {
         }
         return (.pending(pending), [])
       }
-      guard var open = state.open[id] else { return (.none, []) }
+      guard let open = state.open[id] else { return (.none, []) }
       if let reason = closure(of: open, at: now, under: trust) {
         state.open[id] = nil
         return (.open(open, ending: reason), [])
       }
-      open.lastFrameAt = now
-      open.framesIn += 1
-      state.open[id] = open
       return (.open(open, ending: nil), [])
     }
     log(ended)
@@ -349,7 +346,7 @@ final class SessionStore: Sendable {
       guard let close else { throw .unknown }
       return .ending(close)
     case .open(let open, nil):
-      return try take(frame, for: id, in: open)
+      return try take(frame, for: id, in: open, at: now)
     }
   }
 
@@ -415,9 +412,18 @@ final class SessionStore: Sendable {
     return .opened
   }
 
-  private func take(_ frame: Data, for id: SessionID, in open: Open) throws(SessionRefusal) -> FrameOutcome {
+  /// Opens a frame of an open session. Only a frame that opened is the session's activity: one refused before it opened
+  /// changes nothing, so it neither holds an idle session open nor counts among `frames_in`.
+  private func take(
+    _ frame: Data, for id: SessionID, in open: Open, at now: Int64
+  ) throws(SessionRefusal) -> FrameOutcome {
     do {
-      switch try open.session.open(frame) {
+      let event = try open.session.open(frame)
+      state.withLock { state in
+        state.open[id]?.lastFrameAt = now
+        state.open[id]?.framesIn += 1
+      }
+      switch event {
       case .closed:
         end(id, open, .peerClosed)
         return .closed
@@ -427,11 +433,15 @@ final class SessionStore: Sendable {
     } catch {
       switch error {
       case .rejected(let rejection):
-        end(id, open, .frameRejected)
-        countEnvelopeReject(rejection.rawValue)
-        alerts.raise(
-          .sessionFrameRejected,
-          ["session_id": "\(id)", "peer": "\(open.peer.id)", "reason": "\(rejection.rawValue)"])
+        // Both the reason and the channel's own end must say the frame opened: the end is read after the channel's
+        // lock is released, so a frame refused before it opened may see the end a peer's frame that opened and broke
+        // the rules set meanwhile, and a close sealed meanwhile ends the channel as `closed`.
+        if rejection.followsOpening && open.session.end == .frameRejected {
+          end(id, open, .frameRejected)
+          frameRejectedAfterOpening(rejection, in: id, of: open.peer.id)
+        } else {
+          frameRejectedBeforeOpening(rejection, in: id, of: open.peer.id)
+        }
         throw .frame(rejection)
       case .ended(let reason):
         end(id, open, SessionCloseReason(reason))
@@ -492,9 +502,10 @@ final class SessionStore: Sendable {
     return SessionCloseReason(end)
   }
 
+  /// Ends a session still held. One no longer held was ended, and logged, by whatever removed it.
   private func end(_ id: SessionID, _ open: Open, _ reason: SessionCloseReason) {
     let held = state.withLock { state -> Open? in state.open.removeValue(forKey: id) }
-    log([Ended(id, held ?? open, reason)])
+    log(held.map { [Ended(id, $0, reason)] } ?? [])
   }
 
   // MARK: Closure
@@ -647,6 +658,29 @@ final class SessionStore: Sendable {
     if let suppressed = suiteFloorRaised {
       alerts.raise(.sessionSuiteBelowFloor, ["suppressed": "\(suppressed)"])
     }
+  }
+
+  /// Counts a frame of an open session that opened and broke the rules, and raises `session_frame_rejected` every
+  /// time: only the peer can seal a frame that opens, and each ends its session, so the hello and session limits bound
+  /// them, and a flood of frames that do not open cannot hide one.
+  private func frameRejectedAfterOpening(_ rejection: FrameRejection, in id: SessionID, of peer: String) {
+    countEnvelopeReject(rejection.rawValue)
+    alerts.raise(
+      .sessionFrameRejected, ["session_id": "\(id)", "peer": "\(peer)", "reason": "\(rejection.rawValue)"])
+  }
+
+  /// Counts a refused frame of an open session that did not open, and raises `session_frame_rejected` at most once per
+  /// window whatever session it names: anyone who has seen a session id can send one as often as they like.
+  private func frameRejectedBeforeOpening(_ rejection: FrameRejection, in id: SessionID, of peer: String) {
+    countEnvelopeReject(rejection.rawValue)
+    let now = self.now
+    guard let suppressed = alarms.withLock({ $0.frameRejected(at: now) }) else { return }
+    alerts.raise(
+      .sessionFrameRejected,
+      [
+        "session_id": "\(id)", "peer": "\(peer)", "reason": "\(rejection.rawValue)",
+        "suppressed": "\(suppressed)",
+      ])
   }
 
   /// Logged every time: the hello was recorded against replay before the limits were checked, so each refusal takes

@@ -347,11 +347,13 @@ extension JobQueue {
     return try outcome.get()
   }
 
-  /// A request held first, so a device resending after its slot closed gets its answer; then the slot.
+  /// A request held first, so a device resending after its slot closed gets its answer; then the slot. A request id
+  /// no longer held but not yet swept is still taken, so another envelope under it is a conflicting resubmission.
   private static func disposition(
     of envelope: EnrollmentEnvelope, _ encoded: Data, at now: Int64, in connection: Connection
   ) throws -> RequestDisposition {
-    if let held = try connection.enrollmentRequest(envelope.requestID), isHeld(held, at: now) {
+    let stored = try connection.enrollmentRequest(envelope.requestID)
+    if let held = stored, isHeld(held, at: now) {
       guard held.envelope == encoded else { return .answered(.failure(.conflictingResubmission)) }
       return .answered(
         .success(EnrollmentReceipt(tokenID: envelope.tokenID, requestID: envelope.requestID, received: false))
@@ -363,6 +365,7 @@ extension JobQueue {
     guard try !connection.enrollmentSlotIsUsed(envelope.tokenID) else {
       return .answered(.failure(.tokenUsed))
     }
+    guard stored == nil else { return .answered(.failure(.conflictingResubmission)) }
     return .hold(slotExpiresAt: open)
   }
 

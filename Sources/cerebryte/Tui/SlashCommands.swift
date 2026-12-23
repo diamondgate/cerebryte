@@ -3,7 +3,7 @@ import Foundation
 import Logging
 import Synchronization
 
-/// Makes the conversations of one run of the tui: the first, and each one `/clear` starts.
+/// Makes the conversations of one run of the tui: the first, each one `/clear` starts, and each one resumed.
 struct ConversationMaker: Sendable {
   let system: String
   let tools: [Tool]
@@ -13,12 +13,22 @@ struct ConversationMaker: Sendable {
   let metrics: AgentMetrics
   let logger: Logger
 
-  /// A conversation with an id of its own, on the configured routes, with no rules but the built-in ones.
-  func make() throws(ConversationError) -> Conversation {
-    try Conversation(
-      system: system, tools: tools, router: router, permissions: PermissionEngine(rules: []),
-      approver: approver,
-      journal: journal, metrics: metrics, logger: logger)
+  /// The conversation `id`, going on from `history`, on `router`'s routes or else the configured ones, with no
+  /// rules but the built-in ones. Each message added and each answer the operator gives is kept in `transcript`.
+  func make(
+    id: String = UUID().uuidString, history: [ModelMessage] = [], router: Router? = nil,
+    transcript: ConversationTranscript? = nil
+  ) throws(ConversationError) -> Conversation {
+    var approver = approver
+    var onAppend: (@Sendable (ModelMessage) -> Void)?
+    if let transcript {
+      approver = TranscribingApprover(approver: approver, transcript: transcript)
+      onAppend = { transcript.append($0) }
+    }
+    return try Conversation(
+      system: system, tools: tools, router: router ?? self.router, permissions: PermissionEngine(rules: []),
+      approver: approver, journal: journal, metrics: metrics, logger: logger, history: history,
+      onAppend: onAppend, id: id)
   }
 }
 
@@ -37,11 +47,15 @@ final class SlashCommands: SlashCommandTable {
     "/model <route>: answer with that route from the next request",
     "/stats: this run's requests, tokens, tool calls and approvals, and which credential source answered",
     "/clear: start a new conversation; session rules and a /model choice do not carry over",
+    "/resume: the conversations kept last, numbered, newest first",
+    "/resume <n>: go on with conversation n of that list, on its route; its session rules are not restored",
     "/quit: leave; Ctrl-D on an empty line does too",
   ]
 
   private static let permissionsUsage =
     "usage: /permissions allow|ask|deny <tool>[(name=value,…)] [--session], or /permissions remove <n>"
+  static let transcriptsOff =
+    "transcripts are off in \(TuiSettings.fileName), so no conversation is kept to resume"
 
   /// The operator's rules file as this run knows it.
   private struct RulesFileState {
@@ -64,6 +78,10 @@ final class SlashCommands: SlashCommandTable {
   private let maker: ConversationMaker
   private let rulesPath: String
   private let credentials: CredentialChain
+  /// Nil when transcripts are off.
+  private let keeper: ConversationKeeper?
+  /// The conversations `/resume` listed last, which `/resume <n>` numbers.
+  private let resumable = Mutex<[TranscriptSummary]>([])
 
   /// Call ``applyLoadedFile()`` before any command, to put the loaded rules in force.
   ///
@@ -71,15 +89,17 @@ final class SlashCommands: SlashCommandTable {
   ///   - rulesPath: the operator's rules file, which file rules are saved to.
   ///   - loadedRules: the rules the file held when it was loaded, and `loadedContents` its bytes then.
   ///   - credentials: the chain the providers take credentials from, to name the source that answered.
+  ///   - keeper: what keeps the conversations; nil when transcripts are off.
   init(
     conversation: Conversation, maker: ConversationMaker, rulesPath: String, loadedRules: [PermissionRule],
-    loadedContents: Data?, credentials: CredentialChain
+    loadedContents: Data?, credentials: CredentialChain, keeper: ConversationKeeper? = nil
   ) {
     current = Mutex(conversation)
     file = Mutex(RulesFileState(rules: loadedRules, contents: loadedContents))
     self.maker = maker
     self.rulesPath = rulesPath
     self.credentials = credentials
+    self.keeper = keeper
   }
 
   /// The conversation the app is showing.
@@ -119,6 +139,7 @@ final class SlashCommands: SlashCommandTable {
     case "stats": return .notices(arguments.isEmpty ? await stats() : ["usage: /stats"])
     case "clear":
       return arguments.isEmpty ? await clear(turnRunning: turnRunning) : .notices(["usage: /clear"])
+    case "resume": return await resume(arguments, turnRunning: turnRunning)
     case "quit": return arguments.isEmpty ? .quit : .notices(["usage: /quit"])
     default: return nil
     }
@@ -308,7 +329,7 @@ final class SlashCommands: SlashCommandTable {
     }
   }
 
-  // MARK: /model, /stats, /clear
+  // MARK: /model, /stats, /clear, /resume
 
   private func model(_ arguments: [String]) async -> [String] {
     let conversation = conversation
@@ -325,6 +346,7 @@ final class SlashCommands: SlashCommandTable {
     } catch {
       return [describe(error)]
     }
+    keeper?.switched(conversation, to: name)
     return ["route \(name) from the next request: \(Self.described(await conversation.conversationRoute))"]
   }
 
@@ -341,21 +363,73 @@ final class SlashCommands: SlashCommandTable {
     guard !turnRunning else {
       return .notices(["a turn is running; wait for its answer, or press Esc to interrupt it, then /clear"])
     }
-    let fileRules = file.withLock { $0.problem == nil ? $0.rules : [] }
-    let fresh: Conversation
+    let opened: OpenedConversation
     do throws(ConversationError) {
-      fresh = try maker.make()
+      if let keeper {
+        opened = try await keeper.start()
+      } else {
+        opened = OpenedConversation(conversation: try maker.make())
+      }
     } catch {
       return .notices(["no new conversation: \(error)"])
     }
+    return await goOn(
+      with: opened, saying: ["a new conversation; session rules and a /model choice were not carried over"])
+  }
+
+  /// `/resume` lists the conversations kept last, and `/resume <n>` goes on with the one numbered `n` there.
+  private func resume(_ arguments: [String], turnRunning: Bool) async -> SlashCommandOutcome {
+    guard arguments.count <= 1 else { return .notices(["usage: /resume, or /resume <n>"]) }
+    guard let keeper else { return .notices([Self.transcriptsOff]) }
+    guard !turnRunning else {
+      return .notices(["a turn is running; wait for its answer, or press Esc to interrupt it, then /resume"])
+    }
+    guard let choice = arguments.first else { return .notices(await resumableListing()) }
+    guard let number = Int(choice) else { return .notices(["usage: /resume, or /resume <n>"]) }
+    let listed = resumable.withLock { $0 }
+    guard !listed.isEmpty else { return .notices(["/resume lists the conversations kept; then /resume <n>"]) }
+    // Compared before any arithmetic: the number is whatever the operator typed.
+    guard number >= 1, number <= listed.count else {
+      return .notices(["no conversation is numbered \(number); /resume lists them"])
+    }
+    let opened: OpenedConversation
+    do throws(ConversationError) {
+      opened = try await keeper.resume(listed[number - 1].id)
+    } catch {
+      return .notices(["no conversation: \(error)"])
+    }
+    resumable.withLock { $0 = [] }
+    return await goOn(with: opened)
+  }
+
+  /// The conversations kept last, numbered for `/resume <n>`, each by its title and when it was last written to.
+  func resumableListing() async -> [String] {
+    guard let keeper else { return [Self.transcriptsOff] }
+    let listed: [TranscriptSummary]
+    do throws(TranscriptError) {
+      listed = try await keeper.recent()
+    } catch {
+      return ["no conversation can be listed: \(error.reason)"]
+    }
+    resumable.withLock { $0 = listed }
+    guard !listed.isEmpty else { return ["no conversation is kept to resume"] }
+    return listed.enumerated().map { index, summary in
+      "\(index + 1)  \(ConversationKeeper.shown(title: summary.title))  "
+        + "(\(summary.lastWritten.formatted(.iso8601)))"
+    } + ["/resume <n> goes on with conversation n"]
+  }
+
+  /// Goes on with `opened`, under the rules file's rules when they are in force, as the conversation the app shows.
+  private func goOn(with opened: OpenedConversation, saying lines: [String] = []) async -> SlashCommandOutcome
+  {
+    let fileRules = file.withLock { $0.problem == nil ? $0.rules : [] }
     do throws(ConversationControlError) {
-      try await fresh.replaceFileRules(fileRules)
+      try await opened.conversation.replaceFileRules(fileRules)
     } catch {
       return .notices([describe(error)])
     }
-    current.withLock { $0 = fresh }
-    return .newConversation(
-      fresh, notices: ["a new conversation; session rules and a /model choice were not carried over"])
+    current.withLock { $0 = opened.conversation }
+    return .newConversation(opened.conversation, notices: lines + opened.notices, input: opened.input)
   }
 
   private static func described(_ route: Route) -> String {

@@ -240,6 +240,19 @@ A queued or offered job is canceled at once. For a running one, the coordinator 
 
 Each command exits 0 when done, 1 when refused (with the reason on standard error), 2 for a usage error, 3 when the coordinator cannot be reached, 4 for a problem with the client's own state or trust, and 5 when a request left but no answer came back, so it may have been carried out ([cli.md](cli.md#exit-codes)). To see the sessions, add `--verbose`. To stop the device from acting, suspend it: `cerebryte-dev fleet set-status --dir "$F" --id laptop-1 --status suspended --send`. Its next command is refused (`signer_not_active`) until it is set `active` again.
 
+### Talk to the fleet
+
+`cerebryte tui` is a terminal chat that reads the fleet and submits and cancels jobs; changes are approved at a prompt unless a rule of yours allows them ([tui.md](tui.md)). It needs a model credential: an Anthropic API key, or a sign-in with the `ant` command-line tool. It reaches `https://api.anthropic.com`, and its default model requires 30-day data retention on the Anthropic account, unless your organization qualifies to use it with zero data retention ([what leaves the Mac](tui.md#what-leaves-the-mac)).
+
+Store an API key in the login keychain (it is read from a prompt that does not echo), then start:
+
+```sh
+swift run cerebryte tui credentials set anthropic
+swift run cerebryte tui
+```
+
+With an `ant` sign-in or `ANTHROPIC_API_KEY` set, skip the first command ([order](tui.md#credentials)). After each rebuild, macOS asks again to allow access to the stored key.
+
 ## Repository layout
 
 | Path | Contents |
