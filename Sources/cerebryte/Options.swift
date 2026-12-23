@@ -13,11 +13,17 @@ struct GlobalOptions: ParsableArguments {
   var stateDirectory: String?
 
   @Option(
-    help: """
+    name: .customLong("coordinator"),
+    help: ArgumentHelp(
+      """
       The coordinator's address: plain HTTP to an IP address and port, such as http://192.0.2.10:23732 or \
-      http://[2001:db8::10]:23732. Names, localhost among them, are refused.
-      """)
-  var coordinator = CoordinatorAddress.standard
+      http://[2001:db8::10]:23732. Names, localhost among them, are refused. Default: \
+      \(CoordinatorAddress.standard), or for enroll with --bundle, the address the bundle names.
+      """, valueName: "coordinator"))
+  var givenCoordinator: String?
+
+  /// The coordinator's address: the one given, else the default.
+  var coordinator: String { givenCoordinator ?? CoordinatorAddress.standard }
 
   @Flag(help: "Print the API's JSON, unchanged, instead of text.")
   var json = false
