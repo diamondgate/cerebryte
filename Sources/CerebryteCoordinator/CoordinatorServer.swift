@@ -9,6 +9,7 @@ import Logging
 import OpenAPIHummingbird
 import OpenAPIRuntime
 import ServiceLifecycle
+import Synchronization
 
 /// Builds the coordinator's HTTP application.
 public enum CoordinatorServer {
@@ -202,54 +203,74 @@ struct SessionShutdown: Service {
 
 /// The server does not cancel a handler when its client disconnects. For the long-poll `path`, this cancels the
 /// handler as soon as the connection's inbound side closes, so a claim that can no longer be answered is
-/// withdrawn instead of being offered a job.
+/// withdrawn instead of being offered a job. `path` is compared with the route the router matched, never the
+/// request's own path, so every spelling the router takes for it is watched.
 struct WithdrawOnDisconnectMiddleware<Context: RequestContext>: RouterMiddleware {
   let path: String
 
   func handle(
     _ request: Request, context: Context, next: (Request, Context) async throws -> Response
   ) async throws -> Response {
-    guard request.uri.path == path else { return try await next(request, context) }
+    guard context.endpointPath == path else { return try await next(request, context) }
+    var response: Response
     do {
-      return try await request.body.consumeWithCancellationOnInboundClose { body in
+      response = try await request.body.consumeWithCancellationOnInboundClose { body in
         var request = request
         request.body = body
         return try await next(request, context)
       }
     } catch is CancellationError {
       // The peer has gone: nothing reads this answer, and the server need not log the cancellation as a failure.
-      return Response(status: .noContent)
+      response = Response(status: .noContent)
     }
+    // Watching the connection read it on past the request, so the server closes it once this is answered.
+    response.headers[.connection] = "close"
+    return response
   }
 }
 
 /// For the frames' `path`, holds the connection a frame came on for as long as its request is answered, so a claim the
 /// frame carries is withdrawn once the connection's inbound side closes, as a claim outside a session is
-/// (``FrameConnection``).
+/// (``FrameConnection``). `path` is compared with the route the router matched, as for the long-poll's.
 struct FrameConnectionMiddleware<Context: RequestContext>: RouterMiddleware {
   let path: String
 
   func handle(
     _ request: Request, context: Context, next: (Request, Context) async throws -> Response
   ) async throws -> Response {
-    guard request.uri.path == path else { return try await next(request, context) }
-    return try await FrameConnection.$current.withValue(FrameConnection(body: request.body)) {
+    guard context.endpointPath == path else { return try await next(request, context) }
+    let connection = FrameConnection(body: request.body)
+    var response = try await FrameConnection.$current.withValue(connection) {
       try await next(request, context)
     }
+    // A claim's watch read the connection on past the request, so the server closes it once this is answered.
+    if connection.watched { response.headers[.connection] = "close" }
+    return response
   }
 }
 
 /// The connection a session's frame came on. A claim the frame carries watches it, and is canceled once its inbound
 /// side closes. Nothing else does: watching reads the connection on past its request, so the server closes the
 /// connection once the request is answered, as it closes a claim's outside a session.
-struct FrameConnection: Sendable {
-  let body: RequestBody
+///
+/// Watching needs the body of a request the server read from a connection: on a body made from a buffer, as a relay
+/// or a carrier inside the process would hand over, the server's watch traps. Such a carrier must bring its own
+/// signal of the peer gone, and set no ``current``.
+final class FrameConnection: Sendable {
+  private let body: RequestBody
+  private let watching = Mutex(false)
+
+  init(body: RequestBody) { self.body = body }
 
   /// Set by ``FrameConnectionMiddleware`` while a frame's request is answered; nil anywhere else.
   @TaskLocal static var current: FrameConnection?
 
+  /// Whether a request watched the connection, which the server then closes.
+  var watched: Bool { watching.withLock { $0 } }
+
   /// Runs `operation`; canceled, and `CancellationError` thrown, once the connection's inbound side closes.
   func cancelingOnClose<T: Sendable>(_ operation: () async throws -> T) async throws -> T {
-    try await body.withCancellationOnInboundClose(operation)
+    watching.withLock { $0 = true }
+    return try await body.withCancellationOnInboundClose(operation)
   }
 }
