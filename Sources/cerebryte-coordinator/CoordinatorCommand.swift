@@ -275,8 +275,8 @@ struct Serve: AsyncParsableCommand {
 
   @Option(
     help: """
-      Descriptors held back beside those open at the start and the listeners' connections, for the listening \
-      sockets, the database and the files serve reads. serve refuses to start when they and the listeners could \
+      Descriptors held back beside those open at the start and the listeners' sockets and connections, for the \
+      database and the files serve reads. serve refuses to start when they and the listeners could \
       need more descriptors than it may open. From 32 to 1024.
       """)
   var descriptorsReserved = ConnectionSettings().descriptorsReserved

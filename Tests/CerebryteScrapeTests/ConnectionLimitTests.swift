@@ -17,33 +17,33 @@ private let apiAndScrape = [
   DescriptorBudget.Listener(setting: "metrics_scrape_connections_max", maximum: 8),
 ]
 
-/// The descriptors already open, each listener's limit with its burst, and the reserve add up: at the process's
+/// The descriptors already open, each listener's socket, limit and burst, and the reserve add up: at the process's
 /// limit they fit, past it they do not, and the refusal names every figure.
 @Test(.timeLimit(.minutes(1))) func theListenersAndTheReserveMustFitBesideTheDescriptorsAlreadyOpen() throws {
   try DescriptorBudget.check(
-    apiAndScrape, reserved: 64, reserveSetting: "descriptors_reserved", in: .init(open: 37, limit: 243))
+    apiAndScrape, reserved: 64, reserveSetting: "descriptors_reserved", in: .init(open: 37, limit: 245))
   let refusal = try #require(throws: DescriptorBudget.Exceeded.self) {
     try DescriptorBudget.check(
-      apiAndScrape, reserved: 64, reserveSetting: "descriptors_reserved", in: .init(open: 37, limit: 242))
+      apiAndScrape, reserved: 64, reserveSetting: "descriptors_reserved", in: .init(open: 37, limit: 244))
   }
-  #expect(refusal.needed == 37 + 128 + 3 + 8 + 3 + 64)
+  #expect(refusal.needed == 37 + 1 + 128 + 3 + 1 + 8 + 3 + 64)
   #expect(
     refusal.description
       == "the 37 descriptors already open, the server's event loops among them, the listeners' connection limits "
-      + "(connections_max 128, metrics_scrape_connections_max 8), with up to 3 more connections each in a burst, "
-      + "and the descriptors reserved (descriptors_reserved 64) need 243 open descriptors; this process may open "
-      + "242 (RLIMIT_NOFILE). Lower them, or raise the process's limit: under launchd, with SoftResourceLimits "
-      + "NumberOfFiles in its property list")
+      + "(connections_max 128, metrics_scrape_connections_max 8), each with its listening socket and up to 3 more "
+      + "connections in a burst, and the descriptors reserved (descriptors_reserved 64) need 245 open descriptors; "
+      + "this process may open 244 (RLIMIT_NOFILE). Lower them, or raise the process's limit: under launchd, with "
+      + "SoftResourceLimits NumberOfFiles in its property list")
 }
 
 /// A fixed reserve, as the worker's, has no setting to name.
 @Test(.timeLimit(.minutes(1))) func aFixedReserveIsNamedByItsCount() throws {
   let scrape = [DescriptorBudget.Listener(setting: "metrics_scrape_connections_max", maximum: 8)]
-  try DescriptorBudget.check(scrape, reserved: 64, reserveSetting: nil, in: .init(open: 10, limit: 85))
+  try DescriptorBudget.check(scrape, reserved: 64, reserveSetting: nil, in: .init(open: 10, limit: 86))
   let refusal = try #require(throws: DescriptorBudget.Exceeded.self) {
-    try DescriptorBudget.check(scrape, reserved: 64, reserveSetting: nil, in: .init(open: 10, limit: 84))
+    try DescriptorBudget.check(scrape, reserved: 64, reserveSetting: nil, in: .init(open: 10, limit: 85))
   }
-  #expect(refusal.description.contains("the descriptors reserved (64 held back) need 85 open descriptors"))
+  #expect(refusal.description.contains("the descriptors reserved (64 held back) need 86 open descriptors"))
 }
 
 /// A soft limit past the kernel's ceiling reads as the ceiling: on macOS a process opens no more than

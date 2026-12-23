@@ -78,16 +78,16 @@ import Testing
   try await holding.value
 }
 
-/// The worker holds back a fixed 64 descriptors beside its scrape listener's connections and their burst of 3: `run`
-/// refuses a listener that, with the descriptors already open, could outgrow its limit.
+/// The worker holds back a fixed 64 descriptors beside its scrape listener's socket, its connections and their burst
+/// of 3: `run` refuses a listener that, with the descriptors already open, could outgrow its limit.
 @Test(.timeLimit(.minutes(1))) func theWorkerChecksItsScrapeListenerAndItsReserveAgainstTheDescriptorLimit()
   throws
 {
   let refusal = try #require(throws: DescriptorBudget.Exceeded.self) {
-    try WorkerEngine.checkDescriptors(scrape: ScrapeSettings(), in: .init(open: 10, limit: 84))
+    try WorkerEngine.checkDescriptors(scrape: ScrapeSettings(), in: .init(open: 10, limit: 85))
   }
-  #expect(refusal.needed == 10 + 8 + 3 + 64)
-  try WorkerEngine.checkDescriptors(scrape: ScrapeSettings(), in: .init(open: 10, limit: 85))
+  #expect(refusal.needed == 10 + 1 + 8 + 3 + 64)
+  try WorkerEngine.checkDescriptors(scrape: ScrapeSettings(), in: .init(open: 10, limit: 86))
 }
 
 /// The listener binds before the worker settles what the last process left or says anything to the coordinator: a

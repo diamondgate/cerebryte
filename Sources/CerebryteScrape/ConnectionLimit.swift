@@ -112,9 +112,9 @@ private final class Connections: Sendable {
   }
 }
 
-/// The open descriptors a process's listeners may take with their connections, beside those it has open at its
-/// start, the server's event loops among them, and those it holds back for what it opens after: its listening
-/// sockets, its database and the files it reads (docs/operations.md, "Connection limits"). A process whose limits
+/// The open descriptors a process's listeners may take with their sockets and connections, beside those it has open
+/// at its start, the server's event loops among them, and those it holds back for what it opens after: its database
+/// and the files it reads (docs/operations.md, "Connection limits"). A process whose limits
 /// could take more than it may open refuses to start.
 public enum DescriptorBudget {
   /// A listener's connection limit, and the setting that sets it.
@@ -154,10 +154,10 @@ public enum DescriptorBudget {
       let reserve = reserveSetting.map { "\($0) \(reserved)" } ?? "\(reserved) held back"
       return """
         the \(usage.open) descriptors already open, the server's event loops among them, the listeners' connection \
-        limits (\(limits)), with up to \(ConnectionLimit.burstOvershoot) more connections each in a burst, and the \
-        descriptors reserved (\(reserve)) need \(needed) open descriptors; this process may open \(usage.limit) \
-        (RLIMIT_NOFILE). Lower them, or raise the process's limit: under launchd, with SoftResourceLimits \
-        NumberOfFiles in its property list
+        limits (\(limits)), each with its listening socket and up to \(ConnectionLimit.burstOvershoot) more \
+        connections in a burst, and the descriptors reserved (\(reserve)) need \(needed) open descriptors; this \
+        process may open \(usage.limit) (RLIMIT_NOFILE). Lower them, or raise the process's limit: under launchd, \
+        with SoftResourceLimits NumberOfFiles in its property list
         """
     }
   }
@@ -173,11 +173,16 @@ public enum DescriptorBudget {
   }
 
   static func needed(_ listeners: [Listener], reserved: Int64, open: Int64) -> Int64 {
-    listeners.reduce(open + reserved) { $0 + $1.maximum + Int64(ConnectionLimit.burstOvershoot) }
+    listeners.reduce(open + reserved) { $0 + held(by: $1) }
   }
 
-  /// Refuses `listeners`' limits, each with its burst, and the `reserved` descriptors, when together with the
-  /// descriptors `usage` has open they could need more than its limit.
+  /// The most descriptors `listener` holds: its listening socket, and its connections up to its limit and a burst.
+  static func held(by listener: Listener) -> Int64 {
+    1 + listener.maximum + Int64(ConnectionLimit.burstOvershoot)
+  }
+
+  /// Refuses `listeners`' sockets and limits, each limit with its burst, and the `reserved` descriptors, when
+  /// together with the descriptors `usage` has open they could need more than its limit.
   public static func check(
     _ listeners: [Listener], reserved: Int64, reserveSetting: String?, in usage: Usage
   ) throws(Exceeded) {

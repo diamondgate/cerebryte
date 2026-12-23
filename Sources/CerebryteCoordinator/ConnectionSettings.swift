@@ -12,8 +12,8 @@ public struct ConnectionSettings: Equatable, Sendable {
 
   /// Connections the control API's listener holds open at most; past it, new ones wait until one closes.
   public var maximum: Int64 = 128
-  /// Descriptors held back beside those open at the start and every listener's connections and their bursts: for
-  /// what the coordinator opens after its start, its listening sockets, its database and the files it reads.
+  /// Descriptors held back beside those open at the start and every listener's socket, connections and burst: for
+  /// what the coordinator opens after its start, its database and the files it reads.
   public var descriptorsReserved: Int64 = 64
 
   public init() {}
@@ -48,8 +48,8 @@ public struct ConnectionSettings: Equatable, Sendable {
     return Self.settings.map { ($0.name, self[keyPath: $0.keyPath], standard[keyPath: $0.keyPath]) }
   }
 
-  /// Refuses the control API listener's limit, the scrape listener's when there is one, each with its burst, and the
-  /// reserve, when together with the descriptors `usage` has open they could need more than its limit. `serve`
+  /// Refuses the control API listener's socket and limit, the scrape listener's when there is one, each limit with
+  /// its burst, and the reserve, when together with the descriptors `usage` has open they could need more than its limit. `serve`
   /// checks before it makes or opens anything in its state directory, so a refused start changes nothing there.
   public func checkDescriptors(
     scrape: ScrapeSettings?, in usage: DescriptorBudget.Usage

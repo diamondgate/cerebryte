@@ -17,21 +17,22 @@ import Testing
 // The control API listener's connection limit, and the descriptors the coordinator holds back beside its listeners
 // (docs/operations.md, "Connection limits").
 
-/// `serve` refuses the descriptors already open, its listeners' limits, each with its burst of 3, and the reserve
-/// when they could need more descriptors than the process may open; the scrape listener counts when there is one.
+/// `serve` refuses the descriptors already open, its listeners' sockets and limits, each limit with its burst of 3,
+/// and the reserve when they could need more descriptors than the process may open; the scrape listener counts when
+/// there is one.
 @Test(.timeLimit(.minutes(1))) func serveChecksEachListenerAndTheReserveAgainstTheDescriptorLimit() throws {
   let settings = ConnectionSettings()
   let alone = try #require(throws: DescriptorBudget.Exceeded.self) {
-    try settings.checkDescriptors(scrape: nil, in: .init(open: 37, limit: 231))
+    try settings.checkDescriptors(scrape: nil, in: .init(open: 37, limit: 232))
   }
-  #expect(alone.needed == 37 + 128 + 3 + 64)
-  try settings.checkDescriptors(scrape: nil, in: .init(open: 37, limit: 232))
+  #expect(alone.needed == 37 + 1 + 128 + 3 + 64)
+  try settings.checkDescriptors(scrape: nil, in: .init(open: 37, limit: 233))
 
   let withScrape = try #require(throws: DescriptorBudget.Exceeded.self) {
-    try settings.checkDescriptors(scrape: ScrapeSettings(), in: .init(open: 37, limit: 242))
+    try settings.checkDescriptors(scrape: ScrapeSettings(), in: .init(open: 37, limit: 244))
   }
-  #expect(withScrape.needed == 37 + 128 + 3 + 8 + 3 + 64)
-  try settings.checkDescriptors(scrape: ScrapeSettings(), in: .init(open: 37, limit: 243))
+  #expect(withScrape.needed == 37 + 1 + 128 + 3 + 1 + 8 + 3 + 64)
+  try settings.checkDescriptors(scrape: ScrapeSettings(), in: .init(open: 37, limit: 245))
 }
 
 /// A connection to the listener on `port` that has had one request answered: the listener holds it.
@@ -168,7 +169,7 @@ private func serving(
   {
     let refused = try await refusedServe([], descriptorLimit: 194)
     #expect(refused.open >= Int64(ProcessInfo.processInfo.activeProcessorCount))
-    #expect(refused.needed == refused.open + 128 + 3 + 64)
+    #expect(refused.needed == refused.open + 1 + 128 + 3 + 64)
   }
 
   /// `serve` refused for its descriptor limit changes nothing in its state directory: the check comes before the
@@ -211,7 +212,8 @@ private func serving(
     // Refused under a reserve no limit below it could hold, `serve` says what it counts as open.
     let probe = try await refusedServe(
       ["--connections-max", "\(maximum)", "--descriptors-reserved", "1024"], descriptorLimit: 1_024)
-    let limit = probe.open + maximum + Int64(ConnectionLimit.burstOvershoot) + reserved
+    // Its listening socket, its connections up to the limit and the burst, and the reserve.
+    let limit = probe.open + 1 + maximum + Int64(ConnectionLimit.burstOvershoot) + reserved
     let (process, port) = try await launchListening(on: "127.0.0.1") { port in
       try launchServe(
         ["--connections-max", "\(maximum)", "--descriptors-reserved", "\(reserved)"], port: port,
