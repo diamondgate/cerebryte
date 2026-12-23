@@ -55,7 +55,7 @@ The first build downloads Swift package dependencies (pinned in `Package.resolve
 
 ### Run one CI test shard
 
-CI runs the macOS tests as four parallel shards, each in a test process of its own, because one process for all of them drains too slowly on a 3-core runner. Shards 1 to 3 share every suite except the real coordinator and worker tests by a hash of the suite name; shard 4 holds those and the format check. To reproduce shard 2 of 4:
+CI runs the macOS tests as four parallel shards, each in a test process of its own, because one process for all of them drains too slowly on a 3-core runner. Shards 1 to 3 share every suite except the real coordinator and worker tests by a hash of the suite name; shard 4 holds those and the partitioner's own tests. The format check and the build run once, in a job before the shards, which download its products. To reproduce shard 2 of 4:
 
 ```sh
 swift build --build-tests
