@@ -88,12 +88,16 @@ private final class Elapsed: Sendable {
 
 @Test(.timeLimit(.minutes(1))) func theRateLimitSettingsHaveTheirDecidedDefaultsAndRanges() throws {
   let defaults = RateLimitSettings()
-  #expect([defaults.requestsPerMinute, defaults.handshakesPerMinute] == [600, 12])
+  let cores = Int64(ProcessInfo.processInfo.activeProcessorCount)
+  #expect(
+    [defaults.requestsPerMinute, defaults.handshakesPerMinute, defaults.verificationsMaximum] == [
+      600, 12, min(256, 2 * cores),
+    ])
   #expect(
     RateLimitSettings.settings.map(\.name) == [
-      "rate_limit_requests_per_minute", "rate_limit_handshakes_per_minute",
+      "rate_limit_requests_per_minute", "rate_limit_handshakes_per_minute", "verifications_max",
     ])
-  #expect(RateLimitSettings.settings.map(\.range) == [60...6_000, 2...120])
+  #expect(RateLimitSettings.settings.map(\.range) == [60...6_000, 2...120, 1...256])
   try defaults.validate()
 }
 
@@ -238,4 +242,62 @@ private func store(
     }
   }
   _ = try sessions.open(try scene.initiator().hello, as: scene.identity)
+}
+
+/// A hello is charged only once it would be held: one refused for capacity spends nothing of its signer's budget, so
+/// a client backing off from a full coordinator is not then refused for its budget.
+@Test(.timeLimit(.minutes(1))) func aHelloRefusedForCapacityChargesNothing() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let elapsed = Elapsed()
+  var settings = RateLimitSettings()
+  settings.handshakesPerMinute = 9
+  let (limits, metrics) = limits(settings, elapsed: elapsed, log: log)
+  var sessionSettings = SessionSettings()
+  sessionSettings.pending = 8
+  sessionSettings.perIdentity = 16
+  sessionSettings.pendingSeconds = 5
+  let sessions = store(scene, sessionSettings, limits: limits, log: log)
+  for _ in 0..<8 { _ = try sessions.open(try scene.initiator().hello, as: scene.identity) }
+  for _ in 0..<3 {
+    #expect(throws: SessionRefusal.capacity) {
+      try sessions.open(try scene.initiator().hello, as: scene.identity)
+    }
+  }
+  #expect(metrics.value(MetricCatalog.rateLimitRefusalsTotal, ["scope": "handshake"]) == nil)
+  // The pending sessions expire; eight hellos are spent, and six seconds give back most of a ninth.
+  scene.clock.advance(by: 6)
+  elapsed.advance(by: .seconds(6))
+  _ = try sessions.open(try scene.initiator().hello, as: scene.identity)
+}
+
+// MARK: The cap on verifications
+
+/// A check over the cap takes no slot; every refusal is counted by operation, and logged at most once a minute per
+/// operation with the count not logged since. A slot given back is taken again.
+@Test(.timeLimit(.minutes(1))) func aCheckOverTheCapIsRefusedCountedAndLoggedOncePerMinute() {
+  let elapsed = Elapsed()
+  let log = CapturedLog()
+  let logger = Logger(label: "test") { _ in log }
+  let metrics = MetricRegistry.forTests()
+  let slots = VerificationSlots(maximum: 2, elapsed: elapsed.read, metrics: metrics, logger: logger)
+  #expect(slots.take(.openSession))
+  #expect(slots.take(.readDirectory))
+  var ran = false
+  #expect(slots.run(.openSession) { ran = true } == nil)
+  #expect(!ran)
+  #expect(!slots.take(.openSession))
+  #expect(!slots.take(.readDirectory))
+  elapsed.advance(by: .seconds(60))
+  #expect(!slots.take(.openSession))
+  #expect(metrics.value(MetricCatalog.verificationBusyTotal, ["operation": "openSession"]) == 3)
+  #expect(metrics.value(MetricCatalog.verificationBusyTotal, ["operation": "readDirectory"]) == 1)
+  let lines = log.lines("verification_busy")
+  #expect(lines.map { $0["operation"]?.description } == ["openSession", "readDirectory", "openSession"])
+  #expect(lines.map { $0["suppressed"]?.description } == ["0", "0", "1"])
+  #expect(lines.map { $0["verifications_max"]?.description } == ["2", "2", "2"])
+  slots.give()
+  #expect(slots.run(.openSession) { true } == true)
+  #expect(slots.take(.openSession))
+  #expect(!slots.take(.openSession))
 }

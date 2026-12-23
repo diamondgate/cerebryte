@@ -58,10 +58,11 @@ private func reason(of response: SessionResponse?) -> String? {
     scene.coordinator.queue.metrics.value(MetricCatalog.rateLimitRefusalsTotal, ["scope": "request"]) == 1)
 }
 
-/// A directory read outside a session is charged to its signer once it is answered: over budget it is refused 429
-/// `rate_limited`, with how long to wait. A copy refused as a replay, which anyone who saw the request can send,
-/// charges nothing.
-@Test(.timeLimit(.minutes(1))) func aDirectoryReadOutsideASessionIsChargedOnceAnswered() async throws {
+/// A directory read outside a session is charged to its signer once it verified, is authorized and is no copy, but
+/// before it is recorded against replay: over budget it is refused 429 `rate_limited`, with how long to wait, counted
+/// as refused, and with nothing recorded, so the same bytes are answered once the wait is over. A copy refused as a
+/// replay, which anyone who saw the request can send, charges nothing.
+@Test(.timeLimit(.minutes(1))) func aDirectoryReadOutsideASessionIsChargedBeforeItIsRecorded() async throws {
   let scene = try await ServedScene()
   try await served(scene, requestsPerMinute: 60).test(.router) { client in
     let request = try scene.fleet.directoryRequest(rosterVersion: 2)
@@ -71,14 +72,62 @@ private func reason(of response: SessionResponse?) -> String? {
       #expect(
         try await client.post("/directory", try scene.fleet.directoryRequest(rosterVersion: 2)).status == .ok)
     }
-    let refused = try await client.post("/directory", try scene.fleet.directoryRequest(rosterVersion: 2))
+    let overBudget = try scene.fleet.directoryRequest(rosterVersion: 2)
+    let refused = try await client.post("/directory", overBudget)
     #expect(refused.status == .tooManyRequests)
     #expect(refused.problem?.reason == "rate_limited")
     #expect(refused.headers[.retryAfter] == "1")
     // Another identity's budget is its own.
     let other = try scene.fleet.directoryRequest(by: Fleet.agent, rosterVersion: 2)
     #expect(try await client.post("/directory", other).status == .ok)
+    scene.fleet.clock.advance(by: 1)
+    #expect(try await client.post("/directory", overBudget).status == .ok)
   }
+  let metrics = scene.coordinator.queue.metrics
+  #expect(metrics.value(MetricCatalog.directoryRequestsTotal, ["result": "accepted"]) == 62)
+  #expect(metrics.value(MetricCatalog.directoryRequestsTotal, ["result": "refused"]) == 6)
+  #expect(metrics.value(MetricCatalog.rateLimitRefusalsTotal, ["scope": "request"]) == 1)
+}
+
+/// While the coordinator runs as many checks of unauthenticated signatures as it allows, a hello and a directory read
+/// outside a session are refused 503 `verification_busy`, unchecked, so nothing of them is recorded: once a check is
+/// free, the same bytes are taken. Each refusal is counted by operation, and logged. A request inside a session, its
+/// peer authenticated, takes none.
+@Test(.timeLimit(.minutes(1))) func aCheckOverTheVerificationCapIsRefusedBusyAndRecordsNothing() async throws
+{
+  let scene = try await ServedScene()
+  let log = CapturedLog()
+  var settings = RateLimitSettings()
+  settings.verificationsMaximum = 1
+  let logger = Logger(label: "test") { _ in log }
+  let limits = scene.coordinator.limits(settings, logger: logger)
+  let key = scene.fleet.key(SessionScene.coordinatorID)
+  try await scene.coordinator.application(
+    log: log, rateLimitSettings: settings, limits: limits, responderKey: { _ in key }
+  ).test(.router) { client in
+    let session = try await client.openSession(try scene.initiator())
+    let hello = try scene.initiator().hello
+    let request = try scene.fleet.directoryRequest(rosterVersion: 2)
+    #expect(limits.verifications.take(.openSession))
+    for (path, body) in [("/sessions", hello), ("/directory", request)] {
+      let refused = try await client.post(path, body)
+      #expect(refused.status == .serviceUnavailable, "\(path)")
+      #expect(refused.problem?.reason == "verification_busy", "\(path)")
+      #expect(refused.headers[.retryAfter] == "1", "\(path)")
+    }
+    let inSession = SessionRequest(
+      method: "POST", path: "/directory", contentType: signedObjectMediaType,
+      body: try scene.fleet.directoryRequest(rosterVersion: 2))
+    #expect(try await client.send(inSession, in: session)?.status == 200)
+    limits.verifications.give()
+    #expect(try await client.post("/sessions", hello).status == .ok)
+    #expect(try await client.post("/directory", request).status == .ok)
+  }
+  let metrics = scene.coordinator.queue.metrics
+  #expect(metrics.value(MetricCatalog.verificationBusyTotal, ["operation": "openSession"]) == 1)
+  #expect(metrics.value(MetricCatalog.verificationBusyTotal, ["operation": "readDirectory"]) == 1)
+  #expect(
+    log.lines("verification_busy").map { $0["operation"]?.description } == ["openSession", "readDirectory"])
 }
 
 /// A hello over its signer's handshake budget is refused 429 `rate_limited`, with how long to wait.
@@ -106,11 +155,14 @@ private func reason(of response: SessionResponse?) -> String? {
   let log = CapturedLog()
   var settings = RateLimitSettings()
   settings.handshakesPerMinute = 30
+  settings.verificationsMaximum = 1
   _ = try coordinator.application(log: log, rateLimitSettings: settings)
   let changed = log.lines("coordinator_setting_changed")
-  #expect(changed.map { $0["setting"]?.description } == ["rate_limit_handshakes_per_minute"])
-  #expect(changed.first?["value"]?.description == "30")
-  #expect(changed.first?["default"]?.description == "12")
+  #expect(
+    changed.map { $0["setting"]?.description } == ["rate_limit_handshakes_per_minute", "verifications_max"])
+  #expect(changed.map { $0["value"]?.description } == ["30", "1"])
+  #expect(
+    changed.map { $0["default"]?.description } == ["12", "\(RateLimitSettings().verificationsMaximum)"])
   settings.requestsPerMinute = 59
   #expect {
     _ = try coordinator.application(rateLimitSettings: settings)

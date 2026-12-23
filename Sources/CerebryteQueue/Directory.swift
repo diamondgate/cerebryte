@@ -21,13 +21,25 @@ extension JobQueue {
   public static let directoryRequestLifetime: Int64 = 120
 
   /// Answers a signed `directory-request` by an active identity holding `roster.read`. The request is recorded
-  /// against replay, so a captured one cannot be answered again.
-  public nonisolated func readDirectory(_ encoded: Data) async throws(QueueRejection) -> Directory {
+  /// against replay, so a captured one cannot be answered again. Outside a session, `admission` bounds the check of
+  /// its signatures and charges it to its signer before it is recorded; inside one, the session's request was
+  /// charged, so it is nil.
+  public nonisolated func readDirectory(
+    _ encoded: Data, outsideASession admission: (any OutsideSessionAdmission)? = nil
+  ) async throws(QueueRejection) -> Directory {
     do throws(QueueRejection) {
-      let request = try gate.check(
-        encoded, as: .directoryRequest, from: Self.directoryReaders, body: DirectoryRequestBody.self,
-        maximumLifetimes: [.directoryRequest: Self.directoryRequestLifetime])
-      let directory = try await readDirectory(request)
+      let check = { [gate] () throws(QueueRejection) -> CheckedRequest<DirectoryRequestBody> in
+        try gate.check(
+          encoded, as: .directoryRequest, from: Self.directoryReaders, body: DirectoryRequestBody.self,
+          maximumLifetimes: [.directoryRequest: Self.directoryRequestLifetime])
+      }
+      let request: CheckedRequest<DirectoryRequestBody>
+      if let admission {
+        request = try admission.verifying(.readDirectory, check)
+      } else {
+        request = try check()
+      }
+      let directory = try await readDirectory(request, admission: admission)
       metrics.increment(MetricCatalog.directoryRequestsTotal, labels: [LabelValue(HandlingResult.accepted)])
       return directory
     } catch {
@@ -36,10 +48,13 @@ extension JobQueue {
     }
   }
 
-  func readDirectory(_ request: CheckedRequest<DirectoryRequestBody>) throws(QueueRejection) -> Directory {
+  func readDirectory(
+    _ request: CheckedRequest<DirectoryRequestBody>, admission: (any OutsideSessionAdmission)?
+  ) throws(QueueRejection) -> Directory {
     try requireCheckedUnderCurrentRoster(request)
     guard !request.isRepeat else { throw .object(.replayed) }
     try authorize(.rosterRead, request, attributes: RequestAttributes())
+    try admission?.charge(.identity(request.signer.id))
     let roster = request.trust.roster
     let now = self.now
     let prekeys = try accept(request) { connection, _ in

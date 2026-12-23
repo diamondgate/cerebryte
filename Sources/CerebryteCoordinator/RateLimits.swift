@@ -89,39 +89,58 @@ final class RateLimits: Sendable {
     self.logger = logger
   }
 
+  /// A charge refused: who for, how long to wait, and the counts not logged and not raised since, when this one is.
+  struct Refusal: Sendable {
+    let scope: RateLimitScope
+    let identity: String
+    let wait: Int64
+    let line: Int?
+    let alert: Int?
+  }
+
   /// Charges one of `scope` to `identity`, which a signature or a session has authenticated; when it is over its
   /// budget, charges nothing and answers the seconds to wait.
   func charge(_ scope: RateLimitScope, to identity: String) -> Int64? {
+    guard let refusal = spend(scope, by: identity) else { return nil }
+    report(refusal)
+    return refusal.wait
+  }
+
+  /// Charges as ``charge(_:to:)`` does, but leaves a refusal to ``report(_:)``: for a caller holding a lock of its
+  /// own, which reports it once it lets go.
+  func spend(_ scope: RateLimitScope, by identity: String) -> Refusal? {
     let now = elapsed()
     let seconds = now.components.seconds
-    let refused = state.withLock { state -> (wait: Int64, line: Int?, alert: Int?)? in
+    return state.withLock { state -> Refusal? in
       let wait =
         switch scope {
         case .request: state.requests.spend(identity, at: now)
         case .handshake: state.handshakes.spend(identity, at: now)
         }
       guard let wait else { return nil }
-      return (
-        Self.retryAfterSeconds(wait), state.lines.admit("\(scope.rawValue) \(identity)", at: seconds),
-        state.alerts.admit(identity, at: seconds)
-      )
+      return Refusal(
+        scope: scope, identity: identity, wait: Self.retryAfterSeconds(wait),
+        line: state.lines.admit("\(scope.rawValue) \(identity)", at: seconds),
+        alert: state.alerts.admit(identity, at: seconds))
     }
-    guard let refused else { return nil }
-    metrics.increment(MetricCatalog.rateLimitRefusalsTotal, labels: [LabelValue(scope)])
-    if let suppressed = refused.line {
+  }
+
+  /// Counts `refusal`, and logs and raises it unless its window holds it back.
+  func report(_ refusal: Refusal) {
+    metrics.increment(MetricCatalog.rateLimitRefusalsTotal, labels: [LabelValue(refusal.scope)])
+    if let suppressed = refusal.line {
       logger.notice(
         "rate_limited",
         metadata: [
-          "peer": "\(identity)", "scope": "\(scope.rawValue)", "retry_after_seconds": "\(refused.wait)",
-          "suppressed": "\(suppressed)",
+          "peer": "\(refusal.identity)", "scope": "\(refusal.scope.rawValue)",
+          "retry_after_seconds": "\(refusal.wait)", "suppressed": "\(suppressed)",
         ])
     }
-    if let suppressed = refused.alert {
+    if let suppressed = refusal.alert {
       alerts.raise(
         .identityRateLimited,
-        ["peer": "\(identity)", "scope": "\(scope.rawValue)", "suppressed": "\(suppressed)"])
+        ["peer": "\(refusal.identity)", "scope": "\(refusal.scope.rawValue)", "suppressed": "\(suppressed)"])
     }
-    return refused.wait
   }
 
   /// `wait` in whole seconds, rounded up, and at least one: what `Retry-After` can say.

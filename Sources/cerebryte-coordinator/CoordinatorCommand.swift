@@ -313,6 +313,14 @@ struct Serve: AsyncParsableCommand {
       "Hellos one identity has taken a minute at most; past it, each is refused rate_limited. From 2 to 120.")
   var rateLimitHandshakesPerMinute = RateLimitSettings().handshakesPerMinute
 
+  @Option(
+    help: """
+      Checks of signatures nothing has authenticated yet, a hello's or a directory read's outside a session, run \
+      at once at most; past it, each is refused verification_busy. Twice the active cores by default. From 1 to \
+      256.
+      """)
+  var verificationsMax = RateLimitSettings().verificationsMaximum
+
   /// The scrape listener's address, parsed as the option is read: one it cannot take refuses the command.
   @Option(
     help: ArgumentHelp(
@@ -401,6 +409,7 @@ struct Serve: AsyncParsableCommand {
     var settings = RateLimitSettings()
     settings.requestsPerMinute = rateLimitRequestsPerMinute
     settings.handshakesPerMinute = rateLimitHandshakesPerMinute
+    settings.verificationsMaximum = verificationsMax
     return settings
   }
 

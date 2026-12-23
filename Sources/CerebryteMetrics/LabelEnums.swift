@@ -102,6 +102,8 @@ public enum Reason: String, MetricLabelEnum {
   case signersNotAuthorized = "signers_not_authorized"
   case tokenNotOpen = "token_not_open"
   case tokenUsed = "token_used"
+  case rateLimited = "rate_limited"
+  case verificationBusy = "verification_busy"
   case invalidScope = "invalid_scope"
   case issuedBeforePredecessor = "issued_before_predecessor"
   case duplicateKey = "duplicate_key"

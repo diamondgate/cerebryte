@@ -1,4 +1,3 @@
-import CerebryteCoordinator
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
@@ -10,6 +9,8 @@ import HummingbirdTesting
 import Logging
 import Synchronization
 import Testing
+
+@testable import CerebryteCoordinator
 
 /// A coordinator application over an in-memory queue and a test fleet.
 struct Coordinator {
@@ -47,19 +48,39 @@ struct Coordinator {
     CoordinatorAPI(queue: queue, clockGuard: clockGuard, logger: logger)
   }
 
+  /// The application, bounded by `limits` when given, a test holding them; otherwise by limits made of
+  /// `rateLimitSettings`, as `makeApplication` makes them.
   func application(
     _ configuration: CoordinatorServer.Configuration = .init(), log: CapturedLog? = nil,
     sessionSettings: SessionSettings = SessionSettings(),
     connectionSettings: ConnectionSettings = ConnectionSettings(),
-    rateLimitSettings: RateLimitSettings = RateLimitSettings(),
+    rateLimitSettings: RateLimitSettings = RateLimitSettings(), limits: SignedRequestLimits? = nil,
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil
   ) throws -> some ApplicationProtocol {
     let logger =
       log.map { log in Logger(label: "test") { _ in log } } ?? Logger(label: "cerebryte-coordinator")
+    let alerts = alertSink(logger, metrics: queue.metrics)
+    try rateLimitSettings.validate()
     return try CoordinatorServer.makeApplication(
-      queue: queue, clockGuard: clockGuard, alerts: alertSink(logger, metrics: queue.metrics),
-      configuration: configuration, sessionSettings: sessionSettings, connectionSettings: connectionSettings,
-      rateLimitSettings: rateLimitSettings, responderKey: responderKey, logger: logger)
+      queue: queue, clockGuard: clockGuard, alerts: alerts, configuration: configuration,
+      sessionSettings: sessionSettings, connectionSettings: connectionSettings,
+      rateLimitSettings: rateLimitSettings,
+      limits: limits ?? self.limits(rateLimitSettings, logger: logger, alerts: alerts),
+      responderKey: responderKey, scrape: nil,
+      clockResetRefusalLogWindow: CoordinatorServer.defaultClockResetRefusalLogWindow, logger: logger,
+      services: [], onServerRunning: { _ in }, onScrapeListening: { _ in })
+  }
+
+  /// Limits made of `settings` as `makeApplication` makes them, over the queue's metrics and the guard's monotonic
+  /// time.
+  func limits(
+    _ settings: RateLimitSettings = RateLimitSettings(), logger: Logger = Logger(label: "test"),
+    alerts: AlertSink? = nil
+  ) -> SignedRequestLimits {
+    let clockGuard = clockGuard
+    return SignedRequestLimits(
+      settings: settings, elapsed: { clockGuard.elapsed }, metrics: queue.metrics,
+      alerts: alerts ?? alertSink(logger, metrics: queue.metrics), logger: logger)
   }
 }
 

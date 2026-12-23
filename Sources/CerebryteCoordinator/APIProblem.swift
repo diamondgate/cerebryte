@@ -99,9 +99,10 @@ enum APIProblem: Error {
       409
     case .bodyTooLarge: 413
     case .unsupportedMediaType: 415
-    case .queue(.quotaExceeded), .rateLimited: 429
-    case .queue(.rosterUnavailable), .queue(.storeUnavailable), .sessionUnavailable, .sessionCapacity,
-      .clockRefused:
+    case .queue(.quotaExceeded), .queue(.rateLimited), .rateLimited: 429
+    case .queue(.rosterUnavailable), .queue(.storeUnavailable), .queue(.verificationBusy),
+      .sessionUnavailable,
+      .sessionCapacity, .clockRefused:
       503
     case .unrepresentable, .responseTooLarge: 500
     }
@@ -197,13 +198,18 @@ enum APIProblem: Error {
     case .unknown: self = .sessionUnknown
     case .frame(let rejection): self = .frame(rejection)
     case .rateLimited(let seconds): self = .rateLimited(retryAfterSeconds: seconds)
+    case .verificationBusy: self = .queue(.verificationBusy)
     }
   }
 
-  /// Seconds the client waits before sending again: for a 503, and for a request over its identity's budget.
+  /// Seconds the client waits before sending again: for a 503, and for a request over its identity's budget. A check
+  /// refused as too many run is over within moments, so it is sent again soonest.
   private var retryAfterSeconds: Int64? {
-    if case .rateLimited(let seconds) = self { return seconds }
-    return status == 503 ? Self.retryAfter : nil
+    switch self {
+    case .rateLimited(let seconds), .queue(.rateLimited(let seconds)): seconds
+    case .queue(.verificationBusy): 1
+    default: status == 503 ? Self.retryAfter : nil
+    }
   }
 
   var response: Components.Responses.Problem {
