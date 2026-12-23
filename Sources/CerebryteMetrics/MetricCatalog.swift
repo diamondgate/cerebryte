@@ -34,6 +34,10 @@ public enum MetricCatalog {
     "listener_accept_paused_total", .counter,
     "Times a listener reached its connection limit and stopped accepting until one closed.",
     labels: [.enumeration("listener", ListenerLabel.self)])
+  public static let listenerReadDeadlineClosedTotal = MetricFamily(
+    "listener_read_deadline_closed_total", .counter,
+    "Connections a listener closed because a request had not arrived whole within its read deadline.",
+    labels: [.enumeration("listener", ListenerLabel.self)])
 
   // MARK: Queue
 
@@ -345,7 +349,7 @@ public enum MetricCatalog {
   /// Every family, in the order above.
   public static let all: [MetricFamily] = [
     startTimeSeconds, buildInfo, metricsSeries, metricsSeriesDroppedTotal, metricsReadsTotal,
-    metricsScrapesTotal, listenerConnections, listenerAcceptPausedTotal,
+    metricsScrapesTotal, listenerConnections, listenerAcceptPausedTotal, listenerReadDeadlineClosedTotal,
     queueJobs, queueTransitionsTotal, queueRejectionsTotal, queueOldestWaitSeconds, queueJobsWithoutRecipient,
     queueRosterChangedTotal,
     nodes, nodeHeartbeatAgeSeconds, nodeOffersLapsedTotal, nodeOverCapacityTotal, nodeClockRefusalsTotal,

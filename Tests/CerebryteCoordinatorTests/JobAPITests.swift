@@ -449,7 +449,9 @@ enum CoordinatorTestError: Error {
   // two can outlast it on a loaded runner, closing the connection before the claim is sent.
   let heartbeat = try coordinator.fleet.heartbeat()
   let claim = try coordinator.fleet.claim(waitSeconds: 6)
-  let app = try coordinator.application(.init(port: 0, idleTimeoutSeconds: 3))
+  var settings = ConnectionSettings()
+  settings.idleSeconds = 3
+  let app = try coordinator.application(.init(port: 0), connectionSettings: settings)
   try await app.test(.live) { client in
     _ = try await client.post("/nodes/heartbeat", heartbeat)
     let started = ContinuousClock.now

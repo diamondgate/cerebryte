@@ -35,60 +35,6 @@ import Testing
   try settings.checkDescriptors(scrape: ScrapeSettings(), in: .init(open: 37, limit: 245))
 }
 
-/// A connection to the listener on `port` that has had one request answered: the listener holds it.
-private func heldConnection(to port: Int) async throws -> TestClient {
-  let client = TestClient(host: "127.0.0.1", port: port, configuration: .init(timeout: .seconds(20)))
-  client.connect()
-  #expect(try await client.get("/health").status == .ok)
-  return client
-}
-
-/// A request on a connection of its own, and whether it has been answered.
-private final class WaitingRequest: Sendable {
-  let client: TestClient
-  private let isAnswered = Mutex(false)
-  private let answer = Mutex<Task<HTTPResponse.Status, any Error>?>(nil)
-
-  init(to port: Int) {
-    client = TestClient(host: "127.0.0.1", port: port, configuration: .init(timeout: .seconds(20)))
-    client.connect()
-    let task = Task { [self] in
-      let status = try await client.get("/health").status
-      isAnswered.withLock { $0 = true }
-      return status
-    }
-    answer.withLock { $0 = task }
-  }
-
-  var answered: Bool { isAnswered.withLock { $0 } }
-
-  /// The status of the answer, waited for no longer than the tests' bound.
-  func status() async throws -> HTTPResponse.Status {
-    let task = try #require(answer.withLock { $0 })
-    return try await value(of: task)
-  }
-}
-
-/// Runs `application` as `serve` runs it, and `body` with the port it listens on once it does. Not in
-/// HummingbirdTesting's live mode, which binds an address of its own with a configuration that has no connection
-/// limit.
-private func serving(
-  _ application: some ApplicationProtocol, listening port: borrowing Mutex<Int?>,
-  _ body: (_ port: Int) async throws -> Void
-) async throws {
-  let running = Task { try await application.run() }
-  do {
-    try await eventually { port.withLock { $0 } != nil }
-    try await body(try #require(port.withLock { $0 }))
-  } catch {
-    running.cancel()
-    _ = try? await value(of: running)
-    throw error
-  }
-  running.cancel()
-  try await value(of: running)
-}
-
 /// At its limit the API listener stops accepting: the next connection waits unanswered until one it holds closes,
 /// and the ones it holds are still served. Each pause is counted; one is logged per window, with the pauses not
 /// logged since the last.
