@@ -3,10 +3,11 @@ import Testing
 
 @testable import CerebryteSession
 
-/// Any interleaving of genuine, dropped, repeated, altered, truncated, replayed and foreign frames either delivers
-/// each side's messages in order, none skipped or repeated, or ends that side, which then opens nothing. Seeded, so a
-/// failure repeats.
-@Test(.timeLimit(.minutes(1))) func anyInterleavingOfValidAndCorruptedFramesDeliversInOrderOrCloses() throws {
+/// Any interleaving of genuine, dropped, repeated, altered, truncated, replayed and foreign frames delivers each side's
+/// messages in order, none skipped or repeated. None of those frames opens, so each is refused and changes nothing: no
+/// side ends, and the genuine frame, sent once more where it was lost or altered, still opens. Seeded, so a failure
+/// repeats.
+@Test(.timeLimit(.minutes(1))) func anyInterleavingOfValidAndCorruptedFramesDeliversInOrderAndEndsNothing() throws {
   let fleet = try SessionFleet()
   var random = SplitMix64(state: 0x5E55_10A5_F4A3_E000)
   let (stranger, strangerResponder) = try fleet.open()
@@ -18,61 +19,49 @@ import Testing
   for trial in 0..<60 {
     let (initiator, responder) = try fleet.open()
     var history: [Data] = []
-    var requestsOpened = 0
-    var responsesOpened = 0
     for exchange in 0..<8 {
-      // A lost request or answer leaves the initiator waiting: it would open a new session.
-      guard initiator.end == nil, responder.end == nil, requestsOpened == exchange,
-        responsesOpened == exchange
-      else { break }
       let request = SessionRequest(method: "GET", path: "/trial/\(trial)/\(exchange)")
       let frame = try initiator.seal(request)
-      var answer: Data?
-      for incoming in tamper(frame, history: history, foreign: foreign, using: &random) {
+      var requestsOpened = 0
+      for incoming in tamper(frame, history: history, foreign: foreign, using: &random) + [frame] {
         do {
           guard case .request(let opened) = try responder.open(incoming) else {
             Issue.record("trial \(trial): a close no one sent")
             continue
           }
-          #expect(opened.path == "/trial/\(trial)/\(requestsOpened)", "trial \(trial): out of order")
+          #expect(opened == request, "trial \(trial): out of order")
           requestsOpened += 1
-          delivered += 1
-          answer = try responder.seal(SessionResponse(status: 200 + requestsOpened))
         } catch {
           refused += 1
-          #expect(responder.end != nil, "trial \(trial): open after \(error)")
+          #expect(responder.end == nil, "trial \(trial): ended by \(error)")
         }
       }
-      history.append(frame)
-      guard let answer else { break }
-      for incoming in tamper(answer, history: history, foreign: foreign, using: &random) {
+      #expect(requestsOpened == 1, "trial \(trial): request \(exchange) opened \(requestsOpened) times")
+      let response = SessionResponse(status: 200 + exchange)
+      let answer = try responder.seal(response)
+      var responsesOpened = 0
+      for incoming in tamper(answer, history: history + [frame], foreign: foreign, using: &random) + [answer] {
         do {
           guard case .response(let opened) = try initiator.open(incoming) else {
             Issue.record("trial \(trial): a close no one sent")
             continue
           }
+          #expect(opened == response, "trial \(trial): out of order")
           responsesOpened += 1
-          delivered += 1
-          #expect(opened.status == 200 + responsesOpened, "trial \(trial): out of order")
         } catch {
           refused += 1
-          #expect(initiator.end != nil, "trial \(trial): open after \(error)")
+          #expect(initiator.end == nil, "trial \(trial): ended by \(error)")
         }
       }
-      history.append(answer)
+      #expect(responsesOpened == 1, "trial \(trial): response \(exchange) opened \(responsesOpened) times")
+      delivered += requestsOpened + responsesOpened
+      history += [frame, answer]
     }
-    // A side that ended stays ended.
-    for frame in history {
-      if let end = responder.end {
-        #expect(throws: SessionFrameError.ended(end)) { try responder.open(frame) }
-      }
-      if let end = initiator.end {
-        #expect(throws: SessionFrameError.ended(end)) { try initiator.open(frame) }
-      }
-    }
+    #expect(initiator.end == nil)
+    #expect(responder.end == nil)
   }
-  #expect(delivered > 100, "delivered \(delivered), refused \(refused)")
-  #expect(refused > 30)
+  #expect(delivered == 60 * 8 * 2)
+  #expect(refused > 100, "refused \(refused)")
 }
 
 /// What a hostile carrier delivers in place of `frame`.

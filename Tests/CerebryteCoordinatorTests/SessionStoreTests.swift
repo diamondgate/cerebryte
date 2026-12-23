@@ -1,7 +1,6 @@
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
-import CerebryteSession
 import CerebryteTestSupport
 import Foundation
 import Logging
@@ -9,6 +8,7 @@ import Synchronization
 import Testing
 
 @testable import CerebryteCoordinator
+@testable import CerebryteSession
 
 // The coordinator's sessions (docs/spec/session.md, "Ending"; docs/operations.md, "Sessions"): limits, and every way
 // a session ends, each logged with its reason.
@@ -298,18 +298,69 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
 
 // MARK: Frames
 
-/// A frame that does not open ends its session, which then knows nothing more.
-@Test(.timeLimit(.minutes(1))) func aRefusedFrameEndsTheSession() throws {
+/// A frame that does not open is refused and its session goes on: anyone who saw a session id can send one.
+@Test(.timeLimit(.minutes(1))) func aFrameThatDoesNotOpenLeavesItsSessionAsItWas() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
   let sessions = store(scene, log: log)
   let session = try openSession(sessions, scene)
-  var frame = try session.seal(SessionRequest(method: "GET", path: "/jobs"))
-  frame[frame.count - 1] ^= 1
-  #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(frame) }
+  let frame = try session.seal(SessionRequest(method: "GET", path: "/jobs"))
+  var altered = frame
+  altered[altered.count - 1] ^= 1
+  #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(altered) }
+  #expect(throws: SessionRefusal.frame(.malformed)) { try sessions.receive(frame.dropLast()) }
+  #expect(log.closeReasons.isEmpty)
+  #expect(sessions.activeCount == 1)
+  guard case .request(_, let inFlight) = try sessions.receive(frame) else {
+    Issue.record("the genuine frame did not open")
+    return
+  }
+  let answer = try sessions.respond(
+    SessionResponse(status: 200), to: inFlight, fallback: SessionResponse(status: 500))
+  #expect(try session.open(answer) == .response(SessionResponse(status: 200)))
+  #expect(try exchange(sessions, session) == .response(SessionResponse(status: 200)))
+}
+
+/// A refused frame does not count as the session's activity: it neither holds an idle session open nor counts in
+/// `frames_in`.
+@Test(.timeLimit(.minutes(1))) func aRefusedFrameDoesNotHoldItsSessionOpen() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  var settings = SessionSettings()
+  settings.idleSeconds = 60
+  let sessions = store(scene, settings, log: log)
+  let session = try openSession(sessions, scene)
+  var altered = try session.seal(SessionRequest(method: "GET", path: "/jobs"))
+  altered[altered.count - 1] ^= 1
+  for _ in 0..<2 {
+    scene.clock.advance(by: 30)
+    #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(altered) }
+  }
+  scene.clock.advance(by: 1)
+  guard case .ending(let close) = try sessions.receive(altered) else {
+    Issue.record("the session was not ended as idle")
+    return
+  }
+  #expect(try session.open(close) == .closed)
+  #expect(log.closeReasons == ["idle"])
+  #expect(log.lines("session_closed").first?["frames_in"]?.description == "1")
+}
+
+/// A frame that opens and then breaks the rules can come only from the session's peer: it ends the session.
+@Test(.timeLimit(.minutes(1))) func aFrameThatOpensAndBreaksTheRulesEndsItsSession() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  let session = try openSession(sessions, scene)
+  let notARequest = try session.channel.withLock { channel in try channel.seal(.request, Data([0xFF])) }
+  #expect(throws: SessionRefusal.frame(.invalidMessage)) { try sessions.receive(notARequest) }
   #expect(log.closeReasons == ["frame_rejected"])
-  frame[frame.count - 1] ^= 1
-  #expect(throws: SessionRefusal.unknown) { try sessions.receive(frame) }
+  #expect(sessions.activeCount == 0)
+  #expect(throws: SessionRefusal.unknown) {
+    try sessions.receive(try session.channel.withLock { channel in
+      try channel.seal(.request, #require(SessionRequest(method: "GET", path: "/jobs").encoded))
+    })
+  }
 }
 
 /// A response too large for a frame is answered with the fallback instead, and the session goes on.
@@ -443,7 +494,7 @@ extension CapturedLog {
   var altered = try session.seal(SessionRequest(method: "GET", path: "/jobs"))
   altered[altered.count - 1] ^= 1
   #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(altered) }
-  #expect(sessions.activeCount == 1)
+  #expect(sessions.activeCount == 2)
 
   let metrics = sessions.metrics
   #expect(
@@ -456,25 +507,47 @@ extension CapturedLog {
   #expect(metrics.value(MetricCatalog.replayRejectsTotal) == 1)
 }
 
-/// A frame that does not open in an open session is raised, with the session it ended; a frame of no session is
-/// not, as anyone can send one.
-@Test(.timeLimit(.minutes(1))) func aFrameRejectedInAnOpenSessionIsRaised() throws {
+/// A frame refused in an open session is raised, with the session it named, at most once per window whatever session
+/// it names, as anyone who saw a session id can send one as often as they like; each is counted. A frame of no session
+/// is not raised.
+@Test(.timeLimit(.minutes(1))) func aFrameRejectedInAnOpenSessionIsRaisedOncePerWindow() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
-  let sessions = store(scene, log: log)
+  var settings = SessionSettings()
+  settings.refusalAlertWindowSeconds = 60
+  let sessions = store(scene, settings, log: log)
   let session = try openSession(sessions, scene)
+  let other = try openSession(sessions, scene, as: Fleet.agent)
   #expect(throws: SessionRefusal.self) { try sessions.receive(Data([1, 2, 3])) }
   #expect(log.alerts("session_frame_rejected").isEmpty)
   var altered = try session.seal(SessionRequest(method: "GET", path: "/jobs"))
   altered[altered.count - 1] ^= 1
-  #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(altered) }
+  var otherAltered = try other.seal(SessionRequest(method: "GET", path: "/jobs"))
+  otherAltered[otherAltered.count - 1] ^= 1
+  for _ in 0..<50 {
+    #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(altered) }
+    #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(otherAltered) }
+  }
   let raised = try #require(log.alerts("session_frame_rejected").first)
   #expect(raised["session_id"]?.description == session.sessionID.description)
   #expect(raised["peer"]?.description == Fleet.laptop)
   #expect(raised["reason"]?.description == "frame_unseal_failed")
+  #expect(raised["suppressed"]?.description == "0")
   #expect(raised["alert"]?.description == "true")
   #expect(log.alerts("session_frame_rejected").count == 1)
-  #expect(sessions.metrics.series(MetricCatalog.alertsTotal) == [["alert": "session_frame_rejected"]: 1])
+  #expect(
+    sessions.metrics.series(MetricCatalog.envelopeRejectsTotal)
+      == [["reason": "malformed_frame"]: 1, ["reason": "frame_unseal_failed"]: 100])
+
+  scene.clock.advance(by: 59)
+  #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(otherAltered) }
+  #expect(log.alerts("session_frame_rejected").count == 1)
+  scene.clock.advance(by: 1)
+  #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(otherAltered) }
+  let next = try #require(log.alerts("session_frame_rejected").last)
+  #expect(next["peer"]?.description == Fleet.agent)
+  #expect(next["suppressed"]?.description == "100")
+  #expect(sessions.metrics.series(MetricCatalog.alertsTotal) == [["alert": "session_frame_rejected"]: 2])
 }
 
 /// More refused handshakes than the threshold within the window raise one alert per window.

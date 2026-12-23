@@ -736,9 +736,6 @@ struct SessionVectorGenerator {
       return SessionVectorStep(
         name, "opened", message: encoded.hex, response: VectorResponse(Self.responses[index]))
     }
-    func one(_ name: String, _ frame: Data, _ expect: String) -> [SessionVectorStep] {
-      [step(add(name, frame), expect)]
-    }
 
     var forged = ByteWriter()
     forged.append(with(requestFrames[0], byte: 2, 4).prefix(FrameHeader.count))
@@ -753,61 +750,96 @@ struct SessionVectorGenerator {
         "requests", "Two requests, each answered, then the initiator's close.", .requests,
         [request(request1, 0), request(request2, 1), step(closeByInitiator, "closed")]),
       SessionVectorCase(
-        "request-replayed", "The first request twice: the session ends, so the second request is not opened.",
-        .requests, [request(request1, 0), step(request1, "counter_out_of_order"), step(request2, "ended")]),
+        "request-replayed",
+        "The first request twice, then the second: the copy is refused and changes nothing, so the second opens.",
+        .requests,
+        [request(request1, 0), step(request1, "counter_out_of_order"), request(request2, 1)]),
       SessionVectorCase(
-        "request-skipped", "The second request first.", .requests, [step(request2, "counter_out_of_order")]),
+        "request-skipped", "The second request first, then both in order: the refusal changes nothing.",
+        .requests, [step(request2, "counter_out_of_order"), request(request1, 0), request(request2, 1)]),
       SessionVectorCase(
         "request-truncated", "The first request without its last byte, then the first request.", .requests,
+        [step(add("request-truncated", requestFrames[0].dropLast()), "malformed_frame"), request(request1, 0)]),
+      SessionVectorCase(
+        "request-version-2", "The first request with the frame version 2, then the first request.", .requests,
+        [step(add("request-version-2", with(requestFrames[0], byte: 1, 2)), "malformed_frame"), request(request1, 0)]
+      ),
+      SessionVectorCase(
+        "request-retyped-as-close",
+        "The first request with its header's type changed to close, then the first request.", .requests,
         [
-          step(add("request-truncated", requestFrames[0].dropLast()), "malformed_frame"),
+          step(add("request-retyped-as-close", with(requestFrames[0], byte: 2, 4)), "frame_unseal_failed"),
+          request(request1, 0),
+        ]),
+      SessionVectorCase(
+        "request-flipped",
+        "The first request with the last byte of its tag flipped, then the first request: a frame that does not open moves no counter.",
+        .requests,
+        [step(add("request-flipped", flippedLast(requestFrames[0])), "frame_unseal_failed"), request(request1, 0)]),
+      SessionVectorCase(
+        "request-of-another-session",
+        "The first request of another session of the same parties, then this session's first request.", .requests,
+        [step(add("request-of-another-session", otherRequest), "wrong_session"), request(request1, 0)]),
+      SessionVectorCase(
+        "response-to-the-responder", "The first response, given back to the responder, then the first request.",
+        .requests, [step(response1, "unexpected_frame_type"), request(request1, 0)]),
+      SessionVectorCase(
+        "request-not-whole-buckets", "A request whose plaintext is 1023 bytes, then the first request.",
+        .requests,
+        [
+          step(add("request-not-whole-buckets", try crafted(Data(count: 1023))), "malformed_frame"),
+          request(request1, 0),
+        ]),
+      SessionVectorCase(
+        "request-between-buckets",
+        "A request whose plaintext is 2047 bytes: more than a bucket, not two. Then the first request.",
+        .requests,
+        [
+          step(add("request-between-buckets", try crafted(Data(count: 2047))), "malformed_frame"),
+          request(request1, 0),
+        ]),
+      SessionVectorCase(
+        "request-padding-not-zero",
+        "The first request with its last padding byte 1: it opens, so it ends the session, and the first request is not opened.",
+        .requests,
+        [
+          step(add("request-padding-not-zero", try crafted(nonzeroPadding)), "invalid_padding"),
           step(request1, "ended"),
         ]),
       SessionVectorCase(
-        "request-version-2", "The first request with the frame version 2.", .requests,
-        one("request-version-2", with(requestFrames[0], byte: 1, 2), "malformed_frame")),
+        "request-not-a-request",
+        "A request frame holding the one byte 0xFF: it opens, so it ends the session, and the first request is not opened.",
+        .requests,
+        [step(add("request-not-a-request", try crafted(paddedGarbage)), "invalid_message"), step(request1, "ended")]
+      ),
       SessionVectorCase(
-        "request-retyped-as-close", "The first request with its header's type changed to close.", .requests,
-        one("request-retyped-as-close", with(requestFrames[0], byte: 2, 4), "frame_unseal_failed")),
+        "close-not-empty",
+        "A close frame holding the first request's message: it opens, so it ends the session, and the first request is not opened.",
+        .requests,
+        [
+          step(add("close-not-empty", try crafted(paddedFirst, type: .close)), "invalid_message"),
+          step(request1, "ended"),
+        ]),
       SessionVectorCase(
-        "request-flipped", "The first request with the last byte of its tag flipped.", .requests,
-        one("request-flipped", flippedLast(requestFrames[0]), "frame_unseal_failed")),
-      SessionVectorCase(
-        "request-of-another-session", "The first request of another session of the same parties.", .requests,
-        one("request-of-another-session", otherRequest, "wrong_session")),
-      SessionVectorCase(
-        "response-to-the-responder", "The first response, given back to the responder.", .requests,
-        [step(response1, "unexpected_frame_type")]),
-      SessionVectorCase(
-        "request-not-whole-buckets", "A request whose plaintext is 1023 bytes.", .requests,
-        one("request-not-whole-buckets", try crafted(Data(count: 1023)), "malformed_frame")),
-      SessionVectorCase(
-        "request-between-buckets", "A request whose plaintext is 2047 bytes: more than a bucket, not two.",
-        .requests, one("request-between-buckets", try crafted(Data(count: 2047)), "malformed_frame")),
-      SessionVectorCase(
-        "request-padding-not-zero", "The first request with its last padding byte 1.", .requests,
-        one("request-padding-not-zero", try crafted(nonzeroPadding), "invalid_padding")),
-      SessionVectorCase(
-        "request-not-a-request", "A request frame holding the one byte 0xFF.", .requests,
-        one("request-not-a-request", try crafted(paddedGarbage), "invalid_message")),
-      SessionVectorCase(
-        "close-forged", "A close frame whose ciphertext is 1040 bytes of 0x5A.", .requests,
-        one("close-forged", forged.bytes, "frame_unseal_failed")),
+        "close-forged", "A close frame whose ciphertext is 1040 bytes of 0x5A, then the first request.", .requests,
+        [step(add("close-forged", forged.bytes), "frame_unseal_failed"), request(request1, 0)]),
       SessionVectorCase(
         "responses", "Two responses, then the responder's close.", .responses,
         [try response(response1, 0), try response(response2, 1), step(closeByResponder, "closed")]),
       SessionVectorCase(
-        "response-replayed", "The first response twice.", .responses,
-        [try response(response1, 0), step(response1, "counter_out_of_order")]),
+        "response-replayed", "The first response twice, then the second.", .responses,
+        [try response(response1, 0), step(response1, "counter_out_of_order"), try response(response2, 1)]),
       SessionVectorCase(
-        "response-skipped", "The second response first.", .responses,
-        [step(response2, "counter_out_of_order")]),
+        "response-skipped", "The second response first, then the first.", .responses,
+        [step(response2, "counter_out_of_order"), try response(response1, 0)]),
       SessionVectorCase(
-        "request-to-the-initiator", "The first request, reflected to the initiator.", .responses,
-        [step(request1, "unexpected_frame_type")]),
+        "request-to-the-initiator", "The first request, reflected to the initiator, then the first response.",
+        .responses, [step(request1, "unexpected_frame_type"), try response(response1, 0)]),
       SessionVectorCase(
-        "response-flipped", "The first response with the last byte of its tag flipped.", .responses,
-        one("response-flipped", flippedLast(responseFrames[0]), "frame_unseal_failed")),
+        "response-flipped",
+        "The first response with the last byte of its tag flipped, then the first response.", .responses,
+        [step(add("response-flipped", flippedLast(responseFrames[0])), "frame_unseal_failed"), try response(response1, 0)]
+      ),
     ]
 
     return SessionVectorFile(
@@ -820,6 +852,8 @@ struct SessionVectorGenerator {
         "and accept, holding the key whose seed is kr_seed. Request cases give frames to the responder's",
         "session once the handshake's finish has opened it, answering each request opened; response cases give",
         "frames to the initiator's session once it has checked the handshake's accept, with a request in flight.",
+        "A frame refused before it opens changes nothing, so a later step's frame opens as if it had not come; one",
+        "that opens and then breaks the rules ends the session.",
         "Expect accepted, opened (with the message's encoding in hex), closed, ended when the session had already",
         "ended, or a refusal reason. Signing and encapsulation are randomized, so check an implementation by",
         "verifying and opening these, never by comparing what it makes; the info strings, hashes and message",
