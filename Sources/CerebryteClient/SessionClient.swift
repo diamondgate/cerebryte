@@ -89,8 +89,8 @@ public actor SessionClient {
   }
 
   /// Sends `request` inside the session, opening one first if none is open, and answers its response. Once a request
-  /// frame has left the client, any failure is ``ClientFailure/outcomeUnknown(_:)``: only an authenticated response
-  /// says what became of the request.
+  /// frame may have left the client, any failure is ``ClientFailure/outcomeUnknown(_:)``: only an authenticated
+  /// response says what became of the request. A frame the carrier never connected to send is no such frame.
   public func send(_ request: SessionRequest) async throws(ClientFailure) -> SessionResponse {
     await takeTurn()
     defer { passTurn() }
@@ -293,8 +293,11 @@ public actor SessionClient {
       return .ended(Self.end(end), .frame(.ended(end)), reopens: true, sent: false)
     case .failure(let error): return .unsealed(.frame(error))
     }
-    guard let answer = try? await carrier.exchange(frame) else {
-      return .ended(.unreachable, .unreachable, reopens: false, sent: true)
+    let answer: CarrierAnswer<Data?>
+    do {
+      answer = try await carrier.exchange(frame)
+    } catch {
+      return .ended(.unreachable, .unreachable, reopens: false, sent: !RequestNotSent.caused(error))
     }
     switch answer {
     case .answer(let data?):

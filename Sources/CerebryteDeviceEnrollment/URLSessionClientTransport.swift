@@ -95,7 +95,13 @@ package final class URLSessionClientTransport: ClientTransport {
     if let body {
       urlRequest.httpBody = try await Data(collecting: body, upTo: limits.requestBodyBytes)
     }
-    let (bytes, response) = try await session.bytes(for: urlRequest)
+    let bytes: URLSession.AsyncBytes
+    let response: URLResponse
+    do {
+      (bytes, response) = try await session.bytes(for: urlRequest)
+    } catch {
+      throw RequestNotSent(error) ?? error
+    }
     guard let http = response as? HTTPURLResponse else { throw TransportFailure.notHTTP }
     guard http.expectedContentLength <= Int64(limits.responseBodyBytes) else {
       throw TransportFailure.tooLarge

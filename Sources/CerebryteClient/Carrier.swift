@@ -14,7 +14,9 @@ public protocol DirectoryCarrier: Sendable {
 /// How the client reaches the coordinator's session operations: the responder hint, the handshake and each frame
 /// (docs/spec/session.md). Like the directory, nothing it carries is trusted: the client checks the hint against its own
 /// roster and the handshake under it, and every frame opens only under the session's keys. Each call is sent once;
-/// one that throws had no answer the API defines.
+/// one that throws had no answer the API defines. A failure before the connection was made is `RequestNotSent`, or
+/// has it under it: nothing of the call left, so the client reports `coordinator_unreachable`. Any other failure
+/// leaves it unknown whether the call arrived.
 public protocol SessionCarrier: DirectoryCarrier {
   /// The responder the coordinator says answers sessions: a hint the client checks against its own roster.
   func responder() async throws -> CarrierAnswer<ResponderHint>
@@ -55,7 +57,8 @@ public indirect enum ClientFailure: Error, Equatable, Sendable {
   case closed
   /// The coordinator refused.
   case refused(CoordinatorProblem)
-  /// No answer the API defines came back. When this follows a request frame, the failure is ``outcomeUnknown(_:)``.
+  /// No answer the API defines came back. When this follows a request frame that may have left, the failure is
+  /// ``outcomeUnknown(_:)``; a frame the carrier never connected to send is this, and may be sent in a new session.
   case unreachable
   /// A request frame left the client and no authenticated response came back, for the failure wrapped: the request
   /// may or may not have been carried out. Nothing the client was told outside the session can settle which, since a

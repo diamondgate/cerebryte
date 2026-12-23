@@ -312,3 +312,22 @@ func theRequestTimeoutOutlastsTheLongestClaimWait(maximum: Int64) {
     await (try makeTransport(stale)).send(.reportMetrics(Data()))
       == .refused(CoordinatorProblem(status: 409, reason: "stale_report")))
 }
+
+/// Only a failure to connect says nothing was sent. Each other code can follow bytes that left, or is not documented as
+/// unable to.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (URLError.Code.cannotConnectToHost, true), (.cannotFindHost, true), (.dnsLookupFailed, true),
+    (.timedOut, false), (.networkConnectionLost, false), (.notConnectedToInternet, false),
+    (.cancelled, false),
+    (.secureConnectionFailed, false), (.badServerResponse, false), (.cannotParseResponse, false),
+    (.resourceUnavailable, false), (.dataLengthExceedsMaximum, false), (.badURL, false),
+  ])
+func onlyAFailureToConnectIsNotSent(code: URLError.Code, notSent: Bool) {
+  #expect((RequestNotSent(URLError(code)) != nil) == notSent, "\(code)")
+}
+
+@Test(.timeLimit(.minutes(1))) func anErrorThatIsNoURLErrorIsNotNotSent() {
+  #expect(RequestNotSent(CancellationError()) == nil)
+}

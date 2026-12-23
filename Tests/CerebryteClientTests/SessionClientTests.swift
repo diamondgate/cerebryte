@@ -308,7 +308,9 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 @Test(.timeLimit(.minutes(1))) func aCarrierThatFailsAfterConnectingGivesAnOutcomeUnknown() async throws {
   let connected = try Connected()
   connected.coordinator.state.withLock { $0.losesNextAnswer = true }
-  await #expect(throws: ClientFailure.outcomeUnknown(.unreachable)) { try await connected.client.send(listing) }
+  await #expect(throws: ClientFailure.outcomeUnknown(.unreachable)) {
+    try await connected.client.send(listing)
+  }
   #expect(connected.coordinator.requests.count == 1)
 }
 
@@ -320,7 +322,9 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
     $0.answersNextRequestUnknown = true
     $0.refusesConnectionAfterRequests = 1
   }
-  await #expect(throws: ClientFailure.outcomeUnknown(.unreachable)) { try await connected.client.send(listing) }
+  await #expect(throws: ClientFailure.outcomeUnknown(.unreachable)) {
+    try await connected.client.send(listing)
+  }
   #expect(connected.coordinator.requests.count == 1)
   #expect(connected.coordinator.hellos.count == 2)
 }
