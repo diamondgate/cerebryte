@@ -144,7 +144,8 @@ private struct SessionsServed {
   let log = CapturedLog()
 
   init(
-    _ scene: ServedScene, settings: SessionSettings = SessionSettings(), answered: Answered? = nil
+    _ scene: ServedScene, settings: SessionSettings = SessionSettings(), answered: Answered? = nil,
+    interleaving: SessionStore.Interleaving = SessionStore.Interleaving()
   ) throws {
     let coordinator = scene.coordinator
     let queue = coordinator.queue
@@ -154,7 +155,7 @@ private struct SessionsServed {
     store = SessionStore(
       settings: settings, clock: scene.fleet.clock, signingClock: scene.fleet.clock,
       roster: { queue.heldRoster }, replayStore: queue.replayStore, metrics: queue.metrics,
-      alerts: alertSink(logger, metrics: queue.metrics), logger: logger)
+      alerts: alertSink(logger, metrics: queue.metrics), logger: logger, interleaving: interleaving)
     handlers = RecordedHandlers()
     sessions = SessionService(
       store: store,
@@ -315,4 +316,41 @@ func aSessionEndedWhileItsClaimWaitsWithdrawsTheClaim(end: ClaimSessionEnd) asyn
     #expect(try JSONDecoder().decode(AssignmentBody.self, from: response.body).job_id == job.jobID)
   }
   #expect(log.closeReasons.isEmpty)
+}
+
+/// A session that ends after a claim's frame opened but before the store holds the claim as in flight leaves no
+/// session to withdraw the claim later: it is withdrawn at once, never waits, and its frame is answered
+/// `session_unknown`. The sleeper never moves, so a claim not withdrawn would wait for its whole bound.
+@Test(.timeLimit(.minutes(1))) func aSessionEndedAsItsClaimIsTakenWithdrawsTheClaimAtOnce() async throws {
+  let scene = try await ServedScene()
+  let fleet = scene.fleet
+  let queue = scene.coordinator.queue
+  let ending = Mutex<SessionStore?>(nil)
+  var interleaving = SessionStore.Interleaving()
+  interleaving.beforeRequestHeld = {
+    ending.withLock { store in
+      store?.closeAll(.clockReset)
+      store = nil
+    }
+  }
+  let served = try SessionsServed(scene, interleaving: interleaving)
+  let (store, log) = (served.store, served.log)
+  try await Application(router: served.router).test(.router) { client in
+    _ = try await queue.heartbeat(try fleet.heartbeat())
+    await queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
+    let session = try await client.openSession(try scene.initiator(as: Fleet.mac))
+    let frame = try session.seal(signed("POST", "/attempts/claim", try fleet.claim(waitSeconds: 20)))
+    ending.withLock { $0 = store }
+    let claimed = Task { try await client.post("/sessions/frames", frame, mediaType: sessionFrameMediaType) }
+    let answer = try await value(of: claimed)
+    #expect(answer.status == .unauthorized)
+    #expect(answer.problem?.reason == "session_unknown")
+    #expect(await queue.waitingClaims == 0)
+    #expect(log.closeReasons == ["clock_reset"])
+
+    guard case .created(let job) = try await queue.submit(try fleet.jobSpec()) else {
+      throw CoordinatorTestError.notCreated
+    }
+    #expect(try await queue.job(job.jobID, for: Fleet.laptop).state == .queued)
+  }
 }

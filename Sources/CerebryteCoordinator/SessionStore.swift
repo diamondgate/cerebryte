@@ -131,6 +131,8 @@ final class SessionStore: Sendable {
     var afterHelloChecked: @Sendable () -> Void = {}
     /// After a finish opened its session in the library, before the store holds it as open.
     var afterFinishOpened: @Sendable () -> Void = {}
+    /// After a frame of an open session opened as a request, before the store holds the request as in flight.
+    var beforeRequestHeld: @Sendable () -> Void = {}
   }
 
   init(
@@ -454,6 +456,7 @@ final class SessionStore: Sendable {
   ) throws(SessionRefusal) -> FrameOutcome {
     do {
       let event = try open.session.open(frame)
+      if case .request = event { interleaving.beforeRequestHeld() }
       let withdrawal = Withdrawal()
       let held = state.withLock { state -> Bool in
         guard state.open[id] != nil else { return false }
