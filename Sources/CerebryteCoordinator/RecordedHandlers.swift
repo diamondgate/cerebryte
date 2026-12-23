@@ -8,7 +8,7 @@ enum SessionUse: String, Sendable {
   case required
   /// Inside a session or outside it: a signed request, which authenticates itself either way.
   case optional
-  /// Never inside a session: the session operations, enrollment, the health check and the long-poll.
+  /// Never inside a session: the session operations, enrollment and the health check.
   case never
 }
 
@@ -68,7 +68,7 @@ final class RecordedHandlers: Sendable {
         route(.get, "/jobs", "listJobs", "jobs.status.read", .required),
         route(.get, "/jobs/{jobId}", "getJob", "jobs.status.read", .required),
         route(.post, "/jobs/{jobId}/cancel", "cancelJob", "jobs.cancel", .optional),
-        route(.post, "/attempts/claim", "claimJob", "node.jobs.run", .never),
+        route(.post, "/attempts/claim", "claimJob", "node.jobs.run", .optional),
         route(.post, "/jobs/{jobId}/attempts/{attempt}/start", "startAttempt", "node.jobs.run", .optional),
         route(
           .post, "/jobs/{jobId}/attempts/{attempt}/result", "reportAttemptResult", "node.results.report",

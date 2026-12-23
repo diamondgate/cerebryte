@@ -22,6 +22,8 @@ enum SessionCloseReason: String, Sendable, CaseIterable {
   case shutdown
   /// A clock reset applied to the coordinator's mark: every session ends in its quarantine.
   case clockReset = "clock_reset"
+  /// The connection of a claim in flight closed, which withdrew the claim: its request has no response.
+  case exchangeAbandoned = "exchange_abandoned"
 
   init(_ end: SessionEnd) {
     switch end {
@@ -451,6 +453,13 @@ final class SessionStore: Sendable {
       }
       throw .unknown
     }
+  }
+
+  /// Ends the session of a request withdrawn as its connection closed, which is left with no response: the peer
+  /// opens a new session.
+  func abandon(_ exchange: SessionExchange) {
+    let held = state.withLock { state -> Open? in state.open.removeValue(forKey: exchange.sessionID) }
+    log(held.map { [Ended(exchange.sessionID, $0, .exchangeAbandoned)] } ?? [])
   }
 
   /// Seals `response` to the request in flight; `fallback` instead when `response` does not fit a frame or breaks

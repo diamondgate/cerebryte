@@ -44,6 +44,8 @@ public enum CoordinatorServer {
 
   /// The long-poll claim's path, from the API description.
   private static let claimPath = "/attempts/claim"
+  /// The frames' path, from the API description: a frame may carry a claim.
+  private static let framesPath = "/sessions/frames"
 
   /// The coordinator's HTTP application over `queue`, running `services` beside the server and the queue's sweep.
   /// `onServerRunning` is called with its port once the server has bound its address and listens; a run that cannot
@@ -138,6 +140,7 @@ public enum CoordinatorServer {
       logger: logger)
     let router = Router()
     router.add(middleware: WithdrawOnDisconnectMiddleware(path: claimPath))
+    router.add(middleware: FrameConnectionMiddleware(path: framesPath))
     // Requests the generated code cannot decode (wrong media type, missing or malformed parameters) get
     // their 4xx status instead of a 500. Each handler is also recorded, for a session's requests.
     let coordinatorClock = CoordinatorClock(
@@ -212,5 +215,36 @@ struct WithdrawOnDisconnectMiddleware<Context: RequestContext>: RouterMiddleware
       // The peer has gone: nothing reads this answer, and the server need not log the cancellation as a failure.
       return Response(status: .noContent)
     }
+  }
+}
+
+/// For the frames' `path`, holds the connection a frame came on for as long as its request is answered, so a claim the
+/// frame carries is withdrawn once the connection's inbound side closes, as a claim outside a session is
+/// (``FrameConnection``).
+struct FrameConnectionMiddleware<Context: RequestContext>: RouterMiddleware {
+  let path: String
+
+  func handle(
+    _ request: Request, context: Context, next: (Request, Context) async throws -> Response
+  ) async throws -> Response {
+    guard request.uri.path == path else { return try await next(request, context) }
+    return try await FrameConnection.$current.withValue(FrameConnection(body: request.body)) {
+      try await next(request, context)
+    }
+  }
+}
+
+/// The connection a session's frame came on. A claim the frame carries watches it, and is canceled once its inbound
+/// side closes. Nothing else does: watching reads the connection on past its request, so the server closes the
+/// connection once the request is answered, as it closes a claim's outside a session.
+struct FrameConnection: Sendable {
+  let body: RequestBody
+
+  /// Set by ``FrameConnectionMiddleware`` while a frame's request is answered; nil anywhere else.
+  @TaskLocal static var current: FrameConnection?
+
+  /// Runs `operation`; canceled, and `CancellationError` thrown, once the connection's inbound side closes.
+  func cancelingOnClose<T: Sendable>(_ operation: () async throws -> T) async throws -> T {
+    try await body.withCancellationOnInboundClose(operation)
   }
 }

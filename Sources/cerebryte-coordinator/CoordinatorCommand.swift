@@ -253,7 +253,11 @@ struct Serve: AsyncParsableCommand {
   @Option(help: "Seconds a session stays open at most; at most the default.")
   var sessionMaxAgeSeconds = SessionSettings().maximumAgeSeconds
 
-  @Option(help: "Sessions one identity holds at most; at the limit its longest-idle one is ended.")
+  @Option(
+    help: """
+      Sessions one identity holds at most; at the limit its longest-idle one is ended. From 2 to 16: a worker may \
+      hold a session for its claim beside one for its other requests.
+      """)
   var sessionsPerIdentity = SessionSettings().perIdentity
 
   @Option(help: "Sessions held at most, pending ones included.")

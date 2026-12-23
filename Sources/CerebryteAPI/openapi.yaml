@@ -297,7 +297,11 @@ paths:
         node's clock standing is `refused`, a claim is refused with 403
         `clock_offset_exceeded`, carrying the coordinator's reading, and a
         claim waiting when it turns `refused` ends with no work; while it is
-        `unmeasured`, a claim waits (docs/spec/time.md, "Limits").
+        `unmeasured`, a claim waits (docs/spec/time.md, "Limits"). A claim whose
+        connection closes while it waits is withdrawn and never offered a job,
+        inside a session or outside one; inside one, the session then ends
+        (`exchange_abandoned`), as its claim has no response: open a new one,
+        and re-send the same claim for an offer made meanwhile.
       x-cerebryte-authz:
         permission: node.jobs.run
         scopes: [job_classes, node_labels]
@@ -306,7 +310,7 @@ paths:
         transport: any
         audit: log
         enforced: full
-        session: never
+        session: optional
       requestBody:
         $ref: "#/components/requestBodies/SignedObject"
       responses:

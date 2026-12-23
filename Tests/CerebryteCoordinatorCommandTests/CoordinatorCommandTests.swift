@@ -254,6 +254,16 @@ func aClockOffsetRestartDriftOutOfRangeIsRefused(drift: Int64) {
   #expect(help.contains("--metrics-export-node-reports"))
 }
 
+/// A worker may hold a session for its claim beside one for its other requests, so one session per identity is
+/// refused before anything starts, with the range.
+@Test(.timeLimit(.minutes(1))) func oneSessionPerIdentityIsRefused() {
+  #expect {
+    try Serve.parse(stateDir + ["--sessions-per-identity", "1"])
+  } throws: { error in
+    Serve.message(for: error) == "sessions_per_identity is 1; it must be from 2 to 16"
+  }
+}
+
 // MARK: - listener
 
 @Test(.timeLimit(.minutes(1))) func serveListensOnLoopbackOnly() throws {

@@ -73,8 +73,11 @@ final class SessionService: Sendable {
       let response: SessionResponse
       if let wait = store.rateLimits?.charge(.request, to: exchange.peer) {
         response = SessionDispatcher.problem(.rateLimited(retryAfterSeconds: wait))
+      } else if let answer = await dispatcher.answer(request, in: exchange) {
+        response = answer
       } else {
-        response = await dispatcher.answer(request, in: exchange)
+        store.abandon(exchange)
+        return nil
       }
       do {
         return try store.respond(
@@ -89,18 +92,37 @@ final class SessionService: Sendable {
 /// Answers a session's request through the recorded handler of the operation it names, with the session's peer as
 /// the request's principal for as long as the handler runs. The handler makes every check it makes outside a
 /// session; a signed request is checked on its own signature, and the session adds nothing to it.
+///
+/// A claim is withdrawn once the connection of its frame closes, as it is outside a session (``FrameConnection``): it
+/// then has no response, and its session is abandoned. Every other operation runs to completion and is answered,
+/// whether or not anything reads the answer.
 struct SessionDispatcher: Sendable {
   let handlers: RecordedHandlers
   let logger: Logger
 
-  /// Answers `request` for the session's peer, logging each read as `session_read`.
-  func answer(_ request: SessionRequest, in exchange: SessionExchange) async -> SessionResponse {
+  /// The operations a closed connection withdraws: the claim long-poll.
+  static let withdrawnOnDisconnect: Set<String> = ["claimJob"]
+
+  /// Answers `request` for the session's peer, logging each read as `session_read`; nil for a request withdrawn as
+  /// its connection closed.
+  func answer(_ request: SessionRequest, in exchange: SessionExchange) async -> SessionResponse? {
     guard let method = HTTPRequest.Method(request.method), let match = handlers.match(method, request.path)
     else {
       return Self.problem(.queue(.notFound))
     }
     guard match.route.use != .never else { return Self.problem(.sessionNotAllowed) }
-    let response = await answer(request, method: method, to: match, from: exchange.peer)
+    let response: SessionResponse
+    if Self.withdrawnOnDisconnect.contains(match.route.operation), let connection = FrameConnection.current {
+      do {
+        response = try await connection.cancelingOnClose {
+          await answer(request, method: method, to: match, from: exchange.peer)
+        }
+      } catch {
+        return nil
+      }
+    } else {
+      response = await answer(request, method: method, to: match, from: exchange.peer)
+    }
     if match.route.use == .required {
       var metadata: Logger.Metadata = [
         "session_id": "\(exchange.sessionID)", "peer": "\(exchange.peer)",

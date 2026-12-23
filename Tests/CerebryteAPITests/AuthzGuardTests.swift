@@ -48,7 +48,7 @@ struct AuthzGuardTests {
   ]
   /// The session operations (docs/spec/session.md): the responder's hint, the handshake and the frames.
   static let sessionOperations: Set<String> = ["getSessionResponder", "openSession", "exchangeSessionFrame"]
-  /// The long-poll: worker traffic, which stays outside sessions, and whose wait would hold a session's one exchange.
+  /// The long-poll: a signed request, which a session may carry, its wait holding the session's one exchange.
   static let longPollOperations: Set<String> = ["claimJob"]
   /// Operations any active node may make on its own signature for itself alone (docs/spec/sealed-box.md).
   static let prekeySignerOperations: Set<String> = ["publishPrekey"]
@@ -376,25 +376,21 @@ struct AuthzGuardTests {
     #expect(!cataloged.nodeOnly)
   }
 
-  /// The handshake and the frames come before a session or are one, enrollment is never relayed, the health check
-  /// needs none, and the long-poll stays outside: none travels in a session.
-  @Test(.timeLimit(.minutes(1))) func theHandshakeEnrollmentHealthAndTheLongPollNeverTravelInASession() {
+  /// The handshake and the frames come before a session or are one, enrollment is never relayed, and the health
+  /// check needs none: none travels in a session.
+  @Test(.timeLimit(.minutes(1))) func theHandshakeEnrollmentAndHealthNeverTravelInASession() {
     let never = Set(operations.filter { $0.authz?["session"] as? String == "never" }.map(\.id))
-    #expect(
-      never
-        == Self.sessionOperations.union(Self.enrollmentOperations).union(Self.longPollOperations).union([
-          "getHealth"
-        ]))
+    #expect(never == Self.sessionOperations.union(Self.enrollmentOperations).union(["getHealth"]))
   }
 
   /// Every other operation is signed by itself, so it may travel in a session or outside it while the coordinator
-  /// listens on loopback only.
+  /// listens on loopback only. The long-poll is one of them.
   @Test(.timeLimit(.minutes(1))) func signedOperationsMayTravelEitherWay() {
     for op in operations where op.authz?["session"] as? String == "optional" {
       #expect(op.requestMediaTypes == [Self.signedObjectMediaType], "\(op.id) is optional but not signed")
     }
-    let optional = operations.filter { $0.authz?["session"] as? String == "optional" }
-    #expect(!optional.isEmpty)
+    let optional = Set(operations.filter { $0.authz?["session"] as? String == "optional" }.map(\.id))
+    #expect(Self.longPollOperations.isSubset(of: optional))
   }
 
   /// The handshake rests on the hello's own signer, any active identity, and the frames on the session's peer; no

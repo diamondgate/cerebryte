@@ -166,8 +166,8 @@ private func call(
     case .request(let request, let exchange) = try sessions.receive(
       try session.seal(SessionRequest(method: "GET", path: "/jobs")))
   else { throw SessionSceneError.unexpected("no request") }
-  let response = await SessionDispatcher(handlers: handlers, logger: Logger(label: "test")).answer(
-    request, in: exchange)
+  let response = try #require(
+    await SessionDispatcher(handlers: handlers, logger: Logger(label: "test")).answer(request, in: exchange))
   #expect(response.status == 500)
   #expect(try JSONDecoder().decode(Problem.self, from: response.body).reason == "response_too_large")
 }
