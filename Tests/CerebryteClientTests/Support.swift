@@ -10,6 +10,7 @@ import Synchronization
 import Testing
 
 @testable import CerebryteClient
+@testable import CerebryteSessionClient
 
 /// What a test logger was given.
 final class CapturedLog: LogHandler, @unchecked Sendable {

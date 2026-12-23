@@ -3,6 +3,7 @@ import CerebryteClient
 import CerebryteDeviceEnrollment
 import CerebryteProtocol
 import CerebryteSession
+import CerebryteSessionClient
 import CerebryteStorage
 import Foundation
 import HTTPTypes
