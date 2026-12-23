@@ -264,3 +264,69 @@ private func routed(
     router: Router(config: config, providers: ["p": provider]), permissions: PermissionEngine(rules: []),
     approver: RecordingApprover(.decline), history: history, onAppend: onAppend, id: id)
 }
+
+/// Holds whoever reaches it until it is opened.
+private final class Gate: Sendable {
+  let reached: AsyncStream<Void>
+  private let arrived: AsyncStream<Void>.Continuation
+  private let opened: AsyncStream<Void>
+  private let opening: AsyncStream<Void>.Continuation
+
+  init() {
+    (reached, arrived) = AsyncStream.makeStream()
+    (opened, opening) = AsyncStream.makeStream()
+  }
+
+  func pass() async {
+    arrived.yield()
+    for await _ in opened {}
+  }
+
+  func open() { opening.finish() }
+}
+
+private struct ApprovesThrough: Approver {
+  let gate: Gate
+
+  func approve(_ request: ApprovalRequest) async -> ApprovalDecision {
+    await gate.pass()
+    return .once
+  }
+}
+
+private struct RunsThrough: ToolHandler {
+  let gate: Gate
+  let counting: CountingHandler
+
+  func run(_ input: JSONValue) async -> ToolOutcome {
+    await gate.pass()
+    return await counting.run(input)
+  }
+}
+
+/// A rule added while a call waits for its answer, or runs, leaves that call's decision as it was: it runs. The next
+/// call is judged under the new rule, in the same response as the first.
+@Test(.timeLimit(.minutes(1)), arguments: [true, false])
+func ruleEditedMidTurnAppliesFromTheNextCall(whileWaiting: Bool) async throws {
+  let second = ToolCall(id: "d", name: "cancelJob", input: cancelCall.input)
+  let provider = ScriptedProvider(turns: [calling(cancelCall, second), done])
+  let gate = Gate()
+  let cancel = CountingHandler()
+  let approver = RecordingApprover(.once)
+  let conversation = try conversation(
+    provider, cancelHandler: whileWaiting ? cancel : RunsThrough(gate: gate, counting: cancel),
+    approver: whileWaiting ? ApprovesThrough(gate: gate) : approver)
+
+  let stream = await conversation.send("cancel both")
+  var reached = gate.reached.makeAsyncIterator()
+  await reached.next()
+  try await conversation.addSessionRule(
+    PermissionRule(effect: .deny, tool: "cancelJob", match: [:], source: .session))
+  gate.open()
+  let events = await events(of: stream)
+
+  #expect(cancel.inputs == [cancelCall.input])
+  #expect(approver.requests.count == (whileWaiting ? 0 : 1))
+  #expect(events.contains(.toolFinished(cancelCall, summary: "done (job \(canceledJob))")))
+  #expect(events.contains(.toolFinished(second, summary: "denied by a rule")))
+}
