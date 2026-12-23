@@ -403,9 +403,10 @@ final class SessionStore: Sendable {
     } catch {
       switch error {
       case .rejected(let rejection):
-        // The channel's own end decides, not a second reading of the reason. A close sealed meanwhile ends it as
-        // `closed`, so a frame that did not open never ends the session here.
-        if open.session.end == .frameRejected {
+        // Both the reason and the channel's own end must say the frame opened: the end is read after the channel's
+        // lock is released, so a frame refused before it opened may see the end a peer's frame that opened and broke
+        // the rules set meanwhile, and a close sealed meanwhile ends the channel as `closed`.
+        if rejection.followsOpening && open.session.end == .frameRejected {
           end(id, open, .frameRejected)
           frameRejectedAfterOpening(rejection, in: id, of: open.peer.id)
         } else {
@@ -471,9 +472,10 @@ final class SessionStore: Sendable {
     return SessionCloseReason(end)
   }
 
+  /// Ends a session still held. One no longer held was ended, and logged, by whatever removed it.
   private func end(_ id: SessionID, _ open: Open, _ reason: SessionCloseReason) {
     let held = state.withLock { state -> Open? in state.open.removeValue(forKey: id) }
-    log([Ended(id, held ?? open, reason)])
+    log(held.map { [Ended(id, $0, reason)] } ?? [])
   }
 
   // MARK: Closure
