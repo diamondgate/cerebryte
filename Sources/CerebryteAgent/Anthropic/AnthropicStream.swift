@@ -20,6 +20,9 @@ public struct AnthropicStreamAssembler: Sendable {
     "cyber", "bio", "frontier_llm", "reasoning_extraction", "general_harms", "cryptanalysis",
   ]
 
+  /// The stop reasons a reply can have only once every one of its blocks is closed.
+  private static let wholeBlockStopReasons: Set = ["end_turn", "tool_use", "pause_turn"]
+
   private var isStarted = false
   private var isStopped = false
   /// Set by the first `message_delta`, after which no block may follow.
@@ -139,12 +142,14 @@ public struct AnthropicStreamAssembler: Sendable {
     return usage(payload["usage"])
   }
 
-  /// A block still open here is left out: it was cut off, and the API says not to send it back. Only a stop that
-  /// cuts a reply short leaves one open; after any other, part of the stream was lost.
+  /// A block still open here was cut off. It is left out, and the API says not to send it back; only the text of
+  /// one is kept after `stop_sequence` or a stop reason added since, which end a reply as a normal end would.
+  /// After a stop reason that promises whole blocks, part of the stream was lost.
   private mutating func finish() throws(ProviderError) -> [ModelEvent] {
     try requireMessage()
     guard let stop else { throw .malformedStream("no stop reason") }
-    if open != nil, [.toolUse, .endTurn, .pauseTurn].contains(stop) {
+    // By the name on the wire: `stop` reads every name the client does not know as a normal end.
+    if open != nil, let stopReason, Self.wholeBlockStopReasons.contains(stopReason) {
       throw .malformedStream("a block is still open")
     }
     isStopped = true
@@ -153,6 +158,8 @@ public struct AnthropicStreamAssembler: Sendable {
     case .refusal, .schemaFailure:
       return [.stop(stop)]
     case .endTurn, .toolUse, .maxTokens, .pauseTurn:
+      // A normal end with a block open can only be one of those that keep its text.
+      if stop == .endTurn, let text = try openText() { blocks.append(text) }
       let kept = blocksToSendBack()
       var events = kept.compactMap(\.call)
       if !kept.isEmpty {
@@ -162,6 +169,13 @@ public struct AnthropicStreamAssembler: Sendable {
       events.append(.stop(stop))
       return events
     }
+  }
+
+  /// The open block when it is text, as far as it was received. The API refuses an empty text block.
+  private func openText() throws(ProviderError) -> Block? {
+    guard let open, open.type == "text" else { return nil }
+    let block = try open.closed()
+    return block.content["text"] == .string("") ? nil : block
   }
 
   /// The blocks that go back on the next turn. After a server-side fallback, "Send the turn back"

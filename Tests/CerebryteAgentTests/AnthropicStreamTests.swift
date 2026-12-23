@@ -124,6 +124,52 @@ func stopReasonsMap(wire: String, reason: StopReason) throws {
     ])
 }
 
+/// The client asks for no stop sequence and cannot know what a new stop reason means, so neither is taken as a
+/// sign that the stream lost part of the reply.
+@Test(.timeLimit(.minutes(1)), arguments: ["stop_sequence", "something_new"])
+func openToolCallAtAnotherStopIsNeitherRunNorKept(reason: String) throws {
+  // The input reads as whole JSON, but the block was never closed.
+  let events = try assemble(
+    stream(
+      textStart(0), textDelta(0, "Looking."), blockStop(0), toolStart(index: 1),
+      jsonDelta("{}", index: 1), ending(reason)))
+
+  #expect(
+    events == [
+      .textDelta("Looking."),
+      .assistantContent(provider: "anthropic", .array([textBlock("Looking.")])),
+      .stop(.endTurn),
+    ])
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: ["stop_sequence", "something_new"])
+func openTextAtAnotherStopIsKeptAsReceived(reason: String) throws {
+  let events = try assemble(
+    stream(toolStart(), blockStop(0), textStart(1), textDelta(1, "Half a "), ending(reason)))
+
+  #expect(
+    events == [
+      .textDelta("Half a "),
+      .toolCall(ToolCall(id: "toolu_1", name: "list_jobs", input: .object([:]))),
+      .assistantContent(
+        provider: "anthropic", .array([toolBlock(input: .object([:])), textBlock("Half a ")])),
+      .stop(.endTurn),
+    ])
+}
+
+/// The API refuses an empty text block, and thinking is only whole once its block is closed.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    textStart(0),
+    thinkingStart(0) + delta(0, "thinking_delta", "thinking", "Hmm"),
+    thinkingStart(0) + delta(0, "signature_delta", "signature", "sig"),
+    blockStart(0, #"{"type":"server_tool_use","id":"s1","name":"web_search","input":{}}"#),
+  ])
+func openBlockWithNothingToKeepIsLeftOutAtAnotherStop(block: String) throws {
+  #expect(try assemble(stream(block, ending("something_new"))) == [.stop(.endTurn)])
+}
+
 @Test(.timeLimit(.minutes(1))) func overloadedErrorThrows() {
   #expect(throws: ProviderError.overloaded) {
     try assemble(stream(errorEvent("overloaded_error", "Overloaded")))
