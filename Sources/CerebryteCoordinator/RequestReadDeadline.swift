@@ -11,12 +11,15 @@ import Synchronization
 /// (docs/operations.md, "Connection limits"). The server's idle timeout restarts on every part of a request it reads,
 /// so without it a request sent a byte at a time would hold its connection for as long as its client liked.
 ///
-/// - From a request's first byte, its head and body have `request_read_seconds` to arrive whole; past them the
-///   connection is closed, counted in `listener_read_deadline_closed_total` and logged as `listener_read_deadline` at
-///   most once per window. Between requests, and while a request that has all arrived waits for its answer, as a
-///   claim does, only the idle timeout applies.
+/// - From a request's first byte, its head and body have `request_read_seconds` to arrive whole; past them it is
+///   answered `408 Request Timeout` and the connection closed, counted in `listener_read_deadline_closed_total` and
+///   logged as `listener_read_deadline` at most once per window. Between requests, and while a request that has all
+///   arrived waits for its answer, as a claim does, only the idle timeout applies.
 /// - A request answered before it has all arrived, such as one refused before its body is read, has its connection
 ///   closed once the answer is written, rather than read on. The answer carries `Connection: close`.
+/// - Either close shuts the connection's write side first and throws away what the client still sends, until it
+///   closes its own side or one more deadline passes. Closed with bytes of the request unread, the socket would be
+///   reset, and the reset can reach the client before it reads the answer.
 ///
 /// It sits after the HTTP decoder, so it sees a request's parts as they are read from the socket, before the
 /// handler takes them.
@@ -40,7 +43,11 @@ final class RequestReadDeadline: ChannelDuplexHandler, RemovableChannelHandler {
   /// so an answer begun while fewer requests have arrived than answers have begun is to one still arriving.
   private var requestsArrived = 0
   private var answersBegun = 0
+  private var answersEnded = 0
   private var closeOnceAnswered = false
+  /// Whether the connection is closing: its write side shut, or about to be once the last answer is written, and
+  /// what arrives thrown away.
+  private var lingering = false
 
   init(closings: Closings) { self.closings = closings }
 
@@ -52,6 +59,7 @@ final class RequestReadDeadline: ChannelDuplexHandler, RemovableChannelHandler {
   }
 
   func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+    guard !lingering else { return }
     switch unwrapInboundIn(data) {
     case .head:
       reading = true
@@ -68,6 +76,7 @@ final class RequestReadDeadline: ChannelDuplexHandler, RemovableChannelHandler {
   }
 
   func channelReadComplete(context: ChannelHandlerContext) {
+    guard !lingering else { return }
     // Bytes that made no part, between requests: the start of a head that has not all arrived. Bytes of the next
     // request that came in the read that ended the last start its deadline at its next read, or at its head.
     if !partsInThisRead, !reading, deadline == nil { arm(context) }
@@ -75,7 +84,19 @@ final class RequestReadDeadline: ChannelDuplexHandler, RemovableChannelHandler {
     context.fireChannelReadComplete()
   }
 
+  func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+    guard lingering, case ChannelEvent.inputClosed = event else {
+      context.fireUserInboundEventTriggered(event)
+      return
+    }
+    context.close(promise: nil)
+  }
+
   func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
+    guard !lingering else {
+      promise?.fail(ChannelError.outputClosed)
+      return
+    }
     switch unwrapOutboundIn(data) {
     case .head(var response) where response.status.kind != .informational:
       answersBegun += 1
@@ -85,11 +106,10 @@ final class RequestReadDeadline: ChannelDuplexHandler, RemovableChannelHandler {
       context.write(wrapOutboundOut(.head(response)), promise: promise)
       return
     case .end where closeOnceAnswered:
-      let written = context.eventLoop.makePromise(of: Void.self)
-      if let promise { written.futureResult.cascade(to: promise) }
-      written.futureResult.assumeIsolated().whenComplete { _ in context.close(promise: nil) }
-      context.writeAndFlush(data, promise: written)
+      linger(context, after: data, promise: promise)
       return
+    case .end:
+      answersEnded += 1
     default:
       break
     }
@@ -99,9 +119,37 @@ final class RequestReadDeadline: ChannelDuplexHandler, RemovableChannelHandler {
   private func arm(_ context: ChannelHandlerContext) {
     deadline = context.eventLoop.assumeIsolated().scheduleTask(in: .seconds(closings.seconds)) {
       self.deadline = nil
-      self.closings.record()
-      context.close(promise: nil)
+      self.deadlinePassed(context)
     }
+  }
+
+  private func deadlinePassed(_ context: ChannelHandlerContext) {
+    guard !lingering else {
+      context.close(promise: nil)
+      return
+    }
+    closings.record()
+    // A 408 while an answer is still owed, or still being written, would be read as that answer, or inside it.
+    guard answersBegun == requestsArrived, answersEnded == requestsArrived else {
+      context.close(promise: nil)
+      return
+    }
+    let timedOut = HTTPResponse(
+      status: .requestTimeout, headerFields: [.connection: "close", .contentLength: "0"])
+    context.write(wrapOutboundOut(.head(timedOut)), promise: nil)
+    linger(context, after: wrapOutboundOut(.end(nil)), promise: nil)
+  }
+
+  /// Writes `last`, the end of the connection's last answer, then shuts its write side, throwing away what arrives
+  /// until the client closes its side or the deadline passes.
+  private func linger(_ context: ChannelHandlerContext, after last: NIOAny, promise: EventLoopPromise<Void>?)
+  {
+    lingering = true
+    let written = context.eventLoop.makePromise(of: Void.self)
+    if let promise { written.futureResult.cascade(to: promise) }
+    written.futureResult.assumeIsolated().whenComplete { _ in context.close(mode: .output, promise: nil) }
+    context.writeAndFlush(last, promise: written)
+    if deadline == nil { arm(context) }
   }
 
   private func disarm() {

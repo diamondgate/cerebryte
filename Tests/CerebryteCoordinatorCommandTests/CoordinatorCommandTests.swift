@@ -312,7 +312,10 @@ func aSessionSettingOutOfRangeIsRefused(setting: SessionSettings.Setting) {
 @Test(.timeLimit(.minutes(1))) func withoutTheOptionsTheConnectionSettingsAreTheDefaults() throws {
   #expect(try Serve.parse(stateDir).connectionSettings == ConnectionSettings())
   let defaults = ConnectionSettings()
-  #expect([defaults.maximum, defaults.descriptorsReserved, defaults.requestReadSeconds] == [128, 64, 10])
+  #expect(
+    [defaults.maximum, defaults.descriptorsReserved, defaults.requestReadSeconds, defaults.idleSeconds] == [
+      128, 64, 10, 15,
+    ])
   #expect(ScrapeSettings().connectionsMaximum == 8)
 }
 
@@ -345,9 +348,9 @@ func aConnectionSettingOutOfRangeIsRefused(setting: ConnectionSettings.Setting) 
 @Test(.timeLimit(.minutes(1))) func theConnectionSettingsHaveTheirDecidedRanges() {
   #expect(
     ConnectionSettings.settings.map(\.name) == [
-      "connections_max", "descriptors_reserved", "request_read_seconds",
+      "connections_max", "descriptors_reserved", "request_read_seconds", "connection_idle_seconds",
     ])
-  #expect(ConnectionSettings.settings.map(\.range) == [16...4_096, 32...1_024, 1...60])
+  #expect(ConnectionSettings.settings.map(\.range) == [16...4_096, 32...1_024, 1...60, 1...60])
   #expect(ScrapeSettings.connectionsLimit.name == "metrics_scrape_connections_max")
   #expect(ScrapeSettings.connectionsLimit.range == 2...64)
 }

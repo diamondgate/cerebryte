@@ -287,9 +287,16 @@ struct Serve: AsyncParsableCommand {
   @Option(
     help: """
       Seconds the control API's listener gives a request, headers and body, to arrive whole from its first byte; \
-      past them it closes the connection. From 1 to 60.
+      past them it answers 408 and closes the connection. From 1 to 60.
       """)
   var requestReadSeconds = ConnectionSettings().requestReadSeconds
+
+  @Option(
+    help: """
+      Seconds the control API's listener keeps a connection on which no request arrives or is answered, from when \
+      it opens and between requests; a request waiting for its answer, such as a claim, is not idle. From 1 to 60.
+      """)
+  var connectionIdleSeconds = ConnectionSettings().idleSeconds
 
   /// The scrape listener's address, parsed as the option is read: one it cannot take refuses the command.
   @Option(
@@ -370,6 +377,7 @@ struct Serve: AsyncParsableCommand {
     settings.maximum = connectionsMax
     settings.descriptorsReserved = descriptorsReserved
     settings.requestReadSeconds = requestReadSeconds
+    settings.idleSeconds = connectionIdleSeconds
     return settings
   }
 

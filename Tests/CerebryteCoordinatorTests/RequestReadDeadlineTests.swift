@@ -17,8 +17,8 @@ import Testing
   import Musl
 #endif
 
-// The control API listener's deadline for reading a request whole, and the connection closed when a request is
-// answered before it has all arrived (docs/operations.md, "Connection limits").
+// The control API listener's bound on a connection's idle time, its deadline for reading a request whole, and the
+// connection closed when a request is answered before it has all arrived (docs/operations.md, "Connection limits").
 
 /// A request whose body never arrives whole: `POST /jobs` reads its body before it answers.
 private let unfinishedSubmission =
@@ -42,13 +42,32 @@ private func servingAPI(
   try await serving(application, listening: listening, body)
 }
 
-private func settings(requestReadSeconds: Int64, maximum: Int64 = ConnectionSettings().maximum)
-  -> ConnectionSettings
-{
+private func settings(
+  requestReadSeconds: Int64, idleSeconds: Int64 = ConnectionSettings().idleSeconds,
+  maximum: Int64 = ConnectionSettings().maximum
+) -> ConnectionSettings {
   var settings = ConnectionSettings()
   settings.requestReadSeconds = requestReadSeconds
+  settings.idleSeconds = idleSeconds
   settings.maximum = maximum
   return settings
+}
+
+/// Whether `received` is the listener's 408, saying it closes the connection.
+private func isTimedOut(_ received: [UInt8]) -> Bool {
+  let text = String(decoding: received, as: UTF8.self).lowercased()
+  return text.hasPrefix("http/1.1 408 ") && text.contains("\r\nconnection: close\r\n")
+}
+
+/// The body of the one answer `received` holds, when it has all of it as its `Content-Length` says.
+private func wholeBody(of received: [UInt8]) -> [UInt8]? {
+  let text = String(decoding: received, as: UTF8.self)
+  guard let end = text.range(of: "\r\n\r\n"),
+    let length = text[..<end.lowerBound].lowercased().firstMatch(of: /\r\ncontent-length: (\d+)/)
+      .flatMap({ Int($0.1) })
+  else { return nil }
+  let body = Array(text[end.upperBound...].utf8)
+  return body.count == length ? body : nil
 }
 
 /// The `listener_read_deadline` lines `log` holds, each a warning.
@@ -59,9 +78,9 @@ private func deadlineLines(_ log: CapturedLog) -> [Logger.Metadata] {
   }
 }
 
-/// A request sent a byte at a time keeps restarting the idle timeout, but not the read deadline: its connection is
-/// closed once the deadline has passed since its first byte. Each closing is counted; one is logged per window, with
-/// those not logged since the last.
+/// A request sent a byte at a time keeps restarting the idle timeout, but not the read deadline: once the deadline has
+/// passed since its first byte, it is answered 408 and its connection closed. Each closing is counted; one is logged
+/// per window, with those not logged since the last.
 @Test(.timeLimit(.minutes(1))) func aRequestBodyTrickledPastTheReadDeadlineIsClosed() async throws {
   let coordinator = try Coordinator()
   let metrics = coordinator.queue.metrics
@@ -69,16 +88,17 @@ private func deadlineLines(_ log: CapturedLog) -> [Logger.Metadata] {
   try await servingAPI(coordinator, settings(requestReadSeconds: 1), log: log) { port in
     // The deadline runs from when the listener reads the head, after it was sent.
     var sent = ContinuousClock.now
-    try await trickle([
+    let received = try await trickle([
       startedRequest(unfinishedSubmission, to: port), startedRequest(unfinishedSubmission, to: port),
     ])
     #expect(ContinuousClock.now - sent >= .seconds(1))
+    #expect(received.allSatisfy(isTimedOut), "\(received.map { String(decoding: $0, as: UTF8.self) })")
     #expect(metrics.value(MetricCatalog.listenerReadDeadlineClosedTotal, api) == 2)
     #expect(deadlineLines(log) == [["listener": "api", "request_read_seconds": "1", "suppressed": "0"]])
 
     coordinator.fleet.clock.advance(by: Double(RequestReadDeadline.logWindowSeconds))
     sent = ContinuousClock.now
-    try await trickle([startedRequest(unfinishedSubmission, to: port)])
+    #expect(try await trickle([startedRequest(unfinishedSubmission, to: port)]).allSatisfy(isTimedOut))
     #expect(ContinuousClock.now - sent >= .seconds(1))
     #expect(metrics.value(MetricCatalog.listenerReadDeadlineClosedTotal, api) == 3)
     try await eventually { metrics.value(MetricCatalog.listenerConnections, api) == 0 }
@@ -106,7 +126,7 @@ private func deadlineLines(_ log: CapturedLog) -> [Logger.Metadata] {
     let waiting = WaitingRequest(to: port)
     let trickling = Task { [slow] in try await trickle(slow) }
     #expect(try await waiting.status() == .ok)
-    try await value(of: trickling)
+    #expect(try await value(of: trickling).allSatisfy(isTimedOut))
     #expect(ContinuousClock.now - sent >= .seconds(2))
     #expect(metrics.value(MetricCatalog.listenerReadDeadlineClosedTotal, api) == 15)
     #expect(try await idle.get("/health").status == .ok)
@@ -132,12 +152,60 @@ func aRequestAnsweredBeforeItsBodyHasArrivedClosesItsConnection(request: String,
   try await servingAPI(coordinator, settings(requestReadSeconds: 60)) { port in
     let connection = try await startedRequest(request, to: port)
     let answer = try await connection.receive(within: .seconds(10)) { _ in false }
-    #expect(answer.closed)
+    #expect(answer.ending == .closed)
     let text = String(decoding: answer.bytes, as: UTF8.self)
     #expect(text.hasPrefix("HTTP/1.1 \(status) "), "\(text)")
     #expect(text.lowercased().contains("\r\nconnection: close\r\n"), "\(text)")
   }
   #expect(metrics.value(MetricCatalog.listenerReadDeadlineClosedTotal, api) == nil)
+}
+
+/// A client that keeps sending a body refused as too large gets the whole answer, then the close: the listener shuts
+/// its write side and throws the rest away, rather than closing with the body unread, which would reset the
+/// connection and could lose the answer.
+@Test(.timeLimit(.minutes(1)))
+func aRefusedBodyStillBeingSentGetsItsWholeAnswerThenAnOrderlyClose() async throws {
+  let coordinator = try Coordinator()
+  let length = 4 << 20
+  try await servingAPI(coordinator, settings(requestReadSeconds: 30)) { port in
+    let connection = try await startedRequest(
+      "POST /jobs HTTP/1.1\r\nHost: localhost\r\nContent-Type: \(signedObjectMediaType)\r\nContent-Length: \(length)\r\n\r\n",
+      to: port)
+    let answer = try await connection.sendWhileReceiving([UInt8](repeating: 0x61, count: length))
+    #expect(answer.ending == .closed)
+    let text = String(decoding: answer.bytes, as: UTF8.self)
+    #expect(text.hasPrefix("HTTP/1.1 413 "), "\(text)")
+    #expect(text.lowercased().contains("\r\nconnection: close\r\n"), "\(text)")
+    #expect(wholeBody(of: answer.bytes).map { !$0.isEmpty } == true, "\(text)")
+  }
+}
+
+/// A head trickled a line at a time never gives the listener a part, so only the read deadline, counted from its
+/// first byte, ends it: with a 408, well before the idle timeout.
+@Test(.timeLimit(.minutes(1))) func aHeadTrickledPastTheReadDeadlineIsClosed() async throws {
+  let coordinator = try Coordinator()
+  try await servingAPI(coordinator, settings(requestReadSeconds: 1, idleSeconds: 60)) { port in
+    let sent = ContinuousClock.now
+    let received = try await trickle(
+      [startedRequest("GET /health HTTP/1.1\r\nHost: localhost\r\n", to: port)], sending: "X-a: b\r\n")
+    #expect(ContinuousClock.now - sent >= .seconds(1))
+    #expect(received.allSatisfy(isTimedOut), "\(received.map { String(decoding: $0, as: UTF8.self) })")
+  }
+  #expect(coordinator.queue.metrics.value(MetricCatalog.listenerReadDeadlineClosedTotal, api) == 1)
+}
+
+/// A connection that sends nothing is closed by the idle bound, not held for the server's own 60 s.
+@Test(.timeLimit(.minutes(1))) func aSilentConnectionIsClosedByTheIdleBound() async throws {
+  let coordinator = try Coordinator()
+  try await servingAPI(coordinator, settings(requestReadSeconds: 60, idleSeconds: 1)) { port in
+    let opened = ContinuousClock.now
+    let connection = try RawConnection(port: port)
+    let silence = try await connection.receive(within: testWaitLimit) { _ in false }
+    #expect(silence.ending == .closed)
+    #expect(silence.bytes.isEmpty)
+    #expect(ContinuousClock.now - opened >= .seconds(1))
+  }
+  #expect(coordinator.queue.metrics.value(MetricCatalog.listenerReadDeadlineClosedTotal, api) == nil)
 }
 
 /// A request answered early whose body had all arrived leaves its connection open for the next.
@@ -154,7 +222,7 @@ func aRequestAnsweredBeforeItsBodyHasArrivedClosesItsConnection(request: String,
     let health = try await connection.receive(within: testWaitLimit) {
       $0.contains(Array("HTTP/1.1 200 ".utf8))
     }
-    #expect(!health.closed)
+    #expect(health.ending == .open)
   }
 }
 
@@ -163,7 +231,7 @@ func aRequestAnsweredBeforeItsBodyHasArrivedClosesItsConnection(request: String,
   let coordinator = try Coordinator()
   let spec = try coordinator.fleet.jobSpec(payload: Data(repeating: 0x61, count: 600 << 10))
   #expect((512 << 10..<1 << 20).contains(spec.count))
-  try await servingAPI(coordinator, settings(requestReadSeconds: 1)) { port in
+  try await servingAPI(coordinator, settings(requestReadSeconds: 10)) { port in
     let client = TestClient(host: "127.0.0.1", port: port, configuration: .init(timeout: .seconds(20)))
     client.connect()
     let submitted = try await client.post(
@@ -200,20 +268,24 @@ private func startedRequest(_ request: String, to port: Int) async throws -> Raw
   return connection
 }
 
-/// Sends a byte on each of `connections` every 100 ms until the listener has closed them all. Fails past the tests'
-/// bound.
-private func trickle(_ connections: [RawConnection]) async throws {
+/// Sends `piece` on each of `connections` every 100 ms until the listener has closed them all, and returns what each
+/// received. Each is looked at once more after the bound, so a stall past it is not taken for a connection left open.
+private func trickle(_ connections: [RawConnection], sending piece: String = " ") async throws -> [[UInt8]] {
   let started = ContinuousClock.now
-  var open = connections
-  while !open.isEmpty {
-    guard ContinuousClock.now - started < testWaitLimit else { throw StillOpen() }
-    var stillOpen: [RawConnection] = []
-    for connection in open {
-      guard try await connection.write(" "), !connection.isClosed() else { continue }
-      stillOpen.append(connection)
+  var received = [[UInt8]](repeating: [], count: connections.count)
+  var open = Array(connections.indices)
+  while true {
+    var stillOpen: [Int] = []
+    for index in open {
+      let read = connections[index].drain()
+      received[index] += read.bytes
+      guard read.ending == .open, try await connections[index].write(piece) else { continue }
+      stillOpen.append(index)
     }
     open = stillOpen
-    if !open.isEmpty { try await Task.sleep(for: .milliseconds(100)) }
+    if open.isEmpty { return received }
+    guard ContinuousClock.now - started < testWaitLimit else { throw StillOpen() }
+    try await Task.sleep(for: .milliseconds(100))
   }
 }
 
@@ -283,38 +355,76 @@ private final class RawConnection: Sendable {
     return true
   }
 
-  /// One read of what has arrived: the bytes, and whether the listener has closed the connection. Nothing when
-  /// nothing has arrived and it is open.
-  private func readOnce() -> (bytes: [UInt8], closed: Bool) {
+  /// One read of what has arrived, and how the connection stands. Nothing when nothing has arrived and it is open.
+  private func readOnce() -> Received {
     var buffer = [UInt8](repeating: 0, count: 16 << 10)
     let count = buffer.withUnsafeMutableBytes { recv(descriptor, $0.baseAddress, $0.count, 0) }
-    if count > 0 { return (Array(buffer.prefix(count)), false) }
-    if count < 0, errno == EAGAIN || errno == EWOULDBLOCK { return ([], false) }
-    // An orderly close, or a reset: a listener that closes with bytes of the request still unread resets.
-    return ([], true)
+    if count > 0 { return Received(bytes: Array(buffer.prefix(count)), ending: .open) }
+    if count == 0 { return Received(bytes: [], ending: .closed) }
+    if errno == EAGAIN || errno == EWOULDBLOCK { return Received(bytes: [], ending: .open) }
+    return Received(bytes: [], ending: .reset)
   }
 
-  /// Whether the listener has closed the connection; what has arrived meanwhile is dropped.
-  func isClosed() -> Bool {
+  /// What has arrived so far, and how the connection stands.
+  func drain() -> Received {
+    var drained = Received(bytes: [], ending: .open)
     while true {
       let read = readOnce()
-      if read.closed { return true }
-      if read.bytes.isEmpty { return false }
+      drained.bytes += read.bytes
+      drained.ending = read.ending
+      if read.ending != .open || read.bytes.isEmpty { return drained }
     }
   }
 
-  /// What arrives until `done` holds of it, the listener closes the connection, or `timeout` passes.
-  func receive(within timeout: Duration, until done: ([UInt8]) -> Bool) async throws -> (
-    bytes: [UInt8], closed: Bool
-  ) {
-    var bytes: [UInt8] = []
+  /// What arrives until `done` holds of it, the listener ends the connection, or `timeout` passes. It reads once more
+  /// after the timeout, so a stall past it is not taken for silence.
+  func receive(within timeout: Duration, until done: ([UInt8]) -> Bool) async throws -> Received {
+    var received = Received(bytes: [], ending: .open)
     let started = ContinuousClock.now
-    while ContinuousClock.now - started < timeout {
+    while true {
       let read = readOnce()
-      bytes += read.bytes
-      if read.closed || done(bytes) { return (bytes, read.closed) }
-      if read.bytes.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+      received.bytes += read.bytes
+      received.ending = read.ending
+      if read.ending != .open || done(received.bytes) { return received }
+      if read.bytes.isEmpty {
+        guard ContinuousClock.now - started < timeout else { return received }
+        try await Task.sleep(for: .milliseconds(1))
+      }
     }
-    return (bytes, false)
   }
+
+  /// Sends `body` as fast as the listener takes it, as a client that does not read before it has sent would, reading
+  /// meanwhile, until the listener ends the connection. What is left of the body once it does is not sent. Fails past
+  /// the tests' bound.
+  func sendWhileReceiving(_ body: [UInt8]) async throws -> Received {
+    var received = Received(bytes: [], ending: .open)
+    var sent = 0
+    let started = ContinuousClock.now
+    while true {
+      var moved = false
+      if sent < body.count {
+        let count = body[sent...].withUnsafeBytes { send(descriptor, $0.baseAddress, $0.count, noSignal) }
+        if count > 0 {
+          sent += count
+          moved = true
+        }
+      }
+      let read = drain()
+      received.bytes += read.bytes
+      received.ending = read.ending
+      if read.ending != .open { return received }
+      if !moved && read.bytes.isEmpty {
+        guard ContinuousClock.now - started < testWaitLimit else { throw StillOpen() }
+        try await Task.sleep(for: .milliseconds(1))
+      }
+    }
+  }
+}
+
+/// What a connection received, and how it stands: open, closed by the listener in order, or reset.
+private struct Received {
+  enum Ending: Equatable { case open, closed, reset }
+
+  var bytes: [UInt8]
+  var ending: Ending
 }
