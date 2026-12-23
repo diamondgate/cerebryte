@@ -609,6 +609,28 @@ func aKeptAddressFileThatIsNotTheEnrollmentsStopsTheResumedEnrollment(contents: 
   #expect(enrolling.coordinator.state.withLock { $0.envelopes.count } == 1)
 }
 
+/// The kept address is read only from an owner-only file of this user's: one open to others, or a symbolic link
+/// to one that would pass, stops the resumed enrollment as a local failure, with nothing sent.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func aKeptAddressFileThatIsNotOwnerOnlyStopsTheResumedEnrollment(linked: Bool) async throws {
+  let enrolling = try Enrolling(addressHint: "192.0.2.10:23732")
+  _ = await enrolling.startAndStop()
+  if linked {
+    let elsewhere = enrolling.parent.file("elsewhere.json")
+    try OwnerOnlyPath.writeNew(elsewhere, contents: Data(#"{"coordinator":"http://192.0.2.10:23732"}"#.utf8))
+    #expect(unlink(enrolling.keptAddress) == 0)
+    #expect(symlink(elsewhere, enrolling.keptAddress) == 0)
+  } else {
+    #expect(chmod(enrolling.keptAddress, 0o644) == 0)
+  }
+  enrolling.connections.withLock { $0.removeAll() }
+  let resumed = await enrolling.run(["enroll"])
+  #expect(resumed.status == 4)
+  #expect(resumed.error.hasPrefix("cerebryte: state_directory_unusable: "))
+  #expect(enrolling.connections.withLock { $0.isEmpty })
+  #expect(enrolling.coordinator.state.withLock { $0.envelopes.count } == 1)
+}
+
 /// An enrollment under way from before addresses were kept with the request has none: resumed without
 /// `--coordinator`, it sends to the default, and says so.
 @Test(.timeLimit(.minutes(1)))
