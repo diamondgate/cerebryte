@@ -237,3 +237,15 @@ private func jobRows(in connection: Connection) throws -> [String] {
   #expect(check.openKeys.isEmpty)
   #expect(check.replacedKeys.isEmpty)
 }
+
+/// An update trigger with no `WHEN` whose body refuses only some updates does not refuse them all.
+@Test(.timeLimit(.minutes(1))) func anUpdateTriggerWithAConditionalBodyDoesNotRefuseEveryUpdate() throws {
+  let connection = try scratchJobs()
+  try connection.execute(
+    """
+    DROP TRIGGER jobs_done_is_final;
+    CREATE TRIGGER jobs_done_is_final BEFORE UPDATE ON jobs
+    BEGIN SELECT RAISE(ABORT, 'a done job never changes') WHERE OLD.state = 'done'; END;
+    """)
+  #expect(try keysOpenToReplace(in: connection).contains("jobs (id) on update"))
+}

@@ -115,6 +115,10 @@ public enum WorkerDatabase {
         """),
     // The attempts and the outbox refuse a replace too, on each key and the rowid, and an update that gives a row a
     // key another row holds: either deletes that other row without firing a trigger, past the guard on its updates.
+    // The insert guards test `NEW.rowid` to refuse a replace on the rowid. When an insert gives no rowid, SQLite's
+    // docs leave `NEW.rowid` in a BEFORE INSERT trigger undefined; in practice it is -1 (checked on 3.37.2, 3.45.1,
+    // 3.54.0 and 3.55.0, and pinned by a test). A different value could only refuse legitimate inserts, failing
+    // loud, and never let a replace through. A row stored at rowid -1 would block every later insert into its table.
     Migration(
       component: "worker", version: 3,
       sql: """

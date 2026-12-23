@@ -51,7 +51,9 @@ public struct ReplaceGuardCheck: Equatable, Sendable {
 /// `EXISTS (SELECT 1 FROM table WHERE column = NEW.column AND …)`, the key's columns in its index's order, or with
 /// `EXISTS (SELECT 1 FROM table)` for a table that holds one row at most. Trying it, `INSERT OR REPLACE` of the
 /// table's first row, with fresh values in the columns of its other keys, must be refused with the message of one of
-/// the table's own update or delete refusals, and leave its rows as they were. Each try runs in a savepoint that is
+/// the table's own update or delete refusals, and leave its rows as they were: an insert guard whose message is none
+/// of those is reported, so a partly guarded table's insert guard must reuse the message of one of its own update or
+/// delete refusals. Each try runs in a savepoint that is
 /// rolled back. SQLite fires the newest trigger first, so a table's replace guard must be made after its other
 /// insert triggers, or one of those may refuse first, with its own message.
 ///
@@ -146,12 +148,14 @@ private func keysOpenToReplace(_ table: String, _ keys: [[String]], triggers: [R
 }
 
 /// Whether some update of `table` gets past its triggers: none refuses every update, and it may hold more than one
-/// row.
+/// row. A trigger with no `WHEN` and no column list refuses every update only if its body has no `WHERE` or `FROM`,
+/// which may refuse only some.
 private func allowsSomeUpdates(_ table: String, triggers: [RefusalTrigger]) -> Bool {
   let own = triggers.filter { $0.table == table }
   let refusesEvery = own.contains { trigger in
     let sql = trigger.sql.uppercased()
     return trigger.event == "UPDATE" && !sql.contains(" WHEN ") && !sql.contains(" UPDATE OF ")
+      && !sql.contains(" WHERE ") && !sql.contains(" FROM ")
   }
   let oneRowAtMost = own.contains {
     $0.event == "INSERT" && $0.sql.contains("EXISTS (SELECT 1 FROM \(table))")
@@ -430,19 +434,27 @@ public struct ReplaceOutcome: Equatable, Sendable {
 }
 
 /// Runs `statement` on `database`, comparing the table's rows, each one text column read by `rows`, before and after.
+/// It runs in a savepoint that is rolled back, so one try leaves nothing for the next.
 ///
 /// The tests read rows with `json_array`, which SQLite 3.37, the oldest the engine opens, has only when built with
 /// JSON1; from 3.38 it is built in. ``checkReplaceGuards(in:)`` uses no JSON.
 public func outcome(of statement: StaticString, in database: Database, rows: StaticString) throws
   -> ReplaceOutcome
 {
-  let read = { () throws -> [String] in try database.withConnection { try $0.rows(rows) { try $0.text(0) } } }
-  let before = try read()
-  var refusal: String?
-  do {
-    try database.withConnection { try $0.run(statement) }
-  } catch let error as SQLiteError {
-    refusal = error.message
+  try database.withConnection { connection in
+    let read = { () throws -> [String] in try connection.rows(rows) { try $0.text(0) } }
+    try connection.execute("SAVEPOINT outcome_of")
+    let tried = Result { () throws -> ReplaceOutcome in
+      let before = try read()
+      var refusal: String?
+      do {
+        try connection.run(statement)
+      } catch let error as SQLiteError {
+        refusal = error.message
+      }
+      return ReplaceOutcome(refusal: refusal, rowsUnchanged: try read() == before)
+    }
+    try connection.execute("ROLLBACK TO outcome_of; RELEASE outcome_of")
+    return try tried.get()
   }
-  return ReplaceOutcome(refusal: refusal, rowsUnchanged: try read() == before)
 }
