@@ -283,6 +283,148 @@ func aResultOfAJobThisClientHoldsNoSpecOfIsUnverified() async throws {
   }
 }
 
+/// `submit` prunes, once it has recorded its own job's spec, the records of jobs that can no longer run and were
+/// recorded longer ago than the retention: `--job-spec-retention-days`, else `CEREBRYTE_JOB_SPEC_RETENTION_DAYS`,
+/// else 90 days. With `--verbose` it logs how many it pruned.
+@Test(.timeLimit(.minutes(1)))
+func submitPrunesTheRecordsOfJobsThatCanNoLongerRunOnceTheirRetentionHasPassed() async throws {
+  let scene = try await CommandScene()
+  let day: Int64 = 86_400
+  let ended = try scene.fleet.unsealedJobSpec(expiringAt: Fleet.start - 99 * day)
+  let recent = try scene.fleet.unsealedJobSpec(expiringAt: Fleet.start - 2 * day)
+  // Recorded long ago, and could still be running.
+  let running = try scene.fleet.unsealedJobSpec(expiringAt: Fleet.start, maxRuntimeSeconds: 2 * day)
+  try recordSpecs(
+    [(ended, Fleet.start - 100 * day), (recent, Fleet.start - 3 * day), (running, 0)], in: scene)
+  let seeded = try [ended, recent, running].map { try SignedObject(parsing: $0).contentHash.lowercaseHex }
+  try await serving(scene) { coordinator in
+    let longer = await scene.run(
+      ["submit", "--verbose"], at: coordinator, variables: [JobSpecRetention.variable: "3650"])
+    #expect(longer.status == 0, "\(longer.error)")
+    #expect(!longer.error.contains("job_specs_pruned"))
+    #expect(try recordedJobIDs(in: scene).isSuperset(of: seeded))
+
+    let byDefault = await scene.run(["submit", "--verbose"], at: coordinator)
+    #expect(byDefault.status == 0, "\(byDefault.error)")
+    #expect(byDefault.error.contains("info job_specs_pruned count=1 retention_days=90\n"))
+    #expect(try !recordedJobIDs(in: scene).contains(seeded[0]))
+
+    let shorter = await scene.run(
+      ["submit", "--verbose", "--job-spec-retention-days", "1"], at: coordinator,
+      variables: [JobSpecRetention.variable: "3650"])
+    #expect(shorter.status == 0, "\(shorter.error)")
+    #expect(shorter.error.contains("info job_specs_pruned count=1 retention_days=1\n"))
+    let left = try recordedJobIDs(in: scene)
+    #expect(left.count == 4)
+    #expect(!left.contains(seeded[1]))
+    #expect(left.contains(seeded[2]))
+  }
+}
+
+/// The retention is 1 to 3650 days, from the option or the environment variable; a value out of range, or one that
+/// is not a whole number of days, is refused before anything is opened or sent, saying why. The option wins over the
+/// variable, and an empty variable is none.
+@Test(.timeLimit(.minutes(1)))
+func aJobSpecRetentionOutOfRangeIsRefused() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    for days in ["0", "3651"] {
+      let refused = await scene.run(["whoami", "--job-spec-retention-days", days], at: coordinator)
+      #expect(refused.status == 2)
+      #expect(refused.output.isEmpty)
+      #expect(refused.error.contains("--job-spec-retention-days must be 1 to 3650."))
+    }
+    for value in ["0", "3651", "-1", "+5", " 5", "5d", "ninety", "99999999999999999999"] {
+      let refused = await scene.run(
+        ["whoami"], at: coordinator, variables: [JobSpecRetention.variable: value])
+      #expect(refused.status == 2, "\(value)")
+      #expect(refused.output.isEmpty)
+      #expect(
+        refused.error
+          == "cerebryte: $CEREBRYTE_JOB_SPEC_RETENTION_DAYS must be a whole number of days, 1 to 3650\n")
+    }
+    for days in ["1", "3650"] {
+      #expect(await scene.run(["whoami", "--job-spec-retention-days", days], at: coordinator).status == 0)
+      #expect(
+        await scene.run(["whoami"], at: coordinator, variables: [JobSpecRetention.variable: days]).status == 0
+      )
+    }
+    #expect(
+      await scene.run(["whoami"], at: coordinator, variables: [JobSpecRetention.variable: ""]).status == 0)
+    let overridden = await scene.run(
+      ["whoami", "--job-spec-retention-days", "90"], at: coordinator,
+      variables: [JobSpecRetention.variable: "0"])
+    #expect(overridden.status == 0, "\(overridden.error)")
+  }
+}
+
+/// Pruning trusts this client's clock only as far as the session hello the coordinator took: a submit whose session
+/// never opens, here for a clock too far ahead, prunes nothing.
+@Test(.timeLimit(.minutes(1)))
+func submitPrunesNothingBeforeItsSessionOpens() async throws {
+  let scene = try await CommandScene()
+  let ended = try scene.fleet.unsealedJobSpec(expiringAt: Fleet.start - 99 * 86_400)
+  try recordSpecs([(ended, Fleet.start - 100 * 86_400)], in: scene)
+  let seeded = try recordedJobIDs(in: scene)
+  scene.clock.advance(by: 1_000)
+  try await serving(scene) { coordinator in
+    let refused = await scene.run(["submit", "--verbose"], at: coordinator)
+    #expect(refused.status == 1)
+    #expect(refused.error.contains("refused: not_yet_valid"))
+    #expect(!refused.error.contains("job_specs_pruned"))
+    #expect(seeded.count == 1)
+    let left = try recordedJobIDs(in: scene)
+    #expect(left == seeded)
+  }
+}
+
+/// A prune that fails leaves every record as it was, is logged as a warning, and does not stop the job being sent.
+@Test(.timeLimit(.minutes(1)))
+func aPruneThatFailsIsLoggedAndTheJobIsSubmittedAllTheSame() async throws {
+  let scene = try await CommandScene()
+  let ended = try scene.fleet.unsealedJobSpec(expiringAt: Fleet.start - 99 * 86_400)
+  try recordSpecs([(ended, Fleet.start - 100 * 86_400)], in: scene)
+  try StateDatabase.open(ClientDatabase.kind, in: scene.state.path, at: Fleet.start).withConnection {
+    try $0.execute(
+      "CREATE TRIGGER submitted_jobs_no_delete BEFORE DELETE ON submitted_jobs BEGIN SELECT RAISE(ABORT, 'held'); END"
+    )
+  }
+  let before = try recordedJobIDs(in: scene)
+  try await serving(scene) { coordinator in
+    let submitted = await scene.run(["submit"], at: coordinator)
+    #expect(submitted.status == 0, "\(submitted.error)")
+    let id = try jobID(in: submitted.output)
+    #expect(submitted.error.contains("warning job_specs_prune_failed error="))
+    #expect(!submitted.error.contains("job_specs_pruned"))
+    let after = try recordedJobIDs(in: scene)
+    #expect(after == before.union([id]))
+    #expect(submitted.output.contains("state: queued\n"))
+  }
+}
+
+/// Records each spec in the client's database as if it had been submitted at its time by a client from before it
+/// kept each record's last running second, which pruning then fills in.
+private func recordSpecs(_ specs: [(spec: Data, at: Int64)], in scene: CommandScene) throws {
+  try StateDatabase.open(ClientDatabase.kind, in: scene.state.path, at: Fleet.start).withConnection {
+    connection in
+    for (spec, at) in specs {
+      let id = try SignedObject(parsing: spec).contentHash.lowercaseHex
+      try connection.run(
+        "INSERT INTO submitted_jobs (job_id, job_spec, recorded_at) VALUES (?1, ?2, ?3)", .text(id),
+        .blob(spec),
+        .integer(at))
+      try connection.run("INSERT INTO submitted_jobs_unfilled (job_id) VALUES (?1)", .text(id))
+    }
+  }
+}
+
+private func recordedJobIDs(in scene: CommandScene) throws -> Set<String> {
+  Set(
+    try StateDatabase.open(ClientDatabase.kind, in: scene.state.path, at: Fleet.start).withConnection {
+      try $0.rows("SELECT job_id FROM submitted_jobs") { try $0.text(0) }
+    })
+}
+
 /// Carries every call to the coordinator, and runs `hook` once the coordinator answered exchange `after`, before
 /// the client reads the answer.
 private final class HookedCarrier: SessionCarrier, EnrollmentTransport {

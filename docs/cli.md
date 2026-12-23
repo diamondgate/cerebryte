@@ -32,6 +32,7 @@ Every command takes `--help`. `cerebryte help <command>` shows the same.
 | `--json` | off | Print the API's JSON answer, unchanged, instead of text ([Output](#output)). |
 | `--verbose` | off | Log the client's session and roster events to standard error ([Logging](#logging)). |
 | `--clock-offset-warning-seconds <n>` | 5 | Warn on standard error when a session shows the coordinator's clock further than this from this one ([Sessions](#sessions)). 2 to 120. `enroll`, which opens no session, checks it but has its own limit, `--clock-offset-limit-seconds` ([Enrollment](#enrollment)). |
+| `--job-spec-retention-days <n>` | `$CEREBRYTE_JOB_SPEC_RETENTION_DAYS`, else 90 | How long the client keeps the spec of a job it submitted, counted from when it recorded it, before `submit` may prune it once the job can no longer run ([Job specs kept](#job-specs-kept)). 1 to 3 650. A value outside that, from the option or the variable, is refused (exit code 2). |
 
 ## Exit codes
 
@@ -185,7 +186,7 @@ The state is the coordinator's word, which is advisory. An answer about any othe
 3. The signer's `node.jobs.run` grant and roster labels covered that spec's job class and labels when it signed, as the worker itself checks before it runs a job. `node.jobs.run` is scoped by job class and node labels only; a job's tiers bind its submitter's `jobs.submit`, not the node.
 4. The signer may report results (`node.results.report`).
 
-Otherwise the line reads `result: unverified (<reason>): this client could not verify it; do not trust it`, the reason saying which check failed. A job this client holds no spec of, such as one submitted from another state directory, or before the client kept them, is `unverified (job_spec_not_held)`. Times are UTC.
+Otherwise the line reads `result: unverified (<reason>): this client could not verify it; do not trust it`, the reason saying which check failed. A job this client holds no spec of, such as one submitted from another state directory, or before the client kept them, or one whose spec it has pruned ([below](#job-specs-kept)), is `unverified (job_spec_not_held)`. Times are UTC.
 
 Before judging a result, the client reads the directory and adopts any newer roster it serves, even while its own is within the freshness bound, so a node enrolled since is known and a node suspended or revoked since it signed leaves its results unverified (`signer_not_active`). A directory read that fails for want of an answer is asked again, 2 s apart, up to `--poll-retries` times in a row (3 by default, 0 to 10, for `status` as for `submit --wait`). If it still fails, the result is judged under the roster the client holds, which the session found within its bound, and the command does not fail for that read: the text adds `roster: not refreshed (<reason>); the result was judged under the roster held, version <n>`, and the JSON verdict has `"roster_refreshed": false` with `"roster_refresh_failure": "<reason>"`.
 
@@ -196,6 +197,17 @@ Every signed object carries the vault epoch it was signed under, and nothing sig
 `cancel <job id>` signs a cancel, valid 5 minutes, and sends it. A queued or offered job is canceled at once. A running job moves to `cancel_requested`, and its worker, which checks the cancel itself, stops it. It prints the job's id and state.
 
 A job or cancel refused because the roster changed while it was sent (`roster_changed`) is sent once more, as the same signed bytes, which the coordinator then checks under the roster it holds now; a job sent again keeps its job id. A directory read refused so is signed again under the roster the client holds and sent once more: a read changes nothing.
+
+### Job specs kept
+
+The client keeps the spec of every job it submits in `client.sqlite`, about 7 KB for a job sealed to one node and more for each further node, so that `status` can judge the job's result against it. Each record keeps, beside the spec, the last second its job could still run, worked out from the spec when it is recorded. `submit` prunes them, once it has recorded the spec of its own job and before it sends it: it removes the 256 oldest records that meet both conditions below. Both must hold, so the record of a job that could still be queued or running is never pruned, however old, and records that may not go yet never hold up those that may:
+
+1. **The retention has passed** since the record was made: `--job-spec-retention-days`, else `CEREBRYTE_JOB_SPEC_RETENTION_DAYS` when it is set and not empty, else 90 days; 1 to 3 650 days. A variable set to anything else is refused, with exit code 2, by every command that opens the state directory, `enroll` aside, before it reads anything there; in `tui`, every tool call that opens the state directory fails with that refusal.
+2. **The job can no longer run**, by this client's clock: it is past that last second, the spec's `expires_at` plus 480 s, plus its `max_runtime_seconds`, plus 300 s. No worker begins a job later than 120 s past its spec's expiry on its own clock, which may be up to 240 s behind the coordinator's while the coordinator still takes its heartbeats ([job-queue.md](spec/job-queue.md#fencing)), and this client's clock is at most 120 s ahead of the coordinator's as it prunes: `submit` prunes only once its session is open, and the coordinator refuses a session hello issued further ahead than that (`not_yet_valid`). The worker stops a run at its maximum runtime; the 300 s, the coordinator's default runtime grace, is a margin.
+
+A record whose spec does not parse, or whose last second would be past the end of a 64-bit count of seconds, has no last second and is never pruned, since nothing shows that its job has ended. Records made by a client from before it kept the last second get it from their specs as `submit` prunes, the 256 oldest at a time; until then they are never pruned. The status of a pruned job reads `unverified (job_spec_not_held)`, as for a job submitted elsewhere. So does a result that reaches the coordinator only after its spec was pruned, such as the late result of an `outcome_unknown` job: the shorter the retention, the likelier that is.
+
+With `--verbose`, `submit` logs `job_specs_pruned` with the count; a failure to prune is logged as a warning, `job_specs_prune_failed`, and the job is sent all the same ([operations.md](operations.md#client-log)). The conversational client, `cerebryte tui`, prunes the same way when it submits a job. No other command prunes, and nothing prunes in the background. This client's clock decides: a clock more than about 420 s ahead of the coordinator's would prune early, but one that far ahead fails the session hello before anything is recorded, so only a step of this clock after the session opened can. Results whose specs were pruned early read unverified, never verified wrongly.
 
 ## Fleet
 
