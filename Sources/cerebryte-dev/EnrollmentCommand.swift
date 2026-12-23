@@ -39,8 +39,11 @@ struct EnrollmentCommand: ParsableCommand {
         first if one is needed. Publish both (PUT /enrollment/authority, then PUT /enrollment/tokens/<token id>), \
         or use --send, before the device uses the bundle. The bundle is the only line on standard output, for \
         the device's enrollment, such as `cerebryte-worker enroll --bundle -` on a node: it is a secret until \
-        used, and is never written. A token is valid for \(EnrollmentToken.lifetime) s. A node is bound to the \
-        worker role with capacity caps unless told otherwise; an operator device to operator-submit, with none.
+        used, and is never written. The bundle names --coordinator as the address the device sends to: \
+        `cerebryte enroll` sends there unless given its own --coordinator. Without --send it may be any address \
+        the device reaches the coordinator at. A token is valid for \(EnrollmentToken.lifetime) s. A node is bound \
+        to the worker role with capacity caps unless told otherwise; an operator device to operator-submit, with \
+        none.
         """)
 
     @OptionGroup var fleet: FleetDirectoryOption

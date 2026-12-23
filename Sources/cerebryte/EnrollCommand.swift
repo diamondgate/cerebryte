@@ -17,9 +17,10 @@ struct Enroll: Command {
       or once the enrollment ends. The bundle holds a single-use token: give a file holding it, or - to read it \
       from standard input, never the bundle itself, since a value on the command line is visible in other users' \
       process listings. Run again without --bundle to resume an enrollment that was stopped. The state directory \
-      is created, mode 0700, if it is missing, once the bundle parses. It says on standard error how far the \
-      coordinator's clock is from this Mac's, and stops before sending anything when that is certainly more than \
-      --clock-offset-limit-seconds.
+      is created, mode 0700, if it is missing, once the bundle parses. Without --coordinator it sends to the \
+      address the bundle names, refusing one --coordinator would refuse; resumed, to the default. It says on \
+      standard error where it sends before it sends anything, and how far the coordinator's clock is from this \
+      Mac's, and stops before sending anything when that is certainly more than --clock-offset-limit-seconds.
       """)
 
   @OptionGroup var global: GlobalOptions
@@ -72,10 +73,12 @@ struct Enroll: Command {
 
   func run(in environment: Environment, logger: Logger) async throws(Failure) {
     let directory = try StateDirectory.path(option: global.stateDirectory, in: environment)
-    let address = try Invocation.address(global)
     let files = EnrollmentFiles(stateDirectory: directory)
-    // Nothing is created until the bundle parses, or an enrollment is under way to resume.
-    let line = try parsedBundle(in: environment)
+    // Nothing is created until the bundle parses, with an address that is taken, or an enrollment is under way to
+    // resume.
+    let parsed = try parsedBundle(in: environment)
+    let line = parsed?.line
+    let (address, source) = try coordinator(bundleAddress: parsed?.addressHint)
     if line == nil { try await Self.requireUnderWay(in: directory, files: files) }
     do {
       try OwnerOnlyPath.ensureDirectory(directory)
@@ -84,6 +87,7 @@ struct Enroll: Command {
     }
     let database = try Invocation.openDatabase(in: directory, environment)
     if let line { try handOff(line, in: directory) }
+    try show(address, from: source, in: environment)
     let ending = EnrollmentEnding()
     let clock = EnrollmentClockReading()
     let terminal = TerminalLogHandler(terminal: environment.terminal, logLevel: logger.logLevel)
@@ -126,16 +130,48 @@ struct Enroll: Command {
     try enrolled(directory: directory, database: database, in: environment, logger: logger)
   }
 
-  /// The bundle's line, once it parses; nil without --bundle.
-  private func parsedBundle(in environment: Environment) throws(Failure) -> String? {
+  /// The bundle's line and the coordinator address it names, once it parses; nil without --bundle.
+  private func parsedBundle(in environment: Environment) throws(Failure) -> (
+    line: String, addressHint: String
+  )? {
     guard let bundle else { return nil }
     let line = try Self.bundleLine(bundle, in: environment)
     do {
-      _ = try EnrollmentBundle(parsing: line)
+      return (line, try EnrollmentBundle(parsing: line).addressHint)
     } catch {
       throw .usage("the bundle is refused: \(error.rawValue)")
     }
-    return line
+  }
+
+  /// Where the enrollment sends, and why there.
+  private enum CoordinatorSource: String {
+    case option, bundle
+    case standard = "default"
+
+    var reason: String {
+      switch self {
+      case .option: "as --coordinator gives"
+      case .bundle: "the address the bundle names"
+      case .standard: "the default"
+      }
+    }
+  }
+
+  /// --coordinator, else the address the bundle names, as `http` when it has no scheme, else the default. The
+  /// bundle's address is checked as --coordinator is: it carries no authority, but a name could resolve anywhere.
+  private func coordinator(bundleAddress hint: String?) throws(Failure) -> (
+    CoordinatorAddress, CoordinatorSource
+  ) {
+    guard global.givenCoordinator == nil, let hint else {
+      return (try Invocation.address(global), global.givenCoordinator == nil ? .standard : .option)
+    }
+    do {
+      return (try CoordinatorAddress(hint.contains("://") ? hint : "http://" + hint), .bundle)
+    } catch {
+      throw .usage(
+        "the bundle's coordinator address, \(hint), is refused: \(error); nothing was sent: give the "
+          + "coordinator's address with --coordinator")
+    }
   }
 
   /// Refuses a run without --bundle unless `directory` holds an enrollment under way, creating nothing.
@@ -201,6 +237,24 @@ struct Enroll: Command {
   /// How far the enrollment in `files` got, from the files alone, without waiting.
   private static func progress(of files: EnrollmentFiles) async -> HandoffOutcome {
     await files.awaitRequest(within: .zero, polling: .zero, clock: ContinuousClock())
+  }
+
+  /// Where the enrollment sends, on standard error: one line of JSON with --json.
+  private func show(
+    _ address: CoordinatorAddress, from source: CoordinatorSource, in environment: Environment
+  ) throws(Failure) {
+    let url = address.url.absoluteString
+    guard !global.json else {
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+      let fields = ["coordinator": url, "coordinator_source": source.rawValue]
+      guard let encoded = try? encoder.encode(fields) else {
+        throw .local("the coordinator's address does not encode as JSON")
+      }
+      environment.terminal.write(String(decoding: encoded, as: UTF8.self) + "\n", to: .error)
+      return
+    }
+    environment.terminal.write("cerebryte: coordinator: sending to \(url), \(source.reason)\n", to: .error)
   }
 
   /// The clock offset the enrollment measured, on standard error: one line of JSON with --json.

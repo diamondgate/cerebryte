@@ -230,6 +230,8 @@ From the release that spells in American English, the values that name a cancel 
 
 From the release that reports a request that never left as not sent, `cerebryte` exits with code 3 (`coordinator_unreachable`) where a request frame was never sent because the connection to the coordinator was refused or its host could not be found, and `submit` says `job <id> was not submitted`. Earlier releases exited with code 5 (`outcome_unknown`) there. A script that reads exit code 5 as "may have been carried out" now sees 3 when nothing was sent, and may send the request again in a new session. Exit code 5 keeps its meaning for every other failure after a request may have left, a timeout included. No migration runs and nothing changes in the database, so going back is a matter of the older binary.
 
+From the release in which a worker never begins an attempt after its spec has expired ([worker.md](spec/worker.md#running-an-attempt)), a worker told `started` for an attempt it has not begun, such as one it recovers after a restart, refuses it once the spec's expiry plus 120 s has passed on its clock, and reports `refused` with the reason `job_expired`. A coordinator of this release takes that refusal past the spec's expiry and ends the job `expired`, or `canceled` with a cancel pending ([job-queue.md](spec/job-queue.md#late-refusal)); an older coordinator refuses it as `outcome_not_allowed`, and the worker raises `result_delivery_unconfirmed`, leaving the job `outcome_unknown`, or `running` until its runtime deadline, for the operator. An older worker begins such an attempt whatever its spec's expiry. The job ends `expired` only with both the worker and its coordinator on this release, so upgrade the coordinator before its workers, and to go back, take the workers back first. No migration runs, so going back is a matter of the older binaries.
+
 ## Worker state
 
 A worker keeps everything in the directory given to `cerebryte-worker` with `--state-dir`, under the same rules as the coordinator's state directory (above): an existing absolute path with no symbolic links in it, owned by the worker's user with mode 0700, and one worker per directory. It holds:
@@ -700,6 +702,7 @@ The worker logs with a stable token as each line's message:
 | `duplicate_offer` | info | `job_id`, `attempt` |
 | `development_key_accepted` | warning | `object_type`, `job_id`; every job spec or cancel acted on under a development roster |
 | `attempt_dropped` | info | `job_id`, `attempt`, `reason`; a start the coordinator refused, so it never ran |
+| `attempt_refused` | info | `job_id`, `attempt`, `reason` (`job_expired`); an attempt told `started` that the worker never began, its spec having expired beyond the 120 s tolerance on the worker's clock. Its `refused` result is queued ([worker.md](spec/worker.md#running-an-attempt)) |
 | `attempt_finished` | info | `job_id`, `attempt`, `outcome`, `reason` |
 | `attempt_fenced` | warning | `job_id`, `attempt`, `reason` |
 | `attempt_execution_failed` | error | `job_id`, `attempt`, `error` |

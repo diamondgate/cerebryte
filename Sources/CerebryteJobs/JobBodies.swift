@@ -354,6 +354,11 @@ public struct ResultBody: Codable, Equatable, Sendable {
   /// (docs/spec/time.md, "In the coordinator and the worker"): the coordinator offers the job again at once and never
   /// counts it toward excluding the node.
   public static let clockRefusedReason = "clock_refused"
+
+  /// The `reason` of the `refused` a worker answers an attempt with when it was told `started` and never began it
+  /// before the spec expired (docs/spec/worker.md, "Running an attempt"): the only refusal the coordinator takes from
+  /// a node told `started`, and only past the spec's expiry.
+  public static let jobExpiredReason = "job_expired"
 }
 
 extension Capacity {

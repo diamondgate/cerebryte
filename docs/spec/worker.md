@@ -203,7 +203,7 @@ A worker with no roster signs its first heartbeat under epoch 0. The coordinator
 
 ## Running an attempt
 
-An attempt runs only once the coordinator has told the worker `started`, in answer to its start or to a heartbeat that lists it. Each step is written to the worker's database before the next begins.
+An attempt runs only once the coordinator has told the worker `started`, in answer to its start or to a heartbeat that lists it, and begins only while its spec is fresh: once the worker's clock is past the spec's `expires_at` plus the 120 s tolerance, the worker never begins it, whatever the coordinator says, and reports `refused` with the reason `job_expired`. The coordinator answers `started` for the lost attempt of an `outcome_unknown` job for as long as the job waits ([job-queue.md](job-queue.md#fencing)), so this check, not the coordinator, is what keeps a recovered attempt from starting long after its submitter's expiry. The refusal says the attempt never ran, and ends the job `expired`, or `canceled` with a cancel pending ([job-queue.md](job-queue.md#late-refusal)); a coordinator older than this rule refuses it as `outcome_not_allowed` ([Operations](../operations.md#going-back-to-an-older-engine)). The worker logs `attempt_refused` with the reason. So no job begins after `expires_at` plus 120 s on the worker's clock, and none runs more than `max_runtime_seconds` after it begins. Each step is written to the worker's database before the next begins.
 
 ```mermaid
 flowchart TD
@@ -216,6 +216,7 @@ flowchart TD
   requested -- stopped before<br/>it ever started --> refusing
   admitted -- clock refuses<br/>new work --> refusing
   told --> executing[executing]
+  told -- spec expired<br/>before it began --> refusing
   executing -- exit, max runtime,<br/>cancel --> finished[finished:<br/>result queued]
   executing -- fencing stop --> fenced([fenced:<br/>nothing reported])
   finished --> reported([reported])
@@ -250,7 +251,7 @@ Every heartbeat lists the attempts the worker holds and has not reported. The re
 
 | Reply | What the worker does |
 |---|---|
-| `started` | An attempt still waiting for its start answer is told started and runs; one running already carries on. |
+| `started` | An attempt still waiting for its start answer is told started and runs, unless its spec has expired ([above](#running-an-attempt)); one running already carries on. |
 | `withdrawn` | It never ran: `dropped`, and nothing is sent. |
 | `stop`, reason `canceled` | An attempt never told started is answered `refused`, whether or not its cancel verifies. For one that runs, the cancel is checked as [above](#verifying-a-cancel): one that verifies stops the run, which reports `canceled`; one that does not is logged as `cancel_refused`, and the attempt runs on. |
 | `stop`, reason `job_expired` | Obeyed only once the worker's own clock is past the spec's expiry plus 120 s. An attempt that never ran reports `refused`. |
@@ -280,7 +281,7 @@ At start, the worker settles what its last process left, by the phase each attem
 |---|---|---|
 | `admitted` | verified; start never sent | `dropped`, reason `worker_restarted`; it lapses at the coordinator |
 | `start_requested` | start sent, answer unknown | listed in the next heartbeat, whose reply settles it as above |
-| `told_started` | told started; never began running | runs, but only once a heartbeat reply says it is still this node's with no stop for it, since it may have been stopped or given to another node meanwhile |
+| `told_started` | told started; never began running | runs, but only once a heartbeat reply says it is still this node's with no stop for it, since it may have been stopped or given to another node meanwhile, and only while its spec is fresh: past its expiry plus 120 s it reports `refused`, reason `job_expired`, and never runs |
 | `executing` | may have run in part | reports `infrastructure_failure`, reason `worker_restarted`, and never runs it again. The coordinator retries an idempotent job as a new attempt, and marks a `side_effects` job `outcome_unknown`. |
 | `told_started` or `executing`, with a cancel obeyed before the restart | stopped already | reports `canceled` |
 | `finished` | result not yet answered | delivered from the outbox |
@@ -306,7 +307,7 @@ The worker keeps its own metric registry, of the catalog's worker families, ever
 | `worker_offers_total{result,reason}` | an offer is admitted, or refused with the reason; not one offered again (`duplicate_offer`), nor one that lapsed before it was looked at |
 | `worker_verification_failures_total{object_type,reason}` | a job spec fails the verifier's checks, or its commit; a relayed cancel is not obeyed |
 | `worker_outbox_results`, `worker_outbox_retries_total{reason}` | results waiting, at each tick of the watch that also raises `coordinator_unreachable`; a result sent again, under the reason its last send did not settle (`unreachable`, a retryable refusal, a time-window refusal, or one of the node's standing). The first send after a restart is not a retry |
-| `worker_restart_recoveries_total{kind}` | at start, for what the last process left ([Restarts](#restarts)): `dropped_attempt` for an `admitted` one, `interrupted_run` for an `executing` one, `canceled_run` for one whose cancel was obeyed; later, `confirmed_start` when a `told_started` one runs once a reply confirms it, and `delivered_result` when a result waiting at start is answered |
+| `worker_restart_recoveries_total{kind}` | at start, for what the last process left ([Restarts](#restarts)): `dropped_attempt` for an `admitted` one, `interrupted_run` for an `executing` one, `canceled_run` for one whose cancel was obeyed; later, `confirmed_start` when a reply confirms a `told_started` one, which then runs unless its spec has expired, and `delivered_result` when a result waiting at start is answered |
 | `worker_attempts_running` | an attempt begins or ends |
 | `worker_capacity_memory_bytes`, `worker_capacity_cpu_millis`, `worker_system_reserve_bytes` | at start |
 | `worker_coordinator_unanswered_seconds` | at each tick of that watch; 0 once a heartbeat is answered, or refused for the node's standing |
