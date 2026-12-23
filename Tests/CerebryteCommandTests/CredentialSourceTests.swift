@@ -522,7 +522,7 @@ private final class FakeAnt {
 
   /// Kills any hung run still sleeping, whatever became of the test.
   func killLeftovers() {
-    for pid in pids where isRunning(pid, as: "/bin/sh") { _ = kill(pid, SIGKILL) }
+    for pid in pids where isChildOfThisProcess(pid) { _ = kill(pid, SIGKILL) }
   }
 
   var runs: Int {
