@@ -226,11 +226,11 @@ func anEnrollmentCallThatFailsIsUnreachableAndLogsNothingTheCoordinatorSent() as
 }
 
 @Test(.timeLimit(.minutes(1)))
-func theCarrierReachesOnlyALoopbackCoordinator() throws {
-  #expect(throws: (any Error).self) { _ = try CoordinatorAddress("http://192.0.2.1:23732") }
-  #expect(throws: (any Error).self) { _ = try CoordinatorAddress("https://127.0.0.1:23732") }
-  let address = try CoordinatorAddress("http://127.0.0.1:1")
-  _ = APICarrier(address: address, logger: Logger(label: "test"))
+func theCarrierReachesACoordinatorNamedByAnAddressLiteral() throws {
+  #expect(throws: (any Error).self) { _ = try CoordinatorAddress("http://localhost:23732") }
+  #expect(throws: (any Error).self) { _ = try CoordinatorAddress("https://192.0.2.1:23732") }
+  _ = APICarrier(address: try CoordinatorAddress("http://192.0.2.1:23732"), logger: Logger(label: "test"))
+  _ = APICarrier(address: try CoordinatorAddress("http://127.0.0.1:1"), logger: Logger(label: "test"))
 }
 
 private struct FailingTransport: ClientTransport {
