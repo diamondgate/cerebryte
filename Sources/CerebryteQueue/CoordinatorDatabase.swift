@@ -414,5 +414,61 @@ public enum CoordinatorDatabase {
         SELECT node_id, last_heartbeat_issued_at FROM nodes
         WHERE node_id NOT IN (SELECT node_id FROM node_request_high_water);
         """),
+    // The tables that guard only some of their updates refuse a replace too, on each key and the rowid, and an
+    // update that gives a row a key another row holds: either deletes that other row without firing a trigger, past
+    // the guard on its updates. An attempt's key includes its job's one live attempt. An enrollment request's
+    // update guard already refuses a change to its ids, so only its rowid needs one; a recipient is never updated.
+    // The insert guards test `NEW.rowid` to refuse a replace on the rowid. When an insert gives no rowid, SQLite's
+    // docs leave `NEW.rowid` in a BEFORE INSERT trigger undefined; in practice it is -1 (checked on 3.37.2, 3.45.1,
+    // 3.54.0 and 3.55.0, and pinned by a test). A different value could only refuse legitimate inserts, failing
+    // loud, and never let a replace through. A row stored at rowid -1 would block every later insert into its table.
+    Migration(
+      component: "queue", version: 11,
+      sql: """
+        CREATE TRIGGER jobs_no_replacing_update BEFORE UPDATE ON jobs
+        WHEN EXISTS (SELECT 1 FROM jobs WHERE job_id = NEW.job_id AND rowid IS NOT OLD.rowid)
+          OR EXISTS (SELECT 1 FROM jobs WHERE submitter = NEW.submitter AND unique_id = NEW.unique_id
+            AND rowid IS NOT OLD.rowid)
+          OR EXISTS (SELECT 1 FROM jobs WHERE rowid = NEW.rowid AND rowid IS NOT OLD.rowid)
+        BEGIN SELECT RAISE(ABORT, 'a job is never replaced'); END;
+
+        CREATE TRIGGER jobs_no_replace BEFORE INSERT ON jobs
+        WHEN EXISTS (SELECT 1 FROM jobs WHERE job_id = NEW.job_id)
+          OR EXISTS (SELECT 1 FROM jobs WHERE submitter = NEW.submitter AND unique_id = NEW.unique_id)
+          OR EXISTS (SELECT 1 FROM jobs WHERE rowid = NEW.rowid)
+        BEGIN SELECT RAISE(ABORT, 'a job is never replaced'); END;
+
+        CREATE TRIGGER attempts_no_replacing_update BEFORE UPDATE ON attempts
+        WHEN EXISTS (SELECT 1 FROM attempts WHERE job_id = NEW.job_id AND number = NEW.number
+            AND rowid IS NOT OLD.rowid)
+          OR EXISTS (SELECT 1 FROM attempts WHERE node_id = NEW.node_id AND claim_unique_id = NEW.claim_unique_id
+            AND rowid IS NOT OLD.rowid)
+          OR EXISTS (SELECT 1 FROM attempts WHERE rowid = NEW.rowid AND rowid IS NOT OLD.rowid)
+          OR (NEW.state IN ('offered', 'running') AND EXISTS (SELECT 1 FROM attempts WHERE job_id = NEW.job_id
+            AND state IN ('offered', 'running') AND rowid IS NOT OLD.rowid))
+        BEGIN SELECT RAISE(ABORT, 'an attempt is never replaced'); END;
+
+        CREATE TRIGGER attempts_no_replace BEFORE INSERT ON attempts
+        WHEN EXISTS (SELECT 1 FROM attempts WHERE job_id = NEW.job_id AND number = NEW.number)
+          OR EXISTS (SELECT 1 FROM attempts WHERE node_id = NEW.node_id AND claim_unique_id = NEW.claim_unique_id)
+          OR EXISTS (SELECT 1 FROM attempts WHERE rowid = NEW.rowid)
+          OR (NEW.state IN ('offered', 'running') AND EXISTS (SELECT 1 FROM attempts WHERE job_id = NEW.job_id
+            AND state IN ('offered', 'running')))
+        BEGIN SELECT RAISE(ABORT, 'an attempt is never replaced'); END;
+
+        CREATE TRIGGER job_recipients_no_replace BEFORE INSERT ON job_recipients
+        WHEN EXISTS (SELECT 1 FROM job_recipients WHERE job_id = NEW.job_id AND node_id = NEW.node_id)
+        BEGIN SELECT RAISE(ABORT, 'job_recipients never change'); END;
+
+        CREATE TRIGGER enrollment_requests_no_replacing_update BEFORE UPDATE ON enrollment_requests
+        WHEN EXISTS (SELECT 1 FROM enrollment_requests WHERE rowid = NEW.rowid AND rowid IS NOT OLD.rowid)
+        BEGIN SELECT RAISE(ABORT, 'an enrollment request is never replaced'); END;
+
+        CREATE TRIGGER enrollment_requests_no_replace BEFORE INSERT ON enrollment_requests
+        WHEN EXISTS (SELECT 1 FROM enrollment_requests WHERE request_id = NEW.request_id)
+          OR EXISTS (SELECT 1 FROM enrollment_requests WHERE token_id = NEW.token_id)
+          OR EXISTS (SELECT 1 FROM enrollment_requests WHERE rowid = NEW.rowid)
+        BEGIN SELECT RAISE(ABORT, 'an enrollment request is never replaced'); END;
+        """),
   ]
 }

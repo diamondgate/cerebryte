@@ -21,12 +21,15 @@ import Testing
       "table attempts", "table clock_events", "table clock_mark", "table node", "table outbox",
       "table replay_entries", "table roster_checkpoint",
       "table rosters", "table schema_migrations", "table worker_events",
-      "trigger attempts_ended_are_final", "trigger clock_events_no_delete", "trigger clock_events_no_replace",
+      "trigger attempts_ended_are_final", "trigger attempts_no_replace",
+      "trigger attempts_no_replacing_update",
+      "trigger clock_events_no_delete", "trigger clock_events_no_replace",
       "trigger clock_events_no_update", "trigger clock_mark_lowered_only_by_a_reset",
       "trigger clock_mark_no_delete", "trigger clock_mark_no_replace",
       "trigger clock_mark_quarantined_only_by_its_events",
       "trigger node_no_delete", "trigger node_no_replace",
-      "trigger node_no_update", "trigger outbox_answers_are_final",
+      "trigger node_no_update", "trigger outbox_answers_are_final", "trigger outbox_no_replace",
+      "trigger outbox_no_replacing_update",
       "trigger rosters_chain", "trigger rosters_no_delete", "trigger rosters_no_replace",
       "trigger rosters_no_update", "trigger worker_events_no_delete", "trigger worker_events_no_replace",
       "trigger worker_events_no_update",
@@ -49,10 +52,11 @@ import Testing
       "clock 1 c281e0973945c4c132ad095dc45e23220278443ce19998a150b526ae2e263757",
       "worker 1 4946006b9d6ea418a3fbcf57d2dfc67ef9e9165e677b0ed9d4619aac661fba38",
       "worker 2 919828df80386ac68485be6c8cc0ed13be41d0449c7cb25cc4360daf91e5667a",
+      "worker 3 7952ef63f6edb345cba5319ea5501a9eed0203c91a036d3fba3815259efd92d9",
     ])
   #expect(
     WorkerDatabase.kind.migrations.map { "\($0.component) \($0.version)" } == [
-      "replay 1", "clock 1", "roster 1", "roster 2", "worker 1", "worker 2",
+      "replay 1", "clock 1", "roster 1", "roster 2", "worker 1", "worker 2", "worker 3",
     ])
 }
 
@@ -60,11 +64,11 @@ import Testing
   let directory = try TemporaryDirectory()
   do {
     let database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start)
-    #expect(try ledgerRows(in: database) == 6)
+    #expect(try ledgerRows(in: database) == 7)
     try database.withConnection { try $0.appendEvent(at: Fleet.start, .admitted, reason: "kept") }
   }
   let reopened = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start + 5)
-  #expect(try ledgerRows(in: reopened) == 6)
+  #expect(try ledgerRows(in: reopened) == 7)
   #expect(try reopened.withConnection { try $0.events() }.map(\.reason) == ["kept"])
   #expect(try Snapshots.list(WorkerDatabase.kind, in: directory.path).isEmpty)
   #expect(WorkerDatabase.applicationID == 0x4342_574B)
@@ -114,7 +118,7 @@ import Testing
   }
   let database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start + 3)
   #expect(try tableCount("attempts", in: database) == 1)
-  #expect(try ledgerRows(in: database) == 6)
+  #expect(try ledgerRows(in: database) == 7)
 }
 
 @Test(.timeLimit(.minutes(1))) func theEventLogAndThePinnedNodeAreAppendOnly() throws {
@@ -135,8 +139,9 @@ import Testing
   #expect(try database.withConnection { try $0.events() }.map(\.reason) == ["first"])
 }
 
-/// Every append-only table refuses a replace on every key, read from the schema and tried on a row seeded in each.
-@Test(.timeLimit(.minutes(1))) func everyAppendOnlyWorkerTableRefusesAReplace() throws {
+/// Every guarded table refuses a replace on every key, and an update onto another row's key, read from the schema
+/// and tried on rows seeded in each: two attempts and two results, so an update can be tried.
+@Test(.timeLimit(.minutes(1))) func everyGuardedWorkerTableRefusesAReplace() throws {
   let database = try inMemoryWorkerDatabase()
   try database.withConnection { connection throws in
     try NodeIdentity.pin(
@@ -148,11 +153,26 @@ import Testing
       VALUES (1, zeroblob(32), NULL, 1, 0, 1, x'00', 0);
       INSERT INTO clock_events (at, event, high_water, to_state) VALUES (0, 'started', 0, 'ok')
       """)
+    for jobID in [sampleJobID, otherJobID] {
+      let admitted = try connection.insertAttempt(sampleAttempt(jobID: jobID))
+      let entry = OutboxEntry(
+        reference: AttemptReference(jobID: jobID, attempt: 1), outcome: .succeeded, exitCode: 0, reason: nil,
+        object: Data([1]), queuedAt: Fleet.start)
+      let queued = try connection.enqueue(entry)
+      #expect(admitted && queued)
+    }
     #expect(
       try appendOnlyTables(in: connection) == [
         "clock_events", "clock_mark", "node", "rosters", "worker_events",
       ])
-    #expect(try checkReplaceGuards(in: connection) == .passed)
+    #expect(
+      try guardedTables(in: connection) == [
+        "attempts", "clock_events", "clock_mark", "node", "outbox", "rosters", "worker_events",
+      ])
+    let check = try checkReplaceGuards(in: connection)
+    #expect(check.openKeys == [])
+    #expect(check.replacedKeys == [])
+    #expect(check.unchecked == [])
   }
 }
 
