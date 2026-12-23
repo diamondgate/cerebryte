@@ -1,12 +1,14 @@
 import CerebryteDeviceEnrollment
+import Darwin
 import Foundation
 import Synchronization
 
 /// **Development only.** A coordinator on this machine that `--send` hands a signed object to. Nothing reaches any
 /// other host: the tool signs with keys that only a development fleet trusts, and talks to its own coordinator.
-/// The address is checked as the worker checks its own, and must be a loopback address literal; the session is as the
-/// worker's: it keeps nothing between requests, goes through no proxy, never follows a redirect and reads no
-/// answer larger than any a coordinator sends, a piece at a time as it arrives.
+/// The address is checked as the worker checks its own, and must be a loopback address literal or an address of
+/// one of this machine's own interfaces; the session is as the worker's: it keeps nothing between requests, goes
+/// through no proxy, never follows a redirect and reads no answer larger than any a coordinator sends, a piece at a
+/// time as it arrives.
 struct LoopbackCoordinator {
   private static let signedObjectMediaType = "application/vnd.cerebryte.signed-object"
   /// Above the largest answer: a directory reply carries up to about 2 MiB of rosters and at most 64 KiB of
@@ -18,11 +20,45 @@ struct LoopbackCoordinator {
 
   /// - Parameter configuration: the base configuration, hardened before use.
   init(_ address: String, configuration: URLSessionConfiguration = .ephemeral) throws {
-    guard let parsed = try? CoordinatorAddress(address), parsed.isLoopback else {
-      throw DevelopmentFleetError.coordinatorNotLoopback(address)
-    }
+    guard let parsed = try? CoordinatorAddress(address), parsed.isLoopback || Self.isOwnAddress(parsed.url)
+    else { throw DevelopmentFleetError.coordinatorNotLoopback(address) }
     url = parsed.url
     self.configuration = Self.hardened(configuration)
+  }
+
+  /// Whether `url`'s host is an address of one of this machine's interfaces, as getifaddrs lists them now. A
+  /// failed listing finds none.
+  private static func isOwnAddress(_ url: URL) -> Bool {
+    guard let host = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedHost,
+      let wanted = bytes(of: host)
+    else { return false }
+    var first: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&first) == 0 else { return false }
+    defer { freeifaddrs(first) }
+    var next = first
+    while let entry = next {
+      next = entry.pointee.ifa_next
+      guard let address = entry.pointee.ifa_addr else { continue }
+      let raw = UnsafeRawPointer(address)
+      let found: [UInt8]? =
+        switch Int32(address.pointee.sa_family) {
+        case AF_INET: withUnsafeBytes(of: raw.loadUnaligned(as: sockaddr_in.self).sin_addr) { Array($0) }
+        case AF_INET6: withUnsafeBytes(of: raw.loadUnaligned(as: sockaddr_in6.self).sin6_addr) { Array($0) }
+        default: nil
+        }
+      if found == wanted { return true }
+    }
+    return false
+  }
+
+  /// The bytes of an IPv4 address literal, or of an IPv6 one in brackets, as a URL's host writes them.
+  private static func bytes(of host: String) -> [UInt8]? {
+    var ipv4 = in_addr()
+    if inet_pton(AF_INET, host, &ipv4) == 1 { return withUnsafeBytes(of: ipv4) { Array($0) } }
+    guard host.hasPrefix("["), host.hasSuffix("]") else { return nil }
+    var ipv6 = in6_addr()
+    guard inet_pton(AF_INET6, String(host.dropFirst().dropLast()), &ipv6) == 1 else { return nil }
+    return withUnsafeBytes(of: ipv6) { Array($0) }
   }
 
   static func hardened(_ base: URLSessionConfiguration) -> URLSessionConfiguration {
