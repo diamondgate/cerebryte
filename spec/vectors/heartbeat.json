@@ -241,5 +241,5 @@
       "refused" : "unknown_field"
     }
   ],
-  "description" : "heartbeat bodies as exact bytes, base64, and what a coordinator takes of each: the node's clock, absent when the body has none, or the reason it refuses the body, strict parsing's first. applied_reset is the content hash of the latest reset the node applied, base64, 32 bytes. sent_at_milliseconds is the node's clock when it signed the heartbeat, in the whole second of its header's issued_at; last_exchange, the times of the last heartbeat it had an answer to: when it signed that one, and when the answer came. See docs/spec/job-spec.md, \"heartbeat\", and docs/spec/time.md, \"Delivery\" and \"Measurement\"."
+  "description" : "heartbeat bodies as exact bytes, base64, and what a coordinator takes of each: the node's clock, or the reason it refuses the body, strict parsing's first. applied_reset is the content hash of the latest reset the node applied, base64, 32 bytes. sent_at_milliseconds is the node's clock when it signed the heartbeat, in the whole second of its header's issued_at; last_exchange, the times of the last heartbeat it had an answer to: when it signed that one, and when the answer came. See docs/spec/job-spec.md, \"heartbeat\", and docs/spec/time.md, \"Delivery\" and \"Measurement\"."
 }
