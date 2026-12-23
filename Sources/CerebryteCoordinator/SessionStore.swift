@@ -359,12 +359,12 @@ final class SessionStore: Sendable {
     }
     interleaving.afterFinishOpened()
     // The pending session may have ended while its finish was checked (evicted, swept, or every session closed):
-    // only one still held becomes open.
+    // only one still held becomes open. It keeps what was marked on it meanwhile, as a copy of its hello logged.
     let opened = state.withLock { state -> Bool in
-      guard state.pending.removeValue(forKey: id) != nil else { return false }
+      guard let removed = state.pending.removeValue(forKey: id) else { return false }
       state.open[id] = Open(
         session: session, peer: pending.peer, openedAt: now, lastFrameAt: now, framesIn: 1,
-        refusalLogged: pending.refusalLogged)
+        refusalLogged: removed.refusalLogged)
       return true
     }
     guard opened else {
