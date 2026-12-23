@@ -40,6 +40,23 @@ import Testing
   try await eventually { try setup.database.withConnection { try !$0.hasPendingResult(for: reference) } }
 }
 
+/// A result refused for its signer's request budget is sent again after a back-off, as inside a session, where the
+/// refusal carries no `Retry-After`; a quota refusal on the same status is not.
+@Test(.timeLimit(.minutes(1))) func aResultRefusedForTheRequestBudgetIsSentAgain() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let reference = try await setup.refusedOffer(on: engine)
+  let first = try await setup.nextResult()
+  first.answer(.refused(CoordinatorProblem(status: 429, reason: "rate_limited")))
+  try await setup.advanceSleeper(by: .seconds(1))
+  let second = try await setup.nextResult()
+  #expect(second.request.object == first.request.object)
+  second.answer(.accepted)
+  try await eventually { try setup.database.withConnection { try !$0.hasPendingResult(for: reference) } }
+  #expect(CoordinatorProblem(status: 429, reason: "rate_limited").isRetryable)
+  #expect(!CoordinatorProblem(status: 429, reason: "quota_exceeded").isRetryable)
+}
+
 /// A result that expires before an answer is signed again, same body, and the new bytes are kept.
 @Test(.timeLimit(.minutes(1))) func anExpiredResultIsSignedAgain() async throws {
   let setup = try EngineSetup()
