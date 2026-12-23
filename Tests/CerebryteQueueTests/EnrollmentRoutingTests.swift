@@ -494,3 +494,112 @@ private struct Routing {
     try await routing.queue.storeEnrollmentResponse(approval.response, requestID: pending.requestID)
   }
 }
+
+// What a caller with no key can make the coordinator do through enrollment (docs/spec/enrollment.md, "What a
+// caller with no key costs"): anyone who reaches the listener may read the authority, send a request and read a
+// response, and the coordinator opens none of what it is sent.
+
+/// Everything a caller with no key asks of enrollment is answered from a read, except the one request a slot takes:
+/// the authority, a response by request id, held or not, and every request refused or sent again.
+@Test(.timeLimit(.minutes(1))) func whatACallerWithNoKeyAsksIsAnsweredFromARead() async throws {
+  let routing = try await Routing()
+  _ = try await routing.queue.publishEnrollmentPrekey(routing.scene.prekeyObject)
+  let (_, pending, _) = try await routing.announcedRequest()
+  let envelope = pending.envelope.encoded
+  _ = try await routing.queue.submitEnrollmentRequest(envelope)
+  let (orphan, _) = try routing.scene.device(routing.scene.issue().bundle)
+  var altered = envelope
+  altered[altered.count - 1] ^= 1
+  // A transaction held open makes every write fail as the store being unavailable.
+  try routing.harness.database.withConnection { try $0.execute("BEGIN") }
+  #expect(try await routing.queue.enrollmentAuthority()?.prekey == routing.scene.prekeyObject)
+  #expect(try await routing.queue.enrollmentResponse(pending.requestID) == .waiting)
+  await expectRejection(.notFound) { try await routing.queue.enrollmentResponse(UUID()) }
+  await expectRejection(.tokenNotOpen) {
+    try await routing.queue.submitEnrollmentRequest(orphan.envelope.encoded)
+  }
+  await expectRejection(.tokenUsed) {
+    try await routing.queue.submitEnrollmentRequest(enrollmentEnvelope(envelope, request: UUID()))
+  }
+  await expectRejection(.conflictingResubmission) { try await routing.queue.submitEnrollmentRequest(altered) }
+  await expectRejection(.enrollmentRequest(.invalidRequest)) {
+    try await routing.queue.submitEnrollmentRequest(Data("x".utf8))
+  }
+  #expect(try await routing.queue.submitEnrollmentRequest(envelope).received == false)
+  try routing.harness.database.withConnection { try $0.execute("ROLLBACK") }
+}
+
+/// However many requests anyone sends, under whatever ids, the coordinator holds at most one per slot the authority
+/// opened, and raises one alert per window for those under no open slot.
+@Test(.timeLimit(.minutes(1))) func aFloodOfRequestsHoldsAtMostOnePerSlot() async throws {
+  let routing = try await Routing()
+  let (_, first, _) = try await routing.announcedRequest()
+  let (_, second, _) = try await routing.announcedRequest()
+  let flood = 50
+  var received = 0
+  for envelope in [first.envelope.encoded, second.envelope.encoded] {
+    for _ in 0..<flood {
+      let renamed = enrollmentEnvelope(envelope, request: UUID())
+      if (try? await routing.queue.submitEnrollmentRequest(renamed))?.received == true { received += 1 }
+    }
+    for _ in 0..<flood {
+      await expectRejection(.tokenNotOpen) {
+        try await routing.queue.submitEnrollmentRequest(enrollmentEnvelope(envelope, naming: UUID()))
+      }
+    }
+  }
+  #expect(received == 2)
+  #expect(try routing.harness.scalar("SELECT count(*) FROM enrollment_requests") == 2)
+  #expect(try routing.harness.scalar("SELECT count(*) FROM enrollment_tokens") == 2)
+  #expect(try await routing.queue.pendingEnrollmentCount() == 2)
+  #expect(routing.harness.alerts.everything.count == 1)
+  #expect(
+    routing.queue.metrics.series(MetricCatalog.enrollmentAttemptsTotal) == [
+      ["result": "received"]: 2, ["result": "refused"]: Double(4 * flood - 2),
+    ])
+}
+
+/// A caller with no key cannot take, replace or answer another device's request, whatever it sends while the
+/// request waits and after it is answered, and reading the response, as anyone holding the request id may, leaves
+/// it for the device.
+@Test(.timeLimit(.minutes(1))) func aCallerWithNoKeyCannotDisturbAnotherDevicesRequest() async throws {
+  let routing = try await Routing()
+  let (_, pending, replyKey) = try await routing.announcedRequest()
+  let (_, elsewhere, _) = try await routing.announcedRequest()
+  let envelope = pending.envelope.encoded
+  var altered = envelope
+  altered[altered.count - 1] ^= 1
+  _ = try await routing.queue.submitEnrollmentRequest(envelope)
+
+  func interfere() async throws {
+    await expectRejection(.tokenUsed) {
+      try await routing.queue.submitEnrollmentRequest(enrollmentEnvelope(envelope, request: UUID()))
+    }
+    // The device's request id, under the device's token and under another slot still open.
+    for other in [altered, enrollmentEnvelope(elsewhere.envelope.encoded, request: pending.requestID)] {
+      await expectRejection(.conflictingResubmission) {
+        try await routing.queue.submitEnrollmentRequest(other)
+      }
+    }
+    #expect(try await routing.queue.submitEnrollmentRequest(envelope).received == false)
+    await #expect(throws: QueueRejection.self) {
+      try await routing.queue.storeEnrollmentResponse(Data("x".utf8), requestID: pending.requestID)
+    }
+    for _ in 0..<20 { _ = try? await routing.queue.enrollmentResponse(pending.requestID) }
+  }
+
+  try await interfere()
+  #expect(
+    try routing.harness.scalar(
+      "SELECT count(*) FROM enrollment_requests WHERE request_id = ?1 AND envelope = ?2 AND response IS NULL",
+      [.blob(withUnsafeBytes(of: pending.requestID.uuid) { Data($0) }), .blob(envelope)]) == 1)
+  let waiting = try await routing.queue.pendingEnrollmentRequests(
+    try routing.scene.authority.pendingRequest(current: routing.fleet.roster))
+  #expect(waiting.map(\.envelope) == [envelope])
+
+  let approval = try await routing.approve(pending)
+  _ = try await routing.queue.storeEnrollmentResponse(approval.response, requestID: pending.requestID)
+  try await interfere()
+  #expect(try await routing.queue.enrollmentResponse(pending.requestID) == .ready(approval.response))
+  _ = try pending.open(approval.response, replyKey: replyKey, clock: routing.fleet.clock)
+}
