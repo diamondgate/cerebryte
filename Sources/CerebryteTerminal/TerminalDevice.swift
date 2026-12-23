@@ -38,7 +38,8 @@ public protocol TerminalDevice: Sendable {
 
 /// The process's own terminal, in raw mode from `open` until the device is released, the process exits, or a
 /// signal ends it: `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT` or a crash. It takes over those signals, so only one
-/// can be open at a time.
+/// can be open at a time. Before one of the first three ends the process, it runs what it was opened with to run
+/// then.
 public final class StandardTerminalDevice: TerminalDevice {
   private typealias Disposition = @convention(c) (Int32) -> Void
 
@@ -61,10 +62,13 @@ public final class StandardTerminalDevice: TerminalDevice {
   private let signalSources: [any DispatchSourceSignal]
   /// What each terminating signal did before, to be put back.
   private let previousDispositions: [(number: Int32, disposition: Disposition?)]
+  private let beforeEnding: @Sendable () -> Void
 
-  /// Takes over the terminal. Both descriptors must be one.
-  public static func open(input: Int32 = 0, output: Int32 = 1) throws(TerminalError) -> StandardTerminalDevice
-  {
+  /// Takes over the terminal. Both descriptors must be one. `beforeEnding` runs when a terminating signal is about
+  /// to end the process, once the terminal is restored.
+  public static func open(
+    input: Int32 = 0, output: Int32 = 1, beforeEnding: @escaping @Sendable () -> Void = {}
+  ) throws(TerminalError) -> StandardTerminalDevice {
     guard isatty(input) == 1, isatty(output) == 1 else { throw .notATerminal }
     // Read under the lock, so that the settings cannot be those of a device that is about to be released.
     let rawMode = try openMode.withLock { (open) throws(TerminalError) -> RawMode in
@@ -74,15 +78,17 @@ public final class StandardTerminalDevice: TerminalDevice {
       return rawMode
     }
     // The signals are taken over first, so that one that arrives while entering raw mode still restores.
-    let device = StandardTerminalDevice(input: input, output: output, rawMode: rawMode)
+    let device = StandardTerminalDevice(
+      input: input, output: output, rawMode: rawMode, beforeEnding: beforeEnding)
     try rawMode.enter()
     return device
   }
 
-  private init(input: Int32, output: Int32, rawMode: RawMode) {
+  private init(input: Int32, output: Int32, rawMode: RawMode, beforeEnding: @escaping @Sendable () -> Void) {
     self.input = input
     self.output = output
     self.rawMode = rawMode
+    self.beforeEnding = beforeEnding
     colorAllowed = Self.colorAllowed(environment: ProcessInfo.processInfo.environment)
     _ = Self.restoresAtExit
 
@@ -117,10 +123,11 @@ public final class StandardTerminalDevice: TerminalDevice {
     Self.openMode.withLock { $0 = nil }
   }
 
-  /// Restores the terminal, then lets the signal do what it does by default. Tests pass `restoringOnly`, which
-  /// stops short of that.
+  /// Restores the terminal and runs `beforeEnding`, then lets the signal do what it does by default. Tests pass
+  /// `restoringOnly`, which stops short of that last step.
   func handleTerminatingSignal(_ number: Int32 = SIGTERM, restoringOnly: Bool = false) {
     rawMode.restore()
+    beforeEnding()
     guard !restoringOnly else { return }
     _ = signal(number, SIG_DFL)
     // To the process, not `raise`: the thread running this handler is a dispatch worker, which takes no signals.
