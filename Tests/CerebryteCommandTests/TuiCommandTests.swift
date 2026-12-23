@@ -263,6 +263,61 @@ private func runTui(
     ])
 }
 
+/// The file cannot be written while it allows a tool needing the operator's presence, so removing one such rule
+/// removes them all, and says which.
+@Test(.timeLimit(.minutes(1))) func removingATouchToolAllowRemovesEveryOne() async throws {
+  let scene = try await CommandScene()
+  let path = scene.state.path + "/tui-permissions.json"
+  let rules =
+    #"{"rules":[{"effect":"allow","tool":"submitDiagnostic"},{"effect":"deny","tool":"cancelJob"},"#
+    + #"{"effect":"allow","tool":"submitDiagnostic","match":{"band":"batch"}}]}"#
+  #expect(
+    FileManager.default.createFile(
+      atPath: path, contents: Data(rules.utf8), attributes: [.posixPermissions: 0o600]))
+
+  let ran = await runTui(scene) { device in
+    #expect(
+      await device.waitForOutput(containing: "! tui-permissions.json is not in force, so no rule of it is"))
+    device.type("/permissions remove 9\r")
+    #expect(
+      await device.waitForOutput(
+        containing: "! removed rule 9, and also rule 11: no rule may allow a tool that needs your presence\n")
+    )
+    device.type("/permissions\r")
+    #expect(await device.waitForOutput(containing: "! 9  deny cancelJob  (tui-permissions.json)\n"))
+    device.type("/quit\r")
+  }
+
+  #expect(ran.status == 0, "\(ran.error)")
+  #expect(
+    try RulesFile.load(at: path) == [
+      PermissionRule(effect: .deny, tool: "cancelJob", match: [:], source: .file)
+    ])
+}
+
+/// While the file allows a tool needing the operator's presence, that rule has to go first.
+@Test(.timeLimit(.minutes(1))) func otherRulesWaitForTheTouchToolAllow() async throws {
+  let scene = try await CommandScene()
+  let path = scene.state.path + "/tui-permissions.json"
+  let rules = #"{"rules":[{"effect":"allow","tool":"submitDiagnostic"},{"effect":"deny","tool":"nosuch"}]}"#
+  #expect(
+    FileManager.default.createFile(
+      atPath: path, contents: Data(rules.utf8), attributes: [.posixPermissions: 0o600]))
+
+  let ran = await runTui(scene) { device in
+    #expect(
+      await device.waitForOutput(containing: "! tui-permissions.json is not in force, so no rule of it is"))
+    device.type("/permissions remove 10\r")
+    #expect(
+      await device.waitForOutput(
+        containing: "! remove rule 9 first: it allows submitDiagnostic, which needs your presence\n"))
+    device.type("/quit\r")
+  }
+
+  #expect(ran.status == 0, "\(ran.error)")
+  #expect(FileManager.default.contents(atPath: path) == Data(rules.utf8))
+}
+
 /// A rules file that is not the operator's own is refused, as the other state files are.
 @Test(.timeLimit(.minutes(1))) func rulesFileOthersCanReadIsRefused() async throws {
   let scene = try await CommandScene()

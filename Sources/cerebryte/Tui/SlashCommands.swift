@@ -176,6 +176,11 @@ final class SlashCommands: SlashCommandTable {
     offenders(rules).first
   }
 
+  private func allowsTouchTool(_ rule: PermissionRule) -> Bool {
+    if case .touchToolCannotBeAllowed = offenders([rule]).first { return true }
+    return false
+  }
+
   /// Why the conversation would refuse each rule of `rules` that it would refuse, in order.
   private func offenders(_ rules: [PermissionRule]) -> [ConversationControlError] {
     rules.compactMap { rule in
@@ -217,14 +222,40 @@ final class SlashCommands: SlashCommandTable {
       _ = await conversation.removeSessionRule(rule)
       return ["removed from this conversation: \(RuleText.shown(rule))"]
     case .file:
-      var fileRules = file.withLock { $0.rules }
-      let offending = offenders(fileRules).count
-      fileRules.remove(at: number - 1 - rules.prefix { $0.source == .builtin }.count)
-      if let refusal = await save(fileRules, repairing: offending) { return [refusal] }
-      let removed = "removed from \(Self.rulesFileName): \(RuleText.shown(rule))"
-      guard let problem = file.withLock({ $0.problem }) else { return [removed] }
-      return [removed, "\(Self.rulesFileName) is still not in force: \(problem)"]
+      return await removeFileRule(
+        at: number - 1 - rules.prefix { $0.source == .builtin }.count, numbered: number)
     }
+  }
+
+  /// Removes the file's rule at `index`, rule `number` of the list. A file that allows a tool needing the operator's
+  /// presence cannot be written while any such rule is in it, so removing one removes them all, which only narrows
+  /// what runs without asking; removing any other rule first is refused.
+  private func removeFileRule(at index: Int, numbered number: Int) async -> [String] {
+    var fileRules = file.withLock { $0.rules }
+    let offending = offenders(fileRules).count
+    let touchAllows = fileRules.indices.filter { allowsTouchTool(fileRules[$0]) }
+    let firstNumber = number - index
+    if let first = touchAllows.first, !touchAllows.contains(index) {
+      return [
+        "remove rule \(first + firstNumber) first: it allows \(RuleText.bounded(fileRules[first].tool)), which "
+          + "needs your presence"
+      ]
+    }
+    let removing = touchAllows.contains(index) ? touchAllows : [index]
+    let rule = fileRules[index]
+    for dropped in removing.reversed() { fileRules.remove(at: dropped) }
+    if let refusal = await save(fileRules, repairing: offending) { return [refusal] }
+    let others = removing.filter { $0 != index }.map { "\($0 + firstNumber)" }
+    var lines = [
+      others.isEmpty
+        ? "removed from \(Self.rulesFileName): \(RuleText.shown(rule))"
+        : "removed rule \(number), and also rule\(others.count > 1 ? "s" : "") \(others.joined(separator: ", ")): "
+          + "no rule may allow a tool that needs your presence"
+    ]
+    if let problem = file.withLock({ $0.problem }) {
+      lines.append("\(Self.rulesFileName) is still not in force: \(problem)")
+    }
+    return lines
   }
 
   /// Saves `rules` as the file, then puts them in force; the refusal, if any step refused. Nothing is written for
