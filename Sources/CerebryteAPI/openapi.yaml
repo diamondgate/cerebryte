@@ -1087,8 +1087,10 @@ paths:
         401 `session_unknown` for a session the coordinator does not hold:
         never opened, ended, or held before a restart; open a new one. A
         frame of an open session refused before it opened is answered 400
-        `frame_refused`, whichever check it failed, so the answer shows
-        nothing of the session's state; it changes nothing and its session
+        `frame_refused`, whichever check it failed, so the answer's body and
+        status show nothing of which check that was; how long the answer
+        takes can still show it, and the frame's counter is in its cleartext
+        header for anyone on its path. It changes nothing and its session
         goes on. One that opens and breaks the rules is answered 400 with its
         reason (`invalid_padding`, `invalid_message`) and ends its session
         (docs/spec/session.md, "Opening a frame"). A refused finish is

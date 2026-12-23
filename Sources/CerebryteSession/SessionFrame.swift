@@ -31,6 +31,9 @@ public enum FrameRejection: String, Error, Equatable, Sendable, CaseIterable {
 
   /// The one reason a responder answers every frame refused before it opened with: anyone who has seen a session id
   /// can send one, and the check it failed would show the session's state, such as whether a request is in flight.
+  /// Only the answer's body and status hide the check: a frame that reaches the AEAD takes longer to refuse than one
+  /// that stops at its header, so timing can still show it, and the counter is in the cleartext header for anyone
+  /// on the frame's path.
   public static let refusedBeforeOpening = "frame_refused"
 
   /// The reason a responder answers a frame refused for this with: ``refusedBeforeOpening`` before the frame opened,
