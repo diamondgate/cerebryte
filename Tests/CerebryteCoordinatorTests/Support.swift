@@ -9,6 +9,7 @@ import Hummingbird
 import HummingbirdTesting
 import Logging
 import Synchronization
+import Testing
 
 /// A coordinator application over an in-memory queue and a test fleet.
 struct Coordinator {
@@ -75,18 +76,24 @@ func sessionInstruments(_ logger: Logger) -> (metrics: MetricRegistry, alerts: A
   return (metrics, alertSink(logger, metrics: metrics))
 }
 
-/// What a test logger was given.
+/// What a test logger was given. One is shared by every copy of its logger, which a server's connections set metadata
+/// on at once, so the metadata is behind a lock.
 final class CapturedLog: LogHandler, @unchecked Sendable {
   private let entries = Mutex<[(Logger.Level, String, Logger.Metadata)]>([])
-  var metadata: Logger.Metadata = [:]
+  private let heldMetadata = Mutex<Logger.Metadata>([:])
   var metadataProvider: Logger.MetadataProvider?
   var logLevel: Logger.Level = .trace
 
   var all: [(Logger.Level, String, Logger.Metadata)] { entries.withLock { $0 } }
 
+  var metadata: Logger.Metadata {
+    get { heldMetadata.withLock { $0 } }
+    set { heldMetadata.withLock { $0 = newValue } }
+  }
+
   subscript(metadataKey key: String) -> Logger.Metadata.Value? {
-    get { metadata[key] }
-    set { metadata[key] = newValue }
+    get { heldMetadata.withLock { $0[key] } }
+    set { heldMetadata.withLock { $0[key] = newValue } }
   }
 
   func log(event: LogEvent) {
@@ -194,4 +201,60 @@ enum JSONValue: Decodable, Equatable {
       self = .numbers(try container.decode([Int64].self))
     }
   }
+}
+
+// MARK: - Listeners
+
+/// A connection to the listener on `port` that has had one request answered: the listener holds it.
+func heldConnection(to port: Int) async throws -> TestClient {
+  let client = TestClient(host: "127.0.0.1", port: port, configuration: .init(timeout: .seconds(20)))
+  client.connect()
+  #expect(try await client.get("/health").status == .ok)
+  return client
+}
+
+/// A request on a connection of its own, and whether it has been answered.
+final class WaitingRequest: Sendable {
+  let client: TestClient
+  private let isAnswered = Mutex(false)
+  private let answer = Mutex<Task<HTTPResponse.Status, any Error>?>(nil)
+
+  init(to port: Int) {
+    client = TestClient(host: "127.0.0.1", port: port, configuration: .init(timeout: .seconds(20)))
+    client.connect()
+    let task = Task { [self] in
+      let status = try await client.get("/health").status
+      isAnswered.withLock { $0 = true }
+      return status
+    }
+    answer.withLock { $0 = task }
+  }
+
+  var answered: Bool { isAnswered.withLock { $0 } }
+
+  /// The status of the answer, waited for no longer than the tests' bound.
+  func status() async throws -> HTTPResponse.Status {
+    let task = try #require(answer.withLock { $0 })
+    return try await value(of: task)
+  }
+}
+
+/// Runs `application` as `serve` runs it, and `body` with the port it listens on once it does. Not in
+/// HummingbirdTesting's live mode, which binds an address of its own with a configuration that has no connection
+/// limit.
+func serving(
+  _ application: some ApplicationProtocol, listening port: borrowing Mutex<Int?>,
+  _ body: (_ port: Int) async throws -> Void
+) async throws {
+  let running = Task { try await application.run() }
+  do {
+    try await eventually { port.withLock { $0 } != nil }
+    try await body(try #require(port.withLock { $0 }))
+  } catch {
+    running.cancel()
+    _ = try? await value(of: running)
+    throw error
+  }
+  running.cancel()
+  try await value(of: running)
 }
