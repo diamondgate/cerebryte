@@ -480,7 +480,7 @@ private func decision(_ permission: String, _ result: String, _ reason: String) 
 /// Every frame refused before it opened is answered with one reason, so a caller who has seen only a session id learns
 /// nothing of the session's state, such as whether a request is in flight or how many frames it carried. Only the peer
 /// can seal a frame that opens, so one refused after it opened keeps its own reason.
-@Test func aFrameRefusedBeforeItOpenedIsAnsweredWithOneReason() {
+@Test(.timeLimit(.minutes(1))) func aFrameRefusedBeforeItOpenedIsAnsweredWithOneReason() {
   let opened: Set<FrameRejection> = [.invalidPadding, .invalidMessage]
   for rejection in FrameRejection.allCases {
     let problem = APIProblem(SessionRefusal.frame(rejection))
