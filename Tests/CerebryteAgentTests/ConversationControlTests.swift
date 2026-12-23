@@ -287,10 +287,11 @@ private final class Gate: Sendable {
 
 private struct ApprovesThrough: Approver {
   let gate: Gate
+  let recording: RecordingApprover
 
   func approve(_ request: ApprovalRequest) async -> ApprovalDecision {
     await gate.pass()
-    return .once
+    return await recording.approve(request)
   }
 }
 
@@ -315,7 +316,7 @@ func ruleEditedMidTurnAppliesFromTheNextCall(whileWaiting: Bool) async throws {
   let approver = RecordingApprover(.once)
   let conversation = try conversation(
     provider, cancelHandler: whileWaiting ? cancel : RunsThrough(gate: gate, counting: cancel),
-    approver: whileWaiting ? ApprovesThrough(gate: gate) : approver)
+    approver: whileWaiting ? ApprovesThrough(gate: gate, recording: approver) : approver)
 
   let stream = await conversation.send("cancel both")
   var reached = gate.reached.makeAsyncIterator()
@@ -326,7 +327,8 @@ func ruleEditedMidTurnAppliesFromTheNextCall(whileWaiting: Bool) async throws {
   let events = await events(of: stream)
 
   #expect(cancel.inputs == [cancelCall.input])
-  #expect(approver.requests.count == (whileWaiting ? 0 : 1))
+  // Only the first call: the second is denied without asking.
+  #expect(approver.requests.map(\.call) == [cancelCall])
   #expect(events.contains(.toolFinished(cancelCall, summary: "done (job \(canceledJob))")))
   #expect(events.contains(.toolFinished(second, summary: "denied by a rule")))
 }
