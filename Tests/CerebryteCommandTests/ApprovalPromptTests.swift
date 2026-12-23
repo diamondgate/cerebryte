@@ -278,3 +278,24 @@ private struct ChangeApp {
   let read = ApprovalPrompt.card(for: request(summary: [], effect: .read), signer: hostile, width: 80)
   #expect(!read.fields.contains { $0.label == "signs as" })
 }
+
+/// The signer's id can be as long as the roster allows: it takes one row, cut short, and the arguments stay on the
+/// card. The exact request shows it whole.
+@Test(.timeLimit(.minutes(1))) func longSignerTakesOneRowAndLeavesTheArgumentsVisible() {
+  let deviceID = String(repeating: "d", count: 255)
+  let signer = OperatorIdentity(kind: "operator", deviceID: deviceID)
+  let arguments = ["job_id: \"j\"", "reason: \"tidy up\""]
+
+  let card = ApprovalPrompt.card(for: request(summary: arguments), signer: signer, width: 40)
+
+  #expect(card.fields.map(\.label) == ["tool", "signs as", "argument", "argument"])
+  let signs = card.fields[1].value
+  #expect(signs.hasPrefix("operator ddd") && signs.hasSuffix("d…"))
+  let rows = Renderer(width: 40, color: false).render(.approval(card)).split(separator: "\n")
+  #expect(rows.filter { $0.contains("signs as") }.count == 1)
+  #expect(!rows.contains { $0.contains("↪") })
+  #expect(!card.choices.contains { $0.contains("more") })
+
+  let exact = ApprovalPrompt.exactRequest(for: request(summary: arguments), signer: signer)
+  #expect(exact.fields[1].value == "operator " + deviceID)
+}

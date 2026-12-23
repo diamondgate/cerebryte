@@ -593,7 +593,7 @@ struct LoopHarness {
   try await readOnce(coordinatorClockOffset: 40)
   #expect(await harness.handle(until: isClockOffset))
   let warned = try #require(harness.device.writes.last)
-  #expect(warned.contains("clock: coordinator 4") && warned.contains(" s ahead (±"))
+  #expect(warned.contains("clock: coordinator 40 s ahead (±1 s)"))
 
   try await readOnce(coordinatorClockOffset: 0)
   #expect(await harness.handle(until: isClockOffset))

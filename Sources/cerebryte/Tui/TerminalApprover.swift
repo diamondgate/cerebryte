@@ -95,7 +95,7 @@ enum ApprovalPrompt {
   /// The card for `request`, with the program's own fields and as many of the arguments as fit in
   /// ``maximumFieldRows`` at `width`.
   static func card(for request: ApprovalRequest, signer: OperatorIdentity, width: Int) -> ApprovalCard {
-    let own = ownFields(of: request, signer: signer)
+    let own = ownFields(of: request, signer: signer).map { oneRow($0, width: width) }
     var rows = own.reduce(0) { $0 + rowCount(of: $1, width: width) }
     let arguments = argumentFields(of: request)
     var shown: [ApprovalField] = []
@@ -151,6 +151,18 @@ enum ApprovalPrompt {
     guard request.definition.effect == .signedChange else { return [tool] }
     let signs = SafeText.printable(signer.kind) + " " + SafeText.printable(signer.deviceID)
     return [tool, ApprovalField(label: "signs as", value: signs)]
+  }
+
+  /// `field`, its value cut short and ended in "…" if it takes more than one row: the signer's id is as long as
+  /// the roster lets it be, and must not push the arguments out of the card. `s` shows it whole.
+  private static func oneRow(_ field: ApprovalField, width: Int) -> ApprovalField {
+    var value = field.value
+    var shown = field
+    while rowCount(of: shown, width: width) > 1, !value.isEmpty {
+      value.removeLast()
+      shown.value = value + "…"
+    }
+    return shown
   }
 
   private static func argumentFields(of request: ApprovalRequest) -> [ApprovalField] {

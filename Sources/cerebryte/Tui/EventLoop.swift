@@ -370,9 +370,8 @@ struct EventLoop {
   private mutating func withdraw(_ answer: ApprovalAnswer) {
     guard let index = approvals.firstIndex(where: { $0.answer === answer }) else { return }
     approvals.remove(at: index)
-    if index == 0, shownCard != nil || cardBeingDrawn {
+    if index == 0, shownCard != nil {
       shownCard = nil
-      cardBeingDrawn = false
       say(.notice("the call is no longer waiting for approval"))
     }
     showNextCard()
