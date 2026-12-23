@@ -78,13 +78,13 @@ private final class Connections: Sendable {
     self.metrics = metrics
     self.clock = clock
     self.logger = logger
-    metrics.set(MetricCatalogue.listenerConnections, to: 0, labels: [LabelValue(listener)])
+    metrics.set(MetricCatalog.listenerConnections, to: 0, labels: [LabelValue(listener)])
   }
 
   func change(by count: Int) {
     state.withLock { state in
       state.open += count
-      metrics.set(MetricCatalogue.listenerConnections, to: Double(state.open), labels: [LabelValue(listener)])
+      metrics.set(MetricCatalog.listenerConnections, to: Double(state.open), labels: [LabelValue(listener)])
     }
   }
 
@@ -100,7 +100,7 @@ private final class Connections: Sendable {
       return .paused(suppressed: state.window.admit(listener.rawValue, at: now))
     }
     guard case .paused(let suppressed) = answer else { return answer == .accepting }
-    metrics.increment(MetricCatalogue.listenerAcceptPausedTotal, labels: [LabelValue(listener)])
+    metrics.increment(MetricCatalog.listenerAcceptPausedTotal, labels: [LabelValue(listener)])
     if let suppressed {
       logger.warning(
         "listener_connection_limit",

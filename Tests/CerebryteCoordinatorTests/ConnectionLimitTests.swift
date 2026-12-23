@@ -99,7 +99,7 @@ private func serving(
   settings.maximum = 16
   let metrics = coordinator.queue.metrics
   let listener = ["listener": "api"]
-  @Sendable func pauses() -> Double? { metrics.value(MetricCatalogue.listenerAcceptPausedTotal, listener) }
+  @Sendable func pauses() -> Double? { metrics.value(MetricCatalog.listenerAcceptPausedTotal, listener) }
   @Sendable func limitLines() -> [Logger.Metadata] {
     log.all.filter { $0.1 == "listener_connection_limit" }.map { level, _, metadata in
       #expect(level == .warning)
@@ -116,7 +116,7 @@ private func serving(
     var held: [TestClient] = []
     for _ in 1...16 { held.append(try await heldConnection(to: port)) }
     try await eventually { pauses() == 1 }
-    #expect(metrics.value(MetricCatalogue.listenerConnections, listener) == 16)
+    #expect(metrics.value(MetricCatalog.listenerConnections, listener) == 16)
 
     let waiting = WaitingRequest(to: port)
     try await Task.sleep(for: .milliseconds(500))

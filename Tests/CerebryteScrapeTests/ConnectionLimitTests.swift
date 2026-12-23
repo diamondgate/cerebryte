@@ -117,8 +117,8 @@ private func heldConnection(to port: Int, headers: HTTPFields) async throws -> T
   let port = try #require(listening.withLock { $0 })
   let first = try await heldConnection(to: port, headers: scene.authorized)
   let second = try await heldConnection(to: port, headers: scene.authorized)
-  try await eventually { scene.metrics.value(MetricCatalogue.listenerAcceptPausedTotal, listener) == 1 }
-  #expect(scene.metrics.value(MetricCatalogue.listenerConnections, listener) == 2)
+  try await eventually { scene.metrics.value(MetricCatalog.listenerAcceptPausedTotal, listener) == 1 }
+  #expect(scene.metrics.value(MetricCatalog.listenerConnections, listener) == 2)
 
   let waiting = TestClient(host: "127.0.0.1", port: port, configuration: .init(timeout: .seconds(20)))
   waiting.connect()
@@ -135,7 +135,7 @@ private func heldConnection(to port: Int, headers: HTTPFields) async throws -> T
   try await second.shutdown()
   #expect(try await value(of: answer) == .ok)
   // Accepting it filled the listener again: a second pause, within the first's window.
-  try await eventually { scene.metrics.value(MetricCatalogue.listenerAcceptPausedTotal, listener) == 2 }
+  try await eventually { scene.metrics.value(MetricCatalog.listenerAcceptPausedTotal, listener) == 2 }
   try await first.shutdown()
   try await waiting.shutdown()
   #expect(
