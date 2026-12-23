@@ -235,8 +235,8 @@ extension WorkerEngine {
     environment.alerts(.attemptsFencedRepeatedly(count: Int(fenced), windowSeconds: window))
   }
 
-  /// Answers `refused` for an attempt never told started: asked to start, or, while the clock refuses new work,
-  /// admitted. False when it was no longer in `phase`.
+  /// Answers `refused` for an attempt never run: asked to start; while the clock refuses new work, admitted; or told
+  /// started once its spec has expired. False when it was no longer in `phase`.
   @discardableResult
   func refuseUnstarted(
     _ reference: AttemptReference, from phase: AttemptPhase = .startRequested, reason: String
