@@ -64,6 +64,13 @@ func everySettingHasAnOptionThatReachesTheWorker(name: String) throws {
   #expect(run.systemReserveBytes == 8 << 30)
 }
 
+/// A coordinator on another host is named by its address, as one on this host is.
+@Test(.timeLimit(.minutes(1)), arguments: ["http://192.168.1.5:23732", "http://[2001:db8::10]:23732"])
+func aCoordinatorBeyondThisHostReachesTheWorker(address: String) throws {
+  let run = try Run.parse(["--state-dir", "/private/tmp/worker", "--coordinator", address])
+  #expect(try run.coordinatorAddress.url.absoluteString == address)
+}
+
 @Test(.timeLimit(.minutes(1))) func withoutOptionsTheWorkerRunsWithTheDefaults() throws {
   let run = try Run.parse(["--state-dir", "/private/tmp/worker"])
   #expect(try run.coordinatorAddress == CoordinatorAddress(CoordinatorAddress.standard))
@@ -72,7 +79,7 @@ func everySettingHasAnOptionThatReachesTheWorker(name: String) throws {
   #expect(try run.limits == .standard)
 }
 
-/// A setting outside its range, a coordinator off this host, or a relative state directory refuses the command
+/// A setting outside its range, a coordinator not named by an IP address, or a relative state directory refuses the command
 /// before anything is opened, naming what is wrong.
 @Test(
   .timeLimit(.minutes(1)),
@@ -82,9 +89,11 @@ func everySettingHasAnOptionThatReachesTheWorker(name: String) throws {
       ["--claim-wait-maximum-seconds", "56"], "claim_wait_maximum_seconds is 56; it must be from 10 to 55"
     ),
     (
-      ["--coordinator", "http://192.168.1.5:23732"],
-      "the coordinator must be on this host: 192.168.1.5 is not a loopback address (use 127.0.0.1 or [::1])"
+      ["--coordinator", "http://localhost:23732"],
+      "the coordinator must be named by an IP address, such as 192.0.2.10 or [2001:db8::10]: localhost is not "
+        + "one (names, localhost among them, are refused)"
     ),
+    (["--coordinator", "https://192.168.1.5:23732"], "the coordinator address must be an http:// URL"),
     (["--system-reserve-bytes=-1"], "--system-reserve-bytes must not be negative."),
     // A step of up to 1 060 ms can go unseen by the estimate: 1 000 ms, plus 500 ppm of 8 heartbeats' 120 s.
     (

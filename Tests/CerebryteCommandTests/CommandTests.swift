@@ -891,11 +891,15 @@ func submitWithJSONWritesTheSubmissionToStandardErrorBeforeWaiting() async throw
   }
 }
 
+/// A coordinator named by a name, or reached over `https`, is refused before anything is sent.
 @Test(.timeLimit(.minutes(1)))
-func onlyALoopbackCoordinatorIsReached() async throws {
+func aCoordinatorNotNamedByAnAddressLiteralIsNotReached() async throws {
   let scene = try await CommandScene()
   let reached = Mutex(false)
-  for address in ["http://192.0.2.1:23732", "http://localhost:23732", "https://127.0.0.1:23732"] {
+  for address in [
+    "http://localhost:23732", "http://coordinator.example:23732", "https://127.0.0.1:23732",
+    "https://192.0.2.1:23732", "http://user@192.0.2.1:23732",
+  ] {
     let ran = await scene.run(
       ["jobs", "--coordinator", address], at: nil,
       carrier: { address, logger in
@@ -906,6 +910,23 @@ func onlyALoopbackCoordinatorIsReached() async throws {
     #expect(ran.output.isEmpty)
   }
   #expect(!reached.withLock { $0 })
+}
+
+/// A coordinator beyond this Mac is reached at the address it is named by. The carrier here sends to a closed
+/// loopback port instead, so nothing leaves this Mac.
+@Test(.timeLimit(.minutes(1)))
+func aCoordinatorBeyondThisMacIsReachedAtItsAddress() async throws {
+  let scene = try await CommandScene()
+  let reached = Mutex<[String]>([])
+  let closed = try CoordinatorAddress("http://127.0.0.1:1")
+  let ran = await scene.run(
+    ["jobs", "--coordinator", "http://192.0.2.1:23732"], at: nil,
+    carrier: { address, logger in
+      reached.withLock { $0.append(address.url.absoluteString) }
+      return APICarrier(address: closed, logger: logger)
+    })
+  #expect(reached.withLock { $0 } == ["http://192.0.2.1:23732"])
+  #expect(ran.status == 3)
 }
 
 /// One session per command, closed as the command ends, and nothing of it written to the state directory.
