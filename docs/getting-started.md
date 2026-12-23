@@ -242,7 +242,7 @@ Each command exits 0 when done, 1 when refused (with the reason on standard erro
 
 ### Talk to the fleet
 
-`cerebryte tui` is a terminal chat that reads the fleet and, once you approve, submits and cancels jobs ([tui.md](tui.md)). It needs a model credential: an Anthropic API key, or a sign-in with the `ant` command-line tool. It reaches `https://api.anthropic.com`, and its default model requires 30-day data retention on the Anthropic account ([what leaves the Mac](tui.md#what-leaves-the-mac)).
+`cerebryte tui` is a terminal chat that reads the fleet and submits and cancels jobs; changes are approved at a prompt unless a rule of yours allows them ([tui.md](tui.md)). It needs a model credential: an Anthropic API key, or a sign-in with the `ant` command-line tool. It reaches `https://api.anthropic.com`, and its default model requires 30-day data retention on the Anthropic account, unless your organization qualifies to use it with zero data retention ([what leaves the Mac](tui.md#what-leaves-the-mac)).
 
 Store an API key in the login keychain (it is read from a prompt that does not echo), then start:
 

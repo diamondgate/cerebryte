@@ -22,7 +22,7 @@ cerebryte tui --resume       # list the kept conversations, then /resume <n>
 
 It takes `--state-directory`, `--coordinator`, `--verbose` and `--clock-offset-warning-seconds` ([cli.md](cli.md#options-every-command-takes)); `--continue` and `--resume` cannot be combined. Starting it opens no session with the coordinator. Each tool call opens the state directory and a session, and closes both after, so other `cerebryte` commands run beside it. When another command holds the directory, a read waits briefly and tries again before the model is told `state_directory_busy`; a change is tried once, and nothing is signed without the directory.
 
-It exits 0 when you quit, 2 when there is no terminal (or with `--continue` or `--resume` while transcripts are off), and 4 when the state directory or one of its [files](#files-in-the-state-directory) is not as it must be ([cli.md](cli.md#exit-codes)). A failed tool call does not change the exit code.
+It exits 0 when you quit, 2 when there is no terminal (or with `--continue` or `--resume` while transcripts are off), and 4 when the state directory or one of its [files](#files-in-the-state-directory) is not as it must be, or the directory stays busy while the client starts (`state_directory_busy`) ([cli.md](cli.md#exit-codes)). A failed tool call does not change the exit code.
 
 Warnings, and with `--verbose` the info lines of the [client log](operations.md#client-log), are shown in the conversation, on lines starting with `!`. A status line under the input warns when the coordinator's clock is further from this one than `--clock-offset-warning-seconds`, and says when a route [fell back](#routes-and-models).
 
@@ -41,7 +41,7 @@ Warnings, and with `--verbose` the info lines of the [client log](operations.md#
 | Alt-B, Alt-F, Ctrl or Alt with Left or Right | Move by a word |
 | Backspace, Delete, Ctrl-W, Ctrl-U, Ctrl-K | Delete a character, the word before, or to the start or end of the line |
 
-While a turn runs you can type, but sending is refused until it ends. A turn stops at 25 tool calls or 10 model requests, and says so.
+While a turn runs you can type, and [slash commands](#slash-commands) still run, but a message is refused until the turn ends. A turn stops at 25 tool calls or 10 model requests, and says so.
 
 **Interrupting** stops the turn. A change interrupted before its request left is not made. One interrupted after may have been carried out: the client says its outcome is unknown, and `cerebryte jobs` or `cerebryte status <job id>` shows what happened.
 
@@ -120,20 +120,20 @@ Other tools fill in nothing. **A `deny` or `ask` rule on an optional argument do
 ### What rules cannot change
 
 - A tool whose authorization can require your presence (today `submitDiagnostic`) is never allowed without asking: an `allow` rule for it is refused, and its card offers no "for this session" choice.
-- A rule must name a tool, its arguments and values that a call can have. A file holding one that does not is loaded but none of its rules is in force, and the client says so; `/permissions remove` repairs it.
+- A rule must name a tool, its arguments and values that a call can have, and must not `allow` a tool that can require your presence. **A file holding a rule that breaks this is loaded, but none of its rules is in force, `deny` rules included,** and the client says so. The built-in rules then apply, with any session rules you add, so a change still goes to a prompt unless a session rule allows it. `/permissions remove` repairs the file.
 - No tool reads or writes rules. Only you change them.
 
 ### The approval card
 
-A call that asks shows a card with the tool, its arguments (defaults marked), and for a change the operation it signs and the identity that signs it. Answer with one key:
+A call that asks shows a card with the tool, its arguments (defaults marked), and for a change the operation it signs and the identity that signs it. It shows as many arguments as fit in its 12 rows of fields, then `… N more`; `s` shows all of them. Answer with one key:
 
 | Key | Answer |
 |---|---|
 | `y` | Approve once |
-| `a` | Approve for this session, with these arguments |
-| `t` | Approve for this session, with any arguments |
+| `a` | Approve for this session, with these arguments (not for `submitDiagnostic`) |
+| `t` | Approve for this session, with any arguments (not for `submitDiagnostic`) |
 | `n` | Decline; the model is told, and the turn goes on |
-| `s` | Show every argument in full, without answering |
+| `s` | Show the exact request, every argument in full, without answering |
 
 Keys typed before the card appeared, or within 400 ms of it, are discarded. Enter, a paste, or several keys at once answer nothing. A card needs a terminal at least 40 columns wide; in a narrower one the call is declined. Session rules are kept in memory and end with the conversation.
 
@@ -170,7 +170,7 @@ The client takes the provider's credential from the first of these that has one:
 2. Your `ant` sign-in: the output of `ant auth print-credentials --access-token`.
 3. `ANTHROPIC_API_KEY` in the environment.
 
-A source that holds a credential but cannot give it ends the search, so a less preferred one is never used in its place. A key or token that the provider rejects is not used again while the client runs, from whichever source gives it.
+A source that holds a credential but cannot give it ends the search, so a less preferred one is never used in its place. When the provider rejects a key or token, the client asks its sources once for another and resends the request. A rejected value that its source still gives is then passed over for the rest of the run. If the replacement is rejected too, the turn fails, and the replacement is tried once more on your next message before it is passed over ([issue #155](https://github.com/diamondgate/cerebryte/issues/155)).
 
 ### The keychain
 
@@ -187,7 +187,7 @@ macOS ties an item's access list to the program that stored it. **After each reb
 
 ### `ant`
 
-`ant` is the first executable of that name in an absolute directory of `PATH`. It runs with no standard input, its standard error discarded, in the client's terminal session, with only these variables, when set: `PATH`, `HOME`, `XDG_CONFIG_HOME`, `ANTHROPIC_PROFILE`, `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` and their lowercase forms. It has 10 s to answer. One that is signed out or does not answer in time is passed over; one that fails after printing something, or prints anything but a single token, ends the search. The token is kept in memory until the provider refuses it.
+`ant` is the first executable of that name in an absolute directory of `PATH`. It runs with no standard input, its standard error discarded, in the client's terminal session, with only these variables, when set: `PATH`, `HOME`, `XDG_CONFIG_HOME`, `ANTHROPIC_PROFILE`, `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, `https_proxy`, `http_proxy` and `no_proxy`. It has 10 s to answer. One that is signed out or does not answer in time is passed over; one that fails after printing something, or prints anything but a single token, ends the search. The token is kept in memory until the client discards it after a rejection.
 
 Known limitation: when `ant` is stopped for taking too long, or because you interrupted, processes it started itself can be left running ([issue #134](https://github.com/diamondgate/cerebryte/issues/134)).
 
@@ -204,11 +204,11 @@ When [transcripts](#transcripts) are kept, after the first completed turn your f
 
 For a model that supports it, among them `claude-opus-5-6`, a request also asks for Anthropic's server-side refusal fallback, so that another model of Anthropic's may answer a request the first declines.
 
-Claude Opus 5.6 requires 30-day data retention on your Anthropic account.
+Claude Opus 5.6 requires 30-day data retention on your Anthropic account, unless your organization qualifies to use it with zero data retention.
 
 ## Transcripts
 
-Each conversation is written as it happens to `transcripts/<id>.jsonl` in the state directory, starting with your first message. The files are not encrypted, and hold what you typed, the replies and the tool results, but no credential, key or signature of the fleet's. Each line is JSON with its `kind` and `time`:
+Each conversation is written as it happens to `transcripts/<id>.jsonl` in the state directory, starting with your first message. The files are not encrypted, and hold what you typed, the replies and the tool results. The client adds no credential, and no key or signature of the fleet's; a secret you type or paste is stored as part of your message. Each line is JSON with its `kind` and `time`:
 
 | Kind | Holds |
 |---|---|
@@ -229,7 +229,7 @@ One conversation cannot be open in two clients at once.
 
 If your last messages got no answer, as after an interrupt, they are put back in the input. If together they are too long for it, the conversation is not resumed and its transcript is left as it is.
 
-A transcript is refused when it is damaged, belongs to another user, has the wrong mode, is a link, is in use, ends in tool calls with no results, or is longer than 64 MiB. The client says why and starts a new conversation, also when `/resume` was asked from another one.
+A transcript is refused when it is damaged, belongs to another user, has the wrong mode, is a link or has a second name (a hard link), is in use, ends in tool calls with no results, or is longer than 64 MiB. The client says why and starts a new conversation, also when `/resume` was asked from another one.
 
 Known limitation: a signal that ends the client (closing the terminal window, `SIGTERM`) while a tool call runs or waits for approval can leave a transcript whose calls have no results, which does not resume.
 

@@ -18,7 +18,7 @@ Build it with the rest of the engine ([Getting started](getting-started.md#clone
 | `cancel <job id>` | Signs a cancel and sends it | `cancelJob` |
 | `policy` | Every scheduling setting in force, its bounds and the tuning applied | `getSchedulingTuning` |
 | `metrics` | The coordinator's metrics, as Prometheus text, or as JSON with `--format json` or `--json`; with `--node <id>`, that worker's newest report, and with `--verify`, only once its signature checks out | `getMetricsText`, `getMetrics`, `getNodeMetricsReport` (with `readDirectory` for `--verify`) |
-| `tui` | A conversation with a model that reads the fleet and, once you approve, submits and cancels jobs ([below](#conversational-client)) | the operations its [tools](tui.md#tools) call |
+| `tui` | A conversation with a model that reads the fleet and submits and cancels jobs; changes are approved at a prompt unless a rule of yours allows them ([below](#conversational-client)) | the operations its [tools](tui.md#tools) call |
 | `tui credentials set\|unset anthropic` | Stores the model provider's key in the login keychain, read from a prompt that does not echo, or removes it | none |
 
 Every command takes `--help`. `cerebryte help <command>` shows the same.
@@ -60,7 +60,7 @@ The client keeps everything in one state directory, for one fleet ([session.md](
 - While it enrolls, the enrollment files a worker keeps, removed when enrollment completes or ends ([operations.md](operations.md#client-state)).
 - `tui-*` files and `transcripts/`, which `cerebryte tui` keeps ([tui.md](tui.md#files-in-the-state-directory)). Its three settings files are yours to edit, unlike the files above.
 
-It is chosen by `--state-directory`, else by `CEREBRYTE_STATE_DIRECTORY` when that is set and not empty, else `~/Library/Application Support/cerebryte`. A relative path is refused. The directory must be owned by this user, mode 0700, with no symbolic link in its path. `enroll` creates it, mode 0700, if it is missing, once the bundle has parsed; a bundle that does not parse, or a run without `--bundle` and no enrollment under way, creates nothing. Every other command needs it enrolled, and on a directory that holds no client database it stops with `not_enrolled` and writes nothing. Nothing of a session is written to it. Never edit its files or copy them to another Mac: to move to a new Mac, or from a software key to the Secure Enclave, enroll a new directory under a new id that supersedes the old ([enrollment.md](spec/enrollment.md#replacement)).
+It is chosen by `--state-directory`, else by `CEREBRYTE_STATE_DIRECTORY` when that is set and not empty, else `~/Library/Application Support/cerebryte`. A relative path is refused. The directory must be owned by this user, mode 0700, with no symbolic link in its path. `enroll` creates it, mode 0700, if it is missing, once the bundle has parsed; a bundle that does not parse, or a run without `--bundle` and no enrollment under way, creates nothing. Every other command needs it enrolled, and on a directory that holds no client database it stops with `not_enrolled` and writes nothing. Nothing of a session is written to it. Apart from those three, never edit its files or copy them to another Mac: to move to a new Mac, or from a software key to the Secure Enclave, enroll a new directory under a new id that supersedes the old ([enrollment.md](spec/enrollment.md#replacement)).
 
 ## Enrollment
 
@@ -242,9 +242,9 @@ Everything the coordinator sends is printed with every character a terminal woul
 
 ## Sessions
 
-Every command but `enroll` and `tui` opens one encrypted session with the coordinator ([session.md](spec/session.md#the-client)), sends everything through it, and closes it at exit, whatever the outcome. `tui` opens one for each tool call ([tui.md](tui.md#starting-it)), and `tui credentials` opens none. Before the handshake it checks that its roster is fresh, catching up through the directory when it is not, and that its roster lists the coordinator as an active node that may route. Nothing of a session is written to disk. A coordinator restarted while a command runs costs one new handshake; the request is sent again only when the coordinator's answer shows it was not carried out.
+Every command but `enroll` and `tui` opens one encrypted session with the coordinator ([session.md](spec/session.md#the-client)), sends everything through it, and closes it at exit, whatever the outcome. Before the handshake it checks that its roster is fresh, catching up through the directory when it is not, and that its roster lists the coordinator as an active node that may route. Nothing of a session is written to disk. A coordinator restarted while a command runs costs one new handshake; the request is sent again only when the coordinator's answer shows it was not carried out. `tui` opens one for each tool call ([tui.md](tui.md#starting-it)), and `tui credentials` opens none.
 
-Each session opened shows the coordinator's clock against this one's ([time.md](spec/time.md#sessions)). When the offset is further than `--clock-offset-warning-seconds`, 5 by default, 2 to 120, the command warns on standard error, once for each session it opens, since every signed request carries its time and verifiers refuse those too far from their own:
+Each session opened shows the coordinator's clock against this one's ([time.md](spec/time.md#sessions)). When the offset is further than `--clock-offset-warning-seconds`, 5 by default, 2 to 120, the command warns on standard error, once for each session it opens, since every signed request carries its time and verifiers refuse those too far from their own (`tui` shows it in its status line):
 
 ```text
 cerebryte: clock_offset: the coordinator's clock is <n> s from this one (bound <b> s), more than <w> s; check both clocks
