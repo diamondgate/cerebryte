@@ -112,13 +112,14 @@ import Testing
 
 /// A sleeper whose parent exited is no longer the child's descendant, so it is not found, and it still holds the
 /// child's output open. The run ends at the cancel all the same, without waiting for the end of that output: the
-/// sleeper, which sleeps for 300 s, is still running once it has.
+/// sleeper, which sleeps for 40 s, is still running once it has. The sleeper ends before the run's timeout would,
+/// so a run that read on past the cancel would end at the end of the output, with the sleeper gone.
 @Test(.timeLimit(.minutes(1))) func childCanceledEndsWhileALeftProcessHoldsItsOutput() async throws {
   let tree = try ForkingChild(leavingTheSleeper: true)
   defer { tree.killLeftovers() }
   let arguments = tree.arguments
   let running = Task {
-    try await ChildProcess.run("/bin/sh", arguments, environment: [:], timeout: .seconds(60))
+    try await ChildProcess.run("/bin/sh", arguments, environment: [:], timeout: .seconds(50))
   }
   let pids = try await tree.started(within: .seconds(45))
   #expect(await isGone(pids.grandchild, within: .seconds(20)))
@@ -208,7 +209,9 @@ import Testing
   let noted = directory.file("child")
   let go = directory.file("go")
   defer { FileManager.default.createFile(atPath: go, contents: nil) }
-  let holding = "while [ ! -e '\(go)' ]; do /bin/sleep 0.05; done"
+  // For about 60 s at most, so that it ends even if the test does not. Its `$` are escaped from the child, which
+  // reads it inside double quotes.
+  let holding = "i=0; while [ ! -e '\(go)' ] && [ \\$i -lt 1200 ]; do /bin/sleep 0.05; i=\\$((i + 1)); done"
   let running = Task {
     try await ChildProcess.run(
       "/bin/sh", ["-c", "/bin/echo $$ > '\(noted)'; /bin/sh -c \"\(holding)\" &"], environment: [:],
@@ -341,7 +344,7 @@ func isRunning(_ pid: pid_t, as program: String) -> Bool {
 /// sleeper's pid. All three hold the child's output open. By default the child waits for the grandchild, and the
 /// grandchild waits for the sleeper and then writes `finished`. One `leavingTheSleeper` has the grandchild exit at
 /// once, so that the sleeper's parent is gone, while the child sleeps with its output closed; that sleeper sleeps
-/// for 300 s.
+/// for 40 s.
 private final class ForkingChild {
   let directory: TemporaryDirectory
   let arguments: [String]
@@ -351,7 +354,7 @@ private final class ForkingChild {
     let grandchild = directory.file("grandchild.sh")
     let script = """
       /bin/echo $$ > '\(directory.file("grandchild"))'
-      /bin/sleep \(leavingTheSleeper ? 300 : 30) &
+      /bin/sleep \(leavingTheSleeper ? 40 : 30) &
       /bin/echo $! > '\(directory.file("sleeper"))'
       \(leavingTheSleeper ? "exit 0" : "wait")
       /bin/echo done > '\(directory.file("finished"))'
