@@ -495,7 +495,8 @@ struct ResumeTests {
     let calls = ModelMessage(
       role: .assistant,
       parts: [
-        .text("Looking\u{1B}[2J."), .toolCall(ToolCall(id: "1", name: "listNodes", input: .object([:]))),
+        .text(""), .text("Looking\u{1B}[2J."),
+        .toolCall(ToolCall(id: "1", name: "listNodes", input: .object([:]))),
         .toolCall(ToolCall(id: "2", name: "getJob", input: .object(["job_id": .string("j\u{9B}1")]))),
       ])
     let results = ModelMessage(
@@ -525,6 +526,8 @@ struct ResumeTests {
     ]
     let positions = try shown.map { try #require(output.range(of: $0), "\($0)").lowerBound }
     #expect(positions == positions.sorted())
+    // As when it was said: empty text prints no line.
+    #expect(!output.contains("⏺ \n"))
     #expect(!output.contains("nodes-content") && !output.contains("job-content"))
     #expect(!output.contains("\u{1B}[2J") && !output.contains("\u{9B}") && !output.contains("\u{202E}"))
     // At startup it is above the first input area drawn.

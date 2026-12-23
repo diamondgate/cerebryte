@@ -392,6 +392,8 @@ struct EventLoop {
       for part in message.parts {
         switch part {
         case .text(let text):
+          // As when it was said: empty text prints no line.
+          guard !text.isEmpty else { continue }
           say(message.role == .assistant ? .assistantText(text) : .operatorMessage(text))
         case .toolCall(let call): calls[call.id] = call
         case .toolResult(let id, _, let isError):
