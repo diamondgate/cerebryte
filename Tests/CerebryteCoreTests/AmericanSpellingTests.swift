@@ -13,14 +13,16 @@ private let checkedPaths = [
 ]
 
 /// What every British spelling starts with, lowercased: a line holding none needs no closer look.
-private let britishStems = ["cancell", "catalogu", "labell", "authoris", "honour", "artefact"]
+private let britishStems = [
+  "cancell", "catalogu", "labell", "authoris", "honour", "artefact", "acknowledgement", "misspelt",
+]
 
 // Computed, since a regex is not Sendable.
 
 /// A British spelling, without the rest of its word: a pattern for the whole word backtracks too far on the
 /// long base64 lines of the vectors.
 private var britishSpelling: Regex<Substring> {
-  /(?i)cancell(?:ed|ing|ers?)|catalogu|labell(?:ed|ing)|authoris|honour|artefact/
+  /(?i)cancell(?:ed|ing|ers?)|catalogu|labell(?:ed|ing)|authoris|honour|artefact|acknowledgement|misspelt/
 }
 
 /// Names others own, which keep their spelling. `path` nil means anywhere.
@@ -63,13 +65,15 @@ private var exceptions: [Exception] {
     "cancelled", "Cancelled", "CANCELLED", "uncancelled", "cancelling", "canceller", "cancellers",
     "cancelled_by_submitter", "neverRanCancelled", "cancelledCatalogue", "catalogue", "Catalogued",
     "cataloguing", "MetricCatalogue", "relabelled", "labelling", "authorised", "authorisation", "honour",
-    "honoured", "artefact",
+    "honoured", "artefact", "acknowledgement", "Acknowledgement", "startedWithoutAcknowledgement",
+    "started_without_acknowledgement", "misspelt",
   ]
   for word in british {
     #expect(britishSpellings(in: "a \(word) b", at: "Sources/A.swift") == [word])
   }
   let american = """
-    canceled canceling canceler catalog cataloged relabeled labeling authorized honored artifact cancellation \
+    canceled canceling canceler catalog cataloged relabeled labeling authorized honored artifact acknowledgment \
+    started_without_acknowledgment misspelled cancellation \
     CancellationError checkCancellation withTaskCancellationHandler Task.isCancelled group.isCancelled
     """
   #expect(britishSpellings(in: american, at: "Sources/A.swift").isEmpty)
