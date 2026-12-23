@@ -3,6 +3,10 @@ import Testing
 
 // `Connection.execute(built:)` runs SQL built at run time, so it is SPI that only test support may import: the
 // engine runs literal SQL alone. These read the package's sources and fail if the engine reaches the entry point.
+//
+// A commit hook is how a connection refuses commits while a transaction body runs, and SQLite reports its refusal as
+// `SQLITE_CONSTRAINT_COMMITHOOK`, which the engine reads as `rolled_back`. Only the connection may install one, so that
+// code never stands for anything else.
 
 private let packageDirectory = URL(fileURLWithPath: #filePath)
   .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -37,6 +41,21 @@ private let packageDirectory = URL(fileURLWithPath: #filePath)
   #expect(testSupportCalls > 0, "found no use of built SQL under Sources/CerebryteTestSupport")
 }
 
+@Test(.timeLimit(.minutes(1))) func onlyTheConnectionInstallsACommitHook() throws {
+  var installs = 0
+  for file in try swiftFiles(under: ["Sources"]) {
+    let calls = commitHookCalls(in: try String(contentsOf: file, encoding: .utf8))
+    guard calls > 0 else { continue }
+    if relativePath(of: file) == "Sources/CerebryteStorage/Connection.swift" {
+      installs += calls
+    } else {
+      Issue.record("\(relativePath(of: file)) installs a commit hook")
+    }
+  }
+  #expect(installs > 0, "found no commit hook in Sources/CerebryteStorage/Connection.swift")
+  #expect(commitHookCalls(in: "sqlite3_commit_hook (db, nil, nil)\nsqlite3_rollback_hook(db, nil, nil)") == 1)
+}
+
 @Test(.timeLimit(.minutes(1))) func theGuardsFindEveryFormOfTheImportAndTheCall() {
   let imports = """
     @_spi(Testing) import CerebryteStorage
@@ -61,6 +80,10 @@ private let packageDirectory = URL(fileURLWithPath: #filePath)
 
 private func testingSPIImports(in source: String) -> Int {
   source.matches(of: /@_spi\s*\(\s*Testing\s*\)(?:\s|@\w+)*import\b/).count
+}
+
+private func commitHookCalls(in source: String) -> Int {
+  source.matches(of: /sqlite3_commit_hook\b/).count
 }
 
 private func builtSQLCalls(in source: String) -> Int {

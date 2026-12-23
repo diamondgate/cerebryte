@@ -631,7 +631,7 @@ The worker logs with a stable token as each line's message:
 | `result_kept` | info or warning | `job_id`, `attempt`, `reason`; a result refused for the node's standing (info) or its time window (warning), kept to send again |
 | `result_refused` | warning | `job_id`, `attempt`, `reason`; a result refused for good |
 | `result_after_fencing` | info | `job_id`, `attempt`, `reason`; the refusal of an attempt fenced before it started, which the coordinator had moved on from |
-| `result_delivery_failed`, `outbox_prune_failed`, `standing_not_applied`, `worker_event_not_recorded`, `worker_loop_failed` | error | `error`; the worker carries on and tries again |
+| `result_delivery_failed`, `outbox_prune_failed`, `standing_not_applied`, `worker_event_not_recorded`, `worker_loop_failed` | error | `error`; the worker carries on and tries again. An `error` of `SQLite rolled_back` is a write refused because SQLite had already rolled its transaction back after an earlier error that the code went on past: nothing of that transaction is stored, but it is a defect, so report it |
 | `memory_pressure` | warning | `level` (`warning` or `critical`); each memory-pressure event the system signals while an attempt runs |
 | `metrics_listener_failed` | error | `error`; the scrape listener could not start or stopped, and the worker stops with it |
 | `metrics_scrape_refused` | info | `reason`, `suppressed`; as the coordinator's ([Scraping the metrics](#scraping-the-metrics)) |
