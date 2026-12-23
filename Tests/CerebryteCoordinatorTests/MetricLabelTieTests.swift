@@ -91,7 +91,7 @@ struct MetricLabelTieTests {
 
   /// The reasons of the protocol violations the queue counts per node are `TransitionReason`s, labeled as `Reason`s.
   @Test(.timeLimit(.minutes(1))) func theCountedViolationsHaveTheirOwnReasonValue() {
-    for reason in [TransitionReason.startedWithoutAcknowledgement, .fencedNotAssignedToNode] {
+    for reason in [TransitionReason.startedWithoutAcknowledgment, .fencedNotAssignedToNode] {
       #expect(Reason(token: reason.rawValue).rawValue == reason.rawValue)
     }
   }

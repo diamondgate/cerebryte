@@ -66,7 +66,7 @@ public enum TransitionReason: String, Codable, Sendable, CaseIterable {
   case runtimeExceeded = "runtime_exceeded"
   /// The node reported a result for an attempt it was never told `started`: a protocol violation, logged on
   /// the node, never in the job's history.
-  case startedWithoutAcknowledgement = "started_without_acknowledgement"
+  case startedWithoutAcknowledgment = "started_without_acknowledgment"
   /// The assigned node's result for an outcome-unknown job, arriving after the node was lost.
   case lateResult = "late_result"
   /// The assigned node's `refused` for an outcome-unknown job's attempt it was never told to start: taken on its

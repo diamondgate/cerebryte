@@ -87,7 +87,7 @@ Every token minted in a window is logged against the touch that opened it. Provi
 ## Epochs and journal
 
 - The journal is signed and hash-chained. It replicates over the control API, never by copying database files.
-- Changes to secrets, policy and the identity roster wait for the standby's acknowledgement.
+- Changes to secrets, policy and the identity roster wait for the standby's acknowledgment.
 - Lease-grant records do not wait by default. Workers hold signed receipts that are replayed after a switchover. An operator setting makes them wait, with the warning that a standby outage then blocks secret-bearing jobs.
 - Every promotion starts a new epoch. Nodes refuse leases from older epochs. Signed requests carry a reserved epoch field.
 - The journal also records the minimum engine version and minimum crypto suite. Retention is indefinite by default.

@@ -140,7 +140,7 @@ private extension Harness {
   await expectRejection(.outcomeNotAllowed) { try await harness.report(offer, .failed) }
   #expect(
     harness.counted(MetricCatalog.nodeProtocolViolationsTotal) == [
-      ["node": Fleet.mac, "reason": "started_without_acknowledgement"]: 1
+      ["node": Fleet.mac, "reason": "started_without_acknowledgment"]: 1
     ])
 }
 

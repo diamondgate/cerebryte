@@ -1161,11 +1161,11 @@ public actor JobQueue {
   ) throws -> QueueAlert? {
     guard
       try connection.recordNodeEvent(
-        node: node, job: attempt.jobID, attempt: attempt.number, reason: .startedWithoutAcknowledgement,
+        node: node, job: attempt.jobID, attempt: attempt.number, reason: .startedWithoutAcknowledgment,
         at: now)
     else { return nil }
-    uncommitted.append(.violation(node: node, reason: .startedWithoutAcknowledgement))
-    return .startedWithoutAcknowledgement(
+    uncommitted.append(.violation(node: node, reason: .startedWithoutAcknowledgment))
+    return .startedWithoutAcknowledgment(
       node: node, jobID: attempt.jobID.lowercaseHex, attempt: attempt.number)
   }
 

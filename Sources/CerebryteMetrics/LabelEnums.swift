@@ -157,7 +157,7 @@ public enum Reason: String, MetricLabelEnum {
   case suiteMismatch = "suite_mismatch"
   case transcriptMismatch = "transcript_mismatch"
   case sessionUnknown = "session_unknown"
-  case startedWithoutAcknowledgement = "started_without_acknowledgement"
+  case startedWithoutAcknowledgment = "started_without_acknowledgment"
   case fencedNotAssignedToNode = "fenced_not_assigned_to_node"
   // The worker's own refusals of an offer or a cancel (CerebryteJobs' `WorkerRefusal` and `CancelRefusal`, and the
   // worker's checks 7 and 8).
@@ -212,7 +212,7 @@ public enum TransitionReasonLabel: String, MetricLabelEnum {
   case retriesExhausted = "retries_exhausted"
   case expiredBeforeRetry = "expired_before_retry"
   case runtimeExceeded = "runtime_exceeded"
-  case startedWithoutAcknowledgement = "started_without_acknowledgement"
+  case startedWithoutAcknowledgment = "started_without_acknowledgment"
   case lateResult = "late_result"
   case lateRefusal = "late_refusal"
   case fencedSuperseded = "fenced_superseded"
@@ -423,7 +423,7 @@ public enum AlertLabel: String, MetricLabelEnum {
   case sessionSuiteBelowFloor = "session_suite_below_floor"
   case enrollmentResponseRefused = "enrollment_response_refused"
   case enrollmentWithoutToken = "enrollment_without_token"
-  case startedWithoutAcknowledgement = "started_without_acknowledgement"
+  case startedWithoutAcknowledgment = "started_without_acknowledgment"
   case schedulingSettingChanged = "scheduling_setting_changed"
   case livenessThresholdsAtEngineDefaults = "liveness_thresholds_at_engine_defaults"
   case clockBehind = "clock_behind"

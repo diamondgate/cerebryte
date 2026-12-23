@@ -148,7 +148,7 @@ private final class SetRefusals: Sendable {
   let offer = try await harness.offer()
   try await harness.sweep(after: 61)
   try await harness.heartbeat(Fleet.otherMac)
-  // Held: the node may have run it without acknowledgement, so it is offered to no one else yet.
+  // Held: the node may have run it without acknowledgment, so it is offered to no one else yet.
   #expect(try await harness.job(offer.jobID).state == .assigned)
   #expect(try await harness.claim(Fleet.otherMac) == nil)
   // The node's next heartbeat does not list it: it never ran, so the job is requeued.
@@ -249,7 +249,7 @@ func aCopiedOrSameSecondHeartbeatLeavesTheOfferHeld(sameSecond: Bool) async thro
   // A result for it shows the node ran it unacknowledged; it still resolves the job.
   #expect(try await harness.report(offer, .failed).state == .failed)
   #expect(
-    harness.alerts.all == [.startedWithoutAcknowledgement(node: Fleet.mac, jobID: offer.jobID, attempt: 1)])
+    harness.alerts.all == [.startedWithoutAcknowledgment(node: Fleet.mac, jobID: offer.jobID, attempt: 1)])
 }
 
 @Test(.timeLimit(.minutes(1))) func aSideEffectsOfferIsHeldWhenItsNodeGoesSuspect() async throws {
@@ -268,7 +268,7 @@ func aCopiedOrSameSecondHeartbeatLeavesTheOfferHeld(sameSecond: Bool) async thro
 // MARK: Results for attempts never started (docs/spec/job-queue.md, "Offers that lapse")
 
 private func violations(in harness: Harness) throws -> Int64 {
-  try harness.scalar("SELECT count(*) FROM node_events WHERE reason = 'started_without_acknowledgement'")
+  try harness.scalar("SELECT count(*) FROM node_events WHERE reason = 'started_without_acknowledgment'")
 }
 
 @Test(.timeLimit(.minutes(1))) func aResultForAnOfferNeverStartedIsAViolationAndRefused() async throws {
@@ -276,7 +276,7 @@ private func violations(in harness: Harness) throws -> Int64 {
   _ = try await harness.submit()
   let offer = try await harness.offer()
   await expectRejection(.outcomeNotAllowed) { try await harness.report(offer, .succeeded) }
-  let violation = QueueAlert.startedWithoutAcknowledgement(node: Fleet.mac, jobID: offer.jobID, attempt: 1)
+  let violation = QueueAlert.startedWithoutAcknowledgment(node: Fleet.mac, jobID: offer.jobID, attempt: 1)
   #expect(harness.alerts.all == [violation])
   #expect(try violations(in: harness) == 1)
   // Logged and raised once per attempt.
@@ -294,7 +294,7 @@ private func violations(in harness: Harness) throws -> Int64 {
   #expect(harness.alerts.all.isEmpty)
   await expectRejection(.staleAttempt) { try await harness.report(offer, .succeeded) }
   #expect(
-    harness.alerts.all == [.startedWithoutAcknowledgement(node: Fleet.mac, jobID: offer.jobID, attempt: 1)])
+    harness.alerts.all == [.startedWithoutAcknowledgment(node: Fleet.mac, jobID: offer.jobID, attempt: 1)])
   #expect(try violations(in: harness) == 1)
 }
 
@@ -421,7 +421,7 @@ private func cancel(_ offer: Offer, in harness: Harness) async throws -> (Data, 
   // Told to stop, never to start: whatever it reports, it ran it anyway.
   #expect(try await harness.report(offer, .succeeded).state == .succeeded)
   #expect(
-    harness.alerts.all == [.startedWithoutAcknowledgement(node: Fleet.mac, jobID: offer.jobID, attempt: 1)])
+    harness.alerts.all == [.startedWithoutAcknowledgment(node: Fleet.mac, jobID: offer.jobID, attempt: 1)])
 }
 
 @Test(.timeLimit(.minutes(1))) func aHeldOfferListedAfterItsSpecExpiredIsStoppedAsExpired() async throws {

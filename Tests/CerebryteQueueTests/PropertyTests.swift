@@ -68,7 +68,7 @@ func aSeedReplaysTheSameJobHistories(seed: UInt64) async throws {
   let wanted: Set<String> = [
     "offered", "started", "started_by_heartbeat", "refused_by_worker", "canceled_by_submitter",
     "spec_expired", "node_suspect", "fenced_superseded", "runtime_exceeded",
-    "started_without_acknowledgement",
+    "started_without_acknowledgment",
   ]
   #expect(reached.isSuperset(of: wanted), "missed \(wanted.subtracting(reached).sorted())")
 }

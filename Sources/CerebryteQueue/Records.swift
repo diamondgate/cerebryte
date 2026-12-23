@@ -112,7 +112,7 @@ public struct JobPage: Equatable, Sendable {
 /// metrics and alerting consume them (docs/spec/job-queue.md, "Offers that lapse").
 public enum QueueAlert: Equatable, Sendable {
   /// The node reported a result for an attempt it was never told `started`, against the worker contract.
-  case startedWithoutAcknowledgement(node: String, jobID: String, attempt: Int64)
+  case startedWithoutAcknowledgment(node: String, jobID: String, attempt: Int64)
   /// A new roster or a new engine default moved a setting in force; `reason` names which. Values are as on the
   /// wire, in JSON.
   case schedulingSettingChanged(
