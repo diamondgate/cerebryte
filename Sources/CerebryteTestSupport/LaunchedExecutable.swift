@@ -88,6 +88,29 @@ public final class LaunchedExecutable {
     }
   }
 
+  /// The status the process exited with, once it has exited by itself within `timeout`. One still running then is
+  /// stopped, and fails with what it wrote.
+  public func exitStatus(within timeout: Duration = testWaitLimit) async throws -> Int32 {
+    let deadline = ContinuousClock.now.advanced(by: timeout)
+    while process.isRunning {
+      guard ContinuousClock.now < deadline else {
+        stop()
+        throw StillRunning(output: output)
+      }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    return process.terminationStatus
+  }
+
+  /// `name` with `arguments`, run to its exit within `timeout`: its status and everything it wrote.
+  public static func ran(
+    _ name: String, _ arguments: [String], within timeout: Duration = testWaitLimit
+  ) async throws -> (status: Int32, output: String) {
+    let directory = try TemporaryDirectory()
+    let process = try LaunchedExecutable(name, arguments: arguments, outputIn: directory, keeping: directory)
+    return (try await process.exitStatus(within: timeout), process.output)
+  }
+
   /// Ends the process if it still runs: SIGTERM, then SIGKILL if it has not exited within 5 s.
   public func stop() {
     guard process.isRunning else { return }
@@ -116,6 +139,12 @@ public final class LaunchedExecutable {
   public struct NotLogged: Error, CustomStringConvertible {
     public let output: String
     public var description: String { "not logged in time:\n\(output)" }
+  }
+
+  /// The process had not exited in time, and was stopped.
+  public struct StillRunning: Error, CustomStringConvertible {
+    public let output: String
+    public var description: String { "still running, so stopped:\n\(output)" }
   }
 }
 
