@@ -44,6 +44,20 @@ struct TuiConversation: Command {
   }
 
   func run(in environment: Environment, logger: Logger) async throws(Failure) {
+    try await converse(in: environment) { (credentials) throws(Failure) -> any ModelProvider in
+      guard let transport = environment.modelTransport else {
+        throw .local("no_model_transport: there is no way to reach a model provider")
+      }
+      return AnthropicProvider(credentials: credentials, transport: transport)
+    }
+  }
+
+  /// The conversation, answered by the provider `makeProvider` gives for the credential chain, until the operator
+  /// quits. Tests give it a scripted provider.
+  func converse(
+    in environment: Environment,
+    provider makeProvider: (CredentialChain) throws(Failure) -> any ModelProvider
+  ) async throws(Failure) {
     // Checked first, and taken over last: until then Ctrl-C ends the process as it does any command's.
     guard let openTerminal = environment.openTerminal else { throw Self.notATerminal }
     let directory = try StateDirectory.path(option: global.stateDirectory, in: environment)
@@ -55,11 +69,8 @@ struct TuiConversation: Command {
     let invocations = ToolInvocations(
       global: global, environment: toolEnvironment, logger: logger, stderrLines: inbox.notice)
     let signer = try await Self.signer(invocations)
-    guard let transport = environment.modelTransport else {
-      throw .local("no_model_transport: there is no way to reach a model provider")
-    }
     let credentials = Self.credentials(in: environment, logger: logger)
-    let provider = AnthropicProvider(credentials: credentials, transport: transport)
+    let provider = try makeProvider(credentials)
     let files = try await Self.files(in: directory, providers: [provider.id])
     let router: Router
     do throws(RoutingConfigError) {

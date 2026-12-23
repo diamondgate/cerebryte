@@ -36,18 +36,22 @@ enum Substitution: Sendable {
   case holdsSubmitAnswers(HeldAnswer)
   /// The first cancels are answered 409 `roster_changed` and not carried out.
   case refusesCancelsAsRosterChanged(RosterChanges)
-  /// Every request is answered as an honest coordinator answers it, and its body kept: a session's frames and the
-  /// requests they carry alike.
-  case records(RecordedRequests)
+  /// A read of any job answers with its record, its `state_reason` replaced by `text`.
+  case statesReason(String)
+  /// Nothing is changed: for a test that only records what the client sends.
+  case nothing
 }
 
-/// The requests a coordinator received, oldest first.
+/// The requests a coordinator received, as it received them, and its answers, oldest first: a session's frames and
+/// the requests they carry alike.
 final class RecordedRequests: Sendable {
   struct Request: Sendable {
     let method: HTTPRequest.Method
     /// The operation's path template, such as `/jobs/{jobId}/cancel`.
     let path: String
     let body: Data
+    /// The answer's body.
+    let response: Data
   }
 
   private let recorded = Mutex<[Request]>([])
@@ -91,8 +95,10 @@ final class RosterChanges: Sendable {
 }
 
 extension CommandScene {
-  /// The scene's coordinator, making `substitution`.
-  func dishonestApplication(_ substitution: Substitution) throws -> some ApplicationProtocol {
+  /// The scene's coordinator, making `substitution`, and keeping each request and answer in `recording` if given.
+  func dishonestApplication(
+    _ substitution: Substitution, recording: RecordedRequests? = nil
+  ) throws -> some ApplicationProtocol {
     let key = coordinatorKey
     let handlers = RecordedHandlers()
     let queue = queue
@@ -114,7 +120,8 @@ extension CommandScene {
     try CoordinatorAPI(queue: queue, clock: clock, sessions: sessions, logger: log.logger)
       .registerHandlers(
         on: SubstitutingTransport(
-          transport: RecordingTransport(transport: router, recorded: handlers), substitution: substitution),
+          transport: RecordingTransport(transport: router, recorded: handlers), substitution: substitution,
+          recording: recording),
         middlewares: [ErrorHandlingMiddleware()])
     // The API holds the session service weakly; the application holds it, as the coordinator's does.
     return Application(
@@ -123,22 +130,39 @@ extension CommandScene {
   }
 }
 
-/// Runs `body` with the address of the scene's coordinator making `substitution`.
+/// Runs `body` with the address of the scene's coordinator making `substitution`, keeping each request and answer
+/// in `recording` if given.
 func serving(
-  _ scene: CommandScene, making substitution: Substitution, _ body: @Sendable (String) async throws -> Void
+  _ scene: CommandScene, making substitution: Substitution, recording: RecordedRequests? = nil,
+  _ body: @Sendable (String) async throws -> Void
 ) async throws {
-  try await serving(try scene.dishonestApplication(substitution), body)
+  try await serving(try scene.dishonestApplication(substitution, recording: recording), body)
 }
 
-/// Registers each handler with `transport`, changed as `substitution` says.
+/// Registers each handler with `transport`, changed as `substitution` says, and recorded as received.
 private struct SubstitutingTransport: ServerTransport {
   typealias Handler = RecordedHandlers.Handler
 
   let transport: any ServerTransport
   let substitution: Substitution
+  let recording: RecordedRequests?
 
   func register(_ handler: @escaping Handler, method: HTTPRequest.Method, path: String) throws {
-    try transport.register(substituted(handler, method: method, path: path), method: method, path: path)
+    var registered = substituted(handler, method: method, path: path)
+    if let recording { registered = recorded(registered, in: recording, method: method, path: path) }
+    try transport.register(registered, method: method, path: path)
+  }
+
+  private func recorded(
+    _ handler: @escaping Handler, in recording: RecordedRequests, method: HTTPRequest.Method, path: String
+  ) -> Handler {
+    { request, body, metadata in
+      let bytes = try await collected(body)
+      let (response, answer) = try await handler(request, bytes.map { HTTPBody($0) }, metadata)
+      let answered = try await collected(answer)
+      recording.record(.init(method: method, path: path, body: bytes ?? Data(), response: answered ?? Data()))
+      return (response, answered.map { HTTPBody($0) })
+    }
   }
 
   private func substituted(_ handler: @escaping Handler, method: HTTPRequest.Method, path: String) -> Handler
@@ -207,20 +231,26 @@ private struct SubstitutingTransport: ServerTransport {
         let (response, _) = try await handler(request, body, metadata)
         return (response, HTTPBody(bytes))
       }
-    case (.records(let requests), _, _):
+    case (.statesReason(let text), .get, "/jobs/{jobId}"):
       return { request, body, metadata in
-        guard let body else {
-          requests.record(.init(method: method, path: path, body: Data()))
-          return try await handler(request, nil, metadata)
-        }
-        let bytes = try await Data(collecting: body, upTo: 1 << 24)
-        requests.record(.init(method: method, path: path, body: bytes))
-        return try await handler(request, HTTPBody(bytes), metadata)
+        let (response, answer) = try await handler(request, body, metadata)
+        guard let bytes = try await collected(answer) else { return (response, nil) }
+        guard var job = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+          job["state_reason"] != nil
+        else { return (response, HTTPBody(bytes)) }
+        job["state_reason"] = text
+        return (response, HTTPBody(try JSONSerialization.data(withJSONObject: job)))
       }
     default:
       return handler
     }
   }
+}
+
+/// The bytes of `body`, which can be read only once.
+private func collected(_ body: HTTPBody?) async throws -> Data? {
+  guard let body else { return nil }
+  return try await Data(collecting: body, upTo: 1 << 24)
 }
 
 /// `answer`, a job's JSON, naming job `jobID` instead.

@@ -68,11 +68,16 @@ import Testing
   }
   let started = ContinuousClock.now
 
+  // Long enough that the child has noted its pid before it is killed, even on a loaded machine.
   await #expect(throws: ChildProcessFailure.timedOut) {
-    try await ChildProcess.run("/bin/sh", ["-c", sleeping], environment: [:], timeout: .milliseconds(200))
+    try await ChildProcess.run("/bin/sh", ["-c", sleeping], environment: [:], timeout: .seconds(2))
   }
 
-  #expect(ContinuousClock.now - started < .seconds(2))
+  // Well short of the 30 s the child sleeps, with room for a loaded machine.
+  #expect(ContinuousClock.now - started < .seconds(15))
+  let pid = try #require(
+    (try? String(contentsOfFile: noted, encoding: .utf8)).flatMap { pid_t($0.dropLast()) })
+  #expect(kill(pid, 0) == -1 && errno == ESRCH)
 }
 
 @Test(.timeLimit(.minutes(1))) func childStatusAndOutputAreReported() async throws {

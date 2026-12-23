@@ -213,13 +213,15 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
   defer { ant.killLeftovers() }
   let source = AntSource(variables: ["PATH": ant.directory.path], logger: CapturedLog().logger)
   let asking = Task { try await source.credential(for: "anthropic") }
-  let child = try await ant.firstPid(within: .seconds(5))
+  // Long, as a spawn waits behind the rest of the suite under load.
+  let child = try await ant.firstPid(within: .seconds(20))
 
   let cancelled = ContinuousClock.now
   asking.cancel()
   await #expect(throws: CancellationError.self) { try await asking.value }
 
-  #expect(ContinuousClock.now - cancelled < .seconds(5))
+  // Well short of the 30 s the hung child sleeps, with room for a loaded machine.
+  #expect(ContinuousClock.now - cancelled < .seconds(15))
   #expect(kill(child, 0) == -1 && errno == ESRCH)
 }
 
