@@ -53,7 +53,7 @@ This adds `Signed-off-by: Your Name <you@example.com>`, matching your git author
 - **Dependencies:** prefer the standard library and existing dependencies. New packages need a reason in the pull request.
 - **Docs:** a change that adds a build or runtime requirement, or changes setup or deployment, updates [Getting started](docs/getting-started.md) or [Deployment](docs/deployment.md) in the same pull request.
 - **Diagrams** are Mermaid, kept narrow: GitHub draws pan and zoom controls over the right-hand edge of a wide diagram. Lay chains of more than three boxes out top-down (`flowchart TD`), and break long labels with `<br/>`. Sequence diagrams stretch to the full width, so give them side margin: `%%{init: {"sequence": {"diagramMarginX": 160}}}%%`. Check the rendered page before merging.
-- **Spelling:** American English, in names, wire values and docs alike. A guard test fails on the British spellings the engine once used, outside a short list of names others own.
+- **Spelling:** American English, in names, wire values and docs alike. A guard test, and `scripts/spelling_guard.py` on every pull request, fail on the British spellings the engine once used, outside a short list of names others own. Both read their rules from `scripts/spelling-rules.json`.
 - **Commits:** [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `chore:` …), imperative mood.
 - **Never commit secrets**, credentials or real fleet configuration.
 

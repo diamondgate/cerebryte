@@ -3,114 +3,120 @@ import Testing
 
 // The project spells in American English, wire values included: once engines of different versions talk to each
 // other, renaming a value is a compatibility step. These fail on the British spellings the engine once used, in
-// everything it ships and documents.
+// everything it ships and documents. The spellings, the exceptions and the self-check cases are in
+// scripts/spelling-rules.json, which scripts/spelling_guard.py reads too; CI runs that one on every pull request,
+// docs-only ones included.
 
 private let packageDirectory = URL(fileURLWithPath: #filePath)
   .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
-private let checkedPaths = [
-  "Sources", "Plugins", "docs", "spec", "Package.swift", "README.md", "CONTRIBUTING.md",
-]
-
-/// What every British spelling starts with, lowercased: a line holding none needs no closer look.
-private let britishStems = [
-  "cancell", "catalogu", "labell", "authoris", "honour", "artefact", "acknowledgement", "misspelt",
-]
-
-// Computed, since a regex is not Sendable.
-
-/// A British spelling, without the rest of its word: a pattern for the whole word backtracks too far on the
-/// long base64 lines of the vectors.
-private var britishSpelling: Regex<Substring> {
-  /(?i)cancell(?:ed|ing|ers?)|catalogu|labell(?:ed|ing)|authoris|honour|artefact|acknowledgement|misspelt/
-}
-
-/// Names others own, which keep their spelling. `path` nil means anywhere.
-private struct Exception {
-  let path: String?
-  let pattern: Regex<Substring>
-}
-
-private var exceptions: [Exception] {
-  [
-    // Swift's own cancellation check, on a task and on a task group.
-    Exception(path: nil, pattern: /\bTask\.isCancelled\b/),
-    Exception(path: nil, pattern: /\bgroup\.isCancelled\b/),
-    // A word of the BIP-39 list, which fingerprints encode with; changing it would change every fingerprint.
-    Exception(path: "Sources/CerebryteEnrollment/FingerprintWords.swift", pattern: /\bartefact\b/),
-  ]
-}
-
 @Test(.timeLimit(.minutes(1))) func nothingTheEngineShipsOrDocumentsUsesBritishSpelling() throws {
-  let files = try checkedFiles()
-  var used = Array(repeating: false, count: exceptions.count)
+  let rules = try SpellingRules.load()
+  let files = try checkedFiles(rules)
+  var used = Set<Int>()
   for file in files {
     let path = relativePath(of: file)
     let text = try #require(String(data: try Data(contentsOf: file), encoding: .utf8), "\(path) is not UTF-8")
     for (number, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
-      let found = britishSpellings(in: String(line), at: path) { used[$0] = true }
-      for word in found {
+      for word in rules.britishWords(in: String(line), at: path, used: { used.insert($0) }) {
         Issue.record("\(path):\(number + 1): \(word)")
       }
     }
   }
-  #expect(files.count > 250, "found only \(files.count) files under \(packageDirectory.path)")
-  for (index, wasUsed) in used.enumerated() where !wasUsed {
+  #expect(files.count > rules.minimumFiles, "found only \(files.count) files under \(packageDirectory.path)")
+  for index in rules.exceptions.indices where !used.contains(index) {
     Issue.record("exception \(index) matches nothing any longer; remove it")
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func theGuardFindsEverySpellingAndTheExceptionsHideNothingElse() {
-  let british = [
-    "cancelled", "Cancelled", "CANCELLED", "uncancelled", "cancelling", "canceller", "cancellers",
-    "cancelled_by_submitter", "neverRanCancelled", "cancelledCatalogue", "catalogue", "Catalogued",
-    "cataloguing", "MetricCatalogue", "relabelled", "labelling", "authorised", "authorisation", "honour",
-    "honoured", "artefact", "acknowledgement", "Acknowledgement", "startedWithoutAcknowledgement",
-    "started_without_acknowledgement", "misspelt",
-  ]
-  for word in british {
-    #expect(britishSpellings(in: "a \(word) b", at: "Sources/A.swift") == [word])
+@Test(.timeLimit(.minutes(1))) func theGuardFindsEverySpellingAndTheExceptionsHideNothingElse() throws {
+  let rules = try SpellingRules.load()
+  for check in rules.selfCheck {
+    #expect(rules.britishWords(in: check.line, at: check.path) == check.words, "\(check.path): \(check.line)")
   }
-  let american = """
-    canceled canceling canceler catalog cataloged relabeled labeling authorized honored artifact acknowledgment \
-    started_without_acknowledgment misspelled cancellation \
-    CancellationError checkCancellation withTaskCancellationHandler Task.isCancelled group.isCancelled
-    """
-  #expect(britishSpellings(in: american, at: "Sources/A.swift").isEmpty)
-
-  // An exception covers its own name and place only.
-  for line in [
-    "job.isCancelled", "isCancelled", "Task.isCancelledJob", "myTask.isCancelled", "taskgroup.isCancelled",
-    "Task.isCancelled && cancelled",
-  ] {
-    #expect(!britishSpellings(in: line, at: "Sources/A.swift").isEmpty, "\(line)")
+  let found = rules.selfCheck.flatMap(\.words).joined(separator: " ").lowercased()
+  for stem in rules.stems {
+    #expect(found.contains(stem), "no self-check case finds \(stem)")
   }
-  let words = "Sources/CerebryteEnrollment/FingerprintWords.swift"
-  #expect(britishSpellings(in: "art artefact artist", at: words).isEmpty)
-  #expect(britishSpellings(in: "art artefact artist", at: "Sources/Other.swift") == ["artefact"])
-  #expect(britishSpellings(in: "artefacts", at: words) == ["artefacts"])
-  #expect(britishSpellings(in: "artefact cancelled", at: words) == ["cancelled"])
 }
 
-/// The words of `line`, in the file at `path`, that hold a British spelling, once each exception that applies
-/// there is blanked out; `used` gets the index of each exception that blanked something.
-private func britishSpellings(in line: String, at path: String, used: (Int) -> Void = { _ in }) -> [String] {
-  let lowered = line.lowercased()
-  guard britishStems.contains(where: { lowered.contains($0) }) else { return [] }
-  var text = line
-  for (index, exception) in exceptions.enumerated() where exception.path == nil || exception.path == path {
-    let ranges = text.ranges(of: exception.pattern)
-    if !ranges.isEmpty { used(index) }
-    for range in ranges.reversed() {
-      text.replaceSubrange(range, with: String(repeating: " ", count: text[range].count))
+/// scripts/spelling-rules.json, compiled.
+private struct SpellingRules {
+  struct Exception {
+    let path: String?
+    let pattern: Regex<AnyRegexOutput>
+  }
+
+  struct SelfCheck: Decodable {
+    let path: String
+    let line: String
+    let words: [String]
+  }
+
+  private struct File: Decodable {
+    struct Spelling: Decodable {
+      let stem: String
+      let pattern: String
     }
+
+    struct Exception: Decodable {
+      let path: String?
+      let pattern: String
+    }
+
+    let checkedPaths: [String]
+    let minimumFiles: Int
+    let spellings: [Spelling]
+    let exceptions: [Exception]
+    let selfCheck: [SelfCheck]
   }
-  var words: [Range<String.Index>] = []
-  for match in text.matches(of: britishSpelling) {
-    let word = wordRange(around: match.range, in: text)
-    if words.last != word { words.append(word) }
+
+  let checkedPaths: [String]
+  let minimumFiles: Int
+  /// What each spelling starts with, lowercased: a line holding none needs no closer look.
+  let stems: [String]
+  /// Every spelling, without the rest of its word: a pattern for the whole word backtracks too far on the long
+  /// base64 lines of the vectors.
+  let spelling: Regex<AnyRegexOutput>
+  let exceptions: [Exception]
+  let selfCheck: [SelfCheck]
+
+  static func load() throws -> SpellingRules {
+    let decoder = JSONDecoder()
+    decoder.keyDecodingStrategy = .convertFromSnakeCase
+    let file = try decoder.decode(
+      File.self,
+      from: Data(contentsOf: packageDirectory.appendingPathComponent("scripts/spelling-rules.json")))
+    // Simple word boundaries, as Python's: Swift's default Unicode ones would read `x.Task` as one word.
+    return SpellingRules(
+      checkedPaths: file.checkedPaths, minimumFiles: file.minimumFiles, stems: file.spellings.map(\.stem),
+      spelling: try Regex(file.spellings.map(\.pattern).joined(separator: "|")).ignoresCase(),
+      exceptions: try file.exceptions.map {
+        Exception(path: $0.path, pattern: try Regex($0.pattern).wordBoundaryKind(.simple))
+      },
+      selfCheck: file.selfCheck)
   }
-  return words.map { String(text[$0]) }
+
+  /// The words of `line`, in the file at `path`, that hold a British spelling, once each exception that applies
+  /// there is blanked out; `used` gets the index of each exception that blanked something.
+  func britishWords(in line: String, at path: String, used: (Int) -> Void = { _ in }) -> [String] {
+    let lowered = line.lowercased()
+    guard stems.contains(where: { lowered.contains($0) }) else { return [] }
+    var text = line
+    for (index, exception) in exceptions.enumerated() where exception.path == nil || exception.path == path {
+      let ranges = text.ranges(of: exception.pattern)
+      if !ranges.isEmpty { used(index) }
+      for range in ranges.reversed() {
+        text.replaceSubrange(range, with: String(repeating: " ", count: text[range].count))
+      }
+    }
+    var words: [Range<String.Index>] = []
+    for match in text.matches(of: spelling) {
+      let word = wordRange(around: match.range, in: text)
+      if words.last != word { words.append(word) }
+    }
+    return words.map { String(text[$0]) }
+  }
 }
 
 /// `range` widened to the whole identifier or word it lies in.
@@ -127,8 +133,8 @@ private func wordRange(around range: Range<String.Index>, in text: String) -> Ra
   return start..<end
 }
 
-private func checkedFiles() throws -> [URL] {
-  try checkedPaths.flatMap { name -> [URL] in
+private func checkedFiles(_ rules: SpellingRules) throws -> [URL] {
+  try rules.checkedPaths.flatMap { name -> [URL] in
     let url = packageDirectory.appendingPathComponent(name)
     var isDirectory: ObjCBool = false
     try #require(
