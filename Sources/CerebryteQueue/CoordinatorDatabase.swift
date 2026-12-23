@@ -38,6 +38,7 @@ public enum CoordinatorDatabase {
   }
 
   static let queueMigrations = [
+    // Edited once, in place, before any deployment: see docs/operations.md#going-back-to-an-older-engine.
     Migration(
       component: "queue", version: 1,
       sql: """

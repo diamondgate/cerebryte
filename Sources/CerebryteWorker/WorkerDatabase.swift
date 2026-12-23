@@ -18,6 +18,7 @@ public enum WorkerDatabase {
     .flatMap { $0 })
 
   static let workerMigrations = [
+    // Edited once, in place, before any deployment: see docs/operations.md#going-back-to-an-older-engine.
     Migration(
       component: "worker", version: 1,
       sql: """
