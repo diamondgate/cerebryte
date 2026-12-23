@@ -169,6 +169,14 @@ A count that keeps rising points at clients on a slow network, for which the dea
 
 The worker's scrape listener has the same limit, `metrics_scrape_connections_max` ([Worker settings](#worker-settings)). The worker holds back a fixed 64 descriptors beside it, not a setting. With `--metrics-listen` it makes the same check as `serve`, before anything in its state directory is made or opened: it refuses to start when the descriptors open, the listener's socket, its limit plus 3, and the 64 add up to more than it may open. The 64 are not sized for the worker's own connections to the coordinator, which its HTTP client opens as it needs them, or for descriptors a job's task opens; the built-in diagnostic task opens none.
 
+A listener stops as its process does: `serve` on SIGTERM or SIGINT, or when another part of it fails, and the worker's scrape listener with the worker. As it stops, it can accept a connection in the moment its accept loop ends, before the connection is handed over to be served. Such a connection is closed unanswered: its client sees it close with no answer, and can try again once the process is back. Each listener logs these at most once per 60 s:
+
+| Token | Level | Metadata |
+|---|---|---|
+| `listener_connection_unserved` | info | `listener` (`api` or `scrape`), `suppressed` (the connections of that listener closed unserved and not logged since its last line) |
+
+While its accept loop runs, a listener hands every connection it accepts over to be served, so a line logged other than as the process stops points at a defect.
+
 ### Rate limits
 
 Each identity has two budgets, held in memory only, so a restart makes them whole again: one for its requests, `rate_limit_requests_per_minute`, and one for its hellos, `rate_limit_handshakes_per_minute` ([Coordinator settings](#coordinator-settings)). Hellos have a budget of their own, so hellos sent to force new handshakes cannot starve the requests of a session already open. A budget holds a minute's worth, which can be spent at once, and refills at its rate: at the defaults, one request every 100 ms and one hello every 5 s. A worker's steady load is under about 30 requests a minute.

@@ -66,7 +66,9 @@ public enum ScrapeListener {
       logger: logger)
     return Application(
       responder: ScrapeResponder(operations: router.buildResponder(), gate: gate),
-      server: .http1(configuration: .init(idleTimeout: .seconds(configuration.idleTimeoutSeconds))),
+      server: .http1(
+        configuration: .init(idleTimeout: .seconds(configuration.idleTimeoutSeconds)),
+        closingUnserved: UnservedConnections(listener: .scrape, clock: clock, logger: logger)),
       configuration: .init(
         address: .hostname(address.host, port: address.port), availableConnectionsDelegate: limit),
       onServerRunning: { channel in await onServerRunning(channel.localAddress?.port) },
