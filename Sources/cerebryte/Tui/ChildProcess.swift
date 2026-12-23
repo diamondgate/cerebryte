@@ -32,6 +32,8 @@ enum ChildProcessFailure: Error, Equatable, CustomStringConvertible {
 enum ChildProcess {
   /// The most standard output kept, in bytes.
   static let outputLimit = 64 * 1024
+  /// How long a read waits before looking again whether its run was canceled.
+  private static let cancelCheckInterval = Duration.milliseconds(50)
 
   /// Runs the program at `path` with `arguments`, in `environment` less what a child is never given (``scrubbed``),
   /// until it exits or `timeout` passes. SIGINT, SIGTERM and SIGHUP are reset to their default action and no
@@ -40,7 +42,10 @@ enum ChildProcess {
   /// is killed and reaped, and so is one whose task is canceled, at once.
   ///
   /// The child stays in this process's process group, so a Ctrl-C or a closed terminal reaches it as it reaches
-  /// this process. Only the child is killed, not what it started: `ant` is a single process.
+  /// this process, and it can use the terminal as this process can. Killing it kills what it started too, found by
+  /// following the process tree down from it (``killTree(from:maximumPasses:)``): a process that has left that tree,
+  /// such as one whose parent had exited already, is not found, nor, rarely, one started while the tree is being
+  /// stopped. Such a process may hold the child's output open, so the output is not read past a kill.
   static func run(
     _ path: String, _ arguments: [String], environment: [String: String], timeout: Duration
   ) async throws(ChildProcessFailure) -> (status: Int32, stdout: Data) {
@@ -89,7 +94,7 @@ enum ChildProcess {
     child.started(pid)
     let output: Data
     do {
-      output = try read(readEnd, until: deadline)
+      output = try read(readEnd, until: deadline, child)
     } catch {
       killAndReap(pid, child)
       throw error
@@ -145,18 +150,20 @@ enum ChildProcess {
     return .success(body(&attributes))
   }
 
-  /// Everything the child writes until it closes its output, or throws at the deadline or past the limit.
-  private static func read(_ descriptor: Int32, until deadline: ContinuousClock.Instant)
-    throws(ChildProcessFailure)
-    -> Data
-  {
+  /// Everything the child writes until it closes its output, or throws at the deadline, past the limit, or once
+  /// the run is canceled.
+  private static func read(
+    _ descriptor: Int32, until deadline: ContinuousClock.Instant, _ child: RunningChild
+  ) throws(ChildProcessFailure) -> Data {
     var output = Data()
     var buffer = [UInt8](repeating: 0, count: 16 * 1024)
     while true {
+      guard !child.isCanceled else { throw .canceled }
       let left = deadline - .now
       guard left > .zero else { throw .timedOut }
+      let wait = min(left, cancelCheckInterval)
       var ready = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
-      let polled = poll(&ready, 1, Int32(min((left / .milliseconds(1)).rounded(.up), Double(Int32.max))))
+      let polled = poll(&ready, 1, Int32((wait / .milliseconds(1)).rounded(.up)))
       if polled < 0, errno != EINTR { throw .cannotRead(errno) }
       guard polled > 0 else { continue }
       let count = Darwin.read(descriptor, &buffer, buffer.count)
@@ -188,28 +195,34 @@ enum ChildProcess {
   }
 
   private static func killAndReap(_ pid: pid_t, _ child: RunningChild) {
-    _ = kill(pid, SIGKILL)
+    child.kill()
     _ = try? reaped(pid, child, waiting: true)
   }
 
   /// The status of a child that has exited, which is then reaped; nil while it runs, unless `waiting`. It is seen
   /// to exit before it is reaped, and forgotten in between, so that a cancel never signals its pid once the system
-  /// may have given it to another process.
+  /// may have given it to another process. A wait that fails forgets it too, as it may have been reaped elsewhere.
   private static func reaped(_ pid: pid_t, _ child: RunningChild, waiting: Bool) throws(ChildProcessFailure)
     -> Int32?
   {
     var info = siginfo_t()
     let options = WEXITED | WNOWAIT | (waiting ? 0 : WNOHANG)
     while waitid(P_PID, id_t(pid), &info, options) != 0 {
-      guard errno == EINTR else { throw .cannotRead(errno) }
+      guard errno == EINTR else { throw forgotten(child, after: errno) }
     }
     guard info.si_pid == pid else { return nil }
     child.exited()
     var status: Int32 = 0
     while waitpid(pid, &status, 0) < 0 {
-      guard errno == EINTR else { throw .cannotRead(errno) }
+      guard errno == EINTR else { throw forgotten(child, after: errno) }
     }
     return decoded(status)
+  }
+
+  /// Forgets the child's pid after a wait that failed with `number`, and gives the failure to throw.
+  private static func forgotten(_ child: RunningChild, after number: Int32) -> ChildProcessFailure {
+    child.exited()
+    return .cannotRead(number)
   }
 
   /// The exit code, or 128 plus the signal that ended the child, as a shell reports it.
@@ -217,14 +230,59 @@ enum ChildProcess {
     let signal = status & 0x7F
     return signal == 0 ? (status >> 8) & 0xFF : 128 + signal
   }
+
+  /// Stops `root`, which must not yet be reaped, and the processes descended from it, then kills them all, children
+  /// first. Each is stopped before its children are listed. That narrows two windows without closing them: a fork
+  /// under way when its parent is stopped still completes, and a stopped parent blocked in `waitpid` still reaps,
+  /// which frees the pid it reaped. The walk ends after two passes in a row, a few milliseconds apart, find no new
+  /// process, or after `maximumPasses`, as when one refuses to stop and keeps forking; then what was found is
+  /// killed.
+  static func killTree(from root: pid_t, maximumPasses: Int = 32) {
+    guard isKillable(root) else { return }
+    _ = kill(root, SIGSTOP)
+    var tree = [root]
+    var quietPasses = 0
+    var passes = 0
+    while quietPasses < 2, passes < maximumPasses {
+      if quietPasses > 0 { usleep(3_000) }
+      passes += 1
+      var grew = false
+      for parent in tree {
+        for child in children(of: parent) where isKillable(child) && !tree.contains(child) {
+          _ = kill(child, SIGSTOP)
+          tree.append(child)
+          grew = true
+        }
+      }
+      quietPasses = grew ? 0 : quietPasses + 1
+    }
+    for pid in tree.reversed() { _ = kill(pid, SIGKILL) }
+  }
+
+  /// Whether `pid` may be stopped and killed as part of a tree: never launchd, this process, or a pid that `kill`
+  /// reads as a process group.
+  static func isKillable(_ pid: pid_t) -> Bool { pid > 1 && pid != getpid() }
+
+  /// The pids of `parent`'s children, as the system lists them now.
+  private static func children(of parent: pid_t) -> [pid_t] {
+    var pids = [pid_t](repeating: 0, count: 16)
+    while true {
+      let count = pids.withUnsafeMutableBytes { proc_listchildpids(parent, $0.baseAddress, Int32($0.count)) }
+      guard count > 0 else { return [] }
+      // A full buffer may have left some out.
+      if Int(count) < pids.count { return Array(pids[..<Int(count)]) }
+      pids = [pid_t](repeating: 0, count: pids.count * 2)
+    }
+  }
 }
 
 /// The child a run started, so that canceling the run kills it at once. Its pid is held only until it is about to
-/// be reaped.
+/// be reaped, or a wait for it fails, and it is killed, with what it started, at most once.
 private final class RunningChild: Sendable {
   private struct State {
     var pid: pid_t?
     var canceled = false
+    var killed = false
   }
 
   private let state = Mutex(State())
@@ -235,16 +293,25 @@ private final class RunningChild: Sendable {
   func started(_ pid: pid_t) {
     state.withLock { state in
       state.pid = pid
-      if state.canceled { _ = kill(pid, SIGKILL) }
+      if state.canceled { Self.kill(&state) }
     }
   }
 
   func cancel() {
     state.withLock { state in
       state.canceled = true
-      if let pid = state.pid { _ = kill(pid, SIGKILL) }
+      Self.kill(&state)
     }
   }
 
+  /// Kills the child and what it started, unless it is reaped or killed already.
+  func kill() { state.withLock { Self.kill(&$0) } }
+
   func exited() { state.withLock { $0.pid = nil } }
+
+  private static func kill(_ state: inout State) {
+    guard let pid = state.pid, !state.killed else { return }
+    state.killed = true
+    ChildProcess.killTree(from: pid)
+  }
 }
