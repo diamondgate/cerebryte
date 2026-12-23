@@ -492,14 +492,17 @@ extension DevelopmentFleet {
   // MARK: Owner-only files
 
   /// Takes the lock at `path`, a file created mode 0600 if missing, or refuses if another run holds it. Answers the
-  /// descriptor to close, which releases it.
+  /// descriptor to close, which releases it. It is a record lock, which belongs to this process: a process forked
+  /// from it has no part in it, where a `flock` lock lasts as long as any copy of its descriptor, such as one held
+  /// by a child that has forked and not yet executed.
   private static func lockExclusively(_ path: String) throws -> Int32 {
     let descriptor = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
     guard descriptor >= 0 else { throw DevelopmentFleetError.unreadable(path, errno: errno) }
-    guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+    var whole = flock(l_start: 0, l_len: 0, l_pid: 0, l_type: Int16(F_WRLCK), l_whence: Int16(SEEK_SET))
+    guard fcntl(descriptor, F_SETLK, &whole) == 0 else {
       let code = errno
       close(descriptor)
-      if code == EWOULDBLOCK { throw DevelopmentFleetError.enrollmentBusy(path) }
+      if code == EAGAIN || code == EACCES { throw DevelopmentFleetError.enrollmentBusy(path) }
       throw DevelopmentFleetError.unreadable(path, errno: code)
     }
     return descriptor
