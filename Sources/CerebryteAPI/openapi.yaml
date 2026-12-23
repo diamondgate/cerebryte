@@ -57,8 +57,9 @@ info:
     of another submitter; 409 replays, conflicts and stale attempts; 413
     bodies over the size limit (1 MiB for a job spec or a roster, 4 MiB for an
     enrollment response, a session frame's largest size for a frame, 64 KiB
-    otherwise); 415 other media types; 429
-    per-identity limits; 503 with
+    otherwise); 415 other media types; 429 per-identity limits, with
+    `Retry-After` for `rate_limited`, an identity over its request or
+    handshake budget (docs/operations.md, "Rate limits"); 503 with
     `Retry-After` when the coordinator has no roster, a stale roster or an
     unavailable store, has no identity to answer sessions as
     (`session_unavailable`), or holds as many sessions as it allows
@@ -600,7 +601,10 @@ paths:
         `roster.read`, so an identity with no roster yet signs under version 0,
         catches up and asks again. A
         request checked under a roster replaced before it was answered is
-        refused unrecorded with 409 `roster_changed`; send it again.
+        refused unrecorded with 409 `roster_changed`; send it again. Outside
+        a session, an answered read is charged to its signer's request budget,
+        and one over it is refused 429 `rate_limited` with `Retry-After`
+        (docs/operations.md, "Rate limits").
       x-cerebryte-authz:
         permission: roster.read
         scopes: []
@@ -1039,7 +1043,10 @@ paths:
         `session_capacity` when the coordinator holds as many sessions as it
         allows, or as many pending; at an identity's own limit its longest-idle
         session is ended instead (docs/operations.md, "Coordinator settings").
-        503 `session_unavailable` as for `getSessionResponder`.
+        429 `rate_limited`, with `Retry-After`, once its signer is over its
+        handshake budget: checked after the hello verified and was recorded,
+        and nothing is held or ended for it (docs/operations.md, "Rate
+        limits"). 503 `session_unavailable` as for `getSessionResponder`.
       x-cerebryte-authz:
         permission: handshake-signers
         scopes: []
@@ -1325,7 +1332,7 @@ components:
       description: The request was refused; see `reason`.
       headers:
         Retry-After:
-          description: Seconds to wait before retrying (503 only).
+          description: Seconds to wait before retrying (503, and 429 `rate_limited`).
           schema:
             type: integer
             format: int64
