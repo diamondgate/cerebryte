@@ -86,3 +86,17 @@ extension Fleet {
       : .development(developmentKey)
   }
 }
+
+/// `encoded`, an enrollment envelope, naming `tokenID` or `requestID` in place of its own. The coordinator opens no
+/// envelope, so anyone can send one naming whatever ids they like, with no key at all.
+public func enrollmentEnvelope(_ encoded: Data, naming tokenID: UUID? = nil, request requestID: UUID? = nil)
+  -> Data
+{
+  var renamed = encoded
+  // A version (2 bytes), then the token id and the request id, 16 bytes each (docs/spec/enrollment.md, "Request").
+  if let tokenID { renamed.replaceSubrange(2..<18, with: withUnsafeBytes(of: tokenID.uuid) { Data($0) }) }
+  if let requestID {
+    renamed.replaceSubrange(18..<34, with: withUnsafeBytes(of: requestID.uuid) { Data($0) })
+  }
+  return renamed
+}

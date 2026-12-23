@@ -6,7 +6,8 @@ import Testing
 
 @testable import CerebryteSession
 
-// Frames (docs/spec/session.md, "Frames"): every refusal ends the session, and a session that ended opens nothing.
+// Frames (docs/spec/session.md, "Frames"): a frame refused before it opens changes nothing, so the next genuine frame
+// opens as if it had not come; one that opens and then breaks the rules ends the session, which then opens nothing.
 
 private let request = SessionRequest(method: "GET", path: "/jobs/7")
 private let response = SessionResponse(status: 200, contentType: "application/json", body: Data("{}".utf8))
@@ -65,36 +66,42 @@ private func sealRaw(
   #expect(Frame.sessionID(of: Data()) == nil)
 }
 
-@Test(.timeLimit(.minutes(1))) func aReplayedFrameEndsTheSession() throws {
+/// One whole exchange more: what shows a session goes on as if a refused frame had not come.
+private func exchangeOnce(_ initiator: InitiatorSession, _ responder: ResponderSession) throws {
+  #expect(try responder.open(try initiator.seal(request)) == .request(request))
+  #expect(try initiator.open(try responder.seal(response)) == .response(response))
+}
+
+@Test(.timeLimit(.minutes(1))) func aReplayedFrameIsRefusedAndChangesNothing() throws {
   let (initiator, responder) = try SessionFleet().open()
   let frame = try initiator.seal(request)
   _ = try responder.open(frame)
   let answer = try responder.seal(response)
   #expect(throws: SessionFrameError.rejected(.counterOutOfOrder)) { try responder.open(frame) }
-  #expect(responder.end == .frameRejected)
+  #expect(responder.end == nil)
   _ = try initiator.open(answer)
-  _ = try initiator.seal(request)
+  _ = try responder.open(try initiator.seal(request))
   #expect(throws: SessionFrameError.rejected(.counterOutOfOrder)) { try initiator.open(answer) }
+  #expect(initiator.end == nil)
+  #expect(try initiator.open(try responder.seal(response)) == .response(response))
+  try exchangeOnce(initiator, responder)
 }
 
-@Test(.timeLimit(.minutes(1))) func aSkippedFrameEndsTheSession() throws {
-  let (initiator, responder) = try SessionFleet().open()
-  _ = try sealRequest(initiator)
-  let second = try sealRequest(initiator)
-  #expect(throws: SessionFrameError.rejected(.counterOutOfOrder)) { try responder.open(second) }
-}
-
-@Test(.timeLimit(.minutes(1))) func reorderedFramesEndTheSession() throws {
+/// A frame ahead of its turn is refused, and opens once the frames before it have.
+@Test(.timeLimit(.minutes(1))) func reorderedFramesAreRefusedAndChangeNothing() throws {
   let (initiator, responder) = try SessionFleet().open()
   let first = try sealRequest(initiator)
   let second = try sealRequest(initiator)
   #expect(throws: SessionFrameError.rejected(.counterOutOfOrder)) { try responder.open(second) }
-  #expect(throws: SessionFrameError.ended(.frameRejected)) { try responder.open(first) }
+  #expect(responder.end == nil)
+  #expect(try responder.open(first) == .request(request))
+  _ = try responder.seal(response)
+  #expect(try responder.open(second) == .request(request))
 }
 
 /// A counter that is not the next one is refused for itself: here the frame was sealed with that header, so it would
 /// otherwise open.
-@Test(.timeLimit(.minutes(1))) func aFrameSealedUnderAnotherCounterEndsTheSession() throws {
+@Test(.timeLimit(.minutes(1))) func aFrameSealedUnderAnotherCounterIsRefused() throws {
   let (initiator, responder) = try SessionFleet().open()
   let frame = try initiator.channel.withLock { channel in
     try Frame.seal(
@@ -103,87 +110,135 @@ private func sealRaw(
       with: &channel.sender)
   }
   #expect(throws: SessionFrameError.rejected(.counterOutOfOrder)) { try responder.open(frame) }
+  #expect(responder.end == nil)
+  #expect(responder.channel.withLock { $0.received } == 1)
 }
 
-@Test(.timeLimit(.minutes(1))) func aTruncatedOrExtendedFrameEndsTheSession() throws {
+@Test(.timeLimit(.minutes(1))) func aTruncatedOrExtendedFrameIsRefusedAndChangesNothing() throws {
   let fleet = try SessionFleet()
   let changes: [(Data) -> Data] = [{ $0.dropLast() }, { $0 + Data([0]) }, { $0.prefix(22) }]
   for change in changes {
     let (initiator, responder) = try fleet.open()
-    let frame = change(try initiator.seal(request))
-    #expect(throws: SessionFrameError.rejected(.malformed)) { try responder.open(frame) }
+    let frame = try initiator.seal(request)
+    #expect(throws: SessionFrameError.rejected(.malformed)) { try responder.open(change(frame)) }
+    #expect(try responder.open(frame) == .request(request))
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func aFrameOfAnotherSessionEndsTheSession() throws {
+@Test(.timeLimit(.minutes(1))) func aFrameOfAnotherSessionIsRefusedAndChangesNothing() throws {
   let fleet = try SessionFleet()
-  let (initiator, _) = try fleet.open()
-  let (_, responder) = try fleet.open()
+  let (stranger, _) = try fleet.open()
+  let (initiator, responder) = try fleet.open()
   #expect(throws: SessionFrameError.rejected(.wrongSession)) {
-    try responder.open(try initiator.seal(request))
+    try responder.open(try stranger.seal(request))
   }
+  #expect(responder.end == nil)
+  try exchangeOnce(initiator, responder)
 }
 
-@Test(.timeLimit(.minutes(1))) func aFrameOfAnUnexpectedTypeEndsTheSession() throws {
+@Test(.timeLimit(.minutes(1))) func aFrameOfAnUnexpectedTypeIsRefusedAndChangesNothing() throws {
   let fleet = try SessionFleet()
   let (initiator, responder) = try fleet.open()
   _ = try responder.open(try initiator.seal(request))
   // A response sent back to the responder, as a reflecting relay would.
-  #expect(throws: SessionFrameError.rejected(.unexpectedType)) {
-    try responder.open(try responder.seal(response))
-  }
+  let answer = try responder.seal(response)
+  #expect(throws: SessionFrameError.rejected(.unexpectedType)) { try responder.open(answer) }
+  #expect(try initiator.open(answer) == .response(response))
+  try exchangeOnce(initiator, responder)
 
   // A request reflected back to the initiator.
-  let (other, _) = try fleet.open()
+  let (other, otherResponder) = try fleet.open()
   let reflected = try other.seal(request)
   #expect(throws: SessionFrameError.rejected(.unexpectedType)) { try other.open(reflected) }
+  #expect(try otherResponder.open(reflected) == .request(request))
+  #expect(try other.open(try otherResponder.seal(response)) == .response(response))
 
-  // A second request before the first is answered.
+  // A second request before the first is answered: the first is still answered.
   let (eager, eagerResponder) = try fleet.open()
   _ = try eagerResponder.open(try eager.seal(request))
   #expect(throws: SessionFrameError.rejected(.unexpectedType)) {
     try eagerResponder.open(try sealRequest(eager))
   }
+  #expect(try eager.open(try eagerResponder.seal(response)) == .response(response))
 
   // A second finish.
   let (late, lateResponder) = try fleet.open()
   let finish = try sealRaw(late, .finish, plaintext: Data(count: 1024), encapsulation: Data(count: 1120))
   #expect(throws: SessionFrameError.rejected(.unexpectedType)) { try lateResponder.open(finish) }
+  #expect(lateResponder.end == nil)
 
   let (unknown, unknownResponder) = try fleet.open()
-  var retyped = try unknown.seal(request)
+  let frame = try unknown.seal(request)
+  var retyped = frame
   retyped[2] = 9
   #expect(throws: SessionFrameError.rejected(.malformed)) { try unknownResponder.open(retyped) }
+  #expect(try unknownResponder.open(frame) == .request(request))
 }
 
-@Test(.timeLimit(.minutes(1))) func anAlteredHeaderEndsTheSession() throws {
+@Test(.timeLimit(.minutes(1))) func anAlteredHeaderIsRefusedAndChangesNothing() throws {
   let fleet = try SessionFleet()
   let (initiator, responder) = try fleet.open()
-  var closing = try initiator.seal(request)
+  let frame = try initiator.seal(request)
+  var closing = frame
   closing[2] = 4
   #expect(throws: SessionFrameError.rejected(.unsealFailed)) { try responder.open(closing) }
-  #expect(responder.end == .frameRejected)
+  #expect(responder.end == nil)
+  #expect(try responder.open(frame) == .request(request))
 
   let (other, otherResponder) = try fleet.open()
-  var version = try other.seal(request)
+  let otherFrame = try other.seal(request)
+  var version = otherFrame
   version[1] = 2
   #expect(throws: SessionFrameError.rejected(.malformed)) { try otherResponder.open(version) }
+  #expect(try otherResponder.open(otherFrame) == .request(request))
 }
 
-@Test(.timeLimit(.minutes(1))) func anAlteredCiphertextEndsTheSession() throws {
-  let (initiator, responder) = try SessionFleet().open()
-  var frame = try initiator.seal(request)
-  frame[40] ^= 1
-  #expect(throws: SessionFrameError.rejected(.unsealFailed)) { try responder.open(frame) }
-}
-
-@Test(.timeLimit(.minutes(1))) func aSessionStaysEndedAfterARefusedFrame() throws {
+@Test(.timeLimit(.minutes(1))) func anAlteredCiphertextIsRefusedAndChangesNothing() throws {
   let (initiator, responder) = try SessionFleet().open()
   let frame = try initiator.seal(request)
-  var flipped = frame
-  flipped[flipped.count - 1] ^= 1
-  #expect(throws: SessionFrameError.rejected(.unsealFailed)) { try responder.open(flipped) }
-  #expect(throws: SessionFrameError.ended(.frameRejected)) { try responder.open(frame) }
+  var altered = frame
+  altered[40] ^= 1
+  #expect(throws: SessionFrameError.rejected(.unsealFailed)) { try responder.open(altered) }
+  #expect(try responder.open(frame) == .request(request))
+}
+
+/// A frame that does not open moves neither the counter nor HPKE's sequence number, each way: the genuine frame sealed
+/// at that counter opens after any number of altered copies, which it could not under a nonce one ahead.
+@Test(.timeLimit(.minutes(1))) func aFailedOpenLeavesTheUnsealCounterWhereItWas() throws {
+  let (initiator, responder) = try SessionFleet().open()
+  for _ in 0..<3 {
+    let frame = try initiator.seal(request)
+    for byte in [frame.count - 1, frame.count - 17, 40] {
+      var altered = frame
+      altered[byte] ^= 1
+      let before = responder.channel.withLock { $0.received }
+      #expect(throws: SessionFrameError.rejected(.unsealFailed)) { try responder.open(altered) }
+      #expect(responder.channel.withLock { $0.received } == before)
+    }
+    #expect(try responder.open(frame) == .request(request))
+
+    let answer = try responder.seal(response)
+    for byte in [answer.count - 1, answer.count - 17, 40] {
+      var altered = answer
+      altered[byte] ^= 1
+      let before = initiator.channel.withLock { $0.received }
+      #expect(throws: SessionFrameError.rejected(.unsealFailed)) { try initiator.open(altered) }
+      #expect(initiator.channel.withLock { $0.received } == before)
+    }
+    #expect(try initiator.open(answer) == .response(response))
+  }
+  #expect(initiator.end == nil)
+  #expect(responder.end == nil)
+}
+
+/// A frame that opens and then breaks the rules can come only from the peer, and ends the session for good.
+@Test(.timeLimit(.minutes(1))) func aSessionStaysEndedAfterAFrameThatOpenedAndBrokeTheRules() throws {
+  let (initiator, responder) = try SessionFleet().open()
+  #expect(throws: SessionFrameError.rejected(.invalidMessage)) {
+    try responder.open(try sealRequest(initiator, Data()))
+  }
+  #expect(responder.end == .frameRejected)
+  #expect(throws: SessionFrameError.ended(.frameRejected)) { try responder.open(try sealRequest(initiator)) }
   #expect(throws: SessionFrameError.ended(.frameRejected)) { try responder.seal(response) }
   #expect(responder.close() == nil)
 }
@@ -216,11 +271,14 @@ private func sealRaw(
     #expect(throws: SessionFrameError.rejected(.invalidPadding)) {
       try responder.open(try sealRaw(initiator, .request, plaintext: plaintext))
     }
+    #expect(responder.end == .frameRejected)
   }
+  // Refused before it opens: a ciphertext of no whole bucket.
   let (initiator, responder) = try fleet.open()
   #expect(throws: SessionFrameError.rejected(.malformed)) {
     try responder.open(try sealRaw(initiator, .request, plaintext: Data(count: 1023)))
   }
+  #expect(responder.end == nil)
 }
 
 @Test(.timeLimit(.minutes(1))) func aMessageOverTheSizeLimitIsRefused() throws {
@@ -273,12 +331,16 @@ private func sealRaw(
   var forged = genuine
   forged.replaceSubrange(27..<forged.count, with: Data(repeating: 0x5A, count: forged.count - 27))
   #expect(throws: SessionFrameError.rejected(.unsealFailed)) { try responder.open(forged) }
-  #expect(responder.end == .frameRejected)
+  #expect(responder.end == nil)
+  #expect(try responder.open(genuine) == .closed)
+  #expect(responder.end == .peerClosed)
 
+  // A close that opens with a payload is the peer's, and ends the session as refused.
   let (other, otherResponder) = try fleet.open()
   #expect(throws: SessionFrameError.rejected(.invalidMessage)) {
     try otherResponder.open(try sealRaw(other, .close, plaintext: try #require(SealedBox.padded(Data([1])))))
   }
+  #expect(otherResponder.end == .frameRejected)
 }
 
 @Test(.timeLimit(.minutes(1))) func oneExchangeIsInFlightAtATime() throws {
@@ -344,6 +406,7 @@ private func sealRaw(
     #expect(throws: SessionFrameError.rejected(.invalidMessage)) {
       try responder.open(try sealRequest(initiator, payload))
     }
+    #expect(responder.end == .frameRejected)
   }
 }
 

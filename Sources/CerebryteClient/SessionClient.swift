@@ -327,9 +327,10 @@ public actor SessionClient {
     }
   }
 
-  /// A refusal of the client's frame: `frame_rejected`, or a reason a frame is refused for.
+  /// A refusal of the client's frame: `frame_refused`, `frame_rejected`, or a reason a frame is refused for.
   private static func isFrameRefusal(_ problem: CoordinatorProblem) -> Bool {
-    problem.reason == ClientSessionEnd.frameRejected.rawValue
+    problem.reason == FrameRejection.refusedBeforeOpening
+      || problem.reason == ClientSessionEnd.frameRejected.rawValue
       || FrameRejection(rawValue: problem.reason) != nil
   }
 

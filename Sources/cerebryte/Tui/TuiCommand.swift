@@ -1,6 +1,7 @@
 import ArgumentParser
 import CerebryteAgent
 import CerebryteMetrics
+import CerebryteProtocol
 import CerebryteTerminal
 import Foundation
 import Logging
@@ -11,15 +12,16 @@ struct Tui: ParsableCommand {
     commandName: "tui",
     abstract: "Ask a model about the fleet, and have it act for you after you approve each change.",
     usage: """
-      cerebryte tui [--state-directory <state-directory>] [--coordinator <coordinator>] [--verbose] \
-      [--clock-offset-warning-seconds <seconds>]
+      cerebryte tui [--continue | --resume] [--state-directory <state-directory>] [--coordinator <coordinator>] \
+      [--verbose] [--clock-offset-warning-seconds <seconds>]
       cerebryte tui credentials <subcommand>
       """,
     discussion: """
       Needs a terminal. Each tool call opens the state directory and closes it after, as one command does, so \
       other cerebryte commands keep working beside it. Reads tui-models.json (the routes; built-in ones without \
-      it), tui-permissions.json (your rules) and writes tui-audit.jsonl, all in the state directory. Type /help \
-      in it for its commands. It takes the options every command takes, but not --json.
+      it), tui-permissions.json (your rules) and tui-settings.json (whether to keep transcripts, and for how many \
+      days), and writes tui-audit.jsonl and a transcript of each conversation in transcripts/, all in the state \
+      directory. Type /help in it for its commands. It takes the options every command takes, but not --json.
       """,
     subcommands: [TuiConversation.self, TuiCredentials.self], defaultSubcommand: TuiConversation.self)
 }
@@ -35,11 +37,21 @@ struct TuiConversation: Command {
   static let journalFileName = "tui-audit.jsonl"
 
   @OptionGroup var global: GlobalOptions
+
+  @Flag(name: .customLong("continue"), help: "Go on with the conversation kept last.")
+  var continueNewest = false
+
+  @Flag(help: "List the conversations kept last, to go on with one of them with /resume <n>.")
+  var resume = false
+
   @OptionGroup var unrecognized: Unrecognized
 
   func validate() throws {
     guard !global.json else {
       throw ValidationError("tui takes no --json: it draws on a terminal. The other commands print JSON.")
+    }
+    guard !(continueNewest && resume) else {
+      throw ValidationError("--continue and --resume cannot be used together: use one.")
     }
   }
 
@@ -86,21 +98,46 @@ struct TuiConversation: Command {
       tools: ReadTools.all(invocations) + ChangeTools.all(invocations), router: router,
       approver: TerminalApprover(inbox: inbox, signer: signer), journal: files.journal,
       metrics: AgentMetrics(registry: registry), logger: logger)
-    let conversation: Conversation
+    let keeper = try await Self.keeper(
+      in: directory, settings: files.settings, clock: environment.wallClock, maker: maker, logger: logger)
+    guard keeper != nil || !(continueNewest || resume) else { throw .usage(SlashCommands.transcriptsOff) }
+    let opened: OpenedConversation
     do throws(ConversationError) {
-      conversation = try maker.make()
+      if let keeper, continueNewest {
+        opened = try await keeper.resumeNewest()
+      } else if let keeper {
+        opened = try await keeper.start()
+      } else {
+        opened = OpenedConversation(conversation: try maker.make())
+      }
     } catch {
       throw .local("tui_unusable: \(error)")
     }
     let commands = SlashCommands(
-      conversation: conversation, maker: maker, rulesPath: "\(directory)/\(SlashCommands.rulesFileName)",
-      loadedRules: files.rules, loadedContents: files.rulesContents, credentials: credentials)
+      conversation: opened.conversation, maker: maker,
+      rulesPath: "\(directory)/\(SlashCommands.rulesFileName)", loadedRules: files.rules,
+      loadedContents: files.rulesContents, credentials: credentials, keeper: keeper)
     if let notice = await commands.applyLoadedFile() { inbox.notice(notice) }
+    opened.notices.forEach(inbox.notice)
+    if resume { await commands.resumableListing().forEach(inbox.notice) }
     let device = try Self.terminal(openTerminal)
     let app = TuiApp(
-      device: device, inbox: inbox, conversation: conversation, commands: commands, clock: ContinuousClock(),
-      clockOffsetWarningSeconds: global.clockOffsetWarningSeconds)
+      device: device, inbox: inbox, conversation: opened.conversation, commands: commands,
+      clock: ContinuousClock(), clockOffsetWarningSeconds: global.clockOffsetWarningSeconds, keeper: keeper,
+      input: opened.input)
     _ = await app.run()
+  }
+
+  /// Prunes the transcripts past their retention period, and gives what keeps the conversations; nil when the
+  /// settings turn transcripts off.
+  private static func keeper(
+    in directory: String, settings: TuiSettings, clock: any WallClock, maker: ConversationMaker,
+    logger: Logger
+  ) async throws(Failure) -> ConversationKeeper? {
+    let store = TranscriptStore(stateDirectory: directory, settings: settings, clock: clock, logger: logger)
+    let pruned = await Blocking.run { store.prune(now: clock.now()) }
+    if pruned > 0 { logger.info("tui_transcripts_pruned", metadata: ["count": "\(pruned)"]) }
+    return settings.transcripts == .keep ? ConversationKeeper(store: store, maker: maker) : nil
   }
 
   private static let notATerminal = Failure.usage(
@@ -134,6 +171,7 @@ struct TuiConversation: Command {
     /// The rules file's bytes as it was loaded; nil when there is none.
     let rulesContents: Data?
     let journal: AuditJournal
+    let settings: TuiSettings
   }
 
   /// - Parameter providers: the names of the providers there are.
@@ -161,7 +199,18 @@ struct TuiConversation: Command {
       } catch {
         throw .local("tui_audit_unusable: \(directory)/\(journalFileName): \(error.rawValue)")
       }
-      return Files(routes: routes, rules: rules, rulesContents: rulesContents, journal: journal)
+      let settings: TuiSettings
+      do throws(TuiSettingsError) {
+        settings = try TuiSettings.load(at: "\(directory)/\(TuiSettings.fileName)")
+      } catch {
+        let reason =
+          switch error {
+          case .unsafeFile(let reason), .malformed(let reason): reason
+          }
+        throw .local("tui_settings_unusable: \(directory)/\(TuiSettings.fileName): \(reason)")
+      }
+      return Files(
+        routes: routes, rules: rules, rulesContents: rulesContents, journal: journal, settings: settings)
     }
   }
 

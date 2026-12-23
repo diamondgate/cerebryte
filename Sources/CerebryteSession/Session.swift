@@ -9,7 +9,7 @@ public enum SessionEnd: String, Equatable, Sendable, CaseIterable {
   case peerClosed = "peer_closed"
   /// This side sent `close`.
   case closed = "closed"
-  /// A frame was refused (``FrameRejection``).
+  /// A frame opened and then broke the rules of its padding or its message (``FrameRejection``).
   case frameRejected = "frame_rejected"
   /// 2^32 frames were sealed or opened in one direction.
   case frameLimit = "frame_limit"
@@ -17,7 +17,8 @@ public enum SessionEnd: String, Equatable, Sendable, CaseIterable {
 
 /// Why a frame could not be sealed or opened.
 public enum SessionFrameError: Error, Equatable, Sendable {
-  /// The frame was refused and the session has ended (``SessionEnd/frameRejected``).
+  /// The frame was refused. One refused before it opened changed nothing; one that opened and then broke the rules
+  /// ended the session (``SessionEnd/frameRejected``, ``FrameRejection/followsOpening``).
   case rejected(FrameRejection)
   /// The session has ended; nothing more is sealed or opened.
   case ended(SessionEnd)
@@ -43,8 +44,10 @@ public enum ResponderEvent: Equatable, Sendable {
   case closed
 }
 
-/// One session's two contexts and counters, and whose turn it is (docs/spec/session.md, "Frames"). Every refusal
-/// ends it, so a context never opens anything after a frame that did not open.
+/// One session's two contexts and counters, and whose turn it is (docs/spec/session.md, "Frames"). A frame refused
+/// before it opens changes nothing, for anyone who has seen the session id can send one: HPKE's sequence number moves
+/// only when a frame opens, so the context stays in step with ``received``. A frame that opens can be only the peer's,
+/// and one that then breaks the rules ends the session, as both counters have moved past it.
 struct SessionChannel: Sendable {
   /// Frames each direction carries at most.
   static let frameLimit: UInt64 = 1 << 32
@@ -80,13 +83,20 @@ struct SessionChannel: Sendable {
   ) throws(SessionFrameError) -> (type: FrameType, payload: Data) {
     if let end { throw .ended(end) }
     guard received < Self.frameLimit else { throw ended(.frameLimit) }
+    let frame: Frame
+    let plaintext: Data
     do throws(FrameRejection) {
-      let frame = try Frame(parsing: data)
+      frame = try Frame(parsing: data)
       guard frame.header.sessionID == sessionID else { throw .wrongSession }
       guard types.contains(frame.header.type) else { throw .unexpectedType }
       guard UInt64(frame.header.counter) == received else { throw .counterOutOfOrder }
-      let payload = try frame.open(with: &recipient)
-      received += 1
+      plaintext = try frame.unseal(with: &recipient)
+    } catch {
+      throw .rejected(error)
+    }
+    received += 1
+    do throws(FrameRejection) {
+      let payload = try Frame.unpadded(plaintext)
       if frame.header.type == .close {
         guard payload.isEmpty else { throw .invalidMessage }
         end = .peerClosed
@@ -97,7 +107,7 @@ struct SessionChannel: Sendable {
     }
   }
 
-  /// Ends the session and refuses the frame.
+  /// Ends the session and refuses a frame that opened.
   mutating func reject(_ rejection: FrameRejection) -> SessionFrameError {
     end = .frameRejected
     return .rejected(rejection)

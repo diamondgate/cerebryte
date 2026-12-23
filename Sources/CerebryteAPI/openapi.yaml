@@ -1104,10 +1104,17 @@ paths:
         it was idle too long or is too old, or its peer's roster entry or the
         roster's epoch changed since the hello, the answer is a `close` frame.
         401 `session_unknown` for a session the coordinator does not hold:
-        never opened, ended, or held before a restart; open a new one. A frame
-        that is refused ends its session: 400 with the frame's reason
-        (docs/spec/session.md, "Opening a frame"), or the reason a finish was
-        refused for. 503 `session_unavailable` as for `getSessionResponder`.
+        never opened, ended, or held before a restart; open a new one. A
+        frame of an open session refused before it opened is answered 400
+        `frame_refused`, whichever check it failed, so the answer's body and
+        status show nothing of which check that was; how long the answer
+        takes can still show it, and the frame's counter is in its cleartext
+        header for anyone on its path. It changes nothing and its session
+        goes on. One that opens and breaks the rules is answered 400 with its
+        reason (`invalid_padding`, `invalid_message`) and ends its session
+        (docs/spec/session.md, "Opening a frame"). A refused finish is
+        answered with the reason it was refused for and ends its pending
+        session. 503 `session_unavailable` as for `getSessionResponder`.
       x-cerebryte-authz:
         permission: session-peer
         scopes: []
