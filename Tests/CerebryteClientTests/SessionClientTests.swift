@@ -295,6 +295,36 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
   #expect(connected.coordinator.requests.isEmpty)
 }
 
+/// Where a carrier fails decides what the caller may think: before the connection was made, nothing was sent, so a new
+/// session can safely carry the request again; after, the request may have run.
+@Test(.timeLimit(.minutes(1))) func aCarrierThatFailsBeforeConnectingGivesUnreachable() async throws {
+  let connected = try Connected()
+  connected.coordinator.state.withLock { $0.refusesConnectionAfterRequests = 0 }
+  await #expect(throws: ClientFailure.unreachable) { try await connected.client.send(listing) }
+  #expect(ClientFailure.unreachable.reason == "coordinator_unreachable")
+  #expect(connected.coordinator.requests.isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) func aCarrierThatFailsAfterConnectingGivesAnOutcomeUnknown() async throws {
+  let connected = try Connected()
+  connected.coordinator.state.withLock { $0.losesNextAnswer = true }
+  await #expect(throws: ClientFailure.outcomeUnknown(.unreachable)) { try await connected.client.send(listing) }
+  #expect(connected.coordinator.requests.count == 1)
+}
+
+/// A request frame that left stays left: when the one sent in the new session is never sent, the first still may have
+/// run.
+@Test(.timeLimit(.minutes(1))) func aFrameNotSentAfterOneThatLeftIsStillAnOutcomeUnknown() async throws {
+  let connected = try Connected()
+  connected.coordinator.state.withLock {
+    $0.answersNextRequestUnknown = true
+    $0.refusesConnectionAfterRequests = 1
+  }
+  await #expect(throws: ClientFailure.outcomeUnknown(.unreachable)) { try await connected.client.send(listing) }
+  #expect(connected.coordinator.requests.count == 1)
+  #expect(connected.coordinator.hellos.count == 2)
+}
+
 /// The hint names a node its roster does not list as routing: the client refuses it without sending a hello, after
 /// asking the directory once whether a newer roster lists it.
 @Test(.timeLimit(.minutes(1))) func theClientRefusesAResponderItsRosterDoesNotListAsRouting() async throws {
