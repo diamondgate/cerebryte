@@ -327,7 +327,7 @@ enum ConversationTitle {
   /// that can be used.
   private static func answer(to request: ModelRequest, router: Router, metrics: AgentMetrics) async -> String?
   {
-    let tried = TriedRoutes()
+    let tried = AttemptLog()
     var text = ""
     do {
       for try await event in router.stream(request, use: "summary", onAttempt: tried.add) {
@@ -347,36 +347,6 @@ enum ConversationTitle {
       if !Task.isCancelled { tried.count(as: .failed, in: metrics) }
     }
     return nil
-  }
-}
-
-/// The routes one request tried, in order, and when each was.
-private final class TriedRoutes: Sendable {
-  struct Attempt {
-    var route: Route
-    var start: ContinuousClock.Instant
-  }
-
-  private let attempts = Mutex<[Attempt]>([])
-
-  var all: [Attempt] { attempts.withLock { $0 } }
-
-  @Sendable func add(_ route: Route) {
-    attempts.withLock { $0.append(Attempt(route: route, start: .now)) }
-  }
-
-  /// Counts every route given up for the next as a fallback, and the last as `outcome`.
-  func count(as outcome: ModelOutcomeLabel, in metrics: AgentMetrics) {
-    let attempts = all
-    let now = ContinuousClock.now
-    for (index, attempt) in attempts.enumerated() {
-      let isLast = index == attempts.count - 1
-      let end = isLast ? now : attempts[index + 1].start
-      let duration = attempt.start.duration(to: end).components
-      metrics.modelRequest(
-        route: attempt.route.name, provider: attempt.route.provider, outcome: isLast ? outcome : .fallback,
-        seconds: Double(duration.seconds) + Double(duration.attoseconds) / 1e18)
-    }
   }
 }
 
