@@ -1,0 +1,63 @@
+import CerebryteScrape
+
+/// The control API listener's connection limit, and the descriptors the coordinator holds back beside its listeners
+/// (docs/operations.md, "Connection limits"), each a `serve` setting with a range.
+public struct ConnectionSettings: Equatable, Sendable {
+  /// A setting's name, as `serve` and the log write it, and its range.
+  public struct Setting: Sendable {
+    public let name: String
+    public let range: ClosedRange<Int64>
+    public let keyPath: WritableKeyPath<ConnectionSettings, Int64> & Sendable
+  }
+
+  /// Connections the control API's listener holds open at most; past it, new ones wait until one closes.
+  public var maximum: Int64 = 128
+  /// Descriptors held back beside every listener's connections and their bursts: for the database, the logs and
+  /// the server's own.
+  public var descriptorsReserved: Int64 = 64
+
+  public init() {}
+
+  public static let settings: [Setting] = [connectionsLimit, reserve]
+
+  static let connectionsLimit = Setting(name: "connections_max", range: 16...4_096, keyPath: \.maximum)
+  static let reserve = Setting(
+    name: "descriptors_reserved", range: 32...1_024, keyPath: \.descriptorsReserved)
+
+  /// A setting outside its range.
+  public struct OutOfRange: Error, Equatable, CustomStringConvertible {
+    public let name: String
+    public let value: Int64
+    public let range: ClosedRange<Int64>
+
+    public var description: String {
+      "\(name) is \(value); it must be from \(range.lowerBound) to \(range.upperBound)"
+    }
+  }
+
+  /// Refuses the first setting outside its range.
+  public func validate() throws(OutOfRange) {
+    for setting in Self.settings where !setting.range.contains(self[keyPath: setting.keyPath]) {
+      throw OutOfRange(name: setting.name, value: self[keyPath: setting.keyPath], range: setting.range)
+    }
+  }
+
+  /// Each setting with its value and default, in the order of ``settings``.
+  var values: [(name: String, value: Int64, standard: Int64)] {
+    let standard = ConnectionSettings()
+    return Self.settings.map { ($0.name, self[keyPath: $0.keyPath], standard[keyPath: $0.keyPath]) }
+  }
+
+  /// The control API listener's limit, for the descriptor check.
+  var connectionLimit: DescriptorBudget.Listener {
+    DescriptorBudget.Listener(setting: Self.connectionsLimit.name, maximum: maximum)
+  }
+
+  /// Refuses `listeners` and the reserve when together they could need more than `limit` descriptors.
+  func checkDescriptors(
+    _ listeners: [DescriptorBudget.Listener], limit: Int64
+  ) throws(DescriptorBudget.Exceeded) {
+    try DescriptorBudget.check(
+      listeners, reserved: descriptorsReserved, reserveSetting: Self.reserve.name, limit: limit)
+  }
+}

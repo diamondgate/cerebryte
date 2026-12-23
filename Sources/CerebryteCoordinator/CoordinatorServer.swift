@@ -53,14 +53,18 @@ public enum CoordinatorServer {
   private static let claimPath = "/attempts/claim"
 
   /// The coordinator's HTTP application over `queue`, running `services` beside the server and the queue's sweep.
-  /// `onServerRunning` is called once the server has bound its address and listens; a run that cannot bind it throws
-  /// instead.
+  /// `onServerRunning` is called with its port once the server has bound its address and listens; a run that cannot
+  /// bind it throws instead.
   ///
   /// - Parameters:
   ///   - clockGuard: the guard whose guarded time the queue was made with: sessions judge time by it too, and the
   ///     sweep writes its mark.
   ///   - sessionSettings: refused when one is outside its range; each one not at its default is logged as
   ///     `coordinator_setting_changed`.
+  ///   - connectionSettings: the API listener's connection limit and the descriptors held back, refused and logged
+  ///     as the session settings are.
+  ///   - descriptorLimit: the descriptors the process may open. The application is not made when its listeners'
+  ///     limits, each with its burst, and the reserve could need more.
   ///   - alerts: where the sessions' alerts go: the sink the queue's go to as well.
   ///   - responderKey: loads the coordinator's key, to answer sessions as its pinned identity once it is enrolled;
   ///     with none, the session operations answer `session_unavailable`.
@@ -71,16 +75,20 @@ public enum CoordinatorServer {
     queue: JobQueue, clockGuard: ClockGuard, alerts: AlertSink,
     configuration: Configuration = Configuration(),
     sessionSettings: SessionSettings = SessionSettings(),
+    connectionSettings: ConnectionSettings = ConnectionSettings(),
+    descriptorLimit: Int64 = DescriptorBudget.processLimit(),
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil,
     scrape: ScrapeListener.Configuration? = nil,
     clockResetRefusalLogWindow: Int64 = CoordinatorServer.defaultClockResetRefusalLogWindow,
     logger: Logger = Logger(label: "cerebryte-coordinator"),
-    services: [any Service] = [], onServerRunning: @escaping @Sendable () async -> Void = {},
+    services: [any Service] = [], onServerRunning: @escaping @Sendable (Int?) async -> Void = { _ in },
     onScrapeListening: @escaping @Sendable (Int?) async -> Void = { _ in }
   ) throws -> some ApplicationProtocol {
     guard isLoopback(configuration.host) else { throw NonLoopbackHost(host: configuration.host) }
     try sessionSettings.validate()
+    try connectionSettings.validate()
     warnOfChangedSettings(sessionSettings.values, logger: logger)
+    warnOfChangedSettings(connectionSettings.values, logger: logger)
     warnOfChangedSettings(
       [
         (
@@ -95,6 +103,7 @@ public enum CoordinatorServer {
         clock: clockGuard.rawClock, logger: logger, onServerRunning: onScrapeListening)
       warnOfChangedSettings(scrape.settings.values, logger: logger)
     }
+    try connectionSettings.checkDescriptors([connectionSettings.connectionLimit], limit: descriptorLimit)
     let handlers = RecordedHandlers()
     let clock = clockGuard.clock
     let store = SessionStore(
@@ -130,9 +139,13 @@ public enum CoordinatorServer {
       router: router,
       server: .http1(configuration: .init(idleTimeout: .seconds(configuration.idleTimeoutSeconds))),
       configuration: .init(
-        address: .hostname(configuration.host, port: configuration.port), serverName: "cerebryte-coordinator"),
+        address: .hostname(configuration.host, port: configuration.port), serverName: "cerebryte-coordinator",
+        availableConnectionsDelegate: ConnectionLimit(
+          listener: .api, maximum: connectionSettings.maximum, metrics: queue.metrics,
+          clock: clockGuard.rawClock,
+          logger: logger)),
       services: running,
-      onServerRunning: { _ in await onServerRunning() },
+      onServerRunning: { channel in await onServerRunning(channel.localAddress?.port) },
       logger: logger
     )
   }

@@ -266,6 +266,21 @@ struct Serve: AsyncParsableCommand {
   @Option(help: "The window of session_refusal_alert_threshold, in seconds.")
   var sessionRefusalAlertWindowSeconds = SessionSettings().refusalAlertWindowSeconds
 
+  @Option(
+    help: """
+      Connections the control API's listener holds open at most; past it, new ones wait until one closes. From \
+      16 to 4096.
+      """)
+  var connectionsMax = ConnectionSettings().maximum
+
+  @Option(
+    help: """
+      Descriptors held back beside the listeners' connections, for the database, the logs and the server's own. \
+      serve refuses to start when they and the listeners could need more descriptors than it may open. From 32 \
+      to 1024.
+      """)
+  var descriptorsReserved = ConnectionSettings().descriptorsReserved
+
   /// The scrape listener's address, parsed as the option is read: one it cannot take refuses the command.
   @Option(
     help: ArgumentHelp(
@@ -334,6 +349,14 @@ struct Serve: AsyncParsableCommand {
     return settings
   }
 
+  /// The connection settings as given.
+  var connectionSettings: ConnectionSettings {
+    var settings = ConnectionSettings()
+    settings.maximum = connectionsMax
+    settings.descriptorsReserved = descriptorsReserved
+    return settings
+  }
+
   func validate() throws {
     guard CoordinatorServer.isLoopback(host) else {
       throw ValidationError(CoordinatorServer.NonLoopbackHost(host: host).description)
@@ -366,6 +389,7 @@ struct Serve: AsyncParsableCommand {
       CoordinatorServer.clockResetRefusalLogWindowRange)
     do {
       try sessionSettings.validate()
+      try connectionSettings.validate()
       try scrapeSettings.validate()
     } catch let error as CustomStringConvertible & Error {
       throw ValidationError(error.description)
@@ -429,7 +453,7 @@ struct Serve: AsyncParsableCommand {
     try await CoordinatorServer.makeApplication(
       queue: queue, clockGuard: opened.clockGuard, alerts: alerts,
       configuration: .init(host: host, port: port),
-      sessionSettings: sessionSettings,
+      sessionSettings: sessionSettings, connectionSettings: connectionSettings,
       responderKey: { _ in try NodeKey.load(in: stateDirectory) }, scrape: scrape,
       clockResetRefusalLogWindow: clockResetRefusalLogWindowSeconds, logger: logger,
       services: [enrollment]

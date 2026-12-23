@@ -111,7 +111,7 @@ private final class EndToEnd {
         queue: queue, clockGuard: clockGuard,
         alerts: AlertSink(metrics: queue.metrics, clock: fleet.clock, logger: Self.quiet),
         configuration: .init(port: port), logger: Self.quiet,
-        onServerRunning: { running.set() })
+        onServerRunning: { _ in running.set() })
       let ended = Flag()
       let run = Task {
         defer { ended.set() }
