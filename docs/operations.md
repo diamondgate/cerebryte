@@ -697,6 +697,7 @@ The worker logs with a stable token as each line's message:
 | `duplicate_offer` | info | `job_id`, `attempt` |
 | `development_key_accepted` | warning | `object_type`, `job_id`; every job spec or cancel acted on under a development roster |
 | `attempt_dropped` | info | `job_id`, `attempt`, `reason`; a start the coordinator refused, so it never ran |
+| `attempt_refused` | info | `job_id`, `attempt`, `reason` (`job_expired`); an attempt told `started` that the worker never began, its spec having expired beyond the 120 s tolerance on the worker's clock. Its `refused` result is queued ([worker.md](spec/worker.md#running-an-attempt)) |
 | `attempt_finished` | info | `job_id`, `attempt`, `outcome`, `reason` |
 | `attempt_fenced` | warning | `job_id`, `attempt`, `reason` |
 | `attempt_execution_failed` | error | `job_id`, `attempt`, `error` |

@@ -366,8 +366,10 @@ paths:
         for an attempt that is no longer live are refused with 409 `stale_attempt`,
         except a late result for an `outcome_unknown` job from its node, which
         resolves the job. A `refused` from a node told `started` is taken only
-        once the spec has expired, and ends the job; before then it is refused
-        with 409 `outcome_not_allowed`. A result checked under a roster
+        with the reason `job_expired` and once the spec has expired, and ends
+        the job: `canceled` with a cancel pending, otherwise `expired`. Before
+        then, or with any other reason, it is refused with 409
+        `outcome_not_allowed`. A result checked under a roster
         replaced before it was applied is refused unrecorded with 409
         `roster_changed`; send it again.
       x-cerebryte-authz:
