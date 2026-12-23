@@ -136,10 +136,27 @@ Every interface is a client of the same OpenAPI API. No undocumented or hidden e
 | Client | Status | Notes |
 |---|---|---|
 | CLI | v1; in part at M0 | Commands at M0: `enroll`, `whoami`, `submit`, `status`, `jobs`, `cancel`, `policy`, `metrics` ([cli.md](cli.md)), from an enrolled operator device, one encrypted session per command. Planned: `logs`, `drain`, `seal`, `unseal`. |
+| Conversational client (`cerebryte tui`) | in part at M0 | A terminal chat on the operator's Mac: a model picks API operations, the client runs them under the device's identity, and changes are approved at a prompt ([tui.md](tui.md)). One encrypted session per tool call. |
 | Native macOS app | v1 | Workstation mode: fleet health dashboard, queue, logs, templates, menu-bar status, notifications. Vault console mode: used locally on the vault Mac for approvals, enrollment fingerprint comparison, role and policy changes, deploy windows, schedules and seal/unseal. The console is the first security-critical screen set and arrives with the vault. |
 | MCP server | optional | Exposes `submit`, `status`, `results` so coding agents can dispatch work. The agent gets its own identity limited to job classes without secrets. |
 | Mobile | after the vault | iOS and iPadOS first. Mobile devices enroll as first-class identities. Consequential actions require Face ID, Touch ID or the passcode. Its cryptography runs in a small native module built on CryptoKit, sharing the engine's Swift protocol code, so keys live in the Secure Enclave. |
 | Web UI | later | View-only at first, because browsers cannot produce the fleet's post-quantum signatures. |
+
+The conversational client is put together like this. The model only proposes calls; the permission rules, the operator and the client's own signing decide what happens:
+
+```mermaid
+flowchart TD
+  U["Operator"] --> T["Terminal UI"]
+  T --> L["Conversation loop"]
+  L --> P["Permission rules<br/>allow, ask, deny"]
+  L --> R["Model router"]
+  R --> M["Anthropic provider"]
+  P -- "allowed or approved" --> H["Tool handlers"]
+  P -- "ask" --> A["Approval card<br/>in the terminal"]
+  A -- "approved" --> H
+  H --> C["Client: session,<br/>signing, verification"]
+  C --> CO["Coordinator"]
+```
 
 The control API assumes nothing about the transport: no LAN trust, no mDNS dependency, usable unchanged over an end-to-end-encrypted relay. Vault seal/unseal and high-ceremony release are never remotely drivable. The envelope and protocol are owned by this repo; a relay implements transport only.
 
