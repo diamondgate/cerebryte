@@ -161,6 +161,10 @@ public struct AnthropicStreamAssembler: Sendable {
       // A normal end with a block open can only be one of those that keep its text.
       if stop == .endTurn, let text = try openText() { blocks.append(text) }
       let kept = blocksToSendBack()
+      // Only of the kept blocks: one that is discarded is never sent back.
+      guard !kept.contains(where: \.lacksSignature) else {
+        throw .malformedStream("thinking without a signature")
+      }
       var events = kept.compactMap(\.call)
       if !kept.isEmpty {
         let content = JSONValue.array(kept.map { .object($0.content) })
@@ -269,6 +273,12 @@ private struct Block {
   var type: String {
     if case .string(let type) = content["type"] { type } else { "" }
   }
+
+  /// A thinking block without its signature, which the API refuses when it is sent back.
+  var lacksSignature: Bool {
+    guard type == "thinking" else { return false }
+    return if case .string(let signature) = content["signature"] { signature.isEmpty } else { true }
+  }
 }
 
 /// A block whose `content_block_stop` has not arrived: its start, and what its deltas have added.
@@ -316,8 +326,7 @@ private struct OpenBlock {
   }
 
   /// The finished block. A tool call's input is read only now, since it arrives in pieces that need not be JSON;
-  /// one that cannot be read goes back as an empty object, the API taking nothing else there. A thinking block
-  /// needs its signature, without which the API refuses it when it is sent back.
+  /// one that cannot be read goes back as an empty object, the API taking nothing else there.
   func closed() throws(ProviderError) -> Block {
     var content = content
     for (key, added) in [("text", text), ("thinking", thinking), ("signature", signature)]
@@ -326,11 +335,6 @@ private struct OpenBlock {
         content[key] = .string(start + added)
       } else {
         content[key] = .string(added)
-      }
-    }
-    if type == "thinking" {
-      guard case .string(let signature) = content["signature"], !signature.isEmpty else {
-        throw .malformedStream("thinking without a signature")
       }
     }
     var problem: String?

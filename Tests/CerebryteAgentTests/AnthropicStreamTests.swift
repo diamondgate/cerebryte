@@ -208,8 +208,8 @@ func openBlockWithNothingToKeepIsLeftOutAtAnotherStop(block: String) throws {
     ])
 }
 
-/// The API refuses a thinking block sent back without its signature, so such a block fails its turn and is never
-/// kept.
+/// The API refuses a thinking block sent back without its signature, so a reply that keeps such a block fails
+/// its turn.
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
@@ -220,6 +220,40 @@ func openBlockWithNothingToKeepIsLeftOutAtAnotherStop(block: String) throws {
 func thinkingWithoutASignatureIsMalformed(block: String) {
   #expect(throws: ProviderError.badRequest("malformed stream: thinking without a signature")) {
     try assemble(stream(block, ending("end_turn")))
+  }
+}
+
+/// Only a block that is kept is sent back, so only its signature is needed.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    ("refusal", StopReason.refusal(category: nil)), ("schema_enforcement_failed", .schemaFailure),
+  ])
+func unsignedThinkingInADiscardedReplyIsNoError(wire: String, reason: StopReason) throws {
+  let events = try assemble(stream(thinkingStart(0), blockStop(0), ending(wire)))
+
+  #expect(events == [.stop(reason)])
+}
+
+@Test(.timeLimit(.minutes(1))) func unsignedThinkingBeforeAFallbackIsNoError() throws {
+  let events = try assemble(
+    stream(
+      thinkingStart(0), blockStop(0), blockStart(1, #"{"type":"fallback"}"#), blockStop(1),
+      ending("end_turn")))
+
+  #expect(
+    events == [
+      .assistantContent(provider: "anthropic", .array([.object(["type": .string("fallback")])])),
+      .stop(.endTurn),
+    ])
+}
+
+@Test(.timeLimit(.minutes(1))) func unsignedThinkingAfterAFallbackIsMalformed() {
+  #expect(throws: ProviderError.badRequest("malformed stream: thinking without a signature")) {
+    try assemble(
+      stream(
+        blockStart(0, #"{"type":"fallback"}"#), blockStop(0), thinkingStart(1), blockStop(1),
+        ending("end_turn")))
   }
 }
 
