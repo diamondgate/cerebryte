@@ -61,13 +61,19 @@ public struct RosterStore: Sendable {
   private let rosterVerifier: RosterVerifier
   private let checkpointVerifier: RosterCheckpointVerifier
   private let clock: any VerifyingClock
+  private let storeFailed: @Sendable (any Error) -> Void
 
-  public init(database: Database, trust: FleetTrust, clock: any VerifyingClock) {
+  /// - Parameter storeFailed: told of the error behind each ``RosterStoreError/storeUnavailable`` before it is thrown.
+  public init(
+    database: Database, trust: FleetTrust, clock: any VerifyingClock,
+    storeFailed: @escaping @Sendable (any Error) -> Void = { _ in }
+  ) {
     let replayStore = SQLiteReplayStore(database: database)
     self.database = database
     self.rosterVerifier = trust.rosterVerifier(clock: clock, replayStore: replayStore)
     self.checkpointVerifier = trust.checkpointVerifier(clock: clock, replayStore: replayStore)
     self.clock = clock
+    self.storeFailed = storeFailed
   }
 
   // MARK: Load
@@ -166,6 +172,7 @@ public struct RosterStore: Sendable {
     do {
       return try database.withConnection { connection in try Self.stores(encoded, in: connection) }
     } catch {
+      storeFailed(error)
       throw .storeUnavailable
     }
   }
@@ -299,6 +306,7 @@ public struct RosterStore: Sendable {
         try Self.storedCheckpoint(in: connection)?.object == encoded
       }
     } catch {
+      storeFailed(error)
       throw .storeUnavailable
     }
   }
@@ -473,6 +481,7 @@ public struct RosterStore: Sendable {
     } catch let rejection as RosterCheckpointRejection {
       throw .checkpoint(rejection)
     } catch {
+      storeFailed(error)
       throw .storeUnavailable
     }
   }
