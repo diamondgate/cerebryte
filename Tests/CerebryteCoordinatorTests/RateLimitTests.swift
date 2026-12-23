@@ -164,3 +164,76 @@ private func alerts(_ log: CapturedLog, _ token: String) -> [Logger.Metadata] {
   #expect(alerts(log, "identity_rate_limited").last?["suppressed"]?.description == "3")
   #expect(alerts(log, "identity_rate_limited").count == 2)
 }
+
+// MARK: The handshake budget
+
+private func store(
+  _ scene: SessionScene, _ settings: SessionSettings = SessionSettings(), limits: RateLimits, log: CapturedLog
+) -> SessionStore {
+  let roster = scene.roster
+  let logger = Logger(label: "test") { _ in log }
+  let instruments = sessionInstruments(logger)
+  return SessionStore(
+    settings: settings, clock: scene.clock, signingClock: scene.clock, roster: { roster.current },
+    replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
+    logger: logger, rateLimits: limits)
+}
+
+/// A hello over its signer's handshake budget is refused once its signatures verified, and makes no session: nothing
+/// is held for it and none of its signer's sessions is ended to make room.
+@Test(.timeLimit(.minutes(1))) func aHelloOverItsBudgetIsRefusedAndMakesNoSession() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  var settings = RateLimitSettings()
+  settings.handshakesPerMinute = 2
+  let (limits, _) = limits(settings, elapsed: Elapsed(), log: log)
+  var sessionSettings = SessionSettings()
+  sessionSettings.perIdentity = 2
+  let sessions = store(scene, sessionSettings, limits: limits, log: log)
+  for _ in 0..<2 { _ = try sessions.open(try scene.initiator().hello, as: scene.identity) }
+  #expect(throws: SessionRefusal.rateLimited(retryAfterSeconds: 30)) {
+    try sessions.open(try scene.initiator().hello, as: scene.identity)
+  }
+  #expect(log.closeReasons.isEmpty)
+  #expect(sessions.metrics.value(MetricCatalog.handshakesTotal, ["result": "refused"]) == 1)
+  #expect(log.lines("rate_limited").first?["scope"]?.description == "handshake")
+  // Another identity's budget is its own.
+  _ = try sessions.open(try scene.initiator(as: Fleet.agent).hello, as: scene.identity)
+}
+
+/// A hello whose signature does not verify charges nobody, whoever its header names, so a stranger cannot spend an
+/// identity's budget.
+@Test(.timeLimit(.minutes(1))) func aHelloThatDoesNotVerifyChargesNothing() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  var settings = RateLimitSettings()
+  settings.handshakesPerMinute = 2
+  let (limits, metrics) = limits(settings, elapsed: Elapsed(), log: log)
+  let sessions = store(scene, limits: limits, log: log)
+  for _ in 0..<10 {
+    var forged = try scene.initiator().hello
+    forged[forged.count - 1] ^= 1
+    #expect(throws: SessionRefusal.handshake(.object(.invalidSignature))) {
+      try sessions.open(forged, as: scene.identity)
+    }
+  }
+  for _ in 0..<2 { _ = try sessions.open(try scene.initiator().hello, as: scene.identity) }
+  #expect(metrics.value(MetricCatalog.rateLimitRefusalsTotal, ["scope": "handshake"]) == nil)
+}
+
+/// A copy of a hello is refused as a replay before it is charged: one hello is charged once, however often it is
+/// sent, so a copy seen on the network cannot spend its signer's budget.
+@Test(.timeLimit(.minutes(1))) func aCopyOfAHelloChargesNothing() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  var settings = RateLimitSettings()
+  settings.handshakesPerMinute = 2
+  let (limits, _) = limits(settings, elapsed: Elapsed(), log: log)
+  let sessions = store(scene, limits: limits, log: log)
+  let hello = try scene.initiator().hello
+  _ = try sessions.open(hello, as: scene.identity)
+  for _ in 0..<10 {
+    #expect(throws: SessionRefusal.handshake(.object(.replayed))) { try sessions.open(hello, as: scene.identity) }
+  }
+  _ = try sessions.open(try scene.initiator().hello, as: scene.identity)
+}
