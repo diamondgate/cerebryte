@@ -900,6 +900,36 @@ private func resend(
   #expect(log.lines("session_refused").map { $0["reason"]?.description } == ["replayed", "unknown_signer"])
 }
 
+/// A key that signs nothing: the coordinator's, when its key store fails.
+private struct UnusableKey: CompositeSigningKey {
+  let publicKey: CompositePublicKey
+
+  func signature(
+    for message: some DataProtocol, context: some DataProtocol
+  ) throws(CompositeSignatureError) -> Data {
+    throw .invalidSignature
+  }
+}
+
+/// A hello the coordinator fails to answer after recording it is logged every time, with its signer: a copy of it
+/// is refused as `replayed`, so each refusal for this reason takes a new hello its signer made.
+@Test(.timeLimit(.minutes(1))) func hellosRefusedOnceRecordedAreLoggedEveryTime() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  let unusable = SessionIdentity(
+    id: SessionScene.coordinatorID, key: UnusableKey(publicKey: scene.identity.key.publicKey))
+  for _ in 0..<3 {
+    #expect(throws: SessionRefusal.handshake(.signingFailed)) {
+      try sessions.open(try scene.initiator().hello, as: unusable)
+    }
+  }
+  #expect(
+    log.lines("session_refused").map { [$0["reason"]?.description, $0["peer"]?.description] }
+      == Array(repeating: ["signing_failed", Fleet.laptop], count: 3))
+  #expect(log.lines("session_refused").allSatisfy { $0["suppressed"] == nil })
+}
+
 /// A finish that does not open is a frame anyone holding the session id can send: logged once per window.
 @Test(.timeLimit(.minutes(1))) func refusedFinishesAreLoggedOncePerWindow() throws {
   let scene = try SessionScene()
