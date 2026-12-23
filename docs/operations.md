@@ -91,6 +91,9 @@ The coordinator keeps every tuning it applied and a policy event for every chang
 | `descriptors_reserved` | 64 | 32 to 1 024 | Descriptors held back beside those open at the start and the listeners' sockets and connections, for what `serve` opens after its start: the database and the files it reads. `serve` refuses to start when they and the listeners could need more descriptors than it may open ([Connection limits](#connection-limits)). |
 | `request_read_seconds` | 10 | 1 to 60 | Seconds the control API's listener gives a request, headers and body, to arrive whole from its first byte. Past them it answers `408 Request Timeout` and closes the connection ([Connection limits](#connection-limits)). |
 | `connection_idle_seconds` | 30 | 1 to 60 | Seconds the control API's listener keeps a connection on which it reads no part of a request and writes no answer, while no request waits for its answer: from when it opens, and between requests. An answer counts as written once it is queued, so a client reading one slower than its size divided by this gets it cut short. A claim waiting for work is not idle ([Connection limits](#connection-limits)). Keep it well above the workers' 15 s heartbeat interval, or the listener may close a worker's connection just as the worker sends its next heartbeat on it. |
+| `rate_limit_requests_per_minute` | 600 | 60 to 6 000 | Requests one identity has answered a minute at most: each request inside a session, and a directory read outside one. Past it, each is refused `rate_limited` ([Rate limits](#rate-limits)). |
+| `rate_limit_handshakes_per_minute` | 12 | 2 to 120 | Hellos one identity has taken a minute at most. Past it, each is refused `rate_limited`. |
+| `verifications_max` | twice the active cores, at most 256 | 1 to 256 | Checks of signatures nothing has authenticated yet that run at once at most: a hello's, and a directory read's outside a session. Past it, each is refused `verification_busy` ([Rate limits](#rate-limits)). |
 | `clock_backwards_limit_seconds` | 5 | 1 to 60 | How far the system clock may be behind the latest time the node has trusted before it refuses new work; a forward step this large or larger waits to settle ([Time sync](#time-sync)). Also how far ahead of the node's clock a reset it applies may have been signed ([time.md](spec/time.md#reset)). |
 | `clock_step_settle_seconds` | 120 | 30 to 3 600 | How long a forward step must hold before its time is adopted; the node refuses new work meanwhile. |
 | `clock_drift_drain_ppm` | 500 | 100 to 1 000 | Parts per million of elapsed time by which the clock may gain without counting toward a step. The default is the kernel's limit on a time service's frequency correction. |
@@ -164,6 +167,50 @@ Each connection closed at the deadline is counted in `listener_read_deadline_clo
 A count that keeps rising points at clients on a slow network, for which the deadline can be raised, or at a caller holding connections open.
 
 The worker's scrape listener has the same limit, `metrics_scrape_connections_max` ([Worker settings](#worker-settings)). The worker holds back a fixed 64 descriptors beside it, not a setting. With `--metrics-listen` it makes the same check as `serve`, before anything in its state directory is made or opened: it refuses to start when the descriptors open, the listener's socket, its limit plus 3, and the 64 add up to more than it may open. The 64 are not sized for the worker's own connections to the coordinator, which its HTTP client opens as it needs them, or for descriptors a job's task opens; the built-in diagnostic task opens none.
+
+### Rate limits
+
+Each identity has two budgets, held in memory only, so a restart makes them whole again: one for its requests, `rate_limit_requests_per_minute`, and one for its hellos, `rate_limit_handshakes_per_minute` ([Coordinator settings](#coordinator-settings)). Hellos have a budget of their own, so hellos sent to force new handshakes cannot starve the requests of a session already open. A budget holds a minute's worth, which can be spent at once, and refills at its rate: at the defaults, one request every 100 ms and one hello every 5 s. A worker's steady load is under about 30 requests a minute.
+
+A budget is charged only once its identity is authenticated, so neither a stranger nor someone resending what they saw on the network can spend another identity's budget:
+
+- Every request inside a session is charged to the session's peer, whatever its operation.
+- A directory read outside a session is charged to its signer once its signatures verified and its signer may read the directory, in the same transaction that records it against replay, before anything is read for it. Only the read that records it is charged: a copy (`replayed`), even one sent at the same moment, and a read refused for any other reason charge nothing. One over the budget is refused and counted as refused in `directory_requests_total`, and its replay record is rolled back, so nothing of it is recorded: the same bytes are answered once `Retry-After` has passed, within the request's lifetime.
+- A hello is charged to its signer once its signatures verified, it was recorded against replay and it would be held. A hello that fails a check, a copy of one already taken included, or that is refused `session_capacity`, charges nothing, so a client backing off from a full coordinator is not then refused for its budget. One over the budget is refused, and nothing is held or ended for it: no session is made, and none of its signer's sessions is ended to make room.
+
+Other signed requests outside a session, such as a worker's heartbeats, are not charged.
+
+Over its budget, a request or hello is refused 429 `rate_limited`, with `Retry-After`: the seconds until the budget holds one more, rounded up. Inside a session the refusal is the request's response, sealed like any other, and the session stays open. No header travels in a session, so that refusal carries no `Retry-After` ([session.md](spec/session.md#over-the-api)).
+
+The coordinator keeps at most 4 096 identities' budgets at once. A budget that is whole again is the same as none kept, so those are dropped first. Past that, a new identity ends the budget nearest whole, which makes that one whole again. Only an identity a roster names is ever charged, so the rosters bound them too.
+
+Every refusal is counted in `rate_limit_refusals_total{scope}`, `scope` `request` or `handshake` ([Coordinator metrics](#coordinator-metrics)). It is logged at most once a minute per identity and scope:
+
+| Token | Level | Metadata |
+|---|---|---|
+| `rate_limited` | notice | `peer` (the roster id charged, never an address), `scope`, `retry_after_seconds`, `suppressed` (the refusals of that identity and scope not logged since its last line) |
+
+And raised, as a warning:
+
+| Alert | Metadata | When |
+|---|---|---|
+| `identity_rate_limited` | `peer`, `scope` (of the refusal raised), `suppressed` (the refusals of that identity not raised since the last) | an identity was refused for a budget; at most once a minute per identity |
+
+At most 1 024 identities, and as many (identity, scope) pairs, are windowed at once. One more ends the one logged longest ago, which loses only its count of lines not logged. An identity refused again and again is a client sending too fast, or a key someone else holds: a stolen device key is held to these rates until its identity is suspended.
+
+#### The cap on verifications
+
+No budget bounds what a request costs before its signatures verify, since no identity is known until they do. So the coordinator caps the checks of signatures nothing has authenticated yet that run at once, `verifications_max`, twice the active cores by default ([Coordinator settings](#coordinator-settings)). The cap covers only two of them. A hello takes a slot for the whole of its acceptance: the check of its signatures, its record against replay, and making its answer. A directory read outside a session takes one for the check of its signatures. A request inside a session takes none: its peer is authenticated, and its request charged. The other signed requests answered outside a session are not covered yet, and check their signatures without taking a slot: job submissions, heartbeats, results, prekey publications, roster, roster checkpoint and clock reset publications, and enrollment requests. A check over the cap is refused at once, never queued, with 503 `verification_busy` and `Retry-After: 1`. It was never run, so nothing of it is recorded and nothing is charged: the same bytes may be sent again.
+
+Every refusal is counted in `verification_busy_total{operation}`, `operation` `openSession` or `readDirectory` ([Coordinator metrics](#coordinator-metrics)), and logged at most once a minute per operation:
+
+| Token | Level | Metadata |
+|---|---|---|
+| `verification_busy` | notice | `operation`, `verifications_max`, `suppressed` (the refusals of that operation not logged since its last line) |
+
+Refusals that keep coming point at a flood of hellos or reads, signed or not, or at a cap too low for the clients.
+
+The budgets do not bound what a hello costs before it verifies; the cap bounds the cores it can take. Measured on one core of an Apple silicon Mac, with a release build, the coordinator refused about 8 000 hellos a second whose signature did not verify, and took about 700 valid hellos a second whole: verified, recorded against replay in memory, and answered with a signed accept. The Mac was busy with other work as it was measured, so these are a floor.
 
 ### Snapshots
 
@@ -514,6 +561,8 @@ The coordinator keeps its metrics in one registry, made at start and shared by t
 | `listener_connections` | `listener` | the connections the listener holds open, `api` or `scrape`, as they open and close ([Connection limits](#connection-limits)) |
 | `listener_accept_paused_total` | `listener` | times the listener reached its connection limit and stopped accepting, once per pause however long it lasts |
 | `listener_read_deadline_closed_total` | `listener` | connections the listener closed because a request had not arrived whole within `request_read_seconds` of its first byte ([Connection limits](#connection-limits)) |
+| `rate_limit_refusals_total` | `scope` | requests and hellos refused over their identity's budget, `request` or `handshake` ([Rate limits](#rate-limits)) |
+| `verification_busy_total` | `operation` | hellos and directory reads outside a session refused `verification_busy`, as more checks of unauthenticated signatures ran than `verifications_max` allows, by operation ([Rate limits](#rate-limits)) |
 
 Per-node families keep at most 64 nodes ([metrics](spec/metrics.md)); the coordinator keeps the series of the nodes its roster lists, so the per-node counters of a node that leaves the roster are dropped, and start again from zero if it returns.
 
@@ -752,7 +801,7 @@ The coordinator logs:
 | `prekey_published` | info | `node_id`, `prekey_id` (the one sent), `held_prekey_id` (the one now held, newer if the coordinator already held a newer one), `expires_at`; every accepted `PUT /prekeys` |
 | `prekey_publication_refused` | info | `reason`; every refused `PUT /prekeys` |
 | `prekey_dropped` | info | `node_id`, `prekey_id`, `reason`: `expired`, `epoch_raised` or `node_not_active` ([job queue](spec/job-queue.md#prekeys)) |
-| `directory_request_refused` | info | `reason`; every refused `POST /directory` |
+| `directory_request_refused` | info | `reason`; every refused `POST /directory` but one refused `rate_limited` or `verification_busy`, which are logged at most once a minute as `rate_limited` and `verification_busy` ([Rate limits](#rate-limits)) |
 | `sealing_check_failed` | warning (alert) | `check` (`drop_prekeys`, `nodes_without_prekey`, `jobs_without_recipient`), `reason`; a sealing check that failed, after the sweep's own work, a roster's adoption or a submit, none of which it holds up. Served prekeys never depend on it, and the next sweep runs it again. Once per check until that check next succeeds; every failure is counted |
 | `submission_refused` | info | `reason`: `payload_not_sealed`, `invalid_sealed_payload` or `unknown_suite`; a job whose payload is not a sealed box with a header that parses |
 | `node_without_prekey` | warning (alert) | `node_id`, `missing_seconds`; an alive node holding `node.jobs.run` has had no valid prekey for `node_without_prekey_after_seconds` (two heartbeat intervals by default), so nothing can be sealed to it. Once until it holds one again |

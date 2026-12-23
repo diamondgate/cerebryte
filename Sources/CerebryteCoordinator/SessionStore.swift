@@ -45,6 +45,10 @@ enum SessionRefusal: Error, Equatable {
   case unknown
   /// The frame was refused, and its session ended.
   case frame(FrameRejection)
+  /// The hello's signer is over its handshake budget, for the seconds given.
+  case rateLimited(retryAfterSeconds: Int64)
+  /// As many checks of signatures nothing has authenticated run as the coordinator allows; the hello was not checked.
+  case verificationBusy
 }
 
 /// What a frame came to.
@@ -85,6 +89,11 @@ final class SessionStore: Sendable {
   private let alerts: AlertSink
   private let state = Mutex(State())
   private let alarms: Mutex<SessionAlarms>
+  /// Each identity's budgets; nil when nothing limits them.
+  let rateLimits: RateLimits?
+  /// The cap on the checks of hellos, shared with the other checks of signatures nothing has authenticated yet; nil
+  /// when nothing caps them.
+  private let verifications: VerificationSlots?
   private let interleaving: Interleaving
 
   /// Points where a test runs something of its own, to fix the order of what would otherwise race. Each runs outside
@@ -100,6 +109,7 @@ final class SessionStore: Sendable {
     settings: SessionSettings, clock: any VerifyingClock, signingClock: any SigningClock,
     roster: @escaping @Sendable () -> RosterHolder.Trust?,
     replayStore: any ReplayStore, metrics: MetricRegistry, alerts: AlertSink, logger: Logger,
+    rateLimits: RateLimits? = nil, verifications: VerificationSlots? = nil,
     interleaving: Interleaving = Interleaving()
   ) {
     self.settings = settings
@@ -110,6 +120,8 @@ final class SessionStore: Sendable {
     self.logger = logger
     self.metrics = metrics
     self.alerts = alerts
+    self.rateLimits = rateLimits
+    self.verifications = verifications
     self.interleaving = interleaving
     alarms = Mutex(SessionAlarms(settings))
   }
@@ -188,7 +200,10 @@ final class SessionStore: Sendable {
 
   /// Checks `hello` as `identity` under the current roster and holds the session pending, answering the accept. At
   /// the hello's signer's own limit, its longest-idle session is ended to make room, but only for a hello that is then
-  /// held: one refused at the total or pending limit ends nothing.
+  /// held: one refused at the total or pending limit ends nothing. The hello is charged to its signer's handshake
+  /// budget only once it verified, was recorded against replay and would be held, so neither a copy nor a hello
+  /// refused for capacity is charged; over the budget it is refused, and nothing is held or ended for it. Its check
+  /// takes one of the coordinator's verifications; with none free it is refused unchecked, and nothing is recorded.
   func open(_ hello: Data, as identity: SessionIdentity) throws(SessionRefusal) -> Data {
     let started = ContinuousClock.now
     guard let trust = roster() else {
@@ -196,15 +211,24 @@ final class SessionStore: Sendable {
       countHandshake(.refused)
       throw .rosterUnavailable
     }
-    let pending: PendingSession
-    do {
-      pending = try SessionResponder(
-        identity: identity, roster: trust.roster, highestEpochSeen: trust.highestEpochSeen, clock: clock,
-        signingClock: signingClock, replayStore: replayStore
-      ).accept(hello)
+    let responder = SessionResponder(
+      identity: identity, roster: trust.roster, highestEpochSeen: trust.highestEpochSeen, clock: clock,
+      signingClock: signingClock, replayStore: replayStore)
+    let check = { () throws(SessionRejection) -> PendingSession in try responder.accept(hello) }
+    let checked: PendingSession?
+    do throws(SessionRejection) {
+      if let verifications {
+        checked = try verifications.run(.openSession, check)
+      } else {
+        checked = try check()
+      }
     } catch {
       refusedHello(error, hello)
       throw .handshake(error)
+    }
+    guard let pending = checked else {
+      countHandshake(.refused)
+      throw .verificationBusy
     }
     let document = trust.roster.document
     let peer = Peer(
@@ -229,6 +253,7 @@ final class SessionStore: Sendable {
       guard state.pending.count + state.open.count - evicting.count < Int(settings.total) else {
         return (.full(SessionSettings.totalLimit), ended)
       }
+      if let refusal = rateLimits?.spend(.handshake, by: peer.id) { return (.overBudget(refusal), ended) }
       ended += evict(evicting, from: &state)
       state.pending[pending.sessionID] = Pending(
         pending: pending, peer: peer, acceptedAt: now, started: started)
@@ -242,6 +267,10 @@ final class SessionStore: Sendable {
     case .full(let limit):
       refusedForCapacity(limit, peer: peer.id)
       throw .capacity
+    case .overBudget(let refusal):
+      rateLimits?.report(refusal)
+      countHandshake(.refused)
+      throw .rateLimited(retryAfterSeconds: refusal.wait)
     case .duplicate:
       let rejection = SessionRejection.object(.replayed)
       logRefusal(afterSignaturesOf: pending.sessionID, rejection.reason, peer: peer.id)
@@ -253,6 +282,7 @@ final class SessionStore: Sendable {
   private enum Admission {
     case held
     case full(SessionSettings.Setting)
+    case overBudget(RateLimits.Refusal)
     case duplicate
   }
 
