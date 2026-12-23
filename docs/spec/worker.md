@@ -242,7 +242,7 @@ How a run ends:
 | a heartbeat refused for the node's own standing, with no roster that says so ([Claiming](#claiming)) | none: the run goes on and its result is queued as ever; the worker claims nothing until a heartbeat is accepted |
 | the executor failing for a reason that is not the job's | `infrastructure_failure` |
 
-The result is signed and queued in the outbox in the same transaction that marks the attempt `finished`.
+The result is signed and queued in the outbox in the same transaction that marks the attempt `finished`. The worker's database refuses a replace on each key of its attempts and its outbox, and an update that gives a row a key another row holds ([data-lifecycle.md](../data-lifecycle.md)).
 
 ### Heartbeat replies
 

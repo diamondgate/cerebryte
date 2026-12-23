@@ -23,7 +23,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+      # The action fails the same way for a finding and for a GitHub outage. A failure with no report means the scan
+      # never started, so it is retried (3 attempts, 30s then 90s backoff); a finding fails at once. See
+      # scripts/gitleaks_gate.py.
+      - id: attempt1
+        continue-on-error: true
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
@@ -32,3 +37,45 @@ jobs:
           # Findings stay in the job summary; no PR comments or SARIF artifact that could echo a secret.
           GITLEAKS_ENABLE_COMMENTS: "false"
           GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+      - id: gate1
+        run: python3 scripts/gitleaks_gate.py --outcome ${{ steps.attempt1.outcome }} --report results.sarif
+      - name: Back off before attempt 2
+        if: steps.gate1.outputs.retry == 'true'
+        run: |
+          rm -f results.sarif
+          sleep 30
+      - id: attempt2
+        if: steps.gate1.outputs.retry == 'true'
+        continue-on-error: true
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+          # Same version as the local hook (brew); bump both together.
+          GITLEAKS_VERSION: 8.30.1
+          # Findings stay in the job summary; no PR comments or SARIF artifact that could echo a secret.
+          GITLEAKS_ENABLE_COMMENTS: "false"
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+      - id: gate2
+        if: steps.gate1.outputs.retry == 'true'
+        run: python3 scripts/gitleaks_gate.py --outcome ${{ steps.attempt2.outcome }} --report results.sarif
+      - name: Back off before attempt 3
+        if: steps.gate2.outputs.retry == 'true'
+        run: |
+          rm -f results.sarif
+          sleep 90
+      - id: attempt3
+        if: steps.gate2.outputs.retry == 'true'
+        continue-on-error: true
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+          # Same version as the local hook (brew); bump both together.
+          GITLEAKS_VERSION: 8.30.1
+          # Findings stay in the job summary; no PR comments or SARIF artifact that could echo a secret.
+          GITLEAKS_ENABLE_COMMENTS: "false"
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+      - id: gate3
+        if: steps.gate2.outputs.retry == 'true'
+        run: python3 scripts/gitleaks_gate.py --outcome ${{ steps.attempt3.outcome }} --report results.sarif --final
