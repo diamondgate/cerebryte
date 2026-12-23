@@ -72,7 +72,7 @@ The coordinator keeps every tuning it applied and a policy event for every chang
 
 ### Coordinator settings
 
-`serve` takes these settings, each with an option of the same name in dashes (`--node-without-prekey-after-seconds` for `node_without_prekey_after_seconds`). A value outside its range is refused before anything starts, naming the setting and the range. Each setting other than its default is logged at start as `coordinator_setting_changed`, a warning, so a changed setting is seen in the log.
+`serve` takes these settings, each with an option of the same name in dashes (`--node-without-prekey-after-seconds` for `node_without_prekey_after_seconds`). A value outside its range is refused before anything starts, naming the setting and the range. One that does not parse, or an option the command does not take, is refused (exit code 64) without the command line being repeated, as `cerebryte` refuses one ([CLI](cli.md#exit-codes)). Each setting other than its default is logged at start as `coordinator_setting_changed`, a warning, so a changed setting is seen in the log.
 
 | Setting | Default | Range | What it does |
 |---|---|---|---|
@@ -211,7 +211,7 @@ When a worker runs on the same machine as the coordinator, root there reads that
 
 ### Worker settings
 
-The worker's alert thresholds, safety limits and clock settings can be set when it starts, each with an option of the same name in dashes (`--coordinator-unreachable-after-seconds` for `coordinator_unreachable_after_seconds`). A value outside its range is refused before anything starts, naming the setting and the range. Each setting other than its default is logged at start as `worker_setting_changed`, a warning, so a changed setting is seen in the log.
+The worker's alert thresholds, safety limits and clock settings can be set when it starts, each with an option of the same name in dashes (`--coordinator-unreachable-after-seconds` for `coordinator_unreachable_after_seconds`). A value outside its range is refused before anything starts, naming the setting and the range. One that does not parse, or an option the command does not take, is refused (exit code 64) without the command line being repeated, as `cerebryte` refuses one ([CLI](cli.md#exit-codes)). Each setting other than its default is logged at start as `worker_setting_changed`, a warning, so a changed setting is seen in the log.
 
 | Setting | Default | Range | What it does |
 |---|---|---|---|

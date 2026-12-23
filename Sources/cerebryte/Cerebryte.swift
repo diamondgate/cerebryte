@@ -1,4 +1,5 @@
 import ArgumentParser
+import CerebryteCommandLine
 import CerebryteCore
 import Foundation
 import Logging
@@ -38,9 +39,9 @@ struct Cerebryte: ParsableCommand {
       return ExitStatus.usage.rawValue
     case .success(let builtIn):
       // `help`: running it asks for the help it names.
-      return ended(by: ran(builtIn), in: environment)
+      return ended(by: ran(builtIn), parsing: arguments, in: environment)
     case .failure(let error):
-      return ended(by: error, in: environment)
+      return ended(by: error, parsing: arguments, in: environment)
     }
   }
 
@@ -58,10 +59,14 @@ struct Cerebryte: ParsableCommand {
     }
   }
 
-  /// Help and the version on standard output with 0; any other parse error on standard error as a usage error.
-  private static func ended(by error: any Error, in environment: Environment) -> Int32 {
+  /// Help and the version on standard output with 0; any other parse error on standard error as a usage error,
+  /// quoting nothing of `arguments`.
+  private static func ended(
+    by error: any Error, parsing arguments: [String], in environment: Environment
+  ) -> Int32 {
     let isHelp = exitCode(for: error) == .success
-    environment.terminal.write(fullMessage(for: error) + "\n", to: isHelp ? .output : .error)
+    let message = fullMessage(for: error, quotingNothingOf: arguments)
+    environment.terminal.write(message + "\n", to: isHelp ? .output : .error)
     return isHelp ? ExitStatus.done.rawValue : ExitStatus.usage.rawValue
   }
 }

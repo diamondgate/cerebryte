@@ -1,4 +1,5 @@
 import ArgumentParser
+import CerebryteCommandLine
 import CerebryteCore
 import CerebryteDeviceEnrollment
 import CerebryteEnrollment
@@ -18,6 +19,8 @@ struct WorkerCommand: AsyncParsableCommand {
     version: CerebryteVersion.current,
     subcommands: [Enroll.self, Run.self, HandOverClockReset.self]
   )
+
+  static func main() async { await mainQuotingNothing() }
 }
 
 /// The state directory option every subcommand takes.
