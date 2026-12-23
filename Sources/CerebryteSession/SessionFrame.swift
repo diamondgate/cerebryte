@@ -2,8 +2,9 @@ import CerebryteProtocol
 import Crypto
 import Foundation
 
-/// Why a frame was refused, in the order the checks run (docs/spec/session.md, "Frames"). Every refusal ends the
-/// session. Raw values are stable and suitable as metric labels.
+/// Why a frame was refused, in the order the checks run (docs/spec/session.md, "Frames"). A refusal before the frame
+/// opens changes nothing; one after it opened ends the session (``followsOpening``). Raw values are stable and
+/// suitable as metric labels.
 public enum FrameRejection: String, Error, Equatable, Sendable, CaseIterable {
   /// The frame does not parse exactly: version, type, lengths, a ciphertext of whole buckets, no trailing bytes.
   case malformed = "malformed_frame"
@@ -19,6 +20,14 @@ public enum FrameRejection: String, Error, Equatable, Sendable, CaseIterable {
   case invalidPadding = "invalid_padding"
   /// The plaintext is not a message of the frame's type.
   case invalidMessage = "invalid_message"
+
+  /// Whether the frame had opened, so only the peer can have sealed it: a refusal for this reason ends an open session.
+  public var followsOpening: Bool {
+    switch self {
+    case .malformed, .wrongSession, .unexpectedType, .counterOutOfOrder, .unsealFailed: false
+    case .invalidPadding, .invalidMessage: true
+    }
+  }
 }
 
 enum FrameType: UInt8, Sendable {
@@ -125,12 +134,20 @@ public struct Frame: Sendable {
 
   /// The payload: the ciphertext opened under the header as received, then unpadded.
   func open(with recipient: inout HPKE.Recipient) throws(FrameRejection) -> Data {
-    let plaintext: Data
+    try Self.unpadded(try unseal(with: &recipient))
+  }
+
+  /// The padded plaintext: the ciphertext opened under the header as received. A ciphertext that does not open leaves
+  /// `recipient` as it was.
+  func unseal(with recipient: inout HPKE.Recipient) throws(FrameRejection) -> Data {
     do {
-      plaintext = try recipient.open(ciphertext, authenticating: encodedHeader)
+      return try recipient.open(ciphertext, authenticating: encodedHeader)
     } catch {
       throw .unsealFailed
     }
+  }
+
+  static func unpadded(_ plaintext: Data) throws(FrameRejection) -> Data {
     do {
       return try SealedBox.unpadded(plaintext)
     } catch {
