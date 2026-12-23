@@ -729,3 +729,43 @@ func aHeartbeatInFlightAsTheOfferLapsesNeitherRunsTheJobTwiceNorRaisesAnAlert(sa
   #expect(harness.alerts.all.isEmpty)
   #expect(try harness.scalar("SELECT count(*) FROM node_events") == 0)
 }
+
+// MARK: The error behind store_unavailable
+
+func storeErrors(_ harness: Harness) -> [(kind: String, code: Int32?, message: String)] {
+  harness.notices.all.compactMap {
+    if case .storeError(let kind, let code, let message) = $0 { (kind, code, message) } else { nil }
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func aStoreFailureOnARequestIsNoticedWithItsKindAndCode() async throws {
+  let harness = try Harness()
+  let spec = try harness.fleet.jobSpec()
+  try harness.database.withConnection { connection in
+    try connection.run(
+      "CREATE TEMP TRIGGER crash BEFORE INSERT ON jobs BEGIN SELECT RAISE(ABORT, 'crash'); END")
+  }
+  await expectRejection(.storeUnavailable) { try await harness.queue.submit(spec) }
+  let errors = storeErrors(harness)
+  #expect(errors.count == 1)
+  #expect(errors.first?.kind == "constraint")
+  #expect(errors.first?.code == 1811)
+  #expect(errors.first?.message == "crash")
+}
+
+@Test(.timeLimit(.minutes(1))) func aStoreErrorNoticeBoundsTheMessage() {
+  let notice = QueueNotice.storeError(
+    SQLiteError(kind: .full, code: 13, message: String(repeating: "x", count: 5_000)))
+  guard case .storeError(let kind, let code, let message) = notice else {
+    Issue.record("not a store error")
+    return
+  }
+  #expect(kind == "full")
+  #expect(code == 13)
+  #expect(message.count == QueueNotice.storeErrorMessageLimit)
+}
+
+@Test(.timeLimit(.minutes(1))) func aStoreErrorOfNoSQLiteKindIsNoticedAsOther() {
+  struct Odd: Error, CustomStringConvertible { let description = "odd" }
+  #expect(QueueNotice.storeError(Odd()) == .storeError(kind: "other", code: nil, message: "odd"))
+}

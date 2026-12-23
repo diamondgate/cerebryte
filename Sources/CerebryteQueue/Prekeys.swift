@@ -73,8 +73,25 @@ public enum QueueNotice: Equatable, Sendable {
   /// A heartbeat from `node` that would have counted toward its liveness could not be recorded, for the queue's
   /// `reason`; it was refused as stale all the same.
   case heartbeatCreditFailed(node: String, reason: String)
+  /// A storage error the queue answered as `store_unavailable`: the SQLite kind and extended result code, nil for
+  /// an error that is not SQLite's, and its message cut to ``storeErrorMessageLimit``. SQLite's message may quote
+  /// statement text but never a bound value, so nothing of the request is in it.
+  case storeError(kind: String, code: Int32?, message: String)
   /// The share of measured nodes standing `refused` is no longer past its threshold after it was raised.
   case clockOffsetRefusedShareCleared(refused: Int64, measured: Int64)
+}
+
+extension QueueNotice {
+  /// The longest message a ``storeError(kind:code:message:)`` carries, in characters.
+  public static let storeErrorMessageLimit = 200
+
+  /// The notice for `error`, the failure the queue answers as `store_unavailable`.
+  public static func storeError(_ error: any Error) -> QueueNotice {
+    let sqlite = error as? SQLiteError
+    return .storeError(
+      kind: sqlite?.kind.rawValue ?? "other", code: sqlite?.code,
+      message: String("\(sqlite?.message ?? "\(error)")".prefix(storeErrorMessageLimit)))
+  }
 }
 
 /// One of the queue's sealing checks, which run after the work they follow and never hold it up.

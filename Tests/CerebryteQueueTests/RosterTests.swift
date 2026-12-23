@@ -684,6 +684,18 @@ private func signedByDevelopmentKey(
   try await publish([rosters[1]], to: harness)
 }
 
+@Test(.timeLimit(.minutes(1))) func aStoreFailureOnARosterIsNoticedOnceWithItsKind() async throws {
+  let harness = try Harness(published: false)
+  let rosters = try chain(harness, 2)
+  try await publish([rosters[0]], to: harness)
+  try harness.database.withConnection { connection in
+    try connection.execute(
+      "CREATE TEMP TRIGGER fail_roster BEFORE INSERT ON rosters BEGIN SELECT RAISE(ABORT, 'injected'); END")
+  }
+  await expectRejection(.storeUnavailable) { try await harness.queue.publishRoster(rosters[1].encoded) }
+  #expect(storeErrors(harness).map(\.kind) == ["constraint"])
+}
+
 // MARK: - What adopting a roster does
 
 @Test(.timeLimit(.minutes(1))) func adoptingARosterAppliesItsBoundsAtOnce() async throws {

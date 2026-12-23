@@ -142,7 +142,8 @@ public actor JobQueue {
   ) {
     self.database = database
     self.gate = RequestGate(roster: roster, clock: clock, replayStore: SQLiteReplayStore(database: database))
-    self.rosters = RosterStore(database: database, trust: roster.fleet, clock: clock)
+    self.rosters = RosterStore(
+      database: database, trust: roster.fleet, clock: clock, storeFailed: { notices(.storeError($0)) })
     self.clock = clock
     self.sleeper = sleeper
     self.alerts = alerts
@@ -2094,6 +2095,7 @@ public actor JobQueue {
     } catch let rejection as QueueRejection {
       throw rejection
     } catch {
+      notices(.storeError(error))
       throw .storeUnavailable
     }
   }
