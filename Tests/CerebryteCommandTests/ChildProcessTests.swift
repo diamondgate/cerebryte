@@ -79,9 +79,10 @@ import Testing
   let tree = try ForkingChild()
   defer { tree.killLeftovers() }
 
-  // Long enough that the whole tree has started before it is killed, even on a loaded machine.
+  // Long enough that the whole tree has started before it is killed, even on a loaded machine: it starts within
+  // 64 ms here while three test shards run beside it.
   await #expect(throws: ChildProcessFailure.timedOut) {
-    try await ChildProcess.run("/bin/sh", tree.arguments, environment: [:], timeout: .seconds(3))
+    try await ChildProcess.run("/bin/sh", tree.arguments, environment: [:], timeout: .seconds(5))
   }
 
   let pids = try #require(tree.pids)
@@ -89,8 +90,9 @@ import Testing
   #expect(await neverAppears(tree.finished, for: .seconds(2)))
 }
 
-/// The grandchild and its sleeper hold the child's output open: the run ends at the cancel, well before the 30 s
-/// sleep would, only if they are killed too.
+/// The grandchild and its sleeper hold the child's output open, so the run could end only once they did: after the
+/// 30 s sleep, with `finished` written. It ends at the cancel only if they are killed too. The bound is that marker,
+/// not elapsed time, which a test task resumed late stretches.
 @Test(.timeLimit(.minutes(1))) func childCanceledKillsWhatItStarted() async throws {
   let tree = try ForkingChild()
   defer { tree.killLeftovers() }
@@ -101,17 +103,16 @@ import Testing
   // Long, as a spawn waits behind the rest of the suite under load.
   let pids = try await tree.started(within: .seconds(45))
 
-  let canceled = ContinuousClock.now
   running.cancel()
   await #expect(throws: ChildProcessFailure.canceled) { try await running.value }
 
-  #expect(ContinuousClock.now - canceled < .seconds(15))
   #expect(await areGone([pids.child, pids.grandchild, pids.sleeper], within: .seconds(20)))
   #expect(await neverAppears(tree.finished, for: .seconds(2)))
 }
 
 /// A sleeper whose parent exited is no longer the child's descendant, so it is not found, and it still holds the
-/// child's output open. The run ends at the cancel all the same, without waiting for the end of that output.
+/// child's output open. The run ends at the cancel all the same, without waiting for the end of that output: the
+/// sleeper, which sleeps for 300 s, is still running once it has.
 @Test(.timeLimit(.minutes(1))) func childCanceledEndsWhileALeftProcessHoldsItsOutput() async throws {
   let tree = try ForkingChild(leavingTheSleeper: true)
   defer { tree.killLeftovers() }
@@ -122,11 +123,10 @@ import Testing
   let pids = try await tree.started(within: .seconds(45))
   #expect(await isGone(pids.grandchild, within: .seconds(20)))
 
-  let canceled = ContinuousClock.now
   running.cancel()
   await #expect(throws: ChildProcessFailure.canceled) { try await running.value }
 
-  #expect(ContinuousClock.now - canceled < .seconds(15))
+  #expect(isRunning(pids.sleeper, as: "/bin/sleep"))
   #expect(await isGone(pids.child, within: .seconds(20)))
 }
 
@@ -143,6 +143,91 @@ import Testing
   }
 
   #expect(!(await isGone(bystander.processIdentifier, within: .seconds(2))))
+}
+
+/// More children than the first list of them holds are all found.
+@Test(.timeLimit(.minutes(1))) func childCanceledKillsManyChildren() async throws {
+  let directory = try TemporaryDirectory()
+  let noted = directory.file("sleepers")
+  let count = 24
+  let starts = (1...count).map { _ in "/bin/sleep 30 & /bin/echo $! >> '\(noted)'" }.joined(separator: "; ")
+  let sleepers = {
+    let text = (try? String(contentsOfFile: noted, encoding: .utf8)) ?? ""
+    return text.split(separator: "\n").compactMap { pid_t($0) }
+  }
+  defer { for pid in sleepers() where isRunning(pid, as: "/bin/sleep") { _ = kill(pid, SIGKILL) } }
+  let running = Task {
+    try await ChildProcess.run("/bin/sh", ["-c", "\(starts); wait"], environment: [:], timeout: .seconds(60))
+  }
+  let deadline = ContinuousClock.now + .seconds(45)
+  while sleepers().count < count, ContinuousClock.now < deadline {
+    try await Task.sleep(for: .milliseconds(10))
+  }
+  let pids = sleepers()
+  try #require(pids.count == count)
+
+  running.cancel()
+  await #expect(throws: ChildProcessFailure.canceled) { try await running.value }
+
+  #expect(await areGone(pids, within: .seconds(20)))
+}
+
+/// A walk cut short by its cap kills what it found, and only that.
+@Test(.timeLimit(.minutes(1))) func killTreeAtItsCapKillsWhatItFound() async throws {
+  let tree = try ForkingChild()
+  defer { tree.killLeftovers() }
+  let root = Process()
+  root.executableURL = URL(fileURLWithPath: "/bin/sh")
+  root.arguments = tree.arguments
+  try root.run()
+  let pids = try await tree.started(within: .seconds(45))
+
+  // One pass lists the root's children: the grandchild, and not the sleeper below it.
+  ChildProcess.killTree(from: root.processIdentifier, maximumPasses: 1)
+
+  #expect(await areGone([pids.child, pids.grandchild], within: .seconds(20)))
+  #expect(isRunning(pids.sleeper, as: "/bin/sleep"))
+}
+
+/// The tree's walk never stops or kills launchd or this process, whatever lists them.
+@Test(.timeLimit(.minutes(1))) func killTreeSparesLaunchdAndThisProcess() throws {
+  let bystander = Process()
+  bystander.executableURL = URL(fileURLWithPath: "/bin/sleep")
+  bystander.arguments = ["30"]
+  try bystander.run()
+  defer { bystander.terminate() }
+
+  for spared in [-1, 0, 1, getpid()] { #expect(!ChildProcess.isKillable(spared)) }
+  #expect(ChildProcess.isKillable(bystander.processIdentifier))
+}
+
+/// A child reaped by another waiter fails the wait. Its grandchild holds the output open until the test has reaped
+/// the child, so the run waits for the child only after that.
+@Test(.timeLimit(.minutes(1))) func childReapedElsewhereFailsTheWait() async throws {
+  let directory = try TemporaryDirectory()
+  let noted = directory.file("child")
+  let go = directory.file("go")
+  defer { FileManager.default.createFile(atPath: go, contents: nil) }
+  let holding = "while [ ! -e '\(go)' ]; do /bin/sleep 0.05; done"
+  let running = Task {
+    try await ChildProcess.run(
+      "/bin/sh", ["-c", "/bin/echo $$ > '\(noted)'; /bin/sh -c \"\(holding)\" &"], environment: [:],
+      timeout: .seconds(60))
+  }
+  let deadline = ContinuousClock.now + .seconds(45)
+  var pid: pid_t?
+  while pid == nil, ContinuousClock.now < deadline {
+    pid = (try? String(contentsOfFile: noted, encoding: .utf8)).flatMap { pid_t($0.dropLast()) }
+    if pid == nil { try await Task.sleep(for: .milliseconds(10)) }
+  }
+  let child = try #require(pid)
+  var status: Int32 = 0
+  while waitpid(child, &status, WNOHANG) == 0, ContinuousClock.now < deadline {
+    try await Task.sleep(for: .milliseconds(10))
+  }
+  FileManager.default.createFile(atPath: go, contents: nil)
+
+  await #expect(throws: ChildProcessFailure.cannotRead(ECHILD)) { try await running.value }
 }
 
 @Test(.timeLimit(.minutes(1))) func childStatusAndOutputAreReported() async throws {
@@ -233,7 +318,8 @@ func isRunning(_ pid: pid_t, as program: String) -> Bool {
 /// grandchild shell, which notes its own and starts a sleeper, which sleeps for 30 s; the grandchild notes the
 /// sleeper's pid. All three hold the child's output open. By default the child waits for the grandchild, and the
 /// grandchild waits for the sleeper and then writes `finished`. One `leavingTheSleeper` has the grandchild exit at
-/// once, so that the sleeper's parent is gone, while the child sleeps with its output closed.
+/// once, so that the sleeper's parent is gone, while the child sleeps with its output closed; that sleeper sleeps
+/// for 300 s.
 private final class ForkingChild {
   let directory: TemporaryDirectory
   let arguments: [String]
@@ -243,7 +329,7 @@ private final class ForkingChild {
     let grandchild = directory.file("grandchild.sh")
     let script = """
       /bin/echo $$ > '\(directory.file("grandchild"))'
-      /bin/sleep 30 &
+      /bin/sleep \(leavingTheSleeper ? 300 : 30) &
       /bin/echo $! > '\(directory.file("sleeper"))'
       \(leavingTheSleeper ? "exit 0" : "wait")
       /bin/echo done > '\(directory.file("finished"))'

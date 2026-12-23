@@ -189,7 +189,7 @@ macOS ties an item's access list to the program that stored it. **After each reb
 
 `ant` is the first executable of that name in an absolute directory of `PATH`. It runs with no standard input, its standard error discarded, in the client's terminal session, with only these variables, when set: `PATH`, `HOME`, `XDG_CONFIG_HOME`, `ANTHROPIC_PROFILE`, `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, `https_proxy`, `http_proxy` and `no_proxy`. It has 10 s to answer. One that is signed out or does not answer in time is passed over; one that fails after printing something, or prints anything but a single token, ends the search. The token is kept in memory until the client discards it after a rejection.
 
-When `ant` is stopped for taking too long, or because you interrupted, the processes it started are stopped with it, and the client stops reading its output at once. A process that is no longer below `ant` in the process tree, such as one whose parent had already exited, is not found and is left running.
+When `ant` is stopped for taking too long, or because you interrupted, the processes it started are stopped with it, and the client stops reading its output at once. A process that is no longer below `ant` in the process tree, such as one whose parent had already exited, is not found and is left running, and so, rarely, is one started while they are being stopped ([issue #162](https://github.com/diamondgate/cerebryte/issues/162)).
 
 ## What leaves the Mac
 
