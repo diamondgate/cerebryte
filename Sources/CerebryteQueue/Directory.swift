@@ -22,7 +22,7 @@ extension JobQueue {
 
   /// Answers a signed `directory-request` by an active identity holding `roster.read`. The request is recorded
   /// against replay, so a captured one cannot be answered again. Outside a session, `admission` bounds the check of
-  /// its signatures and charges it to its signer before it is recorded; inside one, the session's request was
+  /// its signatures and charges it to its signer as it is recorded; inside one, the session's request was
   /// charged, so it is nil.
   public nonisolated func readDirectory(
     _ encoded: Data, outsideASession admission: (any OutsideSessionAdmission)? = nil
@@ -54,11 +54,13 @@ extension JobQueue {
     try requireCheckedUnderCurrentRoster(request)
     guard !request.isRepeat else { throw .object(.replayed) }
     try authorize(.rosterRead, request, attributes: RequestAttributes())
-    try admission?.charge(.identity(request.signer.id))
     let roster = request.trust.roster
     let now = self.now
     let prekeys = try accept(request) { connection, _ in
-      try connection.prekeys().filter { Self.dropReason(for: $0, under: roster, at: now) == nil }
+      // Charged only once this read holds its replay record, so copies sent beside it charge nothing; a refusal
+      // rolls the record back, so the same bytes may be sent again.
+      try admission?.charge(.identity(request.signer.id))
+      return try connection.prekeys().filter { Self.dropReason(for: $0, under: roster, at: now) == nil }
     }
     guard let prekeys else { throw .object(.replayed) }
     return Directory(

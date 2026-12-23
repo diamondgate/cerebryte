@@ -58,9 +58,9 @@ private func reason(of response: SessionResponse?) -> String? {
     scene.coordinator.queue.metrics.value(MetricCatalog.rateLimitRefusalsTotal, ["scope": "request"]) == 1)
 }
 
-/// A directory read outside a session is charged to its signer once it verified, is authorized and is no copy, but
-/// before it is recorded against replay: over budget it is refused 429 `rate_limited`, with how long to wait, counted
-/// as refused, and with nothing recorded, so the same bytes are answered once the wait is over. A copy refused as a
+/// A directory read outside a session is charged to its signer once it verified and is authorized, as it is recorded
+/// against replay: over budget it is refused 429 `rate_limited`, with how long to wait, counted as refused, and its
+/// record rolled back, so the same bytes are answered once the wait is over. A copy refused as a
 /// replay, which anyone who saw the request can send, charges nothing.
 @Test(.timeLimit(.minutes(1))) func aDirectoryReadOutsideASessionIsChargedBeforeItIsRecorded() async throws {
   let scene = try await ServedScene()
@@ -87,6 +87,28 @@ private func reason(of response: SessionResponse?) -> String? {
   #expect(metrics.value(MetricCatalog.directoryRequestsTotal, ["result": "accepted"]) == 62)
   #expect(metrics.value(MetricCatalog.directoryRequestsTotal, ["result": "refused"]) == 6)
   #expect(metrics.value(MetricCatalog.rateLimitRefusalsTotal, ["scope": "request"]) == 1)
+}
+
+/// Copies of one signed read sent at the same time each pass the checks made before the read is recorded, so only the
+/// one that wins the replay record may be charged: whoever captured a read can never spend its signer's budget by
+/// sending copies of it.
+@Test(.timeLimit(.minutes(1))) func copiesOfADirectoryReadSentAtOnceChargeItsSignerOnce() async throws {
+  let scene = try await ServedScene()
+  try await served(scene, requestsPerMinute: 60).test(.router) { client in
+    let request = try scene.fleet.directoryRequest(rosterVersion: 2)
+    let statuses = try await withThrowingTaskGroup(of: HTTPResponse.Status.self) { group in
+      for _ in 0..<100 { group.addTask { try await client.post("/directory", request).status } }
+      return try await group.reduce(into: [HTTPResponse.Status]()) { $0.append($1) }
+    }
+    #expect(statuses.filter { $0 == .ok }.count == 1)
+    #expect(statuses.filter { $0 == .conflict }.count == 99)
+    for index in 1..<60 {
+      let fresh = try scene.fleet.directoryRequest(rosterVersion: 2)
+      #expect(try await client.post("/directory", fresh).status == .ok, "read \(index)")
+    }
+    let overBudget = try await client.post("/directory", try scene.fleet.directoryRequest(rosterVersion: 2))
+    #expect(overBudget.status == .tooManyRequests)
+  }
 }
 
 /// While the coordinator runs as many checks of unauthenticated signatures as it allows, a hello and a directory read

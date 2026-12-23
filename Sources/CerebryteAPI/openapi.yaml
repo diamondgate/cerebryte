@@ -612,10 +612,10 @@ paths:
         request checked under a roster replaced before it was answered is
         refused unrecorded with 409 `roster_changed`; send it again. Outside
         a session, a read is charged to its signer's request budget once it
-        verified, is authorized and is no copy, before it is recorded against
-        replay; one over the budget is refused 429 `rate_limited` with
-        `Retry-After`, unrecorded, so the same bytes may be sent again once it
-        passes. Outside a session its check also takes one of the
+        verified and is authorized, as it is recorded against replay, so a
+        copy, even one sent at the same moment, charges nothing; one over the
+        budget is refused 429 `rate_limited` with `Retry-After`, unrecorded,
+        so the same bytes may be sent again once it passes. Outside a session its check also takes one of the
         coordinator's verifications: with none free it is refused 503
         `verification_busy`, with `Retry-After` 1, unchecked and unrecorded
         (docs/operations.md, "Rate limits").
