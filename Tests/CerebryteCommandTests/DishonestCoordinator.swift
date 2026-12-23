@@ -36,6 +36,27 @@ enum Substitution: Sendable {
   case holdsSubmitAnswers(HeldAnswer)
   /// The first cancels are answered 409 `roster_changed` and not carried out.
   case refusesCancelsAsRosterChanged(RosterChanges)
+  /// Every request is answered as an honest coordinator answers it, and its body kept: a session's frames and the
+  /// requests they carry alike.
+  case records(RecordedRequests)
+}
+
+/// The requests a coordinator received, oldest first.
+final class RecordedRequests: Sendable {
+  struct Request: Sendable {
+    let method: HTTPRequest.Method
+    /// The operation's path template, such as `/jobs/{jobId}/cancel`.
+    let path: String
+    let body: Data
+  }
+
+  private let recorded = Mutex<[Request]>([])
+
+  var all: [Request] { recorded.withLock { $0 } }
+
+  fileprivate func record(_ request: Request) {
+    recorded.withLock { $0.append(request) }
+  }
 }
 
 /// Says when an answer is being held back, and holds it until released.
@@ -185,6 +206,16 @@ private struct SubstitutingTransport: ServerTransport {
       return { request, body, metadata in
         let (response, _) = try await handler(request, body, metadata)
         return (response, HTTPBody(bytes))
+      }
+    case (.records(let requests), _, _):
+      return { request, body, metadata in
+        guard let body else {
+          requests.record(.init(method: method, path: path, body: Data()))
+          return try await handler(request, nil, metadata)
+        }
+        let bytes = try await Data(collecting: body, upTo: 1 << 24)
+        requests.record(.init(method: method, path: path, body: bytes))
+        return try await handler(request, HTTPBody(bytes), metadata)
       }
     default:
       return handler
