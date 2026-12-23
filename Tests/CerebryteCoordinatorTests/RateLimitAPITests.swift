@@ -231,3 +231,106 @@ private func reason(of response: SessionResponse?) -> String? {
       == "rate_limit_requests_per_minute is 59; it must be from 60 to 6000"
   }
 }
+
+/// The authority's roster, roster checkpoint and clock reset outside a session each take one of the verifications
+/// nothing has authenticated yet for the check of their signatures: while none is free, each is refused 503
+/// `verification_busy`, unchecked, so nothing of it is recorded, and once one is free the same bytes are taken. Each
+/// refusal is counted by operation. One inside a session, its peer authenticated, takes none.
+@Test(.timeLimit(.minutes(1))) func anAuthorityPublicationOutsideASessionTakesAVerification() async throws {
+  let scene = try await ServedScene()
+  let fleet = scene.fleet
+  var settings = RateLimitSettings()
+  settings.verificationsMaximum = 1
+  let limits = scene.coordinator.limits(settings)
+  let key = fleet.key(SessionScene.coordinatorID)
+  let app = try scene.coordinator.application(
+    rateLimitSettings: settings, limits: limits, responderKey: { _ in key })
+  try await app.test(.router) { client in
+    let session = try await client.openSession(try scene.initiator())
+    let version = try scene.held.roster.rosterVersion
+    let publications = [
+      ("/roster/checkpoint", try fleet.checkpoint(of: try scene.held.roster)),
+      ("/nodes/\(Fleet.mac)/clock-reset", try fleet.clockReset(for: Fleet.mac, replaces: Fleet.start + 600)),
+      ("/roster", try scene.successor { $0.minimumEngineVersion = "0.1.2" }),
+    ]
+    #expect(limits.verifications.take(.openSession))
+    for (path, object) in publications {
+      let refused = try await client.put(path, object)
+      #expect(refused.status == .serviceUnavailable, "\(path)")
+      #expect(refused.problem?.reason == "verification_busy", "\(path)")
+      #expect(refused.headers[.retryAfter] == "1", "\(path)")
+    }
+    #expect(try scene.held.roster.rosterVersion == version)
+    let inSession = SessionRequest(
+      method: "PUT", path: "/nodes/\(Fleet.linux)/clock-reset", contentType: signedObjectMediaType,
+      body: try fleet.clockReset(for: Fleet.linux, replaces: Fleet.start + 600))
+    #expect(try await client.send(inSession, in: session)?.status == 200)
+    limits.verifications.give()
+    for (path, object) in publications {
+      #expect(try await client.put(path, object).status == .ok, "\(path)")
+    }
+    #expect(try scene.held.roster.rosterVersion == version + 1)
+  }
+  let metrics = scene.coordinator.queue.metrics
+  for operation in ["publishRoster", "publishRosterCheckpoint", "publishClockReset"] {
+    #expect(metrics.value(MetricCatalog.verificationBusyTotal, ["operation": operation]) == 1, "\(operation)")
+  }
+}
+
+/// A clock reset naming the coordinator itself outside a session takes one of the verifications too: while none is
+/// free it is refused 503 `verification_busy` and its clock keeps the mark, and once one is free the same bytes are
+/// applied.
+@Test(.timeLimit(.minutes(1))) func theCoordinatorsOwnResetOutsideASessionTakesAVerification() async throws {
+  let coordinator = try Coordinator()
+  let fleet = coordinator.fleet
+  guard
+    case .pinned = try await coordinator.queue.pinCoordinatorIdentity(
+      nodeID: Fleet.otherMac, publicKey: fleet.key(Fleet.otherMac).publicKey, requestID: UUID())
+  else { throw CoordinatorTestError.unexpected }
+  let mark = Fleet.start + 3_600
+  fleet.clock.advance(by: 3_600)
+  _ = coordinator.clockGuard.status
+  fleet.clock.advance(by: -3_600)
+  var settings = RateLimitSettings()
+  settings.verificationsMaximum = 1
+  let limits = coordinator.limits(settings)
+  let own = try fleet.clockReset(for: Fleet.otherMac, replaces: mark)
+  try await coordinator.application(rateLimitSettings: settings, limits: limits).test(.router) { client in
+    #expect(limits.verifications.take(.openSession))
+    let refused = try await client.put("/nodes/\(Fleet.otherMac)/clock-reset", own)
+    #expect(refused.status == .serviceUnavailable)
+    #expect(refused.problem?.reason == "verification_busy")
+    #expect(coordinator.clockGuard.status.highWater == mark)
+    limits.verifications.give()
+    #expect(try await client.put("/nodes/\(Fleet.otherMac)/clock-reset", own).status == .ok)
+    #expect(coordinator.clockGuard.status.highWater == Fleet.start)
+  }
+  let metrics = coordinator.queue.metrics
+  #expect(metrics.value(MetricCatalog.verificationBusyTotal, ["operation": "publishClockReset"]) == 1)
+}
+
+/// The roster, its checkpoint and a clock reset are signed by the vault node with the console's presence, as the
+/// roster's authority: none is charged to the vault node's request budget, which it spends as an identity. Spent, the
+/// vault node's own reads are refused, and its authority's publications still taken.
+@Test(.timeLimit(.minutes(1))) func theAuthorityIsNeverChargedToItsSignersBudget() async throws {
+  let coordinator = try Coordinator(published: false, trust: .production)
+  let fleet = coordinator.fleet
+  _ = try await coordinator.queue.publishRoster(fleet.roster.encoded)
+  var settings = RateLimitSettings()
+  settings.requestsPerMinute = 60
+  try await coordinator.application(rateLimitSettings: settings).test(.router) { client in
+    for index in 0..<60 {
+      let read = try fleet.directoryRequest(by: Fleet.vault)
+      #expect(try await client.post("/directory", read).status == .ok, "read \(index)")
+    }
+    let spent = try await client.post("/directory", try fleet.directoryRequest(by: Fleet.vault))
+    #expect(spent.status == .tooManyRequests)
+    let next = try fleet.successor(of: fleet.roster) { $0.minimumEngineVersion = "0.1.2" }
+    #expect(try await client.put("/roster", next.encoded).status == .ok)
+    #expect(try await client.put("/roster/checkpoint", try fleet.checkpoint(of: next)).status == .ok)
+    let reset = try fleet.clockReset(for: Fleet.mac, replaces: Fleet.start + 600, rosterVersion: 2)
+    #expect(try await client.put("/nodes/\(Fleet.mac)/clock-reset", reset).status == .ok)
+  }
+  #expect(
+    coordinator.queue.metrics.value(MetricCatalog.rateLimitRefusalsTotal, ["scope": "request"]) == 1)
+}

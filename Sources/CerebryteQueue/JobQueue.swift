@@ -1308,21 +1308,33 @@ public actor JobQueue {
   }
 
   /// Adopts a signed `roster` as the successor of the current one (docs/spec/roster.md), or answers the same
-  /// bytes already held with the state as it is. Checked outside the actor, like every request.
-  public nonisolated func publishRoster(_ encoded: Data) async throws(QueueRejection) -> RosterPublication {
+  /// bytes already held with the state as it is. Checked outside the actor, like every request. Outside a session,
+  /// `admission` bounds the check of its signatures, and its authority is charged as it is adopted, which charges no
+  /// identity's budget; inside one, the session's request was charged, so it is nil.
+  public nonisolated func publishRoster(
+    _ encoded: Data, outsideASession admission: (any OutsideSessionAdmission)? = nil
+  ) async throws(QueueRejection) -> RosterPublication {
     if try isStoredRoster(encoded) { return RosterPublication(state: try await rosterState(), adopted: nil) }
     let head = gate.roster.current?.roster
-    guard let checked = try checkRoster(encoded, after: head) else {
+    let check = { () throws(QueueRejection) -> CheckedRoster? in try self.checkRoster(encoded, after: head) }
+    guard let checked = try verifying(.publishRoster, by: admission, check) else {
       return RosterPublication(state: try await rosterState(), adopted: nil)
     }
-    return try await adopt(checked, encoded: encoded, checkedAgainst: head)
+    return try await adopt(checked, encoded: encoded, checkedAgainst: head, admission: admission)
   }
 
   /// Keeps a signed `roster-checkpoint` of the current roster if it is the newest, or answers the stored one
-  /// again with the state as it is.
-  public nonisolated func publishCheckpoint(_ encoded: Data) async throws(QueueRejection) -> RosterState {
+  /// again with the state as it is. Outside a session, `admission` bounds and charges it as it does a roster.
+  public nonisolated func publishCheckpoint(
+    _ encoded: Data, outsideASession admission: (any OutsideSessionAdmission)? = nil
+  ) async throws(QueueRejection) -> RosterState {
     guard let head = gate.roster.current?.roster else { throw .rosterUnavailable }
-    return try await adopt(try checkCheckpoint(encoded, of: head), encoded: encoded, checkedAgainst: head)
+    let check = { () throws(QueueRejection) -> CheckedCheckpoint? in
+      try self.checkCheckpoint(encoded, of: head)
+    }
+    return try await adopt(
+      try verifying(.publishRosterCheckpoint, by: admission, check), encoded: encoded, checkedAgainst: head,
+      admission: admission)
   }
 
   public func rosterState() throws(QueueRejection) -> RosterState {
@@ -1333,7 +1345,8 @@ public actor JobQueue {
   }
 
   private func adopt(
-    _ checked: CheckedRoster, encoded: Data, checkedAgainst head: VerifiedRoster?
+    _ checked: CheckedRoster, encoded: Data, checkedAgainst head: VerifiedRoster?,
+    admission: (any OutsideSessionAdmission)?
   ) throws(QueueRejection) -> RosterPublication {
     var checked = checked
     let current = gate.roster.current?.roster
@@ -1346,6 +1359,8 @@ public actor JobQueue {
     }
     let now = self.now
     let roster = try write { connection in
+      // Its signers are the roster's authority, whatever identity names them.
+      try admission?.charge(.authority)
       let roster: VerifiedRoster
       do {
         roster = try rosters.adopt(checked, in: connection, at: now)
@@ -1373,7 +1388,8 @@ public actor JobQueue {
   }
 
   private func adopt(
-    _ checked: CheckedCheckpoint?, encoded: Data, checkedAgainst head: VerifiedRoster
+    _ checked: CheckedCheckpoint?, encoded: Data, checkedAgainst head: VerifiedRoster,
+    admission: (any OutsideSessionAdmission)?
   ) throws(QueueRejection) -> RosterState {
     // A concurrent publication of the same bytes may have kept it since this one was checked: a repeat.
     guard var checked, !(try isStoredCheckpoint(encoded)) else { return try rosterState() }
@@ -1385,6 +1401,7 @@ public actor JobQueue {
     }
     let now = self.now
     let adoption = try write { connection in
+      try admission?.charge(.authority)
       let adoption: CheckpointAdoption
       do {
         adoption = try rosters.adoptCheckpoint(checked, in: connection, at: now)

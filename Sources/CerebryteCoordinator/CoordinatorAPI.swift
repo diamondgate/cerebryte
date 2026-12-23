@@ -339,6 +339,10 @@ extension CoordinatorAPI {
 }
 
 extension CoordinatorAPI {
+  /// What a signed request is admitted by: the limits outside a session; nil inside one, whose request was charged
+  /// and whose peer authenticated.
+  var admission: SignedRequestLimits? { RequestPrincipal.current == nil ? limits : nil }
+
   public func publishRoster(_ input: Operations.publishRoster.Input) async throws
     -> Operations.publishRoster.Output
   {
@@ -346,7 +350,7 @@ extension CoordinatorAPI {
       () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.rosterBodyLimit)
       let publication = try await logged("roster_publication_refused") { () async throws(APIProblem) in
-        try await queued { try await queue.publishRoster(object) }
+        try await queued { try await queue.publishRoster(object, outsideASession: admission) }
       }
       if let roster = publication.adopted {
         logger.info(
@@ -370,7 +374,7 @@ extension CoordinatorAPI {
       () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
       let state = try await logged("roster_checkpoint_publication_refused") { () async throws(APIProblem) in
-        try await queued { try await queue.publishCheckpoint(object) }
+        try await queued { try await queue.publishCheckpoint(object, outsideASession: admission) }
       }
       return .ok(.init(body: .json(Components.Schemas.RosterState(state))))
     }
@@ -413,8 +417,6 @@ extension CoordinatorAPI {
       () async throws(APIProblem) in
       let directory = try await logged("directory_request_refused") { () async throws(APIProblem) in
         let object = try await collect(input.body, upTo: Self.requestBodyLimit)
-        // Inside a session, the session's request was charged, and its peer authenticated.
-        let admission = RequestPrincipal.current == nil ? limits : nil
         return try await loggingRosterChange(of: Operations.readDirectory.id, objectType: .directoryRequest) {
           () async throws(APIProblem) in
           try await carryingRosters(object) { () async throws(QueueRejection) in
