@@ -190,8 +190,8 @@ public struct CoordinatorAPI: APIProtocol {
       let times = ExchangeTimes(received: received, repliedAt: clockGuard.elapsed)
       // The heartbeat's own listed offers were answered under the standing before its reading.
       if let moved = queue.clockOffsets.exchanged(
-        by: reply.node, reporting: reply.clock, issuedAt: reply.issuedAt, receivedAt: times.receivedAt,
-        repliedAt: times.repliedAt, at: received.elapsed, limits: reply.clockLimits)
+        by: reply.node, reporting: reply.clock, receivedAt: times.receivedAt, repliedAt: times.repliedAt,
+        at: received.elapsed, limits: reply.clockLimits)
       {
         await queue.clockStandingChanged(moved)
       }

@@ -190,6 +190,7 @@ func aCopiedOrSameSecondHeartbeatLeavesTheOfferHeld(sameSecond: Bool) async thro
   _ = try await harness.submit(schedule: sideEffects)
   let last = try harness.fleet.heartbeat()
   _ = try await harness.queue.heartbeat(last)
+  await harness.queue.completeClockExchange(of: Fleet.mac, agreeingWith: harness.clock)
   if !sameSecond { harness.clock.advance(by: 1) }
   let unlisted = sameSecond ? try harness.fleet.heartbeat() : last
   let offer = try #require(try await harness.claim())

@@ -108,9 +108,9 @@ extension JobQueue {
   /// The reset to relay to `node`, whose heartbeat reports `clock`: the newest held that replaces exactly the mark it
   /// reports, while it says it is `behind` and the reset is still valid by the coordinator's clock.
   func relayedClockReset(
-    to node: String, reporting clock: HeartbeatClock?, at now: Int64, in connection: Connection
+    to node: String, reporting clock: HeartbeatClock, at now: Int64, in connection: Connection
   ) throws -> Data? {
-    guard let clock, clock.state == .behind else { return nil }
+    guard clock.state == .behind else { return nil }
     return try connection.clockResets(of: node).last {
       $0.replacesHighWater == clock.highWater && now <= $0.expiresAt
     }?.encoded
@@ -120,20 +120,19 @@ extension JobQueue {
   /// held for its node, which no heartbeat has yet reported applied (docs/spec/time.md, "Reset"). Its node's clock
   /// was ahead of true time when the last one was signed.
   func acceptsAfterReset(
-    from node: String, reporting clock: HeartbeatClock?, in connection: Connection
+    from node: String, reporting clock: HeartbeatClock, in connection: Connection
   ) throws -> Bool {
-    guard let clock else { return false }
-    return try connection.unreportedClockResets(of: node).contains { $0.isApplied(by: clock) }
+    try connection.unreportedClockResets(of: node).contains { $0.isApplied(by: clock) }
   }
 
   /// Records, for the reset held for `node` that this accepted heartbeat names and no heartbeat has yet reported,
   /// that the node applied it. It is then never relayed again, and no later heartbeat is accepted for it before the
-  /// node's last.
+  /// node's last. A heartbeat that names no reset applied reports none.
   func recordClockResetReports(
-    from node: String, reporting clock: HeartbeatClock?, issuedAt: Int64, at now: Int64,
+    from node: String, reporting clock: HeartbeatClock, issuedAt: Int64, at now: Int64,
     in connection: Connection
   ) throws {
-    guard let clock else { return }
+    guard clock.appliedReset != nil else { return }
     for reset in try connection.unreportedClockResets(of: node) where reset.isApplied(by: clock) {
       try connection.recordClockResetReport(
         of: reset.contentHash, reportedHighWater: clock.highWater, heartbeatIssuedAt: issuedAt, at: now)

@@ -30,6 +30,7 @@ import Testing
     #expect(heartbeat.status == .ok)
     #expect(try heartbeat.json(HeartbeatBody.self).attempts.isEmpty)
     #expect(try heartbeat.json(HeartbeatBody.self).maximum_claim_wait_seconds == 25)
+    await coordinator.queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
 
     let claimed = try await client.post("/attempts/claim", try fleet.claim())
     #expect(claimed.status == .ok)
@@ -59,6 +60,7 @@ import Testing
   try await coordinator.application().test(.router) { client in
     let job = try await client.post("/jobs", try fleet.jobSpec()).json(JobBody.self)
     _ = try await client.post("/nodes/heartbeat", try fleet.heartbeat())
+    await coordinator.queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
     _ = try await client.post("/attempts/claim", try fleet.claim())
     _ = try await client.post("/jobs/\(job.job_id)/attempts/1/start", try fleet.start(job.job_id, attempt: 1))
     let cancel = try fleet.cancel(job.job_id)
@@ -90,6 +92,7 @@ import Testing
   let fleet = coordinator.fleet
   try await coordinator.application().test(.router) { client in
     _ = try await client.post("/nodes/heartbeat", try fleet.heartbeat())
+    await coordinator.queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
     let claim = try fleet.claim(waitSeconds: 25)
     let claimed = Task { try await client.post("/attempts/claim", claim) }
     try await eventually { await coordinator.queue.waitingClaims == 1 }

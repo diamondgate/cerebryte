@@ -29,11 +29,11 @@ private func behindWorker(_ setup: EngineSetup) async throws -> (engine: WorkerE
 
 /// One heartbeat round whose answer carries `reset`; returns the clock the heartbeat reported.
 private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset: Data) async throws
-  -> HeartbeatClock?
+  -> GuardReport
 {
   let round = Task { try await engine.heartbeat() }
   let request = try await setup.transport.nextHeartbeat()
-  let reported = try request.body(HeartbeatBody.self).clock?.guardReport
+  let reported = try request.body(HeartbeatBody.self).clock.guardReport
   request.answer(
     .heartbeat(
       HeartbeatReply(
@@ -50,8 +50,8 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
   let round = Task { try await engine.heartbeat() }
   let request = try await setup.transport.nextHeartbeat()
   #expect(
-    try request.body(HeartbeatBody.self).clock?.guardReport
-      == HeartbeatClock(state: .ok, highWater: Fleet.start))
+    try request.body(HeartbeatBody.self).clock.guardReport
+      == GuardReport(state: .ok, highWater: Fleet.start))
   request.answer(.heartbeat(try setup.reply(rosters: try setup.chain())))
   try await value(of: round)
 }
@@ -62,7 +62,7 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
   let setup = try EngineSetup()
   let (engine, mark) = try await behindWorker(setup)
   let reset = try setup.fleet.clockReset(for: Fleet.mac, replaces: mark)
-  #expect(try await round(setup, engine, carrying: reset) == HeartbeatClock(state: .behind, highWater: mark))
+  #expect(try await round(setup, engine, carrying: reset) == GuardReport(state: .behind, highWater: mark))
   // Its quarantine is carried out at once.
   let status = await engine.environment.clockGuard.status
   #expect(status.highWater == Fleet.start)
@@ -82,7 +82,7 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
   let next = try await round(setup, engine, carrying: reset)
   #expect(
     next
-      == HeartbeatClock(
+      == GuardReport(
         state: .ok, highWater: Fleet.start, appliedReset: try SignedObject(parsing: reset).contentHash))
 }
 
@@ -103,8 +103,8 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
         rosters: DeliveredRosters(rosters: [], rosterVersion: 1, checkpoint: nil), clockReset: reset)))
   let again = try await setup.transport.nextHeartbeat()
   #expect(
-    try again.body(HeartbeatBody.self).clock?.guardReport
-      == HeartbeatClock(
+    try again.body(HeartbeatBody.self).clock.guardReport
+      == GuardReport(
         state: .ok, highWater: Fleet.start, appliedReset: try SignedObject(parsing: reset).contentHash))
   again.answer(.heartbeat(try setup.reply()))
   try await value(of: round)

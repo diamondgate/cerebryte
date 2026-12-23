@@ -137,7 +137,7 @@ func theStateAHeartbeatWasSignedUnderDecidesWhetherItsStaleRefusalIsAnAnswer(sig
   setup.clock.advance(by: .seconds(threshold))
   let round = Task { try await engine.heartbeat() }
   let sent = try await setup.transport.nextHeartbeat()
-  let reported = try sent.body(HeartbeatBody.self).clock?.state
+  let reported = try sent.body(HeartbeatBody.self).clock.state
   #expect(reported == (signedSetBack ? .behind : .ok))
   if signedSetBack {
     setup.fleet.clock.advance(by: TimeInterval(SetBackStep.behind.rawValue))
@@ -175,10 +175,8 @@ func theStateAHeartbeatWasSignedUnderDecidesWhetherItsStaleRefusalIsAnAnswer(sig
     settings: settings,
     markWriteInterval: ClockGuard.workerMarkWriteInterval)
   var running: [AttemptReference] = []
-  /// The node's heartbeat signed now by its clock, its `clock` as the worker reports its guard; without the time
-  /// it was sent, as an older worker's, when not `reportingSentTime`, so the coordinator judges its offset by the
-  /// header's second and offers it work at once.
-  func heartbeat(reportingSentTime: Bool = true) throws -> Data {
+  /// The node's heartbeat signed now by its clock, its `clock` as the worker reports its guard.
+  func heartbeat() throws -> Data {
     let issuedAt = system.unixSeconds
     let status = clockGuard.status
     return try fleet.sign(
@@ -186,9 +184,7 @@ func theStateAHeartbeatWasSignedUnderDecidesWhetherItsStaleRefusalIsAnAnswer(sig
       body: try fleet.encode(
         HeartbeatBody(
           capacity: Fleet.defaultCapacity, running: running,
-          clock: reportingSentTime
-            ? HeartbeatClock(status, appliedReset: nil, sentAt: issuedAt * 1_000, lastExchange: nil)
-            : HeartbeatClock(state: .ok, highWater: status.highWater))),
+          clock: HeartbeatClock(status, appliedReset: nil, sentAt: issuedAt * 1_000, lastExchange: nil))),
       by: Fleet.mac, issuedAt: issuedAt, lifetime: 120)
   }
   func node() throws -> String? {
@@ -203,7 +199,8 @@ func theStateAHeartbeatWasSignedUnderDecidesWhetherItsStaleRefusalIsAnAnswer(sig
     return
   }
   let taken = system.unixSeconds
-  _ = try await queue.heartbeat(try heartbeat(reportingSentTime: false))
+  _ = try await queue.heartbeat(try heartbeat())
+  await queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
   let claimed = try await queue.claim(try fleet.claim(by: Fleet.mac))
   guard case .offer(let offer) = claimed else {
     Issue.record("no offer: \(claimed)")

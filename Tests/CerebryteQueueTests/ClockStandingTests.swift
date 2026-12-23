@@ -15,30 +15,36 @@ import Testing
 private let start = Fleet.start * 1_000
 private let standardLimits = ClockOffsetLimitSettings.defaults.limits(vaultNode: false)
 
-/// A heartbeat with no time of its own, signed `ahead` seconds past the coordinator's clock and received now.
+/// A heartbeat signed `ahead` milliseconds past the coordinator's clock, by the time it says it was signed at,
+/// echoing nothing, and received now: a one-way reading.
 @discardableResult
-private func headerOnly(
+private func oneWay(
   _ harness: Harness, ahead: Int64, node: String = Fleet.mac, limits: ClockOffsetLimits = standardLimits
 ) -> ClockStandingChange? {
   let now = Int64(harness.fleet.clock.now().timeIntervalSince1970 * 1_000)
   return harness.queue.clockOffsets.exchanged(
-    by: node, reporting: nil, issuedAt: now / 1_000 + ahead, receivedAt: now, repliedAt: now,
-    at: .milliseconds(now - start), limits: limits)
+    by: node,
+    reporting: HeartbeatClock(state: .ok, highWater: Fleet.start, sentAtMilliseconds: now + ahead),
+    receivedAt: now, repliedAt: now, at: .milliseconds(now - start), limits: limits)
 }
 
 /// Three heartbeats 6 s ahead: `refused`, the move carried out only when `carried`.
 private func refuse(_ harness: Harness, carried: Bool) async {
   for _ in 1...3 {
-    if let moved = headerOnly(harness, ahead: 6), carried { await harness.queue.clockStandingChanged(moved) }
+    if let moved = oneWay(harness, ahead: 6_000), carried { await harness.queue.clockStandingChanged(moved) }
   }
 }
 
-/// A node heard since the queue started that does not measure stands `ok`, and is offered work; one not heard since,
-/// as after a restart, is offered nothing until it is.
-@Test(.timeLimit(.minutes(1))) func aNodeIsOfferedWorkOnlyOnceHeardSinceTheQueueStarted() async throws {
+/// A node heard since the queue started stands `unmeasured`, and is offered work only once an exchange measures
+/// its clock; one not heard since, as after a restart, is offered nothing until it is heard and measured again.
+@Test(.timeLimit(.minutes(1))) func aNodeIsOfferedWorkOnlyOnceMeasuredSinceTheQueueStarted() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
-  try await harness.heartbeat()
+  _ = try await harness.queue.heartbeat(try harness.fleet.heartbeat())
+  #expect(harness.queue.clockOffsets.standing(of: Fleet.mac) == .unmeasured)
+  let unmeasured = try await harness.queue.claim(try harness.fleet.claim(by: Fleet.mac, waitSeconds: 0))
+  #expect(unmeasured == .noWork)
+  await harness.queue.completeClockExchange(of: Fleet.mac, agreeingWith: harness.clock)
   #expect(harness.queue.clockOffsets.standing(of: Fleet.mac) == .ok)
   let restarted = JobQueue(
     database: harness.database, roster: harness.roster, clock: harness.fleet.clock, sleeper: harness.sleeper,
@@ -47,8 +53,11 @@ private func refuse(_ harness: Harness, carried: Bool) async {
   #expect(unheard == .noWork)
   _ = try await restarted.heartbeat(try harness.fleet.heartbeat(by: Fleet.mac))
   let heard = try await restarted.claim(try harness.fleet.claim(by: Fleet.mac, waitSeconds: 0))
-  guard case .offer = heard else {
-    Issue.record("no offer once heard: \(heard)")
+  #expect(heard == .noWork)
+  await restarted.completeClockExchange(of: Fleet.mac, agreeingWith: harness.clock)
+  let measured = try await restarted.claim(try harness.fleet.claim(by: Fleet.mac, waitSeconds: 0))
+  guard case .offer = measured else {
+    Issue.record("no offer once measured: \(measured)")
     return
   }
 }
@@ -124,22 +133,22 @@ private func refuse(_ harness: Harness, carried: Bool) async {
       try await harness.queue.claim(try harness.fleet.claim(by: Fleet.mac, waitSeconds: 25))
     }
     try await eventually { await harness.queue.waitingClaims == 1 }
-    let moved = try #require(headerOnly(harness, ahead: 6, limits: limits))
+    let moved = try #require(oneWay(harness, ahead: 6_000, limits: limits))
     await harness.queue.clockStandingChanged(moved)
     #expect(try await waiting.value == .noWork)
     let ended = try await harness.job(job.jobID)
     #expect(ended.state == .queued)
     #expect(ended.attempts.last?.endReason == .clockOffset)
-    let back = try #require(headerOnly(harness, ahead: 0, limits: limits))
-    #expect(back.to == .ok)
-    await harness.queue.clockStandingChanged(back)
+    await harness.queue.completeClockExchange(of: Fleet.mac, agreeingWith: harness.clock)
+    #expect(harness.queue.clockOffsets.standing(of: Fleet.mac) == .ok)
     harness.fleet.clock.advance(by: 1)
   }
   #expect(try await harness.job(job.jobID).infrastructureRetries == 0)
   #expect(
     harness.alerts.everything.filter { if case .clockOffsetRefused = $0 { true } else { false } }.count == 3)
+  // The first exchange's move out of `unmeasured`, then three into `refused` and three back.
   #expect(
-    harness.notices.all.filter { if case .clockStandingChanged = $0 { true } else { false } }.count == 6)
+    harness.notices.all.filter { if case .clockStandingChanged = $0 { true } else { false } }.count == 7)
   #expect(
     harness.queue.metrics.value(MetricCatalog.nodeClockOffsetWithheldTotal, ["node": Fleet.mac]) == 6)
   #expect(harness.queue.metrics.value(MetricCatalog.nodeExclusionsTotal, ["node": Fleet.mac]) == nil)
@@ -157,7 +166,7 @@ private func refuse(_ harness: Harness, carried: Bool) async {
   let job = try await harness.submit(schedule: sideEffects)
   _ = try await harness.offer()
   try await harness.sweep(after: 61)
-  let moved = try #require(headerOnly(harness, ahead: 6, limits: settings.limits(vaultNode: false)))
+  let moved = try #require(oneWay(harness, ahead: 6_000, limits: settings.limits(vaultNode: false)))
   #expect(moved.to == .refused)
   await harness.queue.clockStandingChanged(moved)
   let held = try await harness.job(job.jobID)
@@ -184,8 +193,8 @@ private func refuse(_ harness: Harness, carried: Bool) async {
   let harness = try Harness(policy: try QueuePolicy(tuning), clockOffsetLimits: settings)
   let job = try await harness.submit()
   _ = try await harness.offer()
-  await harness.queue.clockStandingChanged(try #require(headerOnly(harness, ahead: 6, limits: limits)))
-  await harness.queue.clockStandingChanged(try #require(headerOnly(harness, ahead: 0, limits: limits)))
+  await harness.queue.clockStandingChanged(try #require(oneWay(harness, ahead: 6_000, limits: limits)))
+  await harness.queue.completeClockExchange(of: Fleet.mac, agreeingWith: harness.clock)
   #expect(try await harness.job(job.jobID).attempts.last?.endReason == .clockOffset)
   #expect(harness.queue.metrics.value(MetricCatalog.nodeExclusionsTotal, ["node": Fleet.mac]) == nil)
 
@@ -214,15 +223,6 @@ private func refuse(_ harness: Harness, carried: Bool) async {
   #expect(
     standard.clockOffsetLimits(for: Fleet.vault, under: roster)
       == ClockOffsetLimits(warnMilliseconds: 1_000, refuseMilliseconds: 2_000, samples: 3))
-}
-
-/// A header's whole second is judged at 2 s or more: 1.5 s ahead is not even a warning, 2.5 s is.
-@Test(.timeLimit(.minutes(1))) func aWholeSecondHeaderIsJudgedAtTwoSecondsOrMore() throws {
-  let harness = try Harness()
-  for _ in 1...3 { headerOnly(harness, ahead: 1) }
-  #expect(harness.queue.clockOffsets.standing(of: Fleet.mac) == .ok)
-  for _ in 1...3 { headerOnly(harness, ahead: 3) }
-  #expect(harness.queue.clockOffsets.standing(of: Fleet.mac) == .warning)
 }
 
 /// The limits are taken within their ranges, and the refuse limit never below the warn limit.

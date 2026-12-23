@@ -419,7 +419,7 @@ paths:
         an active, unexpired `node`, so a node behind an epoch rise catches up,
         then signs again under the new epoch; a suspended, revoked or expired
         node is told the reason alone, and no other refusal carries them. A
-        heartbeat whose optional `clock` says its node is `behind` its mark is
+        heartbeat whose `clock` says its node is `behind` its mark is
         answered, with `clock_reset`, the newest valid reset
         (`publishClockReset`) held for that node that replaces exactly that
         mark, and a `stale_heartbeat` refusal carries the same. A heartbeat
@@ -447,7 +447,11 @@ paths:
 
         The response, and a refusal that carries rosters, has `clock`: when
         the coordinator received the heartbeat and when it replied, by its
-        raw clock, so the node can measure its clock's offset. A heartbeat
+        raw clock, so the node can measure its clock's offset. Every heartbeat
+        says in its `clock` when it was signed, `sent_at_milliseconds`; one
+        without `clock`, or without that member, is refused 400
+        `malformed_body`, so no node's clock is judged by its header's
+        `issued_at` alone (docs/spec/job-spec.md, "heartbeat"). A heartbeat
         whose `clock` echoes the times of the node's last answered heartbeat
         gives the coordinator its own measure of the node's clock
         (docs/spec/time.md, "Measurement"). Each heartbeat taken moves the
@@ -1793,9 +1797,8 @@ components:
           enum: [unmeasured, ok, warning, refused]
           description: |
             `unmeasured` until a reading is within the refuse limit since the
-            coordinator started, for a node whose heartbeats carry
-            `clock.sent_at_milliseconds`; `warning` and `refused` past the warn
-            and refuse limits. While `unmeasured` or `refused`, the node is
+            coordinator started; `warning` and `refused` past the warn and
+            refuse limits. While `unmeasured` or `refused`, the node is
             offered no new work; while `refused`, its claims and starts are
             refused with 403 `clock_offset_exceeded`.
         offset_milliseconds:
@@ -1813,14 +1816,13 @@ components:
           format: int64
           description: |
             The warn limit this heartbeat was judged by, a vault node's
-            included; at least 2000 for a heartbeat without
-            `clock.sent_at_milliseconds`, judged by its header's second.
+            included.
         refuse_milliseconds:
           type: integer
           format: int64
           description: |
-            The refuse limit this heartbeat was judged by, held to 2000 as the
-            warn limit is.
+            The refuse limit this heartbeat was judged by, a vault node's
+            included.
     ExchangeTimes:
       type: object
       required: [received_at_milliseconds, replied_at_milliseconds]

@@ -28,14 +28,6 @@ import Testing
   #expect(extreme.lowestMicroseconds == .max)
 }
 
-/// A heartbeat with only its header's whole second was signed at its start or later.
-@Test(.timeLimit(.minutes(1))) func aWholeSecondReadingStartsAtItsSecond() {
-  let reading = ClockOffsetReading(issuedAt: 1_800_000_006, receivedAt: 1_800_000_000_000)
-  #expect(
-    reading == ClockOffsetReading(lowestMicroseconds: 5_999_000, highestMicroseconds: nil, headerOnly: true))
-  #expect(ClockOffsetReading(issuedAt: .max, receivedAt: 0).lowestMicroseconds == .max - 1_000)
-}
-
 /// Bounds too far apart to subtract are beyond every limit.
 @Test(.timeLimit(.minutes(1))) func boundsTooFarApartToSubtractAreBeyondEveryLimit() {
   let reading = ClockOffsetReading(lowestMicroseconds: .min, highestMicroseconds: .max)
@@ -43,9 +35,8 @@ import Testing
   #expect(!reading.isWithin(60_000))
 }
 
-/// The vault's limits only tighten the fleet's, a refuse limit is never below the warn limit, and a heartbeat with
-/// only its whole-second time is judged at 2 s or more.
-@Test(.timeLimit(.minutes(1))) func limitsOnlyTightenAndWholeSecondsAreJudgedAtTwoSecondsOrMore() {
+/// The vault's limits only tighten the fleet's, and a refuse limit is never below the warn limit.
+@Test(.timeLimit(.minutes(1))) func limitsOnlyTighten() {
   let fleet = ClockOffsetLimits(warnMilliseconds: 1_000, refuseMilliseconds: 5_000, samples: 3)
   let vault = ClockOffsetLimits(warnMilliseconds: 3_000, refuseMilliseconds: 2_000, samples: 1)
   #expect(vault.refuseMilliseconds == 3_000)
@@ -55,19 +46,14 @@ import Testing
   #expect(
     fleet.tightened(to: ClockOffsetLimits(warnMilliseconds: 9_000, refuseMilliseconds: 9_000, samples: 1))
       == fleet)
-  #expect(
-    tightened.forWholeSeconds
-      == ClockOffsetLimits(warnMilliseconds: 2_000, refuseMilliseconds: 2_000, samples: 3))
-  #expect(
-    fleet.forWholeSeconds == ClockOffsetLimits(warnMilliseconds: 2_000, refuseMilliseconds: 5_000, samples: 3)
-  )
   #expect(ClockOffsetLimits(warnMilliseconds: 1_000, refuseMilliseconds: 1_000, samples: 0).samples == 1)
 }
 
-/// A judgment returns the standing it moved to, and nothing when it moved none.
+/// A judgment returns the standing it moved to, and nothing when it moved none. Every node starts `unmeasured`.
 @Test(.timeLimit(.minutes(1))) func aJudgmentReturnsOnlyAMove() {
   let limits = ClockOffsetLimits(warnMilliseconds: 1_000, refuseMilliseconds: 5_000, samples: 1)
-  var judge = ClockStandingJudge(measuring: true)
+  var judge = ClockStandingJudge()
+  #expect(judge.standing == .unmeasured)
   let agreeing = ClockOffsetReading(lowestMicroseconds: -20_000, highestMicroseconds: 20_000)
   let first = judge.judge(agreeing, by: limits)
   let second = judge.judge(agreeing, by: limits)

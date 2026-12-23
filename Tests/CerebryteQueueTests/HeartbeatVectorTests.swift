@@ -23,13 +23,14 @@ import Testing
       == Data(contentsOf: HeartbeatVectorFile.url))
 }
 
-/// A clock absent, present without `applied_reset` and with a content hash, taken; a hash of the wrong length, one
+/// A clock without `applied_reset` and with a content hash, taken; no clock at all, a hash of the wrong length, one
 /// that is not base64, an unknown member and a time that is not an integer, refused.
 @Test(.timeLimit(.minutes(1))) func heartbeatVectorsCoverTheClockAndTheAppliedReset() throws {
   let cases = try HeartbeatVectorFile.load().cases
-  #expect(cases.contains { $0.refused == nil && $0.clock == nil })
   #expect(cases.contains { $0.refused == nil && $0.clock != nil && $0.clock?.appliedReset == nil })
   #expect(cases.contains { $0.refused == nil && $0.clock?.appliedReset?.count == 32 })
+  #expect(cases.filter { $0.refused == nil }.allSatisfy { $0.clock != nil })
+  #expect(cases.first { $0.name == "no clock" }?.refused == "malformed_body")
   #expect(
     Set(cases.compactMap(\.refused)) == [
       "invalid_body", "malformed_body", "non_integer_number", "unknown_field",
@@ -37,13 +38,13 @@ import Testing
 }
 
 /// A clock with the time it was signed at, taken in every millisecond of its header's second and refused in the
-/// seconds either side; an echo of the last exchange, taken with no time between its two and refused received
-/// before it was sent; and a clock with neither, as a node that does not measure sends.
+/// seconds either side, and refused without it, an echo or not; an echo of the last exchange, taken with no time
+/// between its two and refused received before it was sent.
 @Test(.timeLimit(.minutes(1))) func heartbeatVectorsCoverTheTimesOfAnExchange() throws {
   let cases = try HeartbeatVectorFile.load().cases
   let taken = cases.filter { $0.refused == nil }.compactMap(\.clock)
-  let sentAt = taken.compactMap { clock in clock.sentAtMilliseconds }
-  #expect(taken.contains { $0.sentAtMilliseconds == nil && $0.lastExchange == nil })
+  let sentAt = taken.map(\.sentAtMilliseconds)
+  #expect(taken.contains { $0.lastExchange == nil })
   #expect(sentAt.contains { $0 % 1_000 == 0 })
   #expect(sentAt.contains { $0 % 1_000 == 999 })
   #expect(
@@ -55,6 +56,10 @@ import Testing
     "an echo received before it was sent",
   ] {
     #expect(refusedBodies.contains(name), "\(name)")
+  }
+  let malformed = cases.filter { $0.refused == "malformed_body" }.map(\.name)
+  for name in ["a clock without sent_at_milliseconds", "an echo without the time this one was signed at"] {
+    #expect(malformed.contains(name), "\(name)")
   }
 }
 
@@ -113,65 +118,78 @@ struct HeartbeatVectorFile: Codable {
   static func generated() -> HeartbeatVectorFile {
     HeartbeatVectorFile(
       description: """
-        heartbeat bodies as exact bytes, base64, and what a coordinator takes of each: the node's clock, absent \
-        when the body has none, or the reason it refuses the body, strict parsing's first. applied_reset is the \
-        content hash of the latest reset the node applied, base64, 32 bytes. sent_at_milliseconds is the node's \
-        clock when it signed the heartbeat, in the whole second of its header's issued_at; last_exchange, the \
-        times of the last heartbeat it had an answer to: when it signed that one, and when the answer came. See \
+        heartbeat bodies as exact bytes, base64, and what a coordinator takes of each: the node's clock, or the \
+        reason it refuses the body, strict parsing's first. applied_reset is the content hash of the latest reset \
+        the node applied, base64, 32 bytes. sent_at_milliseconds is the node's clock when it signed the \
+        heartbeat, in the whole second of its header's issued_at; last_exchange, the times of the last heartbeat \
+        it had an answer to: when it signed that one, and when the answer came. See \
         docs/spec/job-spec.md, "heartbeat", and docs/spec/time.md, "Delivery" and "Measurement".
         """,
-      cases: clockCases.enumerated().map { $1.issued(at: Fleet.start + Int64($0) + 1) } + exchangeCases)
+      cases: clockCases + exchangeCases)
   }
 
-  /// The clock's state, mark and applied reset, each case signed a second after the last.
-  private static let clockCases: [HeartbeatVectorCase] = [
-    .init("no clock", #"{\#(prefix)}"#),
-    .init(
-      "a clock without applied_reset",
-      #"{\#(prefix), "clock": {"state": "behind", "high_water": 1800003600}}"#),
-    .init(
-      "a clock naming the reset applied",
-      #"{\#(prefix), "clock": {"state": "quarantined", "high_water": 1800000000, "applied_reset": "\#(hash(32))"}}"#
-    ),
-    .init(
-      "taken in another member order and spacing",
-      #"{"clock":{"applied_reset":"\#(hash(32))","high_water":1800000000,"state":"ok"},\#(prefix)}"#),
-    .init(
-      "an applied_reset of 31 bytes",
-      #"{\#(prefix), "clock": {"state": "ok", "high_water": 1800000000, "applied_reset": "\#(hash(31))"}}"#
-    ),
-    .init(
-      "an applied_reset of 33 bytes",
-      #"{\#(prefix), "clock": {"state": "ok", "high_water": 1800000000, "applied_reset": "\#(hash(33))"}}"#
-    ),
-    .init(
-      "an empty applied_reset",
-      #"{\#(prefix), "clock": {"state": "ok", "high_water": 1800000000, "applied_reset": ""}}"#),
-    .init(
-      "an applied_reset not base64",
-      #"{\#(prefix), "clock": {"state": "ok", "high_water": 1800000000, "applied_reset": "not base64!"}}"#
-    ),
-    .init(
-      "an applied_reset without its padding",
-      #"{\#(prefix), "clock": {"state": "ok", "high_water": 1800000000, "applied_reset": "\#(hash(32).dropLast())"}}"#
-    ),
-    .init(
-      "an applied_reset in hex",
-      #"{\#(prefix), "clock": {"state": "ok", "high_water": 1800000000, "applied_reset": "\#(hex(32))"}}"#
-    ),
-    .init(
-      "a null applied_reset",
-      #"{\#(prefix), "clock": {"state": "ok", "high_water": 1800000000, "applied_reset": null}}"#),
-    .init(
-      "an unknown clock member",
-      #"{\#(prefix), "clock": {"state": "ok", "high_water": 1800000000, "offset_milliseconds": 3}}"#),
-    .init("a null clock", #"{\#(prefix), "clock": null}"#),
-    .init("an unknown state", #"{\#(prefix), "clock": {"state": "fast", "high_water": 1800000000}}"#),
-    .init("a clock without high_water", #"{\#(prefix), "clock": {"state": "ok"}}"#),
-    .init(
-      "a high_water past 2^53 - 1",
-      #"{\#(prefix), "clock": {"state": "ok", "high_water": 9007199254740992}}"#),
-  ]
+  /// The clock's state, mark and applied reset, each case signed a second after the last, a quarter second into it.
+  private static let clockCases: [HeartbeatVectorCase] = {
+    let cases: [(String, (String) -> String)] = [
+      ("no clock", { _ in #"{\#(prefix)}"# }),
+      (
+        "a clock without applied_reset",
+        { sent in #"{\#(prefix), "clock": {"state": "behind", "high_water": 1800003600, \#(sent)}}"# }
+      ),
+      (
+        "a clock naming the reset applied",
+        { sent in
+          #"{\#(prefix), "clock": {"state": "quarantined", "high_water": 1800000000, "applied_reset": "\#(hash(32))", \#(sent)}}"#
+        }
+      ),
+      (
+        "taken in another member order and spacing",
+        { sent in
+          #"{"clock":{\#(sent.filter { $0 != " " }),"applied_reset":"\#(hash(32))","high_water":1800000000,"state":"ok"},\#(prefix)}"#
+        }
+      ),
+      (
+        "a clock without sent_at_milliseconds",
+        { _ in #"{\#(prefix), "clock": {"state": "ok", "high_water": 1800000000}}"# }
+      ),
+      ("an applied_reset of 31 bytes", { sent in clock(appliedReset: #""\#(hash(31))""#, sent) }),
+      ("an applied_reset of 33 bytes", { sent in clock(appliedReset: #""\#(hash(33))""#, sent) }),
+      ("an empty applied_reset", { sent in clock(appliedReset: #""""#, sent) }),
+      ("an applied_reset not base64", { sent in clock(appliedReset: #""not base64!""#, sent) }),
+      (
+        "an applied_reset without its padding",
+        { sent in clock(appliedReset: #""\#(hash(32).dropLast())""#, sent) }
+      ),
+      ("an applied_reset in hex", { sent in clock(appliedReset: #""\#(hex(32))""#, sent) }),
+      ("a null applied_reset", { sent in clock(appliedReset: "null", sent) }),
+      (
+        "an unknown clock member",
+        { sent in
+          #"{\#(prefix), "clock": {"state": "ok", "high_water": 1800000000, \#(sent), "offset_milliseconds": 3}}"#
+        }
+      ),
+      ("a null clock", { _ in #"{\#(prefix), "clock": null}"# }),
+      (
+        "an unknown state",
+        { sent in #"{\#(prefix), "clock": {"state": "fast", "high_water": 1800000000, \#(sent)}}"# }
+      ),
+      ("a clock without high_water", { sent in #"{\#(prefix), "clock": {"state": "ok", \#(sent)}}"# }),
+      (
+        "a high_water past 2^53 - 1",
+        { sent in #"{\#(prefix), "clock": {"state": "ok", "high_water": 9007199254740992, \#(sent)}}"# }
+      ),
+    ]
+    return cases.enumerated().map { index, entry in
+      let issuedAt = Fleet.start + Int64(index) + 1
+      return HeartbeatVectorCase(entry.0, entry.1(#""sent_at_milliseconds": \#(issuedAt * 1_000 + 250)"#))
+        .issued(at: issuedAt)
+    }
+  }()
+
+  /// A body whose clock is `ok`, names `appliedReset` as written and says it was signed at `sent`.
+  private static func clock(appliedReset: String, _ sent: String) -> String {
+    #"{\#(prefix), "clock": {"state": "ok", "high_water": 1800000000, "applied_reset": \#(appliedReset), \#(sent)}}"#
+  }
 
   /// The times of an exchange, each case signed a second after the last, from a minute past the start.
   private static let exchangeCases: [HeartbeatVectorCase] = {
@@ -333,7 +351,7 @@ struct HeartbeatVectorCase: Codable {
       try StrictJSONBody.decode(HeartbeatBody.self, from: body)
     }) {
     case .success(let decoded):
-      switch Result(catching: { () throws(JobBodyError) in try decoded.clock?.validated(issuedAt: issuedAt) })
+      switch Result(catching: { () throws(JobBodyError) in try decoded.clock.validated(issuedAt: issuedAt) })
       {
       case .success: return Taken(refused: nil, clock: decoded.clock)
       case .failure(let error): return Taken(refused: error.reason, clock: nil)

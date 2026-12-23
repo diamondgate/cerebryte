@@ -204,11 +204,14 @@ func aNodeInStepOrLaggingIsNotRefusedAfterAReset(lag: Int64) async throws {
   let offer = try await harness.running(on: Fleet.mac)
   let running = [AttemptReference(jobID: offer.jobID, attempt: offer.attempt)]
   let lagging = { () throws -> Data in
-    try harness.fleet.sign(
+    let issuedAt = harness.clock.unixSeconds - lag
+    return try harness.fleet.sign(
       .heartbeat,
       body: harness.fleet.encode(
-        HeartbeatBody(capacity: Fleet.defaultCapacity, running: running, clock: nil)),
-      by: Fleet.mac, issuedAt: harness.clock.unixSeconds - lag, lifetime: 120)
+        HeartbeatBody(
+          capacity: Fleet.defaultCapacity, running: running,
+          clock: harness.fleet.heartbeatClock(.ok, highWater: issuedAt, at: issuedAt))),
+      by: Fleet.mac, issuedAt: issuedAt, lifetime: 120)
   }
   harness.clock.advance(by: TimeInterval(lag + 30))
   _ = try await harness.queue.heartbeat(try lagging())

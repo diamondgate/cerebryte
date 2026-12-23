@@ -38,16 +38,6 @@ package struct ClockOffsetLimits: Equatable, Sendable {
       warnMilliseconds: min(warnMilliseconds, other.warnMilliseconds),
       refuseMilliseconds: min(refuseMilliseconds, other.refuseMilliseconds), samples: samples)
   }
-
-  /// The limits a heartbeat that carries only its whole-second header time is judged by: none under 2 s, since that
-  /// time may be up to a second early (docs/spec/time.md, "Limits").
-  package var forWholeSeconds: ClockOffsetLimits {
-    ClockOffsetLimits(
-      warnMilliseconds: max(warnMilliseconds, Self.wholeSecondsFloorMilliseconds),
-      refuseMilliseconds: max(refuseMilliseconds, Self.wholeSecondsFloorMilliseconds), samples: samples)
-  }
-
-  package static let wholeSecondsFloorMilliseconds: Int64 = 2_000
 }
 
 /// What one heartbeat shows of a node's clock less the coordinator's, in microseconds: strictly more than `lowest`
@@ -56,14 +46,10 @@ package struct ClockOffsetLimits: Equatable, Sendable {
 package struct ClockOffsetReading: Equatable, Sendable {
   package let lowestMicroseconds: Int64
   package let highestMicroseconds: Int64?
-  /// From a heartbeat that carries only its header's whole second, as every heartbeat of its node does: no reading
-  /// of it can show the node behind, nor within a limit, so it is back inside one once no longer shown beyond it.
-  package let headerOnly: Bool
 
-  package init(lowestMicroseconds: Int64, highestMicroseconds: Int64?, headerOnly: Bool = false) {
+  package init(lowestMicroseconds: Int64, highestMicroseconds: Int64?) {
     self.lowestMicroseconds = lowestMicroseconds
     self.highestMicroseconds = highestMicroseconds
-    self.headerOnly = headerOnly
   }
 
   /// The estimate's bounds, each widened by its dispersion.
@@ -86,15 +72,6 @@ package struct ClockOffsetReading: Equatable, Sendable {
       highestMicroseconds: nil)
   }
 
-  /// A heartbeat whose body carries no time of its own, signed within the whole second `issuedAt`, Unix seconds, so
-  /// at its start or later.
-  package init(issuedAt: Int64, receivedAt: Int64) {
-    let (sentAt, overflowed) = issuedAt.multipliedReportingOverflow(by: 1_000)
-    let lowest = ClockOffsetReading(
-      sentAt: overflowed ? (issuedAt < 0 ? .min : .max) : sentAt, receivedAt: receivedAt)
-    self.init(lowestMicroseconds: lowest.lowestMicroseconds, highestMicroseconds: nil, headerOnly: true)
-  }
-
   /// Whether the offset is certainly further than `limit` milliseconds either way, or its bounds are so wide that
   /// they cannot show it within the limit: a node cannot keep work by widening its own bounds.
   package func isBeyond(_ limit: Int64) -> Bool {
@@ -105,10 +82,8 @@ package struct ClockOffsetReading: Equatable, Sendable {
       || width > saturatingSum(limit, limit)
   }
 
-  /// Whether the offset is certainly no further than `limit` milliseconds either way; for a header-only reading,
-  /// whether it is not shown beyond it.
+  /// Whether the offset is certainly no further than `limit` milliseconds either way.
   package func isWithin(_ limit: Int64) -> Bool {
-    if headerOnly { return !isBeyond(limit) }
     let limit = microseconds(milliseconds: limit)
     guard let highest = highestMicroseconds else { return false }
     return lowestMicroseconds >= -limit && highest <= limit
@@ -118,16 +93,16 @@ package struct ClockOffsetReading: Equatable, Sendable {
 /// A node's standing, moved by its readings (docs/spec/time.md, "Limits"): `warning` after `samples` readings in a
 /// row beyond the warn limit, `refused` after as many beyond the refuse limit, and back after as many within the
 /// limit crossed. A reading neither certainly beyond nor certainly within a limit breaks both runs against it, and
-/// moves nothing. A node first heard since the coordinator started that measures its offset is `unmeasured` until a
-/// reading is within the refuse limit; one that does not starts `ok`.
+/// moves nothing. A node first heard since the coordinator started is `unmeasured` until a reading is within the
+/// refuse limit.
 package struct ClockStandingJudge: Equatable, Sendable {
-  package private(set) var standing: ClockStanding
+  package private(set) var standing: ClockStanding = .unmeasured
   private var beyondWarn: Int64 = 0
   private var beyondRefuse: Int64 = 0
   private var withinWarn: Int64 = 0
   private var withinRefuse: Int64 = 0
 
-  package init(measuring: Bool) { standing = measuring ? .unmeasured : .ok }
+  package init() {}
 
   /// Takes one reading under `limits`, and returns the standing it moved to, or nil when it moved none.
   package mutating func judge(_ reading: ClockOffsetReading, by limits: ClockOffsetLimits) -> ClockStanding? {

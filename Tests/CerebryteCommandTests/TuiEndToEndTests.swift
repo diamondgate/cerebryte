@@ -79,6 +79,7 @@ extension CommandScene {
   /// Acts as `mac-1`'s worker on the oldest job it is offered, and reports it failed for `reason`.
   func failOldestJob(reason: String) async throws -> String {
     _ = try await queue.heartbeat(try fleet.heartbeat(by: Fleet.mac))
+    await queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
     guard case .offer(let offer) = try await queue.claim(try fleet.claim(by: Fleet.mac)) else {
       throw SceneError.noOffer
     }

@@ -674,6 +674,7 @@ private func listening(on port: Int) throws -> Int32 {
     for _ in 0..<3 { try await pair.round() }
     #expect(try await pair.state(elsewhere) == .queued)
     #expect(try await pair.send("POST", "/nodes/heartbeat", fleet.heartbeat(by: Fleet.otherMac)) == 200)
+    await pair.queue?.completeClockExchange(of: Fleet.otherMac, agreeingWith: fleet.clock)
     #expect(try await pair.send("POST", "/attempts/claim", fleet.claim(by: Fleet.otherMac)) == 200)
     #expect(try await pair.job(elsewhere).attempts.map(\.nodeID) == [Fleet.otherMac])
     let here = try await pair.submit(runSeconds: 5, onlyTo: [Fleet.mac])

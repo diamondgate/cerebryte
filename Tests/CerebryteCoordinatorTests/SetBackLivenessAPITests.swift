@@ -30,11 +30,12 @@ private struct Refused: Decodable {
   let fleet = coordinator.fleet
   try await coordinator.application().test(.router) { client in
     let taken = try fleet.heartbeat(
-      issuedAt: Fleet.start, clock: HeartbeatClock(state: .ok, highWater: Fleet.start))
+      issuedAt: Fleet.start, clock: fleet.heartbeatClock(.ok, highWater: Fleet.start, at: Fleet.start))
     #expect(try await client.post("/nodes/heartbeat", taken).status == .ok)
     fleet.clock.advance(by: 15)
     let setBack = try fleet.heartbeat(
-      issuedAt: Fleet.start - 15, clock: HeartbeatClock(state: .behind, highWater: Fleet.start))
+      issuedAt: Fleet.start - 15,
+      clock: fleet.heartbeatClock(.behind, highWater: Fleet.start, at: Fleet.start - 15))
     let answer = try await client.post("/nodes/heartbeat", setBack)
     #expect(answer.status == .conflict)
     let refused = try answer.json(Refused.self)

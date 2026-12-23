@@ -40,22 +40,11 @@ private func measure(_ harness: Harness, _ node: String, ahead: Int64, heartbeat
       by: node,
       reporting: HeartbeatClock(
         state: .ok, highWater: Fleet.start, sentAtMilliseconds: sentAt, lastExchange: echo),
-      issuedAt: wholeSeconds(milliseconds: sentAt), receivedAt: now + 5, repliedAt: now + 6,
+      receivedAt: now + 5, repliedAt: now + 6,
       at: .milliseconds(now + 5 - start), limits: harness.queue.clockOffsetLimits.limits(vaultNode: false))
     await carry(moved, harness)
     echo = HeartbeatExchange(sentAtMilliseconds: sentAt, receivedAtMilliseconds: now + 6 + ahead + 10)
   }
-}
-
-/// `node`, alive, judged only by its header's second, `ahead` seconds past the coordinator's clock, as an older
-/// worker is.
-private func judgeByHeader(_ harness: Harness, _ node: String, ahead: Int64) async throws {
-  try await harness.heartbeat(node)
-  let now = Int64(harness.fleet.clock.now().timeIntervalSince1970 * 1_000)
-  let moved = harness.queue.clockOffsets.exchanged(
-    by: node, reporting: nil, issuedAt: now / 1_000 + ahead, receivedAt: now, repliedAt: now,
-    at: .milliseconds(now - start), limits: harness.queue.clockOffsetLimits.limits(vaultNode: false))
-  await carry(moved, harness)
 }
 
 /// Each refused-share alert raised, as its counts and median offset.
@@ -112,18 +101,12 @@ func theRefusedShareNeedsItsMinimumOfMeasuredNodes(minimumNodes: Int64, raises: 
   #expect(raised(harness).count == (raises ? 1 : 0))
 }
 
-/// A node not yet measured since the coordinator started counts neither way, nor one judged only by its header's
-/// second, which is never measured: one refused of two measured is half, whatever else is refused. The standings
-/// gauge counts every node heard.
+/// A node not yet measured since the coordinator started counts neither way: one refused of two measured is half,
+/// and raises nothing. The standings gauge counts every node heard.
 @Test(.timeLimit(.minutes(1))) func nodesNotMeasuredAreLeftOutOfTheRefusedShare() async throws {
   let harness = try Harness(clockOffsetLimits: settings())
-  harness.queue.clockOffsets.heard(
-    Fleet.vault,
-    reporting: HeartbeatClock(
-      state: .ok, highWater: Fleet.start, sentAtMilliseconds: start, lastExchange: nil))
+  _ = try await harness.queue.heartbeat(try harness.fleet.heartbeat(by: Fleet.vault))
   #expect(harness.queue.clockOffsets.standing(of: Fleet.vault) == .unmeasured)
-  try await judgeByHeader(harness, Fleet.linux, ahead: 6)
-  #expect(harness.queue.clockOffsets.standing(of: Fleet.linux) == .refused)
   try await measure(harness, Fleet.otherMac, ahead: 0)
   try await measure(harness, Fleet.mac, ahead: 6_000)
   #expect(raised(harness).isEmpty)
@@ -131,10 +114,10 @@ func theRefusedShareNeedsItsMinimumOfMeasuredNodes(minimumNodes: Int64, raises: 
   #expect(metrics.value(MetricCatalog.nodeClockStandings, ["standing": "unmeasured"]) == 1)
   #expect(metrics.value(MetricCatalog.nodeClockStandings, ["standing": "ok"]) == 1)
   #expect(metrics.value(MetricCatalog.nodeClockStandings, ["standing": "warning"]) == 0)
-  #expect(metrics.value(MetricCatalog.nodeClockStandings, ["standing": "refused"]) == 2)
+  #expect(metrics.value(MetricCatalog.nodeClockStandings, ["standing": "refused"]) == 1)
 
-  // A third measured and refused makes two of three: the header-judged node is still left out, of the median too.
-  try await measure(harness, Fleet.vault, ahead: 6_000)
+  // Once measured and refused, it makes two of three.
+  try await measure(harness, Fleet.vault, ahead: 6_000, heartbeat: false)
   let alerts = raised(harness)
   #expect(alerts.count == 1)
   #expect(alerts.first?.refused == 2)

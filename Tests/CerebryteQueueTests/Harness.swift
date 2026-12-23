@@ -86,11 +86,21 @@ struct Harness {
     try await submit(try fleet.jobSpec(by: signer, schedule: schedule, lifetime: lifetime))
   }
 
+  /// A heartbeat round of `node`'s worker: its heartbeat, then, while the node stands `unmeasured`, as after its
+  /// first heartbeat since the queue started, the exchange that measures its clock, as the worker completes one by
+  /// heartbeating again at once (docs/spec/time.md, "Limits").
   @discardableResult
   func heartbeat(
     _ node: String = Fleet.mac, capacity: Capacity = Fleet.defaultCapacity, running: [AttemptReference] = []
   ) async throws -> [AttemptReply] {
-    try await queue.heartbeat(try fleet.heartbeat(by: node, capacity: capacity, running: running)).attempts
+    let replies = try await queue.heartbeat(
+      try fleet.heartbeat(by: node, capacity: capacity, running: running)
+    )
+    .attempts
+    if queue.clockOffsets.standing(of: node) == .unmeasured {
+      await queue.completeClockExchange(of: node, agreeingWith: clock)
+    }
+    return replies
   }
 
   func claim(_ node: String = Fleet.mac) async throws -> Offer? {

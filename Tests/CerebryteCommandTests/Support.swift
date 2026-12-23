@@ -263,6 +263,7 @@ final class CommandScene: @unchecked Sendable {
     jobID: String, attempt: Int64
   ) {
     _ = try await queue.heartbeat(try fleet.heartbeat(by: Fleet.mac))
+    await queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
     guard case .offer(let offer) = try await queue.claim(try fleet.claim(by: Fleet.mac)) else {
       throw SceneError.noOffer
     }
