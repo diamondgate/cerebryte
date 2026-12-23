@@ -16,7 +16,7 @@ package struct RequestNotSent: Error, Equatable, Sendable {
   ///   and `cannotFindHost` is given instead). No address, so no connection.
   ///
   /// Not mapped, because each can follow bytes that left, or Apple does not say it cannot: `timedOut` (a connect and
-  /// a response timeout are the same code), `networkConnectionLost`, `notConnectedToInternet`, `cancelled`, the
+  /// a response timeout are the same code), `networkConnectionLost`, `notConnectedToInternet`, a canceled request, the
   /// secure connection codes and every code about a response.
   package init?(_ error: any Error) {
     guard let code = (error as? URLError)?.code else { return nil }
