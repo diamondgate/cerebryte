@@ -46,7 +46,8 @@ final class TuiApp: Sendable {
     self.clockOffsetWarningSeconds = clockOffsetWarningSeconds
   }
 
-  /// Runs until the operator quits or the terminal ends. Runs once.
+  /// Runs until the operator quits or the terminal ends, and then until the turn running then ends, for a while. Runs
+  /// once.
   func run() async -> ExitStatus {
     var loop = EventLoop(
       device: device, inbox: inbox, conversation: conversation, commands: commands, clock: clock,
@@ -60,13 +61,15 @@ final class TuiApp: Sendable {
     let resizing = Task {
       for await _ in device.resizes() { inbox.post(.resized) }
     }
+    var inputs = inbox.inputs.makeAsyncIterator()
     if await loop.start() {
-      for await input in inbox.inputs {
+      while let input = await inputs.next() {
         guard await loop.handle(input) else { break }
       }
     }
     reading.cancel()
     resizing.cancel()
+    await loop.endTurn(reading: &inputs)
     inbox.close()
     await loop.finish()
     return .done

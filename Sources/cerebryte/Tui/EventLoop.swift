@@ -28,6 +28,8 @@ enum TuiTimer: Sendable {
   case paste
   /// The Ctrl-C that asked whether to quit was two seconds ago.
   case controlC
+  /// The turn interrupted at quit has had its time to end.
+  case outcome
 }
 
 /// Where everything the terminal app reacts to is posted, from any thread, to be handled one at a time in order.
@@ -90,6 +92,9 @@ struct EventLoop {
   private static let escapeWait = Duration.milliseconds(50)
   private static let pasteWait = Duration.seconds(1)
   private static let quitWait = Duration.seconds(2)
+  private static let outcomeWait = Duration.seconds(15)
+  private static let outcomeNotKnownAtQuit =
+    "quit before the last change's outcome was known; check it with cerebryte status"
   private static let tooNarrow = "terminal too narrow to approve; widen it and ask again"
 
   private let device: any TerminalDevice
@@ -175,6 +180,37 @@ struct EventLoop {
     return wrote && going
   }
 
+  /// At quit: declines every call still waiting, interrupts the running turn and shows what it posts until it
+  /// ends, so that a change in flight has its outcome on the screen and in the journal before the app stops. Gives
+  /// up after `outcomeWait`, and says so. Keys are no longer read.
+  mutating func endTurn(reading inputs: inout AsyncStream<TuiInput>.AsyncIterator) async {
+    approvals.forEach { $0.answer.give(.decline) }
+    approvals = []
+    shownCard = nil
+    cardBeingDrawn = false
+    guard turn != nil else { return }
+    if !interrupting {
+      interrupting = true
+      await conversation.interrupt()
+    }
+    schedule(.outcome, after: Self.outcomeWait)
+    screen.setNeedsRedraw()
+    _ = await flush()
+    while turn != nil, let input = await inputs.next() {
+      switch input {
+      case .conversation, .notice, .clockOffset, .resized: _ = await handle(input)
+      case .approval(let pending): pending.answer.give(.decline)
+      case .timer(.outcome, let generation) where timers[.outcome]?.generation == generation:
+        timers[.outcome] = nil
+        say(.notice(Self.outcomeNotKnownAtQuit))
+        _ = await flush()
+        return
+      case .timer, .bytes, .inputEnded, .approvalWithdrawn: break
+      }
+    }
+    cancel(.outcome)
+  }
+
   /// Stops the timers and the turn, declines every call still waiting, and erases the input area.
   mutating func finish() async {
     timers.values.forEach { $0.task.cancel() }
@@ -221,6 +257,8 @@ struct EventLoop {
     case .controlC:
       quitAsked = false
       screen.setNeedsRedraw()
+      return true
+    case .outcome:
       return true
     }
   }

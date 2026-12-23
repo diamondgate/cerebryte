@@ -16,6 +16,7 @@ final class ScriptedTerminal: TerminalDevice {
     var waiting: CheckedContinuation<[UInt8]?, Never>?
     var asked = 0
     var cancelled = false
+    var ended = false
   }
 
   private struct Output {
@@ -93,6 +94,16 @@ final class ScriptedTerminal: TerminalDevice {
     waiting?.resume(returning: bytes)
   }
 
+  /// Ends the input, as a terminal that closes does, once what was typed is read.
+  func endInput() {
+    let waiting = input.withLock { input in
+      input.ended = true
+      defer { input.waiting = nil }
+      return input.waiting
+    }
+    waiting?.resume(returning: nil)
+  }
+
   private func nextRead() async -> [UInt8]? {
     await withTaskCancellationHandler {
       await withCheckedContinuation { (continuation: CheckedContinuation<[UInt8]?, Never>) in
@@ -100,6 +111,7 @@ final class ScriptedTerminal: TerminalDevice {
           input.asked += 1
           if input.cancelled { return .some(nil) }
           if !input.queued.isEmpty { return .some(input.queued.removeFirst()) }
+          if input.ended { return .some(nil) }
           input.waiting = continuation
           return .none
         }
@@ -168,6 +180,9 @@ final class HandClock: Clock, Sendable {
 
   var now: Instant { Instant(offset: state.withLock { $0.now }) }
   var minimumResolution: Duration { .zero }
+
+  /// When each sleep waiting now ends.
+  var deadlines: [Duration] { state.withLock { $0.sleepers.values.map(\.deadline) } }
 
   func sleep(until deadline: Instant, tolerance: Duration?) async throws {
     let id = state.withLock { state in
@@ -606,4 +621,75 @@ struct LoopHarness {
   try await readOnce(coordinatorClockOffset: 0)
   #expect(await harness.handle(until: isClockOffset))
   #expect(harness.device.writes.last?.contains("clock:") == false)
+}
+
+/// A change that never ends, even when its task is cancelled, until it is released.
+final class StuckHandler: ToolHandler {
+  private struct State {
+    var running = false
+    var released = false
+    var waiting: CheckedContinuation<Void, Never>?
+  }
+
+  private let state = Mutex(State())
+
+  var isRunning: Bool { state.withLock { $0.running } }
+
+  func run(_ input: JSONValue) async -> ToolOutcome {
+    await withCheckedContinuation { continuation in
+      let released = state.withLock { state in
+        state.running = true
+        if !state.released { state.waiting = continuation }
+        return state.released
+      }
+      if released { continuation.resume() }
+    }
+    return .outcomeUnknown()
+  }
+
+  func release() {
+    let waiting = state.withLock { state in
+      state.released = true
+      defer { state.waiting = nil }
+      return state.waiting
+    }
+    waiting?.resume()
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func quitGivesUpOnAChangeThatHasNotEndedFifteenSecondsLater() async throws {
+  let directory = try JournalDirectory()
+  let journal = try AuditJournal(path: directory.journalPath)
+  let handler = StuckHandler()
+  let call = ToolCall(id: "1", name: "cancelJob", input: .object(["job_id": .string("j")]))
+  let provider = ScriptedProvider(turns: [[.toolCall(call), .stop(.toolUse)]])
+  let inbox = TuiInbox()
+  let clock = HandClock()
+  let device = ScriptedTerminal(columns: 200)
+  let conversation = try testConversation(
+    ["p": provider], tools: [jobTool("cancelJob", .signedChange, handler)],
+    approver: TerminalApprover(inbox: inbox, signer: testSigner), journal: journal)
+  try await conversation.addSessionRule(
+    PermissionRule(effect: .allow, tool: "cancelJob", match: [:], source: .session))
+  let app = TuiApp(
+    device: device, inbox: inbox, conversation: conversation, commands: TestCommands(), clock: clock,
+    clockOffsetWarningSeconds: 5)
+  let running = Task { await app.run() }
+  try #require(await device.waitForOutput(containing: "❯ "))
+  device.type("cancel it\r")
+  try #require(await eventually { handler.isRunning })
+
+  device.type("\u{04}")
+  try #require(await eventually { clock.deadlines.contains(.seconds(15)) })
+  #expect(await device.waitForOutput(containing: "interrupting the turn…"))
+  clock.advance(by: .seconds(15))
+
+  #expect(await running.value == .done)
+  #expect(
+    device.output.contains(
+      "! quit before the last change's outcome was known; check it with cerebryte status\n"))
+  let journaled = try String(contentsOfFile: directory.journalPath, encoding: .utf8)
+  #expect(journaled.split(separator: "\n").count == 1)
+  #expect(journaled.contains("\"outcome\":\"started\""))
+  handler.release()
 }

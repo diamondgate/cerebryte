@@ -113,6 +113,21 @@ private func results(in request: ModelRequest?) -> [(content: String, isError: B
   }
 }
 
+/// How the operator leaves the tui.
+enum QuitPath: CaseIterable, Sendable {
+  case controlD, controlCTwice, inputEnded
+
+  func quit(_ device: ScriptedTerminal) {
+    switch self {
+    case .controlD: device.type("\u{04}")
+    case .controlCTwice:
+      device.type("\u{03}")
+      device.type("\u{03}")
+    case .inputEnded: device.endInput()
+    }
+  }
+}
+
 @Suite(.timeLimit(.minutes(1)))
 struct TuiEndToEndTests {
   @Test(.timeLimit(.minutes(1))) func howManyNodesRunsListNodesWithoutAPrompt() async throws {
@@ -165,6 +180,38 @@ struct TuiEndToEndTests {
         #expect(line.jobID == id)
       }
       #expect(results(in: provider.requests.last).first?.isError == false)
+    }
+  }
+
+  /// Quitting while an approved cancel waits for the coordinator's answer interrupts it and waits for its outcome:
+  /// once the app returns, the screen and the journal both have it.
+  @Test(.timeLimit(.minutes(1)), arguments: QuitPath.allCases)
+  func quittingWaitsForTheOutcomeOfAChangeInFlight(_ path: QuitPath) async throws {
+    let scene = try await CommandScene()
+    let device = ScriptedTerminal(columns: 200)
+    let held = HeldAnswer()
+    try await serving(scene, making: .holdsCancelAnswers(held)) { coordinator in
+      let id = try await submitted(scene, at: coordinator)
+      let provider = scripted([
+        [call("1", "cancelJob", ["job_id": .string(id)]), .stop(.toolUse)],
+        [.textDelta("Cancelled."), .stop(.endTurn)],
+      ])
+      let tui = try await scene.tuiApp(provider: provider, device: device, at: coordinator)
+      device.type("cancel my job\r")
+      try #require(await tui.waitForCard("cancelJob"))
+      device.type("y")
+      await held.arrived()
+      path.quit(device)
+
+      #expect(await tui.app.value == .done)
+      // Read as the app returns, before the coordinator answers.
+      let journal = try tui.journal
+      let output = device.output
+      held.release()
+      #expect(journal.map(\.outcome) == ["started", "outcome_unknown"])
+      #expect(journal.last?.jobID == id)
+      #expect(output.contains("● cancelJob(job_id: \(id)) → outcome unknown"))
+      #expect(!output.contains("quit before the last change"))
     }
   }
 
