@@ -67,6 +67,7 @@ func outsideASessionEachOperationASessionMayCarryIsRefusedBeforeItsBodyIsReadWhi
     reasons[rule.operation] = reason
   }
   #expect(Set(reasons.keys) == answeredOutside.union(refusedOutside))
+  #expect(SessionRequirement.refusedOutsideSessions == refusedOutside)
   for (operation, reason) in reasons {
     let refused = required && refusedOutside.contains(operation)
     #expect(reason == (refused ? "session_required" : "body_unreadable"), "\(operation)")

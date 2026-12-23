@@ -15,16 +15,14 @@ final class SessionRequirement: Sendable {
   /// The signed operations answered outside a session even while sessions are required: the directory read, which a
   /// client needs before it can check a handshake; and the roster authority's roster, roster checkpoint and clock
   /// reset, whose signers hold no session to send them in. Each authenticates itself, and is checked against replay.
-  static let answeredOutsideSessions: Set<OperationLabel> = [
-    .readDirectory, .publishRoster, .publishRosterCheckpoint, .publishClockReset,
-  ]
+  static let answeredOutsideSessions: Set<String> = [
+    OperationLabel.readDirectory, .publishRoster, .publishRosterCheckpoint, .publishClockReset,
+  ].reduce(into: []) { $0.insert($1.rawValue) }
 
   /// The operations refused outside a session while sessions are required: every other one a session may carry, but
-  /// need not.
-  static let refusedOutsideSessions: Set<OperationLabel> = Set(
-    RecordedHandlers.routes.values.filter { $0.use == .optional }.compactMap {
-      OperationLabel(rawValue: $0.operation)
-    }
+  /// need not. By the operation's name, so one with no label of its own is refused all the same.
+  static let refusedOutsideSessions: Set<String> = Set(
+    RecordedHandlers.routes.values.filter { $0.use == .optional }.map(\.operation)
   ).subtracting(answeredOutsideSessions)
 
   let isRequired: Bool
@@ -46,7 +44,9 @@ final class SessionRequirement: Sendable {
   /// `session_required` for a request for `operation` that came outside a session while sessions are required and
   /// it may not; counted, and logged as the window allows. Nil when it is answered.
   func refusal(of operation: OperationLabel) -> APIProblem? {
-    guard isRequired, RequestPrincipal.current == nil, Self.refusedOutsideSessions.contains(operation) else {
+    guard isRequired, RequestPrincipal.current == nil,
+      Self.refusedOutsideSessions.contains(operation.rawValue)
+    else {
       return nil
     }
     metrics.increment(MetricCatalog.sessionRequiredTotal, labels: [LabelValue(operation)])

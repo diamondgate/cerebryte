@@ -235,7 +235,7 @@ private func reason(of response: SessionResponse?) -> String? {
 /// The authority's roster, roster checkpoint and clock reset outside a session each take one of the verifications
 /// nothing has authenticated yet for the check of their signatures: while none is free, each is refused 503
 /// `verification_busy`, unchecked, so nothing of it is recorded, and once one is free the same bytes are taken. Each
-/// refusal is counted by operation. One inside a session, its peer authenticated, takes none.
+/// refusal is counted by operation. Inside a session, its peer authenticated, each takes none.
 @Test(.timeLimit(.minutes(1))) func anAuthorityPublicationOutsideASessionTakesAVerification() async throws {
   let scene = try await ServedScene()
   let fleet = scene.fleet
@@ -261,15 +261,28 @@ private func reason(of response: SessionResponse?) -> String? {
       #expect(refused.headers[.retryAfter] == "1", "\(path)")
     }
     #expect(try scene.held.roster.rosterVersion == version)
-    let inSession = SessionRequest(
-      method: "PUT", path: "/nodes/\(Fleet.linux)/clock-reset", contentType: signedObjectMediaType,
-      body: try fleet.clockReset(for: Fleet.linux, replaces: Fleet.start + 600))
-    #expect(try await client.send(inSession, in: session)?.status == 200)
     limits.verifications.give()
     for (path, object) in publications {
       #expect(try await client.put(path, object).status == .ok, "\(path)")
     }
     #expect(try scene.held.roster.rosterVersion == version + 1)
+
+    // Inside the session, with no verification free, each is answered all the same.
+    #expect(limits.verifications.take(.openSession))
+    let inSession = [
+      ("/roster/checkpoint", try fleet.checkpoint(of: try scene.held.roster)),
+      (
+        "/nodes/\(Fleet.linux)/clock-reset",
+        try fleet.clockReset(for: Fleet.linux, replaces: Fleet.start + 600)
+      ),
+      ("/roster", try scene.successor { $0.minimumEngineVersion = "0.1.3" }),
+    ]
+    for (path, object) in inSession {
+      let request = SessionRequest(
+        method: "PUT", path: path, contentType: signedObjectMediaType, body: object)
+      #expect(try await client.send(request, in: session)?.status == 200, "\(path)")
+    }
+    #expect(try scene.held.roster.rosterVersion == version + 2)
   }
   let metrics = scene.coordinator.queue.metrics
   for operation in ["publishRoster", "publishRosterCheckpoint", "publishClockReset"] {
