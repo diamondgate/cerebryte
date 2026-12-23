@@ -300,6 +300,29 @@ struct ResumeTests {
       try store(of: scene).load(id).title == "which of my jobs failed overnight, and on which nodes did th")
   }
 
+  /// A title request that fails, or whose stream ends before its stop reason, counts as a conversation's does.
+  @Test(.timeLimit(.minutes(1)), arguments: [[], [[ModelEvent.textDelta("Jobs")]]])
+  func failedTitleRequestIsCounted(turns: [[ModelEvent]]) async throws {
+    let scene = try await CommandScene()
+    let provider = model([[.textDelta("Two failed."), .stop(.endTurn)]])
+    let device = ScriptedTerminal(columns: 200)
+    try await serving(scene) { coordinator in
+      let tui = try await scene.tuiApp(
+        provider: provider, device: device, at: coordinator, titles: model(turns))
+      device.type("what failed?\r")
+      #expect(await device.waitForOutput(containing: "⏺ Two failed.\n"))
+      #expect(await eventually { (try? store(of: scene).list(limit: 1).first?.title) != nil })
+      device.type("/stats\r")
+      #expect(
+        await device.waitForOutput(
+          containing: "! tui_provider_errors_total{provider=anthropic,reason=stream_ended} 1\n"))
+      #expect(
+        await device.waitForOutput(
+          containing: "! tui_model_requests_total{outcome=failed,provider=anthropic,route=quick} 1\n"))
+      #expect(await tui.quit() == .done)
+    }
+  }
+
   /// The title request on the summary route holds the operator's first message and the model's first text, and
   /// nothing else: no tools, no tool result. What it answers is kept on one line, made safe, at most 60 characters.
   @Test(.timeLimit(.minutes(1))) func titleIsAskedOfTheSummaryRouteWithTheFirstExchangeOnly() async throws {

@@ -146,7 +146,7 @@ extension ModelOutcomeLabel {
 }
 
 extension ProviderErrorLabel {
-  init(_ error: any Error) {
+  package init(_ error: any Error) {
     self =
       switch error as? ProviderError {
       case .unreachable: .unreachable

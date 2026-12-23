@@ -343,10 +343,16 @@ enum ConversationTitle {
         case .toolCall, .invalidToolCall, .assistantContent: break
         }
       }
+      throw ProviderError.streamEnded
     } catch {
-      if !Task.isCancelled { tried.count(as: .failed, in: metrics) }
+      if !Task.isCancelled {
+        tried.count(as: .failed, in: metrics)
+        if let route = tried.all.last?.route {
+          metrics.providerError(provider: route.provider, reason: ProviderErrorLabel(error))
+        }
+      }
+      return nil
     }
-    return nil
   }
 }
 
