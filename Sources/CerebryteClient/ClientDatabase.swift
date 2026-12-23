@@ -42,5 +42,11 @@ public enum ClientDatabase {
           recorded_at INTEGER NOT NULL
         ) STRICT;
         """),
+    // The oldest records first, which pruning reads in bounded batches (``SubmittedJobs/prune(at:retainingFor:)``).
+    Migration(
+      component: "client", version: 3,
+      sql: """
+        CREATE INDEX submitted_jobs_by_recorded_at ON submitted_jobs (recorded_at, job_id);
+        """),
   ]
 }

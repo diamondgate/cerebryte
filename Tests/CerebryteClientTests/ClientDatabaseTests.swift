@@ -19,7 +19,8 @@ import Testing
   }
   #expect(
     schema == [
-      "index replay_entries_by_retain_until", "table identity", "table replay_entries",
+      "index replay_entries_by_retain_until", "index submitted_jobs_by_recorded_at", "table identity",
+      "table replay_entries",
       "table roster_checkpoint", "table rosters", "table schema_migrations", "table submitted_jobs",
       "trigger identity_no_delete",
       "trigger identity_no_replace", "trigger identity_no_update", "trigger rosters_chain",
@@ -35,26 +36,30 @@ import Testing
       "SELECT version, lower(hex(checksum)) FROM schema_migrations WHERE component = 'client' ORDER BY version"
     ) { "\(try $0.integer(0)) \(try $0.text(1))" }
   }
-  #expect(checksums == ["1 \(pinnedClientChecksum)", "2 \(pinnedSubmittedJobsChecksum)"])
+  #expect(
+    checksums == [
+      "1 \(pinnedClientChecksum)", "2 \(pinnedSubmittedJobsChecksum)", "3 \(pinnedRecordedAtIndexChecksum)",
+    ])
   #expect(
     ClientDatabase.kind.migrations.map { "\($0.component) \($0.version)" } == [
-      "replay 1", "roster 1", "roster 2", "client 1", "client 2",
+      "replay 1", "roster 1", "roster 2", "client 1", "client 2", "client 3",
     ])
 }
 
 /// Recorded when each migration shipped.
 private let pinnedClientChecksum = "c04528a09fe1e9dec2ca7a4a2acaf6cc6f5fc6196b7bdaa5f131f85d30b0bcc6"
 private let pinnedSubmittedJobsChecksum = "f494d54e3ca28de0dc39ee970682d9cef096934da063dc49af2b0dca4cc37182"
+private let pinnedRecordedAtIndexChecksum = "8cab1ecf5432bfe82f5ec33260096792f2f6ede44b64a625f86f5886009e5f72"
 
 @Test(.timeLimit(.minutes(1))) func theClientDatabaseIsStampedOwnerOnlyAndReopeningAppliesNothing() throws {
   let directory = try TemporaryDirectory()
   do {
     let database = try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start)
-    #expect(try ledgerRows(in: database) == 5)
+    #expect(try ledgerRows(in: database) == 6)
   }
   #expect(try directory.mode(of: directory.file("client.sqlite")) == 0o600)
   let reopened = try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start + 5)
-  #expect(try ledgerRows(in: reopened) == 5)
+  #expect(try ledgerRows(in: reopened) == 6)
   #expect(try Snapshots.list(ClientDatabase.kind, in: directory.path).isEmpty)
   #expect(ClientDatabase.applicationID == 0x4342_434C)
 }
@@ -115,7 +120,7 @@ private let pinnedSubmittedJobsChecksum = "f494d54e3ca28de0dc39ee970682d9cef0969
   }
   let database = try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start + 3)
   #expect(try tableCount("identity", in: database) == 1)
-  #expect(try ledgerRows(in: database) == 5)
+  #expect(try ledgerRows(in: database) == 6)
 }
 
 /// Client migration 2 adds the record of the jobs submitted. An older client refuses the migrated database as
@@ -151,7 +156,51 @@ private let pinnedSubmittedJobsChecksum = "f494d54e3ca28de0dc39ee970682d9cef0969
   }
   let again = try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start + 5)
   #expect(try tableCount("submitted_jobs", in: again) == 1)
-  #expect(try ledgerRows(in: again) == 5)
+  #expect(try ledgerRows(in: again) == 6)
+}
+
+/// Client migration 3 only adds the index pruning reads the oldest records by: every record is kept. An older client
+/// refuses the migrated database as written by a newer engine, and going back is by the snapshot taken before the
+/// migration, which holds the same records without the index; migrating again from it adds the index again.
+@Test(.timeLimit(.minutes(1))) func theRecordedAtIndexMigrationIsUndoneByItsSnapshot() throws {
+  let directory = try TemporaryDirectory()
+  let earlier = DatabaseKind(
+    name: ClientDatabase.kind.name, applicationID: ClientDatabase.applicationID,
+    migrations: SQLiteReplayStore.migrations + RosterStore.migrations
+      + Array(ClientDatabase.clientMigrations.prefix(2)))
+  let jobID = String(repeating: "ab", count: 32)
+  let kept: [String]
+  do {
+    let database = try StateDatabase.open(earlier, in: directory.path, at: Fleet.start)
+    try database.withConnection { connection throws in
+      try ClientIdentity.pin(
+        "laptop-2", publicKey: try SoftwareCompositeSigningKey().publicKey, in: connection, at: 0)
+      try connection.run(
+        "INSERT INTO submitted_jobs (job_id, job_spec, recorded_at) VALUES (?1, x'01', 7)", .text(jobID))
+    }
+    #expect(try indexCount("submitted_jobs_by_recorded_at", in: database) == 0)
+    kept = try clientRows(of: database)
+  }
+  do {
+    let migrated = try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start + 1)
+    #expect(try indexCount("submitted_jobs_by_recorded_at", in: migrated) == 1)
+    #expect(try clientRows(of: migrated) == kept)
+  }
+  #expect(throws: StorageError.self) {
+    try StateDatabase.open(earlier, in: directory.path, at: Fleet.start + 2)
+  }
+  let snapshots = try Snapshots.list(ClientDatabase.kind, in: directory.path)
+  #expect(snapshots.count == 1)
+  _ = try Snapshots.restore(earlier, in: directory.path, snapshot: snapshots.first, at: Fleet.start + 3)
+  do {
+    let restored = try StateDatabase.open(earlier, in: directory.path, at: Fleet.start + 4)
+    #expect(try indexCount("submitted_jobs_by_recorded_at", in: restored) == 0)
+    #expect(try clientRows(of: restored) == kept)
+  }
+  let again = try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start + 5)
+  #expect(try indexCount("submitted_jobs_by_recorded_at", in: again) == 1)
+  #expect(try clientRows(of: again) == kept)
+  #expect(try ledgerRows(in: again) == 6)
 }
 
 @Test(.timeLimit(.minutes(1))) func thePinnedIdentityIsFixed() throws {
@@ -301,6 +350,14 @@ func inMemoryClientDatabase() throws -> Database {
 private func ledgerRows(in database: Database) throws -> Int64 {
   try database.withConnection {
     try $0.row("SELECT count(*) FROM schema_migrations") { try $0.integer(0) } ?? 0
+  }
+}
+
+private func indexCount(_ name: String, in database: Database) throws -> Int64 {
+  try database.withConnection {
+    try $0.row("SELECT count(*) FROM sqlite_schema WHERE type = 'index' AND name = ?1", [.text(name)]) {
+      try $0.integer(0)
+    } ?? 0
   }
 }
 

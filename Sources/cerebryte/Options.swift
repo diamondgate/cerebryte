@@ -35,9 +35,21 @@ struct GlobalOptions: ParsableArguments {
 
   static let clockOffsetWarningRange: ClosedRange<Int64> = 2...120
 
+  @Option(
+    help: """
+      How many days after it recorded the spec of a job it submitted this client keeps it at least, to judge the \
+      job's result by, 1 to 3650. Once that has passed and the job can no longer run, submit prunes the spec, and \
+      status of that job reads unverified (job_spec_not_held). Default: $\(JobSpecRetention.variable), else \
+      \(JobSpecRetention.defaultDays).
+      """)
+  var jobSpecRetentionDays: Int64?
+
   func validate() throws {
     guard Self.clockOffsetWarningRange.contains(clockOffsetWarningSeconds) else {
       throw ValidationError("--clock-offset-warning-seconds must be 2 to 120.")
+    }
+    if let jobSpecRetentionDays, !JobSpecRetention.range.contains(jobSpecRetentionDays) {
+      throw ValidationError("--job-spec-retention-days must be 1 to 3650.")
     }
     do {
       _ = try CoordinatorAddress(coordinator)
@@ -68,5 +80,25 @@ enum StateDirectory {
       return variable
     }
     return "\(environment.homeDirectory)/Library/Application Support/cerebryte"
+  }
+}
+
+/// How long after it recorded the spec of a job it submitted the client keeps it at least (docs/cli.md, "Job specs
+/// kept"): the option, else the environment variable, else 90 days.
+enum JobSpecRetention {
+  static let variable = "CEREBRYTE_JOB_SPEC_RETENTION_DAYS"
+  static let defaultDays: Int64 = 90
+  static let range: ClosedRange<Int64> = 1...3_650
+
+  /// The days to keep specs for; a variable that is not a whole number of days within the range is refused.
+  static func days(option: Int64?, in environment: Environment) throws(Failure) -> Int64 {
+    if let option { return option }
+    guard let variable = environment.variables[variable], !variable.isEmpty else { return defaultDays }
+    guard variable.utf8.allSatisfy({ (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }),
+      let days = Int64(variable), range.contains(days)
+    else {
+      throw .usage("$\(Self.variable) must be a whole number of days, 1 to 3650")
+    }
+    return days
   }
 }

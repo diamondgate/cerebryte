@@ -232,6 +232,19 @@ public struct Fleet: Sendable {
       uniqueID: uniqueID)
   }
 
+  /// A job spec by `signer` that expires at `expiresAt`, an hour after it was issued, and asks for
+  /// `maxRuntimeSeconds`. Its payload is no sealed box: it is for what reads only a spec's times and schedule, such as
+  /// the client's pruning of the specs it recorded.
+  public func unsealedJobSpec(
+    expiringAt expiresAt: Int64, maxRuntimeSeconds: Int64 = 30, by signer: String = Fleet.laptop
+  ) throws -> Data {
+    var schedule = Self.defaultSchedule
+    schedule.maxRuntimeSeconds = maxRuntimeSeconds
+    return try sign(
+      .jobSpec, body: encode(JobSpecBody(schedule: schedule, payload: Data([1]))), by: signer,
+      issuedAt: expiresAt - 3600, lifetime: 3600)
+  }
+
   public func cancel(
     _ jobID: String, by signer: String = Fleet.laptop, presenceKey: SoftwareCompositeSigningKey? = nil
   ) throws -> Data {
