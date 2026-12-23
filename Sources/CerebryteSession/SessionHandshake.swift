@@ -128,7 +128,7 @@ public enum SessionRejection: Error, Equatable, Sendable {
 
 /// What the two contexts and the finish are bound to (docs/spec/session.md, "Transcript"). The hashes are content
 /// hashes, never over signature bytes.
-enum Transcript {
+package enum Transcript {
   static let r2iLabel = "cerebryte/v1/session/r2i"
   static let i2rLabel = "cerebryte/v1/session/i2r"
 
@@ -152,7 +152,7 @@ enum Transcript {
 
   /// The session id: the first 16 bytes of the hello's content hash. The hash covers the signer, so no other
   /// identity can sign a hello of the same session id, as it could reuse another signer's unique id.
-  static func sessionID(of hello: SignedObject) -> SessionID {
+  package static func sessionID(of hello: SignedObject) -> SessionID {
     SessionID(prefixOf: hello.contentHash)
   }
 

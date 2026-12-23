@@ -130,6 +130,8 @@ final class SessionStore: Sendable {
     let peer: Peer
     let acceptedAt: Int64
     let started: ContinuousClock.Instant
+    /// Whether a refusal of a copy of its hello has been logged.
+    var refusalLogged = false
   }
 
   private struct Open {
@@ -139,6 +141,7 @@ final class SessionStore: Sendable {
     var lastFrameAt: Int64
     var framesIn = 0
     var framesOut = 0
+    var refusalLogged = false
   }
 
   private struct State {
@@ -200,7 +203,7 @@ final class SessionStore: Sendable {
         signingClock: signingClock, replayStore: replayStore
       ).accept(hello)
     } catch {
-      rejected(error, peer: nil)
+      refusedHello(error, hello)
       throw .handshake(error)
     }
     let document = trust.roster.document
@@ -241,7 +244,8 @@ final class SessionStore: Sendable {
       throw .capacity
     case .duplicate:
       let rejection = SessionRejection.object(.replayed)
-      rejected(rejection, peer: peer.id)
+      logRefusal(afterSignaturesOf: pending.sessionID, rejection.reason, peer: peer.id)
+      counted(rejection)
       throw .handshake(rejection)
     }
   }
@@ -355,11 +359,12 @@ final class SessionStore: Sendable {
     }
     interleaving.afterFinishOpened()
     // The pending session may have ended while its finish was checked (evicted, swept, or every session closed):
-    // only one still held becomes open.
+    // only one still held becomes open. It keeps what was marked on it meanwhile, as a copy of its hello logged.
     let opened = state.withLock { state -> Bool in
-      guard state.pending.removeValue(forKey: id) != nil else { return false }
+      guard let removed = state.pending.removeValue(forKey: id) else { return false }
       state.open[id] = Open(
-        session: session, peer: pending.peer, openedAt: now, lastFrameAt: now, framesIn: 1)
+        session: session, peer: pending.peer, openedAt: now, lastFrameAt: now, framesIn: 1,
+        refusalLogged: removed.refusalLogged)
       return true
     }
     guard opened else {
@@ -528,9 +533,71 @@ final class SessionStore: Sendable {
 
   // MARK: Log
 
-  /// A hello or a finish that failed its checks: refused, counted, and raised as its alerts say.
+  /// A hello that failed its checks: refused, counted, and raised as its alerts say. One refused after its signatures
+  /// verified can be sent again by anyone who saw it, to be refused again, so it is logged as
+  /// ``logRefusal(afterSignaturesOf:_:peer:)`` says, under the signer its header names: authentic, as the
+  /// signatures over that header verified.
+  private func refusedHello(_ rejection: SessionRejection, _ hello: Data) {
+    if rejection.followsSignatures, let object = try? SignedObject(parsing: hello) {
+      let peer: String? = if case .rosterKey(let id) = object.header.signer { id } else { nil }
+      if rejection.followsRecording {
+        // Logged every time: the hello was recorded against replay before this failed, so each refusal takes a new
+        // hello its signer made, and a copy is refused as `replayed`.
+        refused(rejection.reason, peer: peer, afterSignature: true)
+      } else {
+        logRefusal(afterSignaturesOf: Transcript.sessionID(of: object), rejection.reason, peer: peer)
+      }
+    } else {
+      refused(rejection.reason, afterSignature: false)
+    }
+    counted(rejection)
+  }
+
+  /// A finish that failed its checks: refused, counted, and raised as its alerts say. A pending session takes one
+  /// finish, so a copy of one refused after its signatures is refused as `session_unknown`, never for that reason
+  /// again: such a refusal is logged every time.
   private func rejected(_ rejection: SessionRejection, peer: String?) {
     refused(rejection.reason, peer: peer, afterSignature: rejection.followsSignatures)
+    counted(rejection)
+  }
+
+  /// Logs `session_refused` for a hello refused after its signatures verified. While the session the hello names is
+  /// held, its copies are logged once, as the first; otherwise once per refusal window per (signer, reason), with
+  /// `suppressed` counting those not logged since.
+  private func logRefusal(afterSignaturesOf id: SessionID, _ reason: String, peer: String?) {
+    var metadata: Logger.Metadata = ["reason": "\(reason)"]
+    if let peer { metadata["peer"] = "\(peer)" }
+    switch firstRefusalWhileHeld(id) {
+    case false?: return
+    case true?: break
+    case nil:
+      let now = self.now
+      guard let suppressed = alarms.withLock({ $0.helloRefusalLogged(reason, peer: peer, at: now) }) else {
+        return
+      }
+      metadata["suppressed"] = "\(suppressed)"
+    }
+    logger.notice("session_refused", metadata: metadata)
+  }
+
+  /// Whether session `id` is held with no refusal of its hello logged yet, marking one logged; nil when it is not
+  /// held.
+  private func firstRefusalWhileHeld(_ id: SessionID) -> Bool? {
+    state.withLock { state -> Bool? in
+      if let pending = state.pending[id] {
+        state.pending[id]?.refusalLogged = true
+        return !pending.refusalLogged
+      }
+      if let open = state.open[id] {
+        state.open[id]?.refusalLogged = true
+        return !open.refusalLogged
+      }
+      return nil
+    }
+  }
+
+  /// Counts a refused hello or finish, and raises the alerts it brings on.
+  private func counted(_ rejection: SessionRejection) {
     let now = self.now
     countHandshake(.refused)
     countEnvelopeReject(rejection.reason)
@@ -552,6 +619,8 @@ final class SessionStore: Sendable {
     }
   }
 
+  /// Logged every time: the hello was recorded against replay before the limits were checked, so each refusal takes
+  /// a new hello its signer made, and a copy is refused as `replayed`.
   private func refusedForCapacity(_ limit: SessionSettings.Setting, peer: String) {
     refused("capacity", peer: peer, afterSignature: true)
     countHandshake(.refused)
@@ -561,9 +630,10 @@ final class SessionStore: Sendable {
     }
   }
 
-  /// Logs `session_refused`: every refusal made after a signature verified, as a key the roster names caused it;
-  /// one anyone can cause, before any signature verified, once per reason per refusal window, with `suppressed`
-  /// counting those not logged since.
+  /// Logs `session_refused`: a refusal made after a signature verified every time, as only a key the roster names
+  /// can cause it (a finish's, capacity, or a hello's once recorded); one anyone can cause, before any signature verified, once per reason per
+  /// refusal window, with `suppressed` counting those not logged since. A hello refused after its signatures is
+  /// logged by ``logRefusal(afterSignaturesOf:_:peer:)``.
   func refused(_ reason: String, peer: String? = nil, afterSignature: Bool) {
     var metadata: Logger.Metadata = ["reason": "\(reason)"]
     if let peer { metadata["peer"] = "\(peer)" }
@@ -624,5 +694,11 @@ extension SessionRejection {
       true
     case .frame, .pendingEnded, .invalidEncapsulation, .suiteMismatch, .responderNotRouting: false
     }
+  }
+
+  /// Whether the responder refuses a hello for this reason only once it has recorded it against replay: it could not
+  /// make Kr, sign its accept or set up its sending context.
+  fileprivate var followsRecording: Bool {
+    [.keyGenerationFailed, .signingFailed, .sealingFailed].contains(self)
   }
 }

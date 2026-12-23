@@ -266,7 +266,10 @@ struct Serve: AsyncParsableCommand {
     help: "Raise session_handshake_refusals once more handshakes than this are refused within the window.")
   var sessionRefusalAlertThreshold = SessionSettings().refusalAlertThreshold
 
-  @Option(help: "The window of session_refusal_alert_threshold, in seconds.")
+  @Option(
+    help:
+      "The window of session_refusal_alert_threshold, and the least time between two session_suite_below_floor alerts or two session_refused lines of one kind, in seconds."
+  )
   var sessionRefusalAlertWindowSeconds = SessionSettings().refusalAlertWindowSeconds
 
   @Option(

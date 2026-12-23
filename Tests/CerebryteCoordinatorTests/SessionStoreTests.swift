@@ -100,7 +100,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
     try store(scene, log: log).open(handshake.hello, as: other)
   }
   #expect(log.lines("session_refused").first?["reason"]?.description == "responder_mismatch")
-  #expect(log.lines("session_refused").first?["peer"] == nil)
+  #expect(log.lines("session_refused").first?["peer"]?.description == Fleet.laptop)
 }
 
 @Test(.timeLimit(.minutes(1))) func withoutARosterNoSessionOpens() throws {
@@ -554,6 +554,20 @@ extension CapturedLog {
   #expect(alarms.suiteBelowFloor(at: 161) == nil)
 }
 
+/// The hello refusals windowed are capped at a number of (signer, reason) pairs, however many signers send: one more
+/// ends the pair let through longest ago, which is then logged again.
+@Test(.timeLimit(.minutes(1))) func helloRefusalWindowsAreCapped() {
+  var alarms = SessionAlarms(SessionSettings())
+  let keys = SessionAlarms.helloRefusalKeys
+  #expect(keys == 1_024)
+  for index in 0..<keys { _ = alarms.helloRefusalLogged("replayed", peer: "id-\(index)", at: 100) }
+  #expect(alarms.helloRefusalLogged("replayed", peer: "id-0", at: 101) == nil)
+  #expect(alarms.helloRefusalLogged("replayed", peer: "id-\(keys)", at: 101) == 0)
+  #expect(alarms.helloRefusalLogged("replayed", peer: "id-0", at: 102) == 0)
+  #expect(alarms.helloRefusalLogged("expired", peer: "id-0", at: 102) == 0)
+  #expect(alarms.helloRefusalLogged("expired", peer: nil, at: 102) == 0)
+}
+
 /// Refusals counted, and an alert raised, at a time a clock that ran ahead read count for nothing once a reset took
 /// it back: the alert is raised again for refusals after the reset, not held off until true time reaches the old.
 @Test(.timeLimit(.minutes(1))) func handshakeRefusalsDatedAheadOfTheClockAreForgotten() {
@@ -710,7 +724,7 @@ private final class ForgetfulReplayStore: ReplayStore {
 }
 
 /// Refusals anyone can cause, before a signature verifies, are logged once per reason per refusal window, with the
-/// number not logged since; each is still counted. Refusals after a signature verified are logged each time.
+/// number not logged since; each is still counted.
 @Test(.timeLimit(.minutes(1))) func refusalsBeforeASignatureVerifiesAreLoggedOncePerWindow() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
@@ -724,15 +738,196 @@ private final class ForgetfulReplayStore: ReplayStore {
   #expect(log.lines("session_refused").map { $0["suppressed"]?.description } == ["0", "4"])
   #expect(sessions.metrics.value(MetricCatalog.envelopeRejectsTotal, ["reason": "malformed"]) == 6)
 
-  // A replayed hello verified its signature first: each is logged, with its signer.
+  // A replayed hello verified its signature first, and its session is held: logged once, with its signer.
   let handshake = try scene.initiator()
   _ = try sessions.open(handshake.hello, as: scene.identity)
   for _ in 0..<3 {
     #expect(throws: SessionRefusal.self) { try sessions.open(handshake.hello, as: scene.identity) }
   }
   let replayed = log.lines("session_refused").filter { $0["reason"]?.description == "replayed" }
-  #expect(replayed.count == 3)
-  #expect(replayed.allSatisfy { $0["peer"] == nil && $0["suppressed"] == nil })
+  #expect(replayed.map { $0["peer"]?.description } == [Fleet.laptop])
+  #expect(replayed.first?["suppressed"] == nil)
+}
+
+/// Sends `hello` to `sessions` `count` times, each refused.
+private func resend(
+  _ hello: Data, to sessions: SessionStore, as identity: SessionIdentity, times count: Int = 1
+) {
+  for _ in 0..<count {
+    #expect(throws: SessionRefusal.self) { try sessions.open(hello, as: identity) }
+  }
+}
+
+/// A captured hello verifies every time it is sent again, so anyone who saw it can make the coordinator refuse it
+/// after its signatures as often as they like: the copies of one hello are logged once per window, each counted.
+@Test(.timeLimit(.minutes(1))) func copiesOfOneHelloAreLoggedOncePerWindow() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let replay = InMemoryReplayStore()
+  let handshake = try scene.initiator()
+  _ = try store(scene, log: log, replayStore: replay).open(handshake.hello, as: scene.identity)
+  // A store that holds no session of this hello, as after its session ended.
+  let sessions = store(scene, log: log, replayStore: replay)
+  resend(handshake.hello, to: sessions, as: scene.identity, times: 100)
+  #expect(log.lines("session_refused").map { $0["suppressed"]?.description } == ["0"])
+  #expect(log.lines("session_refused").first?["peer"]?.description == Fleet.laptop)
+  #expect(sessions.metrics.value(MetricCatalog.replayRejectsTotal) == 100)
+  #expect(sessions.metrics.value(MetricCatalog.envelopeRejectsTotal, ["reason": "replayed"]) == 100)
+  #expect(sessions.metrics.value(MetricCatalog.handshakesTotal, ["result": "refused"]) == 100)
+
+  scene.clock.advance(by: 60)
+  resend(handshake.hello, to: sessions, as: scene.identity)
+  #expect(log.lines("session_refused").map { $0["suppressed"]?.description } == ["0", "99"])
+}
+
+/// The window is kept per signer and reason, so one signer's copies never hide another's, or another reason; a
+/// window begun at a time a reset took the clock back from is over.
+@Test(.timeLimit(.minutes(1))) func helloCopiesAreWindowedPerSignerAndReason() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let replay = InMemoryReplayStore()
+  let laptop = try scene.initiator()
+  let phone = try scene.initiator(as: Fleet.phone)
+  // Refused for naming another responder before it is recorded, so each copy is refused for that again.
+  let misaddressed = try scene.initiator()
+  let first = store(scene, log: log, replayStore: replay)
+  for hello in [laptop.hello, phone.hello] { _ = try first.open(hello, as: scene.identity) }
+  let sessions = store(scene, log: log, replayStore: replay)
+  let other = SessionIdentity(id: Fleet.mac, key: scene.fleet.key(Fleet.mac))
+  for _ in 0..<3 {
+    resend(laptop.hello, to: sessions, as: scene.identity)
+    resend(phone.hello, to: sessions, as: scene.identity)
+    resend(misaddressed.hello, to: sessions, as: other)
+  }
+  let lines = { log.lines("session_refused").map { [$0["peer"]?.description, $0["reason"]?.description] } }
+  #expect(
+    lines() == [
+      [Fleet.laptop, "replayed"], [Fleet.phone, "replayed"], [Fleet.laptop, "responder_mismatch"],
+    ])
+
+  scene.clock.advance(by: -30)
+  resend(laptop.hello, to: sessions, as: scene.identity)
+  #expect(lines().count == 4)
+  #expect(log.lines("session_refused").last?["suppressed"]?.description == "2")
+}
+
+/// Copies of a hello whose session is held are logged once while it is held, pending or open, however many windows
+/// pass; each is counted. Once the session ends, its hello's copies are windowed like any other's.
+@Test(.timeLimit(.minutes(1))) func copiesOfAHeldSessionsHelloAreLoggedOncePerSession() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  let handshake = try scene.initiator()
+  let (session, finish) = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity))
+  resend(handshake.hello, to: sessions, as: scene.identity, times: 3)
+  guard case .opened = try sessions.receive(finish) else { throw SessionSceneError.unexpected("not opened") }
+  scene.clock.advance(by: 60)
+  resend(handshake.hello, to: sessions, as: scene.identity, times: 3)
+  let lines = {
+    log.lines("session_refused").map { [$0["peer"]?.description, $0["suppressed"]?.description] }
+  }
+  #expect(lines() == [[Fleet.laptop, nil]])
+  #expect(sessions.metrics.value(MetricCatalog.replayRejectsTotal) == 6)
+
+  guard case .closed = try sessions.receive(try #require(session.close())) else {
+    throw SessionSceneError.unexpected("not closed")
+  }
+  resend(handshake.hello, to: sessions, as: scene.identity, times: 3)
+  #expect(lines() == [[Fleet.laptop, nil], [Fleet.laptop, "0"]])
+  #expect(sessions.metrics.value(MetricCatalog.replayRejectsTotal) == 9)
+}
+
+/// A copy refused while its session's finish is checked marks the pending session, and the open session it becomes
+/// keeps the mark: the copies after it are not logged again.
+@Test(.timeLimit(.minutes(1))) func aCopyRefusedWhileItsFinishIsCheckedIsLoggedOnce() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let copying = Mutex<(SessionStore, Data)?>(nil)
+  let sessions = store(
+    scene, log: log,
+    interleaving: SessionStore.Interleaving(afterFinishOpened: {
+      guard let (sessions, hello) = copying.withLock({ $0 }) else { return }
+      _ = try? sessions.open(hello, as: scene.identity)
+    }))
+  let handshake = try scene.initiator()
+  let (_, finish) = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity))
+  copying.withLock { $0 = (sessions, handshake.hello) }
+  guard case .opened = try sessions.receive(finish) else { throw SessionSceneError.unexpected("not opened") }
+  copying.withLock { $0 = nil }
+  scene.clock.advance(by: 60)
+  resend(handshake.hello, to: sessions, as: scene.identity, times: 2)
+  #expect(log.lines("session_refused").count == 1)
+  #expect(sessions.metrics.value(MetricCatalog.replayRejectsTotal) == 3)
+}
+
+/// A hello whose signature does not verify names nobody: the signer its header claims is not taken as its peer.
+@Test(.timeLimit(.minutes(1))) func aHelloWhoseSignatureFailsNamesNoPeer() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  var forged = try scene.initiator().hello
+  forged[forged.count - 1] ^= 1
+  #expect(throws: SessionRefusal.handshake(.object(.invalidSignature))) {
+    try sessions.open(forged, as: scene.identity)
+  }
+  let line = try #require(log.lines("session_refused").first)
+  #expect(line["reason"]?.description == "invalid_signature")
+  #expect(line["peer"] == nil)
+}
+
+/// Hellos whose headers name signers no roster lists are refused before any signature verifies, so however many
+/// signers they name, they take no place among the (signer, reason) windows: a real signer's stays.
+@Test(.timeLimit(.minutes(1))) func forgedSignersEndNoSignersWindow() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let replay = InMemoryReplayStore()
+  let handshake = try scene.initiator()
+  _ = try store(scene, log: log, replayStore: replay).open(handshake.hello, as: scene.identity)
+  let sessions = store(scene, log: log, replayStore: replay)
+  resend(handshake.hello, to: sessions, as: scene.identity)
+  scene.clock.advance(by: 1)
+  let key = scene.fleet.key(Fleet.laptop)
+  let trust = try scene.current
+  for index in 0...SessionAlarms.helloRefusalKeys {
+    let forged = try SessionInitiator(
+      identity: SessionIdentity(id: "forged-\(index)", key: key), responder: SessionScene.coordinatorID,
+      roster: trust.roster, highestEpochSeen: trust.highestEpochSeen, clock: scene.clock)
+    #expect(throws: SessionRefusal.handshake(.object(.unknownSigner))) {
+      try sessions.open(forged.hello, as: scene.identity)
+    }
+  }
+  resend(handshake.hello, to: sessions, as: scene.identity)
+  #expect(log.lines("session_refused").map { $0["reason"]?.description } == ["replayed", "unknown_signer"])
+}
+
+/// A key that signs nothing: the coordinator's, when its key store fails.
+private struct UnusableKey: CompositeSigningKey {
+  let publicKey: CompositePublicKey
+
+  func signature(
+    for message: some DataProtocol, context: some DataProtocol
+  ) throws(CompositeSignatureError) -> Data {
+    throw .invalidSignature
+  }
+}
+
+/// A hello the coordinator fails to answer after recording it is logged every time, with its signer: a copy of it
+/// is refused as `replayed`, so each refusal for this reason takes a new hello its signer made.
+@Test(.timeLimit(.minutes(1))) func hellosRefusedOnceRecordedAreLoggedEveryTime() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  let unusable = SessionIdentity(
+    id: SessionScene.coordinatorID, key: UnusableKey(publicKey: scene.identity.key.publicKey))
+  for _ in 0..<3 {
+    #expect(throws: SessionRefusal.handshake(.signingFailed)) {
+      try sessions.open(try scene.initiator().hello, as: unusable)
+    }
+  }
+  #expect(
+    log.lines("session_refused").map { [$0["reason"]?.description, $0["peer"]?.description] }
+      == Array(repeating: ["signing_failed", Fleet.laptop], count: 3))
+  #expect(log.lines("session_refused").allSatisfy { $0["suppressed"] == nil })
 }
 
 /// A finish that does not open is a frame anyone holding the session id can send: logged once per window.
