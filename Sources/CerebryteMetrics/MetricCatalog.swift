@@ -376,6 +376,6 @@ public enum MetricCatalog {
     workerCoordinatorUnansweredSeconds,
   ]
 
-  /// The family with this name (without the namespace), if the catalogue has it.
+  /// The family with this name (without the namespace), if the catalog has it.
   public static func family(named name: String) -> MetricFamily? { all.first { $0.name == name } }
 }

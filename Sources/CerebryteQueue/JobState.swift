@@ -104,7 +104,7 @@ enum QueueEvent: Equatable {
   /// The node showed it never ran the attempt (not listing it, a start request or a refusal) while a cancel
   /// was pending.
   case neverRanCanceled
-  /// As `neverRanCancelled`, with only the spec's expiry pending.
+  /// As `neverRanCanceled`, with only the spec's expiry pending.
   case neverRanExpired
   /// The node of an outcome-unknown job's attempt, never told to start it, refused it late: it never ran, and
   /// nothing was pending.

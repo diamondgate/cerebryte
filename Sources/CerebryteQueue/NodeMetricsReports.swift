@@ -20,7 +20,7 @@ public struct NodeMetricsReport: Equatable, Sendable {
   public let samples: [ReportedSample]
   public let encoded: Data
 
-  /// What a body's samples come to: those the catalogue holds, each series once and in the order sent, and how
+  /// What a body's samples come to: those the catalog holds, each series once and in the order sent, and how
   /// many were dropped.
   struct Checked: Equatable {
     var kept: [ReportedSample]

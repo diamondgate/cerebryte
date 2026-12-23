@@ -50,7 +50,7 @@ public struct LabelSpec: Hashable, Sendable {
   enum Domain: Hashable, Sendable {
     case values(Set<String>)
     case node
-    /// The name of a family of the catalogue.
+    /// The name of a family of the catalog.
     case family
   }
 

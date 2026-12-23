@@ -1005,7 +1005,7 @@ struct RandomRequest: CustomStringConvertible {
 enum ReferenceModel {
   static func decide(_ document: RosterDocument, _ request: RandomRequest) -> AuthorizationDecision {
     let permission = request.permission
-    // The catalogue: jobs.submit by tier (auto none, touch device, higher only through a template); every other
+    // The catalog: jobs.submit by tier (auto none, touch device, higher only through a template); every other
     // permission has a fixed floor.
     var floor: [GrantCondition] = []
     var templateOnly = false

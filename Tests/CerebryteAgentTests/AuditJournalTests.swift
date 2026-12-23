@@ -397,7 +397,7 @@ final class LogRecord: Sendable {
   }
 }
 
-/// A caller cancelled while its line waits on a held lock still gets the whole line, and is answered only once
+/// A caller canceled while its line waits on a held lock still gets the whole line, and is answered only once
 /// the line has been synced.
 @Test(.timeLimit(.minutes(1))) func aCanceledCallerIsAnsweredOnlyAfterItsLineIsSynced() async throws {
   try await withTemporaryDirectory { directory in
@@ -429,7 +429,7 @@ final class LogRecord: Sendable {
 }
 
 /// While the "started" line of a change is being written, an interrupt can arrive. The change's handler then runs
-/// cancelled, as the ToolHandler contract allows, and what became of it is still journaled after "started".
+/// canceled, as the ToolHandler contract allows, and what became of it is still journaled after "started".
 @Test(.timeLimit(.minutes(1))) func anInterruptWhileStartedIsWrittenStillJournalsTheOutcome() async throws {
   try await withTemporaryDirectory { directory in
     let path = directory + "/audit.jsonl"
@@ -621,7 +621,7 @@ private final class SyncGate: Sendable {
   func open() { held.signal() }
 }
 
-/// Says, for each run, whether its task was already cancelled, and then cannot say what became of the request.
+/// Says, for each run, whether its task was already canceled, and then cannot say what became of the request.
 private final class CancellationRecordingHandler: ToolHandler {
   private let recorded = Mutex<[Bool]>([])
 

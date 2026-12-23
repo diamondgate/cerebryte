@@ -43,7 +43,7 @@ func aStopForAnAttemptNeverStartedIsRefused(reason: StopReason) async throws {
   #expect(results.map(\.reason) == [reason.rawValue])
 }
 
-/// A verified cancel from the job's own submitter stops the run, which reports `cancelled`; its content hash is
+/// A verified cancel from the job's own submitter stops the run, which reports `canceled`; its content hash is
 /// kept with that attempt only.
 @Test(.timeLimit(.minutes(1))) func aVerifiedCancelStopsTheRun() async throws {
   let setup = try EngineSetup()
@@ -215,7 +215,7 @@ func aFencingStopEndsTheRunWithoutAResult(reason: StopReason) async throws {
   #expect(setup.log.entries("unexpected_attempt_reply").count == 1)
 }
 
-/// A newer roster that suspends the job's submitter stops its run, reported `cancelled` with reason
+/// A newer roster that suspends the job's submitter stops its run, reported `canceled` with reason
 /// `submitter_not_active`, and refuses its offers never started.
 @Test(.timeLimit(.minutes(1))) func aSuspendedSubmitterStopsItsWork() async throws {
   let setup = try EngineSetup()

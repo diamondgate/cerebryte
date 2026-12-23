@@ -13,7 +13,7 @@ public enum ToolOutcome: Equatable, Sendable {
 public protocol ToolHandler: Sendable {
   /// Runs the tool with an input that fits its definition.
   ///
-  /// The task is cancelled if the operator interrupts, which can happen before this starts: a handler must check
+  /// The task is canceled if the operator interrupts, which can happen before this starts: a handler must check
   /// `Task.isCancelled` before it signs or sends anything. One that cannot tell whether its request was carried
   /// out returns `outcomeUnknown`.
   func run(_ input: JSONValue) async -> ToolOutcome

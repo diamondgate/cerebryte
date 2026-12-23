@@ -234,7 +234,7 @@ private func cancel(_ jobID: String, issuedAt: Int64, _ fleet: Fleet) throws -> 
 }
 
 /// A relayed cancel is checked and obeyed while the worker is behind, at its guarded time, which never goes back:
-/// the run stops and its cancelled result is delivered. The submitter's clock is not the one turned back.
+/// the run stops and its canceled result is delivered. The submitter's clock is not the one turned back.
 @Test(.timeLimit(.minutes(1))) func aCancelIsObeyedWhileTheWorkerIsBehind() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()

@@ -40,7 +40,7 @@ public enum FloorRequirement: Hashable, Sendable {
   case template
 }
 
-/// A permission verifiers check, with what the catalogue allows for it (docs/permissions.md). The set is closed:
+/// A permission verifiers check, with what the catalog allows for it (docs/permissions.md). The set is closed:
 /// operations ask only for these, and a roster grant naming any other permission never matches.
 public struct Permission: Hashable, Sendable {
   public let name: String
@@ -82,13 +82,13 @@ public struct Permission: Hashable, Sendable {
   /// Reading a process's metrics inside a session. A session's read carries no evidence, so its floor is none.
   public static let metricsRead = Permission("metrics.read")
 
-  /// Every permission in the catalogue. The API's permission registry lists exactly these, plus `public`.
+  /// Every permission in the catalog. The API's permission registry lists exactly these, plus `public`.
   public static let catalog: [Permission] = [
     .jobsSubmit, .jobsStatusRead, .jobsCancel, .nodeJobsRun, .nodeHeartbeat, .nodeResultsReport, .nodeRoute,
     .scheduleTuningWrite, .policyRead, .rosterRead, .metricsRead,
   ]
 
-  /// The catalogue's permissions that may be bound only to a console: those whose floor is the console
+  /// The catalog's permissions that may be bound only to a console: those whose floor is the console
   /// condition. Neither the coordinator nor a worker evaluates one; the vault, which signs every roster, does.
   public static var consoleOnly: Set<String> {
     Set(catalog.filter { $0.floor == .condition(.console) }.map(\.name))

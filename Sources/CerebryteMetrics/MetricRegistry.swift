@@ -1,9 +1,9 @@
 import CerebryteCore
 import Synchronization
 
-/// The process's metrics: counters, gauges and durations of the compiled catalogue, safe to record from any task.
+/// The process's metrics: counters, gauges and durations of the compiled catalog, safe to record from any task.
 ///
-/// A sample whose family, label count or label values do not fit the catalogue is dropped and counted under
+/// A sample whose family, label count or label values do not fit the catalog is dropped and counted under
 /// `metrics_series_dropped_total{family}`. Past 64 distinct nodes in one family, samples count under
 /// `node="other"`; past 5 000 series, a new series is not created. Each such sample is counted too.
 public final class MetricRegistry: Sendable {

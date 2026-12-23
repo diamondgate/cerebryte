@@ -129,7 +129,7 @@ public enum AttemptStatus: Equatable, Sendable {
   case started
   /// Never started and no longer offered: do not run it.
   case withdrawn
-  /// Stop it; a `cancelled` stop carries the submitter's signed cancel.
+  /// Stop it; a `canceled` stop carries the submitter's signed cancel.
   case stop(StopReason, cancel: Data?)
 }
 

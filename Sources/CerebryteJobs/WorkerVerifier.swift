@@ -356,7 +356,7 @@ public struct WorkerVerifier: Sendable {
     _ cancel: AcceptedCancel, recording insert: (ReplayKey, _ retainUntil: Date, _ now: Date) throws -> Bool
   ) throws(CancelRefusal) {
     // A cancel delivered again records nothing and needs no confirming: it was checked and recorded when first
-    // obeyed, and obeying it again only keeps stopping an attempt its submitter already cancelled.
+    // obeyed, and obeying it again only keeps stopping an attempt its submitter already canceled.
     guard let checked = cancel.checked else { return }
     do {
       _ = try verifier.commit(checked, recording: insert)
@@ -409,7 +409,7 @@ public enum CancelRefusal: Error, Equatable, Sendable {
   case jobMismatch
   /// The cancel is signed by another identity than the one that submitted the job.
   case notOwn
-  /// The canceller's `jobs.cancel` does not cover the job; the reason is the evaluator's.
+  /// The canceler's `jobs.cancel` does not cover the job; the reason is the evaluator's.
   case permissionDenied(AuthorizationDenial)
 
   public var reason: String {

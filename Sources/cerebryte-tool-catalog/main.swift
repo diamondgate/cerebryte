@@ -1,6 +1,6 @@
 import Foundation
 
-// Run by `ToolCataloguePlugin` as `cerebryte-tool-catalogue <openapi.yaml> <output.swift>`.
+// Run by `ToolCatalogPlugin` as `cerebryte-tool-catalog <openapi.yaml> <output.swift>`.
 do {
   let arguments = Array(CommandLine.arguments.dropFirst())
   guard arguments.count == 2 else {

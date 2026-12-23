@@ -1,6 +1,6 @@
 import Yams
 
-/// Why the spec cannot be turned into a catalogue.
+/// Why the spec cannot be turned into a catalog.
 enum GeneratorError: Error, Equatable, CustomStringConvertible {
   case noPaths
   case missing(String, operation: String)
@@ -19,7 +19,7 @@ enum GeneratorError: Error, Equatable, CustomStringConvertible {
   }
 }
 
-/// Writes the Swift source of `ToolCatalogue.operations` from the control API's spec.
+/// Writes the Swift source of `ToolCatalog.operations` from the control API's spec.
 enum CatalogGenerator {
   /// The keys of a path item that are operations; the others, such as `parameters`, apply to all of them.
   private static let methods: Set = ["get", "put", "post", "delete", "options", "head", "patch", "trace"]

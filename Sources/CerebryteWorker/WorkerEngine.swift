@@ -205,7 +205,7 @@ public actor WorkerEngine {
     gaugeCapacity()
   }
 
-  /// Heartbeats every 15 s, and claims, admits and starts work while the worker may, until cancelled. Refuses to
+  /// Heartbeats every 15 s, and claims, admits and starts work while the worker may, until canceled. Refuses to
   /// start when what the last process left cannot be settled.
   ///
   /// - Parameters:
@@ -398,7 +398,7 @@ public actor WorkerEngine {
   /// waits for the next heartbeat's reply. One told started that never began runs, but only once a reply says it is
   /// still the node's with no stop for it, since it may have been stopped or reassigned meanwhile. One that began
   /// executing may have run in part, so it is reported as an infrastructure failure and never run again. A cancel
-  /// obeyed before the restart stays obeyed: its attempt reports `cancelled`. Results not yet answered are delivered.
+  /// obeyed before the restart stays obeyed: its attempt reports `canceled`. Results not yet answered are delivered.
   ///
   /// Each is counted in `worker_restart_recoveries_total` by its kind as it is settled: a start confirmed once it
   /// runs, a result once the coordinator answers it.
@@ -501,7 +501,7 @@ public actor WorkerEngine {
     }
   }
 
-  /// Logs and counts each memory-pressure event the host signals while attempts run, until cancelled.
+  /// Logs and counts each memory-pressure event the host signals while attempts run, until canceled.
   func watchMemoryPressure() async {
     for await level in environment.memory.pressureEvents() where isRunningAttempts {
       countMemoryPressure(level)

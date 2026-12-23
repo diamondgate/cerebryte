@@ -9,7 +9,7 @@ import Testing
 
 @testable import CerebryteWorker
 
-// The worker's families of the catalogue, each counted at the event it names (docs/operations.md, "Worker
+// The worker's families of the catalog, each counted at the event it names (docs/operations.md, "Worker
 // metrics"). Restart recoveries are counted in RecoveryTests, resends where each request is sent again, and memory
 // pressure and swap in MemoryWatchTests.
 

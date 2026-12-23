@@ -78,7 +78,7 @@ public enum StopReason: String, Sendable, CaseIterable {
   case superseded
   case notAssignedToNode = "not_assigned_to_node"
   case unknownAttempt = "unknown_attempt"
-  /// The submitter cancelled the job; the signed cancel is attached for the worker to verify.
+  /// The submitter canceled the job; the signed cancel is attached for the worker to verify.
   case canceled
   /// The job's spec expired while its offer was held; the worker checks the spec's own expiry.
   case jobExpired = "job_expired"
@@ -89,9 +89,9 @@ public enum StopReason: String, Sendable, CaseIterable {
 public enum AttemptStatus: Equatable, Sendable {
   /// Run it: started by this heartbeat, or already running.
   case started
-  /// Never started, and no longer offered: the offer lapsed, was superseded or was cancelled. Do not run it.
+  /// Never started, and no longer offered: the offer lapsed, was superseded or was canceled. Do not run it.
   case withdrawn
-  /// Stop it. For `cancelled`, the submitter's signed cancel, for the worker to verify.
+  /// Stop it. For `canceled`, the submitter's signed cancel, for the worker to verify.
   case stop(StopReason, cancelObject: Data?)
 }
 

@@ -327,7 +327,7 @@ public actor JobQueue {
       return try record(job, in: connection)
     }
     guard let canceled else { return try repeatedCancel(request, of: job) }
-    // A cancelled offer frees its node's capacity and its submitter's live-attempt slot.
+    // A canceled offer frees its node's capacity and its submitter's live-attempt slot.
     wakeWaiters()
     return canceled
   }

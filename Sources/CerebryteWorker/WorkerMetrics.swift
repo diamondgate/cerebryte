@@ -2,7 +2,7 @@ import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
 
-// What the worker counts and gauges (docs/operations.md, "Worker metrics"): each family of the catalogue's worker
+// What the worker counts and gauges (docs/operations.md, "Worker metrics"): each family of the catalog's worker
 // section, recorded at the event it names. The registry is the worker's own; its scrape listener serves it, every
 // series labeled with the node's id.
 

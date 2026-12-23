@@ -101,7 +101,7 @@ extension Fleet {
 }
 
 /// A coordinator a test answers by hand: each request waits until the test answers it. A request whose sender is
-/// cancelled is answered as unreachable.
+/// canceled is answered as unreachable.
 final class ScriptedTransport: CoordinatorTransport {
   private struct Pending {
     let id: UUID

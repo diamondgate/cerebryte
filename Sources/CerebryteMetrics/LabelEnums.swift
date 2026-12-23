@@ -301,7 +301,7 @@ public enum SealingCheckLabel: String, MetricLabelEnum {
   case jobsWithoutRecipient = "jobs_without_recipient"
 }
 
-/// A permission of the compiled catalogue.
+/// A permission of the compiled catalog.
 public enum PermissionLabel: String, MetricLabelEnum {
   case jobsSubmit = "jobs.submit"
   case jobsStatusRead = "jobs.status.read"
@@ -395,7 +395,7 @@ public enum RecoveryKind: String, MetricLabelEnum {
   case confirmedStart = "confirmed_start"
   /// A run the previous process left executing, which may have run in part: reported `infrastructure_failure`.
   case interruptedRun = "interrupted_run"
-  /// A run whose cancel was obeyed before the restart: reported `cancelled`.
+  /// A run whose cancel was obeyed before the restart: reported `canceled`.
   case canceledRun = "canceled_run"
 }
 

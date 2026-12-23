@@ -82,7 +82,7 @@ enum EnrollmentCeiling {
   /// permission is held there when the binding has its own tier list and every entry is the name of a current tier
   /// whose ceremony is `auto`. The binding narrows every tier list of its role, so the role's own lists may use
   /// patterns. A roster's tier names never hold `*`, so no pattern is such a name. `floors` gives each permission's
-  /// floor, by name: the catalogue's.
+  /// floor, by name: the catalog's.
   static func isExceeded(
     by grant: EnrollmentGrant, in roster: RosterDocument, floors: [String: PermissionFloor] = catalogFloors
   ) -> Bool {
@@ -92,7 +92,7 @@ enum EnrollmentCeiling {
       // An unknown role grants nothing; the roster's own checks refuse it.
       guard let role = roster.roles.first(where: { $0.name == binding.role }) else { continue }
       for roleGrant in role.grants {
-        // A permission outside the catalogue loads but never matches, so it grants nothing.
+        // A permission outside the catalog loads but never matches, so it grants nothing.
         guard let floor = floors[roleGrant.permission] else { continue }
         if Self.isRaised(floor) { return true }
         guard case .byTier = floor else { continue }

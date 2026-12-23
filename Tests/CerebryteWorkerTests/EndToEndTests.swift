@@ -634,7 +634,7 @@ private func listening(on port: Int) throws -> Int32 {
 }
 
 /// A roster that suspends a running job's submitter reaches the worker with a heartbeat reply; the worker stops
-/// the job and reports it cancelled.
+/// the job and reports it canceled.
 @Test(.timeLimit(.minutes(1))) func aRosterSuspendingTheSubmitterStopsItsRunningJob() async throws {
   try await EndToEnd.scenario { pair in
     let job = try await pair.submit(runSeconds: 86_400)

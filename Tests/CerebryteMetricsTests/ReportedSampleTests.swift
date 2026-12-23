@@ -2,7 +2,7 @@ import Testing
 
 @testable import CerebryteMetrics
 
-/// A worker's report is untrusted input: a sample is taken only as a family of the catalogue's worker section, with
+/// A worker's report is untrusted input: a sample is taken only as a family of the catalog's worker section, with
 /// exactly its labels and each value one of its compiled set (docs/spec/metrics.md, "Worker reports").
 @Suite(.timeLimit(.minutes(1)))
 struct ReportedSampleTests {

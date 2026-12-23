@@ -383,7 +383,7 @@ func aLostNodesRetryableJobIsRetriedAfterBackOff(safety: RetrySafety) async thro
   harness.roster.replace(with: RosterHolder.Trust(roster: suspended, highestEpochSeen: 1))
   try await harness.heartbeat()
   #expect(try await harness.claim() == nil)
-  // A suspended identity reads nothing; reinstated, it finds the job cancelled.
+  // A suspended identity reads nothing; reinstated, it finds the job canceled.
   await expectRejection(.permissionDenied(.subjectNotActive)) {
     try await harness.job(job.jobID, for: Fleet.agent)
   }

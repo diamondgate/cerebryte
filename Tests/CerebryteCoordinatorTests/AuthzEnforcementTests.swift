@@ -170,7 +170,7 @@ private func grant(_ permission: Permission, _ scope: GrantScope = GrantScope())
   Grant(permission: permission.name, scope: scope, condition: .none)
 }
 
-/// Every catalogued permission the subject of `operation` may be bound to, each unrestricted.
+/// Every cataloged permission the subject of `operation` may be bound to, each unrestricted.
 private func everyGrant(for operation: String) -> [Grant] {
   Permission.catalog.filter { !$0.nodeOnly || Scene.subject(of: operation) == Fleet.mac }.map { grant($0) }
 }

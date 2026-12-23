@@ -673,8 +673,8 @@ func repositoryScopeEntriesFollowTheRepositoryGrammar(entry: String, accepted: B
   }
 }
 
-/// A binding may narrow only dimensions some catalogued permission of its role has. A permission outside the
-/// catalogue has none, so it never makes a narrowing allowed.
+/// A binding may narrow only dimensions some cataloged permission of its role has. A permission outside the
+/// catalog has none, so it never makes a narrowing allowed.
 @Test(.timeLimit(.minutes(1))) func aBindingMayNarrowOnlyDimensionsItsRolesPermissionsHave() throws {
   let fleet = try RosterFixture()
   var genesis = try fleet.genesis()
@@ -1118,8 +1118,8 @@ struct RosterFixture {
   }
 }
 
-/// A node passes the compiled catalogue's console-floored permissions to its roster verifier, never
-/// configuration; none of today's catalogue is one, and a node evaluates none.
+/// A node passes the compiled catalog's console-floored permissions to its roster verifier, never
+/// configuration; none of today's catalog is one, and a node evaluates none.
 @Test(.timeLimit(.minutes(1))) func theConsoleOnlyPermissionsAreTheCatalogsConsoleFloors() {
   #expect(Permission.consoleOnly.isEmpty)
   #expect(Permission.catalog.allSatisfy { $0.floor != .condition(.console) })

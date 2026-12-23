@@ -572,7 +572,7 @@ func aStartForAStoppedHeldOfferIsStaleAndEndsTheJob(canceled: Bool) async throws
   let (cancelObject, requested) = try await cancel(offer, in: harness)
   #expect(requested.state == .cancelRequested)
   #expect(requested.stateReason == .cancelRequested)
-  // The next heartbeat carries the cancel, and the node's refusal ends the job as cancelled.
+  // The next heartbeat carries the cancel, and the node's refusal ends the job as canceled.
   #expect(
     try await harness.heartbeat(Fleet.mac, running: [reference(offer)]).statuses == [
       .stop(.canceled, cancelObject: cancelObject)

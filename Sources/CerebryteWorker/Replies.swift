@@ -7,7 +7,7 @@ import Foundation
 enum StopRequest: Equatable, Sendable {
   /// The coordinator fenced the attempt: no result.
   case fenced(StopReason)
-  /// Reported `cancelled`, with `reason`: nil for the submitter's own verified cancel.
+  /// Reported `canceled`, with `reason`: nil for the submitter's own verified cancel.
   case canceled(reason: String?)
   /// This node is suspended, revoked or expired in the roster it holds.
   case nodeNotActive

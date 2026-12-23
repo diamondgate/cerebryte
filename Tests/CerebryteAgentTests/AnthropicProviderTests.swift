@@ -177,7 +177,7 @@ func refreshReturningSameValueIsNotResent(fromAnotherSource: Bool) async throws 
 
   await clock.parked()
   reader.cancel()
-  // Ends only when the wait is cancelled.
+  // Ends only when the wait is canceled.
   await clock.woken()
   _ = await reader.value
 
@@ -461,7 +461,7 @@ private final class ScriptedSource: CredentialSource {
   }
 }
 
-/// A clock whose sleep says that it began, then lasts until its task is cancelled, and says so.
+/// A clock whose sleep says that it began, then lasts until its task is canceled, and says so.
 private final class ParkedClock: Clock {
   typealias Instant = ContinuousClock.Instant
 

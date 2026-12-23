@@ -220,7 +220,7 @@ swift run cerebryte submit --run-seconds 300 --max-runtime-seconds 600
 swift run cerebryte cancel <job id>
 ```
 
-A queued or offered job is cancelled at once. For a running one, the coordinator relays the cancel with the worker's next heartbeat reply; the worker checks it was signed by the job's submitter, stops the task and reports it `canceled`. `cerebryte status` then shows it.
+A queued or offered job is canceled at once. For a running one, the coordinator relays the cancel with the worker's next heartbeat reply; the worker checks it was signed by the job's submitter, stops the task and reports it `canceled`. `cerebryte status` then shows it.
 
 Each command exits 0 when done, 1 when refused (with the reason on standard error), 2 for a usage error, 3 when the coordinator cannot be reached, 4 for a problem with the client's own state or trust, and 5 when a request left but no answer came back, so it may have been carried out ([cli.md](cli.md#exit-codes)). To see the sessions, add `--verbose`. To stop the device from acting, suspend it: `cerebryte-dev fleet set-status --dir "$F" --id laptop-1 --status suspended --send`. Its next command is refused (`signer_not_active`) until it is set `active` again.
 
@@ -237,7 +237,7 @@ Each command exits 0 when done, 1 when refused (with the reason on standard erro
 | `Sources/CerebryteJobs` | The job objects and their rules, shared by the coordinator and the worker. Linux-portable. |
 | `Sources/CerebryteSession` | Encrypted sessions: the signed handshake, the two HPKE contexts and the frames. Linux-portable. |
 | `Sources/CerebryteQueue` | The job queue: state machine, placement, fencing. Linux-portable. |
-| `Sources/CerebryteMetrics` | The metric registry, its closed catalogue and the JSON and Prometheus text encoders. Linux-portable. |
+| `Sources/CerebryteMetrics` | The metric registry, its closed catalog and the JSON and Prometheus text encoders. Linux-portable. |
 | `Sources/CerebryteScrape` | The metrics scrape listener: its loopback address, its token file and its answers. Linux-portable. |
 | `Sources/CerebryteCoordinator` | Coordinator API handlers and server. Linux-portable. |
 | `Sources/cerebryte-coordinator` | Coordinator executable. macOS only. |

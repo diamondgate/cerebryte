@@ -412,7 +412,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
   #expect(try await harness.job(first.jobID).attempts.last?.endReason == .overCapacity)
 }
 
-/// A permission outside the catalogue allows no narrowing: this binding would otherwise load, narrow nothing
+/// A permission outside the catalog allows no narrowing: this binding would otherwise load, narrow nothing
 /// the node's permissions have, and leave it running every class.
 @Test(.timeLimit(.minutes(1))) func aNarrowingOnlyAnUncatalogedPermissionCouldTakeIsRefused() async throws {
   let harness = try Harness()

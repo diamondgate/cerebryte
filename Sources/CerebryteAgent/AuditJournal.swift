@@ -89,7 +89,7 @@ public final class AuditJournal: Sendable {
 
   /// Appends `entry` as one line and flushes it to disk, or throws and leaves no part of it. The file is opened
   /// and checked anew, so that one moved away or opened up to others since gets nothing. Returns only once the
-  /// line is on disk or refused, even if the calling task is cancelled meanwhile.
+  /// line is on disk or refused, even if the calling task is canceled meanwhile.
   public func record(_ entry: AuditEntry) async throws(AuditJournalError) {
     let written = await withCheckedContinuation {
       (continuation: CheckedContinuation<AuditJournalError?, Never>) in

@@ -2,7 +2,7 @@
 
 Status: implemented for the coordinator, the worker and the library of the conversational client ([Client](#client)). The library (`CerebryteMetrics`) is tested on macOS and Linux. The coordinator records into it, in one registry shared by its queue, sessions and alert sink ([operations.md](../operations.md#coordinator-metrics)), and exports it inside encrypted sessions and to a local scraper ([Export](#export)). The worker keeps a registry of its own, serves it to a local scraper of its own Mac, and reports it to the coordinator, signed ([Worker reports](#worker-reports)). The names below are the reserved names of [operations.md](../operations.md#observability).
 
-A process keeps one registry of counters, gauges and durations. Every metric is declared in a compiled catalogue, so the set of names, labels and label values is closed: nothing is created at run time, and nothing a request carries becomes a label value.
+A process keeps one registry of counters, gauges and durations. Every metric is declared in a compiled catalog, so the set of names, labels and label values is closed: nothing is created at run time, and nothing a request carries becomes a label value.
 
 ## Metric types
 
@@ -16,7 +16,7 @@ A value that is not finite is dropped, and so is a negative duration, or one tha
 
 ## Names
 
-- An exported name is the catalogue name with the namespace `cerebryte_`. The reserved names of `operations.md` keep their spelling after it.
+- An exported name is the catalog name with the namespace `cerebryte_`. The reserved names of `operations.md` keep their spelling after it.
 - Names and label names match `[a-z][a-z0-9_]*`. A label is never named `le` or `quantile`, or starts with `__`.
 - A counter's name ends in `_total`; no other type's does.
 - A family with a unit (`seconds`, `bytes` or `millis`) says it in its name.
@@ -85,7 +85,7 @@ Every `metrics_report_interval_seconds`, 60 s by default (15 to 600), the worker
 | `started_at` | The run's start, whole Unix seconds: the worker's start, or, for a run begun because its clock read before that, the time it read. |
 | `sequence` | From 1, per run, at most 2^53 − 1. |
 | `collected_at` | When the snapshot was taken, Unix seconds on the worker's clock: what it reads, as the report is signed, never its guarded time ([time.md](time.md#in-the-coordinator-and-the-worker)). |
-| `samples` | At most 512, each a `name` of the catalogue's worker section without the namespace (`worker_offers_total`), its `labels` and a whole-number `value`, at least 0 and at most 2^53 − 1. |
+| `samples` | At most 512, each a `name` of the catalog's worker section without the namespace (`worker_offers_total`), its `labels` and a whole-number `value`, at least 0 and at most 2^53 − 1. |
 
 The object's audience is `coordinator` and its lifetime at most 120 s; the request is at most 64 KiB. Its fields are those and no others, the samples' too ([job-spec.md](job-spec.md#node-metrics)).
 
@@ -118,4 +118,4 @@ A conversational client (`CerebryteAgent`) keeps a registry of its own, with the
 
 ## Tests
 
-The catalogue's tests hold every name unique and valid, every counter's name to `_total`, and every reserved name of `operations.md` to a family. The encoders are tested against a parser written from the text grammar. The registry's tests cover the output order, the caps, the overflow counting and concurrent recording. The export's tests cover each read inside and outside a session, with and without `metrics.read`, and for a suspended subject; the scrape listener's address, token file, refusals, cache and counting; the separation of the two listeners; and `cerebryte metrics` in both formats. The worker's tests count each family at its event, and serve its scrape while the coordinator is unreachable. The reports' tests cover totals surviving a lost report, `stale_report` within a run, a new run's report replacing the old one whatever its start, `replayed`, a report from a non-node, a suspended node, one without the grant or for another node, times past the header's bound, the dropped samples and caps with the eviction of the stalest report, an inactive node's report dropped at the sweep, staleness and the export switch; and `--verify` refusing a report altered, another node's, the coordinator's own, signed before an epoch change or under a newer roster.
+The catalog's tests hold every name unique and valid, every counter's name to `_total`, and every reserved name of `operations.md` to a family. The encoders are tested against a parser written from the text grammar. The registry's tests cover the output order, the caps, the overflow counting and concurrent recording. The export's tests cover each read inside and outside a session, with and without `metrics.read`, and for a suspended subject; the scrape listener's address, token file, refusals, cache and counting; the separation of the two listeners; and `cerebryte metrics` in both formats. The worker's tests count each family at its event, and serve its scrape while the coordinator is unreachable. The reports' tests cover totals surviving a lost report, `stale_report` within a run, a new run's report replacing the old one whatever its start, `replayed`, a report from a non-node, a suspended node, one without the grant or for another node, times past the header's bound, the dropped samples and caps with the eviction of the stalest report, an inactive node's report dropped at the sweep, staleness and the export switch; and `--verify` refusing a report altered, another node's, the coordinator's own, signed before an epoch change or under a newer roster.

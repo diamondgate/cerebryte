@@ -18,7 +18,7 @@ public struct HTTPStreamResponse: Sendable {
 /// Sends a request to a model's API.
 ///
 /// A transport throws ``ProviderError/unreachable`` when no response arrived, which is tried again, and
-/// `CancellationError` when its task was cancelled. Anything else it throws is final, ``FinalProviderError``
+/// `CancellationError` when its task was canceled. Anything else it throws is final, ``FinalProviderError``
 /// among them. Its errors never hold the request's headers.
 ///
 /// A provider asks for another credential only after an HTTP 401: a response with that status, or a
@@ -215,7 +215,7 @@ extension HTTPStreamResponse {
       try Task.checkCancellation()
       throw ProviderError.streamEnded
     }
-    // A cancelled read ends its lines without an error.
+    // A canceled read ends its lines without an error.
     try Task.checkCancellation()
     throw ProviderError.streamEnded
   }

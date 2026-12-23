@@ -84,7 +84,7 @@ import Testing
   _ = await running.value
 }
 
-/// A cancel obeyed before the restart stays obeyed: the attempt reports `cancelled`, and is not run.
+/// A cancel obeyed before the restart stays obeyed: the attempt reports `canceled`, and is not run.
 @Test(.timeLimit(.minutes(1)), arguments: [AttemptPhase.toldStarted, .executing])
 func aCancelObeyedBeforeARestartIsReported(phase: AttemptPhase) async throws {
   let executor = CountingExecutor()

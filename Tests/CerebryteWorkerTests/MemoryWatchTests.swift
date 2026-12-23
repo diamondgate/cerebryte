@@ -22,7 +22,7 @@ final class FakeMemoryWatch: MemoryWatch {
     AsyncStream { await self.next() }
   }
 
-  /// The next event, or nil once the consumer is cancelled.
+  /// The next event, or nil once the consumer is canceled.
   private func next() async -> MemoryPressureLevel? {
     await withTaskCancellationHandler {
       await withCheckedContinuation { continuation in

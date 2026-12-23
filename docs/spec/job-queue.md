@@ -58,7 +58,7 @@ Reads (`getJob`, `listJobs`, `getSchedulingTuning`) are not signed individually;
 | `queued` | Waiting for a node. | |
 | `assigned` | Offered to one node, not yet started. | |
 | `running` | Started by its node. | |
-| `cancel_requested` | The submitter cancelled it while running or while its offer was [held](#offers-that-lapse), or its spec expired while held; its node is told to stop. | |
+| `cancel_requested` | The submitter canceled it while running or while its offer was [held](#offers-that-lapse), or its spec expired while held; its node is told to stop. | |
 | `succeeded` | | yes |
 | `failed` | Failed on its own, or ran out of retries. | yes |
 | `canceled` | | yes |
@@ -116,7 +116,7 @@ A cancel for a `side_effects` offer that still stands, with its node alive, canc
 
 An `outcome_unknown` job whose lost attempt was never told `started` (a held or standing offer lost with its node, or an attempt stopped before it was ever started that then passed its runtime deadline) may still be resolved by its node's `refused`. The coordinator takes it on the node's signed word that the attempt never ran, and stores the signed `refused` on the attempt. With a cancel pending the job is `canceled`; if the spec has expired (including an expiry stop), `expired`; otherwise it is requeued, which is safe because the job never ran. It is not counted as a retry, and the node is never offered the job again, as for a refusal before start, unless its reason is `clock_refused`. All three carry the reason `late_refusal`. A `refused` from a node that was told `started` is `outcome_not_allowed`; any other late result from a node never told `started` is still recorded as `started_without_acknowledgement`.
 
-A result other than `refused` for an attempt its node was never told `started` (a live or lapsed offer, or one withdrawn, cancelled or lost before it started) is a protocol violation, whether or not the result can be taken: logged on the node as `started_without_acknowledgement`, once per attempt, and raised as an alert for the operator. Listing an attempt in a heartbeat is never a violation in itself.
+A result other than `refused` for an attempt its node was never told `started` (a live or lapsed offer, or one withdrawn, canceled or lost before it started) is a protocol violation, whether or not the result can be taken: logged on the node as `started_without_acknowledgement`, once per attempt, and raised as an alert for the operator. Listing an attempt in a heartbeat is never a violation in itself.
 
 ### Runtime deadline
 
@@ -187,7 +187,7 @@ An infrastructure failure of a running job:
 
 ## Placement
 
-When a node claims, the coordinator places against the roster it holds at that moment, never the one a waiting claim arrived under. A queued job whose submitter is no longer active in that roster is cancelled (`submitter_not_active`), but only if the roster is at least as new as the one the job was accepted under; an older roster leaves the job alone.
+When a node claims, the coordinator places against the roster it holds at that moment, never the one a waiting claim arrived under. A queued job whose submitter is no longer active in that roster is canceled (`submitter_not_active`), but only if the roster is at least as new as the one the job was accepted under; an older roster leaves the job alone.
 
 The coordinator considers every `queued` job whose back-off has ended and whose spec has not expired. A job fits the node when:
 
@@ -216,7 +216,7 @@ Each heartbeat lists the attempts the node has started or asks to start, at most
 | Reply | When |
 |---|---|
 | `started` | Run it: an offer this heartbeat started ([Offer, then start](#offer-then-start)), or an attempt already started that the node may carry on with. |
-| `withdrawn` | Do not run it: the node was never told `started` and the attempt is no longer offered (it lapsed, was superseded, cancelled or expired). Nothing is stopped, since nothing should be running. |
+| `withdrawn` | Do not run it: the node was never told `started` and the attempt is no longer offered (it lapsed, was superseded, canceled or expired). Nothing is stopped, since nothing should be running. |
 | `stop` | Stop it, for the reason given below. |
 
 The coordinator stops work on its own word only where a newer attempt exists, the job is terminal, or the attempt is another node's:
@@ -263,7 +263,7 @@ The coordinator applies time-based changes (liveness, then spec expiry, so a [he
 
 ## Worker reports
 
-A node's signed `node-metrics` ([job-spec.md](job-spec.md#node-metrics)) is checked as every node request is, and changes nothing in the database but its replay record. Past the checks above, the coordinator compares it with the report it holds for the signer: one of the same run (`run_id`) no later by `sequence` is refused with 409 `stale_report`, before it is recorded against replay, and one of another run replaces it. Then it keeps the samples the catalogue holds, drops and counts the rest, and holds the report in memory in place of the node's last, with its signed bytes. Reports are the worker's totals, never deltas, and authorize nothing; how they are capped, aged, exported and verified is in [metrics.md](metrics.md#worker-reports). Every report is counted in `node_metrics_reports_total{result}`; a refusal once the report's signature verified is logged as `metrics_report_refused` with its node, and one before it is only counted, so no unauthenticated request writes a line ([operations.md](../operations.md#worker-metrics)).
+A node's signed `node-metrics` ([job-spec.md](job-spec.md#node-metrics)) is checked as every node request is, and changes nothing in the database but its replay record. Past the checks above, the coordinator compares it with the report it holds for the signer: one of the same run (`run_id`) no later by `sequence` is refused with 409 `stale_report`, before it is recorded against replay, and one of another run replaces it. Then it keeps the samples the catalog holds, drops and counts the rest, and holds the report in memory in place of the node's last, with its signed bytes. Reports are the worker's totals, never deltas, and authorize nothing; how they are capped, aged, exported and verified is in [metrics.md](metrics.md#worker-reports). Every report is counted in `node_metrics_reports_total{result}`; a refusal once the report's signature verified is logged as `metrics_report_refused` with its node, and one before it is only counted, so no unauthenticated request writes a line ([operations.md](../operations.md#worker-metrics)).
 
 ## Rosters
 
@@ -305,7 +305,7 @@ A signed object is accepted once. Sending the same object again, or a copy with 
 | Object | A repeat |
 |---|---|
 | `job-spec` | Returns the existing job (HTTP 200 instead of 201). The same signer and unique id with different content is `conflicting_resubmission`. |
-| `job-cancel` | Returns the job, if it is cancelled or `cancel_requested`. Cancelling an already cancelled job with a new object also returns it. A `cancel_requested` job keeps the newest cancel: a new object issued later than the one it holds replaces it, and its node is relayed the new one from then on, so a cancel that expired before the node heard of it cannot block a later one; an object issued no later than the held one returns the job and changes nothing. A job `cancel_requested` only because its spec expired while held takes the new cancel ([Offers that lapse](#offers-that-lapse)). |
+| `job-cancel` | Returns the job, if it is canceled or `cancel_requested`. Canceling an already canceled job with a new object also returns it. A `cancel_requested` job keeps the newest cancel: a new object issued later than the one it holds replaces it, and its node is relayed the new one from then on, so a cancel that expired before the node heard of it cannot block a later one; an object issued no later than the held one returns the job and changes nothing. A job `cancel_requested` only because its spec expired while held takes the new cancel ([Offers that lapse](#offers-that-lapse)). |
 | `job-claim` | Returns the same offer while it stands. |
 | `attempt-start` | Returns the job while the attempt is running. |
 | `attempt-result` | Returns the job, if it is the result already recorded. |

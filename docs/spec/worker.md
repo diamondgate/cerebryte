@@ -299,7 +299,7 @@ The worker treats no outage as permanent:
 
 ## Metrics reports
 
-The worker keeps its own metric registry, of the catalogue's worker families, every series labeled with its node id on its scrape listener and at the coordinator ([metrics.md](metrics.md#worker-reports), [Operations](../operations.md#worker-metrics)). It counts:
+The worker keeps its own metric registry, of the catalog's worker families, every series labeled with its node id on its scrape listener and at the coordinator ([metrics.md](metrics.md#worker-reports), [Operations](../operations.md#worker-metrics)). It counts:
 
 | Family | Counted when |
 |---|---|

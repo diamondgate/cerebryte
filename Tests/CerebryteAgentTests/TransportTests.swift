@@ -780,7 +780,7 @@ private final class RecordingClock: Clock {
   }
 }
 
-/// A clock whose sleep says that it began, then lasts until its task is cancelled.
+/// A clock whose sleep says that it began, then lasts until its task is canceled.
 private final class SuspendingClock: Clock {
   typealias Instant = RecordingClock.Instant
 

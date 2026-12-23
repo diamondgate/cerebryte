@@ -52,7 +52,7 @@ struct AuthzGuardTests {
   static let longPollOperations: Set<String> = ["claimJob"]
   /// Operations any active node may make on its own signature for itself alone (docs/spec/sealed-box.md).
   static let prekeySignerOperations: Set<String> = ["publishPrekey"]
-  /// Registry values that are not catalogue permissions.
+  /// Registry values that are not catalog permissions.
   static let reservedPermissions: Set<String> = [
     "public", "roster-signers", "prekey-signers", "handshake-signers", "session-peer",
   ]
@@ -173,7 +173,7 @@ struct AuthzGuardTests {
     #expect(registry == Self.reservedPermissions.union(Permission.catalog.map(\.name)))
   }
 
-  /// What an operation declares is what its permission's catalogue entry enforces.
+  /// What an operation declares is what its permission's catalog entry enforces.
   @Test(.timeLimit(.minutes(1))) func operationsDeclareTheirPermissionsCatalogEntry() throws {
     for op in operations where !Self.reservedPermissions.contains(op.authz?["permission"] as? String ?? "") {
       let name = op.authz?["permission"] as? String
