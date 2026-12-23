@@ -123,7 +123,7 @@ public struct AnthropicStreamAssembler: Sendable {
 
   private mutating func closeBlock(_ payload: JSONValue) throws(ProviderError) {
     try requireOpenBlock(payload)
-    if let block = try open?.closed() { blocks.append(block) }
+    if let block = open?.closed() { blocks.append(block) }
     open = nil
   }
 
@@ -142,9 +142,8 @@ public struct AnthropicStreamAssembler: Sendable {
     return usage(payload["usage"])
   }
 
-  /// A block still open here was cut off. It is left out, and the API says not to send it back; only the text of
-  /// one is kept after `stop_sequence` or a stop reason added since, which end a reply as a normal end would.
-  /// After a stop reason that promises whole blocks, part of the stream was lost.
+  /// A block still open here was cut off. The API says not to send it back, so it is left out, apart from what
+  /// `keptOpenBlock` keeps. After a stop reason that promises whole blocks, part of the stream was lost.
   private mutating func finish() throws(ProviderError) -> [ModelEvent] {
     try requireMessage()
     guard let stop else { throw .malformedStream("no stop reason") }
@@ -158,8 +157,7 @@ public struct AnthropicStreamAssembler: Sendable {
     case .refusal, .schemaFailure:
       return [.stop(stop)]
     case .endTurn, .toolUse, .maxTokens, .pauseTurn:
-      // A normal end with a block open can only be one of those that keep its text.
-      if stop == .endTurn, let text = try openText() { blocks.append(text) }
+      if let block = keptOpenBlock(at: stop) { blocks.append(block) }
       let kept = blocksToSendBack()
       // Only of the kept blocks: one that is discarded is never sent back.
       guard !kept.contains(where: \.lacksSignature) else {
@@ -175,11 +173,21 @@ public struct AnthropicStreamAssembler: Sendable {
     }
   }
 
-  /// The open block when it is text, as far as it was received. The API refuses an empty text block.
-  private func openText() throws(ProviderError) -> Block? {
-    guard let open, open.type == "text" else { return nil }
-    let block = try open.closed()
-    return block.content["text"] == .string("") ? nil : block
+  /// What is kept of the block still open. A `fallback` block arrives whole in its start and marks what must not
+  /// be sent back, closed or not. Text is kept at a normal end, which with a block open is `stop_sequence` or a
+  /// stop reason added since; not when it is only whitespace, which the API may refuse and was never sent.
+  private func keptOpenBlock(at stop: StopReason) -> Block? {
+    guard let open else { return nil }
+    let block = open.closed()
+    switch open.type {
+    case "fallback": return block
+    case "text" where stop == .endTurn:
+      guard case .string(let text) = block.content["text"],
+        text.unicodeScalars.contains(where: { !$0.properties.isWhitespace })
+      else { return nil }
+      return block
+    default: return nil
+    }
   }
 
   /// The blocks that go back on the next turn. After a server-side fallback, "Send the turn back"
@@ -327,7 +335,7 @@ private struct OpenBlock {
 
   /// The finished block. A tool call's input is read only now, since it arrives in pieces that need not be JSON;
   /// one that cannot be read goes back as an empty object, the API taking nothing else there.
-  func closed() throws(ProviderError) -> Block {
+  func closed() -> Block {
     var content = content
     for (key, added) in [("text", text), ("thinking", thinking), ("signature", signature)]
     where !added.isEmpty {
