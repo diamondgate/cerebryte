@@ -545,8 +545,7 @@ final class SessionStore: Sendable {
         // hello its signer made, and a copy is refused as `replayed`.
         refused(rejection.reason, peer: peer, afterSignature: true)
       } else {
-        // A session's id is the first 16 bytes of its hello's content hash (docs/spec/session.md, "Handshake").
-        logRefusal(afterSignaturesOf: SessionID(prefixOf: object.contentHash), rejection.reason, peer: peer)
+        logRefusal(afterSignaturesOf: Transcript.sessionID(of: object), rejection.reason, peer: peer)
       }
     } else {
       refused(rejection.reason, afterSignature: false)

@@ -29,7 +29,7 @@ public struct SessionID: Hashable, Sendable, CustomStringConvertible {
   }
 
   /// The first 16 bytes of `hash`, which callers pass whole: a SHA-256 digest.
-  package init(prefixOf hash: Data) {
+  init(prefixOf hash: Data) {
     bytes = Data(hash.prefix(Self.count))
   }
 
