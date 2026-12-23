@@ -12,7 +12,8 @@ import Synchronization
 /// The scrape listener: a listener of its own, on a loopback address, that serves the node-local API's one read, the
 /// metrics as text, to a caller presenting the scrape token (docs/operations.md, "Scraping the metrics"). The
 /// coordinator runs it beside the control API's listener, never as a path on it; a worker beside its engine. It is
-/// never relayed, and absent unless it is configured.
+/// never relayed, and absent unless it is configured. It holds `metrics_scrape_connections_max` connections at most
+/// (``ConnectionLimit``).
 public enum ScrapeListener {
   public struct Configuration: Sendable {
     public var address: ScrapeAddress
@@ -36,10 +37,11 @@ public enum ScrapeListener {
   /// `onServerRunning` is called with the port it listens on once it is bound.
   ///
   /// - Parameters:
-  ///   - metrics: where every scrape is counted, and, unless `snapshot` is given, what is served.
+  ///   - metrics: where every scrape and the listener's connections are counted, and, unless `snapshot` is given,
+  ///     what is served.
   ///   - snapshot: what is served, as of a Unix time: for a process that serves more than its registry, or labels
   ///     it.
-  ///   - clock: wall time for the snapshot's `collected_at` and the refusal log's window.
+  ///   - clock: wall time for the snapshot's `collected_at` and the windows of the refusal and connection logs.
   ///   - uptime: measures the cache interval.
   public static func makeApplication(
     configuration: Configuration, metrics: MetricRegistry,
@@ -59,10 +61,14 @@ public enum ScrapeListener {
       token: configuration.token, metrics: metrics, clock: clock,
       window: configuration.settings.refusalLogWindowSeconds, logger: logger)
     let address = configuration.address
+    let limit = ConnectionLimit(
+      listener: .scrape, maximum: configuration.settings.connectionsMaximum, metrics: metrics, clock: clock,
+      logger: logger)
     return Application(
       responder: ScrapeResponder(operations: router.buildResponder(), gate: gate),
       server: .http1(configuration: .init(idleTimeout: .seconds(configuration.idleTimeoutSeconds))),
-      configuration: .init(address: .hostname(address.host, port: address.port)),
+      configuration: .init(
+        address: .hostname(address.host, port: address.port), availableConnectionsDelegate: limit),
       onServerRunning: { channel in await onServerRunning(channel.localAddress?.port) },
       logger: logger)
   }

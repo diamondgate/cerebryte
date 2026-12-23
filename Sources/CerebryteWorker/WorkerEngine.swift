@@ -213,15 +213,17 @@ public actor WorkerEngine {
   ///     settles what the last process left or sends anything, and a listener that fails, such as one that cannot
   ///     bind its address, stops the worker. Its settings not at their defaults are logged as
   ///     `worker_setting_changed`. `onScrapeListening` is called with its port once it listens.
+  ///   - descriptorLimit: the descriptors the process may open. The listener does not start, and so neither does the
+  ///     worker, when its connection limit, with its burst, and the ``descriptorsReserved`` could need more.
   public func run(
-    scrape: ScrapeListener.Configuration? = nil,
+    scrape: ScrapeListener.Configuration? = nil, descriptorLimit: Int64 = DescriptorBudget.processLimit(),
     onScrapeListening: @escaping @Sendable (Int?) async -> Void = { _ in }
   ) async throws(WorkerStartError) {
     let (listening, signal) = AsyncStream<Void>.makeStream()
     let listener: (@Sendable () async throws -> Void)?
     do {
       listener = try scrape.map { configuration in
-        try scrapeListener(configuration) { port in
+        try scrapeListener(configuration, descriptorLimit: descriptorLimit) { port in
           await onScrapeListening(port)
           signal.yield()
         }
@@ -289,14 +291,22 @@ public actor WorkerEngine {
     }
   }
 
+  /// Descriptors the worker holds back beside its scrape listener's connections, for its databases, its logs and the
+  /// server's own: fixed, not a setting (docs/operations.md, "Connection limits").
+  static let descriptorsReserved: Int64 = 64
+
   /// The scrape listener over the worker's metrics, labeled with its node id, ready to run.
   private func scrapeListener(
-    _ configuration: ScrapeListener.Configuration, onListening: @escaping @Sendable (Int?) async -> Void
+    _ configuration: ScrapeListener.Configuration, descriptorLimit: Int64,
+    onListening: @escaping @Sendable (Int?) async -> Void
   ) throws -> @Sendable () async throws -> Void {
     let application = try ScrapeListener.makeApplication(
       configuration: configuration, metrics: metrics,
       snapshot: { [self] in labeledSnapshot(collectedAt: $0) }, clock: environment.clockGuard.rawClock,
       uptime: environment.clock, logger: environment.logger, onServerRunning: onListening)
+    try DescriptorBudget.check(
+      [configuration.settings.connectionLimit], reserved: Self.descriptorsReserved, reserveSetting: nil,
+      limit: descriptorLimit)
     return { try await application.run() }
   }
 

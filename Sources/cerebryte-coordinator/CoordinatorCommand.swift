@@ -298,6 +298,10 @@ struct Serve: AsyncParsableCommand {
   @Option(help: "Log metrics_scrape_refused at most once within this long for each reason.")
   var metricsScrapeRefusalLogWindowSeconds = ScrapeSettings().refusalLogWindowSeconds
 
+  @Option(
+    help: "Connections the scrape listener holds open at most; past it, new ones wait until one closes.")
+  var metricsScrapeConnectionsMax = ScrapeSettings().connectionsMaximum
+
   @Option(help: "Log clock_reset_refused at most once within this long for each reason, in seconds.")
   var clockResetRefusalLogWindowSeconds = CoordinatorServer.defaultClockResetRefusalLogWindow
 
@@ -314,6 +318,7 @@ struct Serve: AsyncParsableCommand {
     var settings = ScrapeSettings()
     settings.cacheSeconds = metricsScrapeCacheSeconds
     settings.refusalLogWindowSeconds = metricsScrapeRefusalLogWindowSeconds
+    settings.connectionsMaximum = metricsScrapeConnectionsMax
     return settings
   }
 

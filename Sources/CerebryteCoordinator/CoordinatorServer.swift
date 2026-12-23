@@ -97,13 +97,15 @@ public enum CoordinatorServer {
         )
       ], logger: logger)
     var listener: (any Service)?
+    var limits = [connectionSettings.connectionLimit]
     if let scrape {
       listener = try ScrapeListener.makeApplication(
         configuration: scrape, metrics: queue.metrics, snapshot: { queue.scrapeSnapshot(collectedAt: $0) },
         clock: clockGuard.rawClock, logger: logger, onServerRunning: onScrapeListening)
       warnOfChangedSettings(scrape.settings.values, logger: logger)
+      limits.append(scrape.settings.connectionLimit)
     }
-    try connectionSettings.checkDescriptors([connectionSettings.connectionLimit], limit: descriptorLimit)
+    try connectionSettings.checkDescriptors(limits, limit: descriptorLimit)
     let handlers = RecordedHandlers()
     let clock = clockGuard.clock
     let store = SessionStore(
