@@ -549,7 +549,8 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 // MARK: Retries and refreshes
 
 /// A request frame the coordinator refuses as `frame_refused` or `frame_rejected`, or for a frame's own reason, ends the
-/// session: the client opens a new one once and sends the request again.
+/// session: the client opens a new one once and sends the request again. The coordinator answers every frame it
+/// refuses with 400.
 @Test(.timeLimit(.minutes(1))) func aRefusedFrameIsSentAgainInANewSession() async throws {
   for reason in [
     "frame_refused", "frame_rejected", FrameRejection.counterOutOfOrder.rawValue,
@@ -557,7 +558,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
   ] {
     let connected = try Connected()
     connected.coordinator.state.withLock {
-      $0.refusesNextRequest = CoordinatorProblem(status: 401, reason: reason)
+      $0.refusesNextRequest = CoordinatorProblem(status: 400, reason: reason)
     }
     #expect(try await connected.client.send(listing).status == 200)
     #expect(connected.coordinator.hellos.count == 2)
