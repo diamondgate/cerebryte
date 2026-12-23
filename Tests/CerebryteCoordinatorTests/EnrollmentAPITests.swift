@@ -317,8 +317,9 @@ private func enrollment(
   }
 }
 
-/// The coordinator answers only on the TCP connection that asked, so no one can have it send a response, of up to
-/// 4 MiB, to an address they name: a datagram to its port, even one holding a whole request, draws nothing back.
+/// Nothing answers a UDP datagram sent to the listener's port, even one holding a whole request. Any receive error
+/// counts as no answer, the port unreachable that loopback reports included, so this shows only that the listener
+/// serves no UDP there.
 @Test(.timeLimit(.minutes(1))) func theListenerAnswersNoDatagram() async throws {
   let (coordinator, _) = try enrollment()
   try await coordinator.application(.init(host: "127.0.0.1", port: 0)).test(.live) {
