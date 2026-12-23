@@ -18,9 +18,10 @@ struct Enroll: Command {
       from standard input, never the bundle itself, since a value on the command line is visible in other users' \
       process listings. Run again without --bundle to resume an enrollment that was stopped. The state directory \
       is created, mode 0700, if it is missing, once the bundle parses. Without --coordinator it sends to the \
-      address the bundle names, refusing one --coordinator would refuse; resumed, to the default. It says on \
-      standard error where it sends before it sends anything, and how far the coordinator's clock is from this \
-      Mac's, and stops before sending anything when that is certainly more than --clock-offset-limit-seconds.
+      address the bundle names, and resumed, to the address it saved with the request, refusing one \
+      --coordinator would refuse; resumed with no address saved, to the default. It says on standard error \
+      where it sends before it sends anything, and how far the coordinator's clock is from this Mac's, and stops \
+      before sending anything when that is certainly more than --clock-offset-limit-seconds.
       """)
 
   @OptionGroup var global: GlobalOptions
@@ -78,8 +79,8 @@ struct Enroll: Command {
     // resume.
     let parsed = try parsedBundle(in: environment)
     let line = parsed?.line
-    let (address, source) = try coordinator(bundleAddress: parsed?.addressHint)
     if line == nil { try await Self.requireUnderWay(in: directory, files: files) }
+    let (address, source) = try coordinator(bundleAddress: parsed?.addressHint, files: files)
     do {
       try OwnerOnlyPath.ensureDirectory(directory)
     } catch {
@@ -96,7 +97,7 @@ struct Enroll: Command {
     }
     var enrollment = ClientEnrollment(
       stateDirectory: directory, database: database, transport: environment.connect(address, enrolling),
-      wallClock: environment.wallClock, monotonic: environment.monotonic,
+      coordinatorAddress: address, wallClock: environment.wallClock, monotonic: environment.monotonic,
       clockOffsetLimitMilliseconds: clockOffsetLimitSeconds * 1_000, logger: enrolling)
     var shown = false
     var shownReading: EnrollmentClockReading.Reading?
@@ -145,31 +146,56 @@ struct Enroll: Command {
 
   /// Where the enrollment sends, and why there.
   private enum CoordinatorSource: String {
-    case option, bundle
+    case option, bundle, saved
     case standard = "default"
 
     var reason: String {
       switch self {
       case .option: "as --coordinator gives"
       case .bundle: "the address the bundle names"
+      case .saved: "the address saved with the request"
       case .standard: "the default"
       }
     }
   }
 
-  /// --coordinator, else the address the bundle names, as `http` when it has no scheme, else the default. The
-  /// bundle's address is checked as --coordinator is: it carries no authority, but a name could resolve anywhere.
-  private func coordinator(bundleAddress hint: String?) throws(Failure) -> (
+  /// --coordinator, else the address the bundle names, as `http` when it has no scheme, else the address saved
+  /// with the request of an enrollment resumed, else the default. Each address but the option's is checked as
+  /// --coordinator is: it carries no authority, but a name could resolve anywhere, and a file can be changed.
+  private func coordinator(bundleAddress hint: String?, files: EnrollmentFiles) throws(Failure) -> (
     CoordinatorAddress, CoordinatorSource
   ) {
-    guard global.givenCoordinator == nil, let hint else {
-      return (try Invocation.address(global), global.givenCoordinator == nil ? .standard : .option)
+    guard global.givenCoordinator == nil else { return (try Invocation.address(global), .option) }
+    if let hint {
+      do {
+        return (try CoordinatorAddress(hint.contains("://") ? hint : "http://" + hint), .bundle)
+      } catch {
+        throw .usage(
+          "the bundle's coordinator address, \(hint), is refused: \(error); nothing was sent: give the "
+            + "coordinator's address with --coordinator")
+      }
+    }
+    guard let saved = try Self.savedAddress(in: files) else {
+      return (try Invocation.address(global), .standard)
     }
     do {
-      return (try CoordinatorAddress(hint.contains("://") ? hint : "http://" + hint), .bundle)
+      return (try CoordinatorAddress(saved), .saved)
     } catch {
       throw .usage(
-        "the bundle's coordinator address, \(hint), is refused: \(error); nothing was sent: give the "
+        "the coordinator address saved with the request, \(saved), is refused: \(error); nothing was sent: "
+          + "give the coordinator's address with --coordinator")
+    }
+  }
+
+  /// The coordinator address saved with the request, unchecked; nil for an enrollment saved before addresses
+  /// were.
+  private static func savedAddress(in files: EnrollmentFiles) throws(Failure) -> String? {
+    do {
+      return try files.coordinatorAddress()
+    } catch {
+      guard case .malformed = error else { throw .local("state_directory_unusable: \(error)") }
+      throw .usage(
+        "the coordinator address saved with the request is refused: \(error); nothing was sent: give the "
           + "coordinator's address with --coordinator")
     }
   }

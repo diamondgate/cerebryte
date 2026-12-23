@@ -18,7 +18,8 @@ struct GlobalOptions: ParsableArguments {
       """
       The coordinator's address: plain HTTP to an IP address and port, such as http://192.0.2.10:23732 or \
       http://[2001:db8::10]:23732. Names, localhost among them, are refused. Default: \
-      \(CoordinatorAddress.standard), or for enroll with --bundle, the address the bundle names.
+      \(CoordinatorAddress.standard), or for enroll with --bundle, the address the bundle names, and for enroll \
+      resumed, the address saved with its request.
       """, valueName: "coordinator"))
   var givenCoordinator: String?
 

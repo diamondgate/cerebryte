@@ -73,6 +73,9 @@ package struct DeviceEnrollment {
   let kind: IdentityKind
   let pin: any EnrollmentPin
   let transport: any EnrollmentTransport
+  /// The address `transport` reaches, kept just before the request when given: an operator device's, so
+  /// `enroll` resumed sends there again. A node's service is given its coordinator each time it starts.
+  let coordinatorAddress: CoordinatorAddress?
   let wallClock: any VerifyingClock
   /// What the device's requests are signed at: its clock as it reads, which on a node may be behind `wallClock`, the
   /// guarded time it judges by (docs/spec/time.md, "Two clocks").
@@ -95,14 +98,16 @@ package struct DeviceEnrollment {
 
   package init(
     stateDirectory: String, kind: IdentityKind = .node, pin: any EnrollmentPin,
-    transport: any EnrollmentTransport, wallClock: any VerifyingClock, signingClock: any SigningClock,
-    clockCheck: EnrollmentClockCheck, alertResponseRefused: @escaping @Sendable (UUID, String) -> Void,
-    logger: Logger, adoptionLimit: Int = EnrollmentFiles.adoptionLimit
+    transport: any EnrollmentTransport, coordinatorAddress: CoordinatorAddress? = nil,
+    wallClock: any VerifyingClock, signingClock: any SigningClock, clockCheck: EnrollmentClockCheck,
+    alertResponseRefused: @escaping @Sendable (UUID, String) -> Void, logger: Logger,
+    adoptionLimit: Int = EnrollmentFiles.adoptionLimit
   ) {
     self.stateDirectory = stateDirectory
     self.kind = kind
     self.pin = pin
     self.transport = transport
+    self.coordinatorAddress = coordinatorAddress
     self.wallClock = wallClock
     self.signingClock = signingClock
     self.clockCheck = clockCheck
@@ -222,6 +227,10 @@ package struct DeviceEnrollment {
       saved = try pending.saved()
     } catch {
       throw .refused(reason: "signing_failed")
+    }
+    // Before the request, so a request kept always has its address with it.
+    if let coordinatorAddress {
+      try fileStep(files.storeCoordinatorAddress(coordinatorAddress.url.absoluteString))
     }
     try fileStep(files.storeRequest(saved))
     try fileStep(files.remove(EnrollmentFiles.handoffName))

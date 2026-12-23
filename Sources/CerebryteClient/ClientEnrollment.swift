@@ -17,11 +17,14 @@ public struct ClientEnrollment {
   private var enrollment: DeviceEnrollment
 
   /// - Parameters:
+  ///   - coordinatorAddress: the address `transport` reaches, kept with the request so `enroll` resumed sends
+  ///     there again.
   ///   - monotonic: the clock the read of the authority is timed on, which measures the clock offset.
   ///   - clockOffsetLimitMilliseconds: past it, certainly, the enrollment ends before anything is sent.
   public init(
     stateDirectory: String, database: Database, transport: any EnrollmentTransport,
-    wallClock: any VerifyingClock & SigningClock, monotonic: any Clock<Duration> = ContinuousClock(),
+    coordinatorAddress: CoordinatorAddress, wallClock: any VerifyingClock & SigningClock,
+    monotonic: any Clock<Duration> = ContinuousClock(),
     clockOffsetLimitMilliseconds: Int64 = defaultClockOffsetLimitMilliseconds,
     logger: Logger
   ) {
@@ -30,7 +33,8 @@ public struct ClientEnrollment {
       pin: ClientPin(
         stateDirectory: stateDirectory, database: database, wallClock: wallClock, logger: logger),
       // A client has no clock guard: it judges and signs by the one clock.
-      transport: transport, wallClock: wallClock, signingClock: wallClock,
+      transport: transport, coordinatorAddress: coordinatorAddress, wallClock: wallClock,
+      signingClock: wallClock,
       clockCheck: EnrollmentClockCheck(
         limitMilliseconds: clockOffsetLimitMilliseconds, elapsed: Self.stopwatch(monotonic)),
       alertResponseRefused: { requestID, reason in

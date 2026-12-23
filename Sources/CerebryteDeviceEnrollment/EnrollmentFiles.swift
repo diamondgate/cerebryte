@@ -90,6 +90,9 @@ public struct EnrollmentFiles: Sendable {
   static let hardwareAttemptName = "enrollment-hardware-key-attempt"
   /// The request as made: ``PendingEnrollment/saved()``.
   static let requestName = "enrollment-request.json"
+  /// The coordinator address an operator device sends its request to, kept just before the request, so
+  /// `enroll` resumed sends there again.
+  static let coordinatorName = "enrollment-coordinator.json"
   /// When the coordinator took the request: the words can be compared from then on.
   static let sentName = "enrollment-sent.json"
   package static let adoptedName = "enrollment-adopted.json"
@@ -151,6 +154,20 @@ public struct EnrollmentFiles: Sendable {
   func request() throws(EnrollmentFileError) -> Data? { try read(Self.requestName, limit: Self.requestLimit) }
 
   func storeRequest(_ saved: Data) throws(EnrollmentFileError) { try write(saved, Self.requestName) }
+
+  /// The coordinator address kept with the request, as written and not checked; nil when none was kept, as by
+  /// an enrollment that began before addresses were kept.
+  public func coordinatorAddress() throws(EnrollmentFileError) -> String? {
+    try decoded(KeptCoordinator.self, Self.coordinatorName, limit: Self.smallLimit)?.coordinator
+  }
+
+  /// Keeps `address`, in place of one kept before: until the request is kept, nothing was sent through it.
+  func storeCoordinatorAddress(_ address: String) throws(EnrollmentFileError) {
+    try remove(Self.coordinatorName)
+    try write(
+      try Self.encoded(KeptCoordinator(coordinator: address), name: path(Self.coordinatorName)),
+      Self.coordinatorName)
+  }
 
   func sentAt() throws(EnrollmentFileError) -> Int64? {
     try decoded(SentRequest.self, Self.sentName, limit: Self.smallLimit)?.sentAt
@@ -214,7 +231,7 @@ public struct EnrollmentFiles: Sendable {
     // The time first, so a stop partway never leaves it to start the window of the next bundle.
     var names = [
       Self.takenUpName, Self.handoffName, Self.replyKeyName, Self.hardwareAttemptName, Self.requestName,
-      Self.sentName, Self.adoptedName,
+      Self.coordinatorName, Self.sentName, Self.adoptedName,
     ]
     if nodeKeys { names += [NodeKeyFile.name, HardwareNodeKey.name] }
     for name in names { try remove(name) }
@@ -232,6 +249,10 @@ public struct EnrollmentFiles: Sendable {
     var sentAt: Int64
 
     enum CodingKeys: String, CodingKey { case sentAt = "sent_at" }
+  }
+
+  private struct KeptCoordinator: Codable {
+    var coordinator: String
   }
 
   private struct TakenUp: Codable {
