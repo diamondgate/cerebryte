@@ -60,6 +60,25 @@ private func lines(_ output: String) -> [Substring] {
   #expect(renderer.render(.toolCall("list")) == "● list\n")
 }
 
+/// A tool line is cut to the terminal's width in its call only: what became of the call is always shown whole, and
+/// wraps under the call when it leaves no room beside it.
+@Test(.timeLimit(.minutes(1))) func aToolLineCutsItsCallButNeverItsOutcome() {
+  let id = String(repeating: "a", count: 64)
+  let call = "getJob(job_id: \(id))"
+  #expect(
+    Renderer(width: 30, color: false).render(.toolCall(call, outcome: "done"))
+      == "● getJob(job_id: aaaaa… → done\n")
+  #expect(Renderer(width: 30, color: false).render(.toolCall("list", outcome: "done")) == "● list → done\n")
+
+  let unknown = "outcome unknown (job \(id))"
+  let rendered = Renderer(width: 20, color: false).render(.toolCall("cancelJob(x)", outcome: unknown))
+  let rows = rendered.split(separator: "\n")
+  #expect(rows.first == "● cancelJob(x)")
+  #expect(rows.dropFirst().allSatisfy { $0.hasPrefix("  ") })
+  #expect(rows.allSatisfy { displayWidth(String($0)) <= 20 })
+  #expect(rows.dropFirst().joined().filter { $0 != " " } == "→" + unknown.filter { $0 != " " })
+}
+
 @Test(.timeLimit(.minutes(1))) func markdownIsStyledOnlyWithColor() {
   let text = "- **b** `c`\n```\n**d**\n```"
   #expect(

@@ -42,6 +42,10 @@ private func truncated(_ text: String) -> Bool? {
   #expect(keys([0x00, 0x02, 0x1F]) == [])
 }
 
+@Test(.timeLimit(.minutes(1))) func decodesControlO() {
+  #expect(keys([0x0F]) == [.controlO])
+}
+
 @Test(.timeLimit(.minutes(1))) func decodesNavigationSequences() {
   #expect(keys("\u{1B}[B\u{1B}[C\u{1B}[D") == [.down, .right, .left])
   #expect(

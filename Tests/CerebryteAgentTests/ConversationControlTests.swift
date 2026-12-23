@@ -81,6 +81,44 @@ import Testing
   #expect(await conversation.rules == before)
 }
 
+/// A rule that matches an argument the tool does not have, or a value the argument can never take, could never
+/// match a call, so a deny of it would deny nothing: it is refused, in the file and the session alike.
+@Test(.timeLimit(.minutes(1))) func ruleNamingAnArgumentTheToolCannotBeGivenIsRefused() async throws {
+  let conversation = try conversation(ScriptedProvider(turns: []))
+  let before = await conversation.rules
+  let refused: [([String: JSONValue], ConversationControlError)] = [
+    (["jobid": .string(cancelledJob)], .unknownArgument(tool: "cancelJob", argument: "jobid")),
+    (
+      ["job_id": .string(String(repeating: "a", count: 65))],
+      .unfitArgumentValue(
+        tool: "cancelJob", argument: "job_id", value: .string(String(repeating: "a", count: 65)),
+        requirement: "must be at most 64 characters")
+    ),
+    (
+      ["job_id": .integer(1)],
+      .unfitArgumentValue(
+        tool: "cancelJob", argument: "job_id", value: .integer(1), requirement: "must be a string")
+    ),
+  ]
+
+  for (match, refusal) in refused {
+    await #expect(throws: refusal) {
+      try await conversation.addSessionRule(
+        PermissionRule(effect: .deny, tool: "cancelJob", match: match, source: .session))
+    }
+    await #expect(throws: refusal) {
+      try await conversation.replaceFileRules([
+        PermissionRule(effect: .deny, tool: "cancelJob", match: match, source: .file)
+      ])
+    }
+  }
+  #expect(await conversation.rules == before)
+
+  try await conversation.addSessionRule(
+    PermissionRule(
+      effect: .deny, tool: "cancelJob", match: ["job_id": .string(cancelledJob)], source: .session))
+}
+
 @Test(.timeLimit(.minutes(1))) func replaceFileRulesKeepsSessionRules() async throws {
   let provider = ScriptedProvider(turns: [calling(cancelCall), done])
   let cancel = CountingHandler()

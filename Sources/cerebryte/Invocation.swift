@@ -118,7 +118,7 @@ enum Failure: Error {
 
 /// One invocation's client: its identity, its roster and the one session it holds with the coordinator, opened when
 /// first needed, closed when the command ends. Nothing of the session is written anywhere.
-struct Invocation {
+struct Invocation: Sendable {
   let stateDirectory: String
   let identity: SessionIdentity
   let roster: ClientRoster
@@ -140,20 +140,24 @@ struct Invocation {
     _ body: (Invocation) async throws(Failure) -> T
   ) async throws(Failure) -> T {
     let invocation = try open(options, in: environment, logger: logger)
-    let result = await outcome { () async throws(Failure) -> T in try await body(invocation) }
-    await invocation.session.close()
-    return try result.get()
+    return try await invocation.closing(after: body).get()
   }
 
-  private static func outcome<T>(_ body: () async throws(Failure) -> T) async -> Result<T, Failure> {
+  /// Runs `body` with this client, then closes its session, whatever `body` did.
+  func closing<T>(after body: (Invocation) async throws(Failure) -> T) async -> Result<T, Failure> {
+    let result: Result<T, Failure>
     do {
-      return .success(try await body())
+      result = .success(try await body(self))
     } catch {
-      return .failure(error)
+      result = .failure(error)
     }
+    await session.close()
+    return result
   }
 
-  private static func open(
+  /// The client the state directory holds, its session not yet opened. Waits for another process's lock on the
+  /// directory, so blocks its thread.
+  static func open(
     _ options: GlobalOptions, in environment: Environment, logger: Logger
   ) throws(Failure) -> Invocation {
     let directory = try StateDirectory.path(option: options.stateDirectory, in: environment)
@@ -168,7 +172,8 @@ struct Invocation {
     let session = SessionClient(
       identity: identity, roster: roster, carrier: carrier, clock: environment.wallClock, logger: logger,
       monotonic: environment.monotonic,
-      onSessionOpened: { opened in warnOfClockOffset(opened, beyond: warningSeconds, on: terminal) })
+      onSessionOpened: environment.sessionOpened
+        ?? { opened in warnOfClockOffset(opened, beyond: warningSeconds, on: terminal) })
     let lastAnswer = LastAnswer()
     let api = Client(
       serverURL: address.url, transport: SessionClientTransport(client: session), middlewares: [lastAnswer])

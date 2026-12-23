@@ -228,6 +228,21 @@ import Testing
   }
 }
 
+/// Job ids are compared exactly: the same hex digits in uppercase name no job.
+@Test(.timeLimit(.minutes(1))) func anUppercaseJobIDIsNotTheSameJob() async throws {
+  let coordinator = try Coordinator()
+  let api = coordinator.api()
+  guard case .created(let job) = try await coordinator.queue.submit(try coordinator.fleet.jobSpec())
+  else { throw CoordinatorTestError.notCreated }
+
+  try await RequestPrincipal.$current.withValue(Fleet.laptop) {
+    let answer = try await api.getJob(.init(path: .init(jobId: job.jobID.uppercased())))
+    guard case .default(let status, let problem) = answer else { throw CoordinatorTestError.unexpected }
+    #expect(status == 404)
+    #expect(try problem.body.json.reason == "not_found")
+  }
+}
+
 @Test(.timeLimit(.minutes(1))) func aRequestTheGrantsDoNotAllowIsForbiddenWithTheDenialReason() async throws {
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet

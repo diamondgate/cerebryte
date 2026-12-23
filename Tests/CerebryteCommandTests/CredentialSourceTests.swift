@@ -1,0 +1,541 @@
+import CerebryteAgent
+import CerebryteProtocol
+import CerebryteTestSupport
+import Foundation
+import Security
+import Synchronization
+import Testing
+
+@testable import cerebryte
+
+// MARK: the Keychain
+
+@Test(.timeLimit(.minutes(1))) func missingItemIsNil() async throws {
+  let source = KeychainSource(passwords: FakePasswords(), account: "tester", logger: CapturedLog().logger)
+
+  #expect(try await source.credential(for: "anthropic") == nil)
+}
+
+@Test(.timeLimit(.minutes(1))) func storedKeyIsAnAPIKey() async throws {
+  let key = fakeKey()
+  let passwords = FakePasswords()
+  try passwords.write(Data(key.utf8), service: KeychainSource.service, account: "tester")
+  let source = KeychainSource(passwords: passwords, account: "tester", logger: CapturedLog().logger)
+
+  let credential = try #require(try await source.credential(for: "anthropic"))
+
+  #expect(credential.source == "keychain")
+  guard case .apiKey(let value) = credential.kind else { return #expect(Bool(false), "not an API key") }
+  #expect(value == key)
+  #expect(try await source.credential(for: "other") == nil)
+}
+
+/// The operator declined the prompt macOS shows after a rebuild: the chain moves on, and the log says so once.
+@Test(.timeLimit(.minutes(1)), arguments: [errSecUserCanceled, errSecAuthFailed])
+func refusedAccessIsNilAndLogged(_ status: OSStatus) async throws {
+  let passwords = FakePasswords()
+  try passwords.write(Data(fakeKey().utf8), service: KeychainSource.service, account: "tester")
+  passwords.failReads(with: status)
+  let log = CapturedLog()
+  let source = KeychainSource(passwords: passwords, account: "tester", logger: log.logger)
+
+  #expect(try await source.credential(for: "anthropic") == nil)
+  #expect(try await source.credential(for: "anthropic") == nil)
+
+  let lines = log.lines("tui_keychain_access_refused")
+  #expect(lines.count == 1)
+  #expect(lines.first?["status"] == "\(status)")
+}
+
+/// A write deletes the item and then adds the new one, so the item always gets a new access list. A failed add
+/// after the delete is reported, and a failed delete adds nothing.
+@Test(.timeLimit(.minutes(1))) func keychainWriteDeletesThenAdds() throws {
+  var calls: [String] = []
+  try LoginKeychain.replace(
+    deleting: {
+      calls.append("delete")
+      return errSecItemNotFound
+    },
+    adding: {
+      calls.append("add")
+      return errSecSuccess
+    })
+  #expect(calls == ["delete", "add"])
+
+  #expect(throws: KeychainFailure(status: errSecAuthFailed, removedPrevious: true)) {
+    try LoginKeychain.replace(deleting: { errSecSuccess }, adding: { errSecAuthFailed })
+  }
+  #expect(throws: KeychainFailure(status: errSecAuthFailed)) {
+    try LoginKeychain.replace(deleting: { errSecItemNotFound }, adding: { errSecAuthFailed })
+  }
+
+  calls = []
+  #expect(throws: KeychainFailure(status: errSecInteractionNotAllowed)) {
+    try LoginKeychain.replace(
+      deleting: {
+        calls.append("delete")
+        return errSecInteractionNotAllowed
+      },
+      adding: {
+        calls.append("add")
+        return errSecSuccess
+      })
+  }
+  #expect(calls == ["delete"])
+}
+
+@Test(.timeLimit(.minutes(1))) func brokenKeychainThrowsWithoutTheValue() async throws {
+  let key = fakeKey()
+  let passwords = FakePasswords()
+  try passwords.write(Data(key.utf8), service: KeychainSource.service, account: "tester")
+  passwords.failReads(with: errSecInteractionNotAllowed)
+  let log = CapturedLog()
+  let source = KeychainSource(passwords: passwords, account: "tester", logger: log.logger)
+
+  let error = await #expect(throws: KeychainFailure(status: errSecInteractionNotAllowed)) {
+    try await source.credential(for: "anthropic")
+  }
+
+  var dumped = ""
+  dump(error, to: &dumped)
+  for text in ["\(String(describing: error))", String(reflecting: error), dumped] {
+    #expect(!text.contains(key))
+    #expect(!text.contains(String(key.prefix(8))))
+  }
+  #expect(log.lines("tui_keychain_access_refused").isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) func malformedStoredKeyThrowsWithoutTheValue() async throws {
+  let key = "fake key with spaces"
+  let passwords = FakePasswords()
+  try passwords.write(Data(key.utf8), service: KeychainSource.service, account: "tester")
+  let source = KeychainSource(passwords: passwords, account: "tester", logger: CapturedLog().logger)
+
+  let error = await #expect(throws: CredentialError.invalidValue(source: "keychain")) {
+    try await source.credential(for: "anthropic")
+  }
+  #expect(!"\(String(describing: error))".contains("spaces"))
+}
+
+// MARK: ant
+
+@Test(.timeLimit(.minutes(1))) func antMissingIsNil() async throws {
+  let empty = try TemporaryDirectory()
+
+  #expect(
+    try await AntSource(variables: ["PATH": empty.path], logger: CapturedLog().logger).credential(
+      for: "anthropic") == nil)
+  #expect(
+    try await AntSource(variables: [:], logger: CapturedLog().logger).credential(for: "anthropic") == nil)
+}
+
+@Test(.timeLimit(.minutes(1))) func antSignedOutIsNil() async throws {
+  let ant = try FakeAnt(prints: "", exitStatus: 1)
+
+  #expect(
+    try await AntSource(variables: ["PATH": ant.directory.path], logger: CapturedLog().logger).credential(
+      for: "anthropic") == nil)
+  #expect(ant.runs == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) func antTokenIsBearer() async throws {
+  let token = fakeToken()
+  let ant = try FakeAnt(prints: token + "\n")
+  let source = AntSource(
+    variables: ["PATH": "/nonexistent:\(ant.directory.path)"], logger: CapturedLog().logger)
+
+  let credential = try #require(try await source.credential(for: "anthropic"))
+
+  #expect(credential.source == "ant")
+  guard case .bearer(let value) = credential.kind else { return #expect(Bool(false), "not a bearer token") }
+  #expect(value == token)
+  #expect(try await source.credential(for: "other") == nil)
+  #expect(ant.runs == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) func antTokenIsKeptUntilInvalidated() async throws {
+  let ant = try FakeAnt(prints: fakeToken() + "\n")
+  let source = AntSource(variables: ["PATH": ant.directory.path], logger: CapturedLog().logger)
+
+  _ = try await source.credential(for: "anthropic")
+  _ = try await source.credential(for: "anthropic")
+  #expect(ant.runs == 1)
+
+  await source.invalidate(for: "anthropic")
+  _ = try await source.credential(for: "anthropic")
+  #expect(ant.runs == 2)
+}
+
+enum AntGarbage: CaseIterable, Sendable {
+  case empty, twoLines, space, escape, overLong, signedOutButTalking, invalidUTF8
+
+  var output: String {
+    switch self {
+    case .empty: ""
+    case .twoLines: "fake-one\nfake-two\n"
+    case .space: "fake token\n"
+    case .escape: "fake-\u{1B}[2J\n"
+    case .overLong: String(repeating: "f", count: 4097) + "\n"
+    case .signedOutButTalking: "not signed in\n"
+    case .invalidUTF8: "\\377\\376\n"
+    }
+  }
+
+  var exitStatus: Int32 { self == .signedOutButTalking ? 1 : 0 }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: AntGarbage.allCases)
+func antGarbageThrows(_ garbage: AntGarbage) async throws {
+  let ant = try FakeAnt(prints: garbage.output, exitStatus: garbage.exitStatus)
+  let source = AntSource(variables: ["PATH": ant.directory.path], logger: CapturedLog().logger)
+
+  let error = await #expect(throws: (any Error).self) { try await source.credential(for: "anthropic") }
+  #expect(!(error is ProviderError))
+  if case .twoLines = garbage { #expect(!"\(String(describing: error))".contains("fake-one")) }
+}
+
+/// `ant` gets only what it needs to find its sign-in: never a key or token it would answer from instead.
+@Test(.timeLimit(.minutes(1))) func antGetsOnlyItsEnvironment() async throws {
+  let ant = try FakeAnt(prints: fakeToken() + "\n")
+  let passed = [
+    "PATH": ant.directory.path, "HOME": "/fake/home", "XDG_CONFIG_HOME": "/fake/config",
+    "ANTHROPIC_PROFILE": "work", "HTTPS_PROXY": "http://proxy.invalid:1",
+    "HTTP_PROXY": "http://proxy.invalid:2",
+    "NO_PROXY": "localhost", "https_proxy": "http://proxy.invalid:3", "http_proxy": "http://proxy.invalid:4",
+    "no_proxy": "127.0.0.1",
+  ]
+  let withheld = [
+    "ANTHROPIC_API_KEY": fakeKey(), "ANTHROPIC_AUTH_TOKEN": fakeToken(),
+    "ANTHROPIC_BASE_URL": "http://x.invalid",
+    "CEREBRYTE_STATE_DIRECTORY": "/fake/state", "TMPDIR": "/fake/tmp", "USER": "tester", "ALL_PROXY": "x",
+  ]
+
+  _ = try await AntSource(variables: passed.merging(withheld) { $1 }, logger: CapturedLog().logger)
+    .credential(for: "anthropic")
+
+  #expect(try ant.environment() == passed)
+  let partial = try await {
+    let ant = try FakeAnt(prints: fakeToken() + "\n")
+    _ = try await AntSource(variables: ["PATH": ant.directory.path], logger: CapturedLog().logger).credential(
+      for: "anthropic")
+    return try ant.environment()
+  }()
+  #expect(partial.keys.sorted() == ["PATH"])
+}
+
+/// A hung `ant` answers nil, so the chain moves on to the environment; the log says so once. Nothing here depends
+/// on how far the fake got before it was killed.
+@Test(.timeLimit(.minutes(1))) func antTimedOutIsNilAndLogged() async throws {
+  let ant = try FakeAnt(prints: "", hangs: true)
+  defer { ant.killLeftovers() }
+  let log = CapturedLog()
+  let source = AntSource(
+    variables: ["PATH": ant.directory.path], timeout: .milliseconds(200), logger: log.logger)
+  let chain = CredentialChain([
+    source, EnvironmentCredentialSource(variables: ["ANTHROPIC_API_KEY": fakeKey()]),
+  ])
+
+  #expect(try await chain.credential(for: "anthropic").source == "environment")
+  #expect(try await source.credential(for: "anthropic") == nil)
+
+  let lines = log.lines("tui_ant_timed_out")
+  #expect(lines.count == 1)
+  #expect(lines.first?["timeout_milliseconds"] == "200")
+}
+
+/// Cancelling the task that asks ends the run at once, and the child is killed and reaped. The timeout is set past
+/// the bound checked, so only the cancel can end the run in time: one that left the child running would wait for
+/// the timeout, and fail.
+@Test(.timeLimit(.minutes(1))) func antCancelledKillsTheChild() async throws {
+  let ant = try FakeAnt(prints: "", hangs: true)
+  defer { ant.killLeftovers() }
+  let source = AntSource(
+    variables: ["PATH": ant.directory.path], timeout: .seconds(60), logger: CapturedLog().logger)
+  let asking = Task { try await source.credential(for: "anthropic") }
+  // Long, as a spawn waits behind the rest of the suite under load.
+  let child = try await ant.firstPid(within: .seconds(20))
+
+  let cancelled = ContinuousClock.now
+  asking.cancel()
+  await #expect(throws: CancellationError.self) { try await asking.value }
+
+  // Well short of the 30 s the hung child sleeps, with room for a loaded machine.
+  #expect(ContinuousClock.now - cancelled < .seconds(15))
+  #expect(kill(child, 0) == -1 && errno == ESRCH)
+}
+
+// MARK: cerebryte tui credentials
+
+@Test(.timeLimit(.minutes(1))) func credentialsSetRefusesAnArgument() async throws {
+  let key = "sk-\(UUID().uuidString)"
+  for arguments in [
+    ["tui", "credentials", "set", "anthropic", key], ["tui", "credentials", "set", key],
+    ["tui", "credentials", "set", "anthropic", "--key=\(key)"],
+  ] {
+    let store = try CredentialStore()
+
+    let ran = await store.run(arguments)
+
+    #expect(ran.status == 2)
+    #expect(!ran.output.contains(key))
+    #expect(!ran.error.contains(key))
+    #expect(store.passwords.writes == 0)
+    #expect(store.prompts == 0)
+  }
+}
+
+/// A mistyped subcommand repeats nothing of what followed it.
+@Test(.timeLimit(.minutes(1))) func mistypedSubcommandRepeatsNoKey() async throws {
+  for arguments in [
+    ["tui", "credentials", "sett", "anthropic", "sk-test-value"], ["tui", "credentails", "sk-test-value"],
+    ["tui", "credentials", "--key", "sk-test-value"],
+  ] {
+    let store = try CredentialStore()
+
+    let ran = await store.run(arguments)
+
+    #expect(ran.status == 2)
+    #expect(!ran.output.contains("sk-test-value"))
+    #expect(!ran.error.contains("sk-test-value"))
+    #expect(store.prompts == 0)
+  }
+  #expect(await (try CredentialStore()).run(["tui", "credentials"]).status == 2)
+}
+
+@Test(.timeLimit(.minutes(1))) func credentialsSetWritesThePromptedKey() async throws {
+  let key = fakeKey()
+  let store = try CredentialStore(typed: key)
+
+  let ran = await store.run(["tui", "credentials", "set", "anthropic"])
+
+  #expect(ran.status == 0)
+  #expect(store.prompts == 1)
+  let account = try #require(KeychainSource.currentAccount())
+  #expect(
+    try store.passwords.read(service: "cerebryte.provider.anthropic", account: account) == Data(key.utf8))
+  #expect(!ran.output.contains(key))
+  #expect(!ran.error.contains(key))
+}
+
+@Test(.timeLimit(.minutes(1))) func credentialsSetRefusesAnInvalidKey() async throws {
+  for typed: String? in [nil, "", "fake key with a space"] {
+    let store = try CredentialStore(typed: typed)
+
+    let ran = await store.run(["tui", "credentials", "set", "anthropic"])
+
+    #expect(ran.status == 4)
+    #expect(store.passwords.writes == 0)
+    if let typed, !typed.isEmpty { #expect(!ran.error.contains(typed)) }
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func credentialsUnsetDeletes() async throws {
+  let store = try CredentialStore()
+  let account = try #require(KeychainSource.currentAccount())
+  try store.passwords.write(Data(fakeKey().utf8), service: KeychainSource.service, account: account)
+
+  let ran = await store.run(["tui", "credentials", "unset", "anthropic"])
+
+  #expect(ran.status == 0)
+  #expect(try store.passwords.read(service: KeychainSource.service, account: account) == nil)
+  #expect(await store.run(["tui", "credentials", "unset", "anthropic"]).status == 0)
+}
+
+@Test(.timeLimit(.minutes(1))) func credentialsWithoutAKeychainIsALocalFailure() async throws {
+  let store = try CredentialStore()
+  for arguments in [
+    ["tui", "credentials", "set", "anthropic"], ["tui", "credentials", "unset", "anthropic"],
+  ] {
+    var environment = store.environment
+    environment.genericPasswords = nil
+    let terminal = TestTerminal()
+    environment.terminal = terminal
+
+    #expect(await Cerebryte.run(arguments, in: environment) == 4)
+    #expect(store.prompts == 0)
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func credentialsKeychainFailureNamesOnlyTheStatus() async throws {
+  let key = fakeKey()
+  let store = try CredentialStore(typed: key)
+  store.passwords.failWrites(with: errSecInteractionNotAllowed)
+
+  let ran = await store.run(["tui", "credentials", "set", "anthropic"])
+
+  #expect(ran.status == 4)
+  #expect(
+    ran.error.contains("keychain_failed: OSStatus \(errSecInteractionNotAllowed); nothing was stored\n"))
+  #expect(!ran.error.contains(key))
+}
+
+/// A write that fails once the key there was deleted says that key is gone.
+@Test(.timeLimit(.minutes(1))) func credentialsFailedReplaceSaysThePreviousKeyWasRemoved() async throws {
+  let key = fakeKey()
+  let store = try CredentialStore(typed: key)
+  let account = try #require(KeychainSource.currentAccount())
+  try store.passwords.write(Data(fakeKey().utf8), service: KeychainSource.service, account: account)
+  store.passwords.failWrites(with: errSecInteractionNotAllowed)
+
+  let ran = await store.run(["tui", "credentials", "set", "anthropic"])
+
+  #expect(ran.status == 4)
+  #expect(
+    ran.error.contains(
+      "keychain_failed: OSStatus \(errSecInteractionNotAllowed); the previous key was removed and nothing new "
+        + "was stored\n"))
+  #expect(!ran.error.contains(key))
+}
+
+// MARK: helpers
+
+private func fakeKey() -> String { "fake-key-\(UUID().uuidString)" }
+private func fakeToken() -> String { "fake-token-\(UUID().uuidString)" }
+
+/// Generic passwords in memory, which can be told to fail as a keychain does.
+final class FakePasswords: GenericPasswords {
+  private struct State {
+    var items: [String: Data] = [:]
+    var readFailure: OSStatus?
+    var writeFailure: OSStatus?
+    var writes = 0
+  }
+
+  private let state = Mutex(State())
+
+  var writes: Int { state.withLock { $0.writes } }
+
+  func failReads(with status: OSStatus) { state.withLock { $0.readFailure = status } }
+  func failWrites(with status: OSStatus) { state.withLock { $0.writeFailure = status } }
+
+  func read(service: String, account: String) throws(KeychainFailure) -> Data? {
+    let (failure, item) = state.withLock { ($0.readFailure, $0.items["\(service)/\(account)"]) }
+    if let failure { throw KeychainFailure(status: failure) }
+    return item
+  }
+
+  /// As the login keychain writes: the item there is deleted first, so a failed write has removed it.
+  func write(_ value: Data, service: String, account: String) throws(KeychainFailure) {
+    let (failure, removed) = state.withLock { state in
+      guard let failure = state.writeFailure else { return (OSStatus?.none, false) }
+      return (failure, state.items.removeValue(forKey: "\(service)/\(account)") != nil)
+    }
+    if let failure { throw KeychainFailure(status: failure, removedPrevious: removed) }
+    state.withLock { state in
+      state.items["\(service)/\(account)"] = value
+      state.writes += 1
+    }
+  }
+
+  func delete(service: String, account: String) throws(KeychainFailure) {
+    _ = state.withLock { $0.items.removeValue(forKey: "\(service)/\(account)") }
+  }
+}
+
+/// `tui credentials` run against fake passwords, with a prompt that answers `typed`.
+private final class CredentialStore {
+  let passwords = FakePasswords()
+  private let home: TemporaryDirectory
+  private let prompt: Prompt
+
+  init(typed: String? = nil) throws {
+    // Nothing is written there; the environment needs a home all the same.
+    home = try TemporaryDirectory()
+    prompt = Prompt(typed: typed)
+  }
+
+  var prompts: Int { prompt.count }
+
+  var environment: cerebryte.Environment {
+    var environment = cerebryte.Environment(
+      terminal: TestTerminal(), variables: [:], homeDirectory: home.path, wallClock: UnguardedSystemClock(),
+      sleeper: ContinuousClock(), pollInterval: .milliseconds(10),
+      connect: { _, _ in fatalError("tui credentials opens no session") })
+    environment.genericPasswords = passwords
+    environment.readSecret = { [prompt] _ in prompt.answer() }
+    return environment
+  }
+
+  func run(_ arguments: [String]) async -> Ran {
+    let terminal = TestTerminal()
+    var environment = environment
+    environment.terminal = terminal
+    let status = await Cerebryte.run(arguments, in: environment)
+    return Ran(status: status, output: terminal.output, error: terminal.error)
+  }
+
+  private final class Prompt: Sendable {
+    private let typed: String?
+    private let asked = Mutex(0)
+
+    init(typed: String?) { self.typed = typed }
+
+    var count: Int { asked.withLock { $0 } }
+
+    func answer() -> Data? {
+      asked.withLock { $0 += 1 }
+      return typed.map { Data($0.utf8) }
+    }
+  }
+}
+
+/// An `ant` written into a temporary directory: it prints `prints` and exits with `exitStatus` when given
+/// `auth print-credentials --access-token`, and notes each run and the environment it got. One that `hangs` notes
+/// its pid, then sleeps as that process for 30 s.
+private final class FakeAnt {
+  let directory: TemporaryDirectory
+
+  init(prints output: String, exitStatus: Int32 = 0, hangs: Bool = false) throws {
+    directory = try TemporaryDirectory()
+    let runs = directory.file("runs")
+    let environment = directory.file("environment")
+    let pids = directory.file("pids")
+    let ending = hangs ? "/bin/echo $$ >> '\(pids)'\nexec /bin/sleep 30" : "exit \(exitStatus)"
+    let script = """
+      #!/bin/sh
+      [ "$*" = "auth print-credentials --access-token" ] || exit 64
+      /bin/echo run >> '\(runs)'
+      /usr/bin/env > '\(environment)'
+      printf '\(output.replacingOccurrences(of: "%", with: "%%"))'
+      \(ending)
+
+      """
+    let path = directory.file("ant")
+    try Data(script.utf8).write(to: URL(fileURLWithPath: path))
+    guard chmod(path, 0o700) == 0 else { throw POSIXError(.EPERM) }
+  }
+
+  /// The pid of each hung run, in order.
+  var pids: [pid_t] {
+    ((try? String(contentsOfFile: directory.file("pids"), encoding: .utf8)) ?? "").split(separator: "\n")
+      .compactMap { pid_t($0) }
+  }
+
+  /// The first hung run's pid, once it has noted it.
+  func firstPid(within limit: Duration) async throws -> pid_t {
+    let deadline = ContinuousClock.now + limit
+    while pids.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    return try #require(pids.first)
+  }
+
+  /// Kills any hung run still sleeping, whatever became of the test.
+  func killLeftovers() {
+    for pid in pids where isSleeping(pid) { _ = kill(pid, SIGKILL) }
+  }
+
+  var runs: Int {
+    (try? String(contentsOfFile: directory.file("runs"), encoding: .utf8))?.split(separator: "\n").count ?? 0
+  }
+
+  /// What the last run was given, less what `sh` sets itself.
+  func environment() throws -> [String: String] {
+    let text = try String(contentsOfFile: directory.file("environment"), encoding: .utf8)
+    var variables: [String: String] = [:]
+    for line in text.split(separator: "\n") {
+      let parts = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+      variables[String(parts[0])] = parts.count > 1 ? String(parts[1]) : ""
+    }
+    for own in ["PWD", "SHLVL", "_", "OLDPWD"] { variables[own] = nil }
+    return variables
+  }
+}

@@ -13,7 +13,7 @@ import Testing
 
   let events = await events(of: conversation.send("status"))
 
-  #expect(handler.inputs == [.object(["jobId": .string("j1")])])
+  #expect(handler.inputs == [.object(["job_id": .string("j1")])])
   #expect(events.last == .turnEnded(.completed))
   let sent = transport.sent
   try #require(sent.count == 2)
@@ -312,7 +312,7 @@ private let thinkingToolUseStream = #"""
   data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"getJob","input":{}}}
 
   event: content_block_delta
-  data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"jobId\": \"j1\"}"}}
+  data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"job_id\": \"j1\"}"}}
 
   event: content_block_stop
   data: {"type":"content_block_stop","index":1}
@@ -330,7 +330,7 @@ private let firstAssistantContent = JSONValue.array([
   .object(["type": .string("thinking"), "thinking": .string("Look up j1."), "signature": .string(signature)]),
   .object([
     "type": .string("tool_use"), "id": .string("toolu_1"), "name": .string("getJob"),
-    "input": .object(["jobId": .string("j1")]),
+    "input": .object(["job_id": .string("j1")]),
   ]),
 ])
 

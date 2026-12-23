@@ -58,7 +58,7 @@ public struct LineEditor: Sendable {
     case .end, .controlE: cursor = lineEnd
     case .up: return recallOlder()
     case .down: return recallNewer()
-    case .tab: break
+    case .tab, .controlO: break
     }
     return .none
   }

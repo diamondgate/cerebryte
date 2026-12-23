@@ -181,3 +181,11 @@ extension LineEditor {
   #expect(editor.apply(.newline) == .refused)
   #expect(editor.text.utf8.count == LineEditor.maximumInputBytes)
 }
+
+@Test(.timeLimit(.minutes(1))) func controlOLeavesTheTextAlone() {
+  var editor = LineEditor()
+  editor.type("ab")
+  #expect(editor.apply(.controlO) == .none)
+  #expect(editor.text == "ab")
+  #expect(editor.cursor == 2)
+}
