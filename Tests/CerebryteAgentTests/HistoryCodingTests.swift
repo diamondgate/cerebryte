@@ -14,7 +14,7 @@ import Testing
     role: .assistant,
     parts: [
       .text("done"),
-      .toolCall(ToolCall(id: "c", name: "cancelJob", input: .object(["jobId": .string("j1")]))),
+      .toolCall(ToolCall(id: "c", name: "cancelJob", input: .object(["job_id": .string("j1")]))),
       .toolResult(id: "c", content: "null", isError: true),
     ],
     providerContent: ["anthropic": thinking])

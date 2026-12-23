@@ -64,6 +64,7 @@ func hostileTextCannotDriveTheTerminalThroughABlock(color: Bool) {
         (.assistantText("```\n\(text)\n```"), ["⏺ ", "  "]),
         (.assistantText("**\(text)** `\(text)`"), ["⏺ ", "  "]),
         (.toolCall(text), ["● "]),
+        (.toolCall(text, outcome: text), ["● ", "  "]),
         (.notice(text), ["! "]),
         (
           .approval(

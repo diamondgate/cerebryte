@@ -226,6 +226,7 @@ public struct KeyDecoder: Sendable {
     case 0x09: .tab
     case 0x0A, 0x0D: .enter
     case 0x0B: .controlK
+    case 0x0F: .controlO
     case 0x15: .controlU
     case 0x17: .controlW
     default: nil

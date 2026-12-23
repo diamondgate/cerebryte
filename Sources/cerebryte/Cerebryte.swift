@@ -24,6 +24,7 @@ struct Cerebryte: ParsableCommand {
     version: CerebryteVersion.current,
     subcommands: [
       Enroll.self, Whoami.self, Submit.self, Status.self, Jobs.self, Cancel.self, Policy.self, Metrics.self,
+      Tui.self,
     ]
   )
 
