@@ -24,6 +24,7 @@ import sys
 # one.
 MACOS_RUNNER_SWIFT = {"macos-26": "6.3.3"}
 
+MACOS_BUILD_JOB = "macos-build"
 MACOS_JOB = "macos-shard"
 LINUX_JOB = "linux"
 
