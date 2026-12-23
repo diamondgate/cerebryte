@@ -74,14 +74,20 @@ struct Environment: Sendable {
       connect: { address, logger in APICarrier(address: address, logger: logger) })
     environment.genericPasswords = LoginKeychain()
     environment.readSecret = TuiCredentials.readSecret(prompt:)
-    if isatty(0) == 1, isatty(1) == 1 {
-      // The credential helper is in a process group of its own, which a closed terminal does not hang up.
-      environment.openTerminal = { () throws(TerminalError) in
-        try StandardTerminalDevice.open(beforeEnding: { ChildGroups.running.killAll() })
-      }
-    }
+    if isatty(0) == 1, isatty(1) == 1 { environment.openTerminal = tuiTerminal() }
     environment.modelTransport = URLSessionModelTransport()
     return environment
+  }
+
+  /// Takes over the process's terminal for `tui` with `open`, so that a terminating signal that ends the client
+  /// first kills the groups of the credential helpers running, which a closed terminal does not hang up.
+  static func tuiTerminal(
+    killing groups: ChildGroups = .running,
+    open:
+      @escaping @Sendable (Int32, Int32, @escaping @Sendable () -> Void) throws(TerminalError) ->
+      any TerminalDevice = StandardTerminalDevice.open
+  ) -> @Sendable () throws(TerminalError) -> any TerminalDevice {
+    { () throws(TerminalError) in try open(0, 1) { groups.killAll() } }
   }
 }
 

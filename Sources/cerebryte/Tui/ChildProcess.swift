@@ -42,13 +42,14 @@ enum ChildProcess {
   /// is killed and reaped, and so is one whose task is canceled, at once.
   ///
   /// The child leads a process group of its own, so that stopping it to kill it never stops a process in this
-  /// process's group. It is not the terminal's foreground group: a Ctrl-C or a closed terminal does not reach it,
-  /// and reading the terminal would stop it until the deadline. Its group is held in `groups` while it runs, for
-  /// the client to kill as it ends (``ChildGroups/killAll()``); with every slot taken, no child is started.
-  /// Killing it kills what it started too: its group, and what left the group, found by following the process tree
-  /// down from it (``killTree(from:maximumPasses:)``). A process that has left both, such as one in a group of its
-  /// own whose parent had exited already, is not found, nor, rarely, one started while the tree is being stopped.
-  /// Such a process may hold the child's output open, so the output is not read past a kill.
+  /// process's group. It is not the terminal's foreground group: a Ctrl-C or a closed terminal does not reach
+  /// it, and reading the terminal would stop it until the deadline. Its group is held in `groups` while it
+  /// runs, for the client to kill as it ends (``ChildGroups/killAll()``); with every slot taken, or once the
+  /// client is ending, no child is started. Killing it kills what it started too: its group, and what left
+  /// the group, found by following the process tree down from it (``killTree(from:maximumPasses:signals:)``).
+  /// A process that has left both, such as one in a group of its own whose parent had exited already, is not
+  /// found, nor, rarely, one started while the tree is being stopped. Such a process may hold the child's
+  /// output open, so the output is not read past a kill.
   static func run(
     _ path: String, _ arguments: [String], environment: [String: String], timeout: Duration,
     groups: ChildGroups = .running
@@ -240,23 +241,25 @@ enum ChildProcess {
   }
 
   /// Stops the process group `root` leads, then `root` and the processes descended from it, then kills them
-  /// all: those found, children first, then the group, which reaches its members that have left the tree.
-  /// `root` must not yet be reaped, so that no other group can have its id. Each is stopped before its
-  /// children are listed. That narrows two windows without closing them: a fork under way when its parent is
-  /// stopped still completes, and a stopped parent blocked in `waitpid` still reaps, which frees the pid it
-  /// reaped. The walk ends after two passes in a row, a few milliseconds apart, find no new process, or after
-  /// `maximumPasses`, as when one refuses to stop and keeps forking; then what was found is killed.
+  /// all: those found below `root`, children first, then the group, which reaches its members that have left
+  /// the tree, then `root`. `root` must not yet be reaped, so that no other group can have its id. Each is
+  /// stopped before its children are listed. That narrows two windows without closing them: a fork under way
+  /// when its parent is stopped still completes, and a stopped parent blocked in `waitpid` still reaps, which
+  /// frees the pid it reaped. The walk ends after two passes in a row, a few milliseconds apart, find no new
+  /// process, or after `maximumPasses`, as when one refuses to stop and keeps forking; then what was found is
+  /// killed.
   ///
   /// No process in this process's own group is stopped, as one that has joined it may have: it is only
-  /// killed. The system hangs up every process in a group that is orphaned while one of its members is
-  /// stopped.
-  static func killTree(from root: pid_t, maximumPasses: Int = 32) {
+  /// killed. The system hangs up and continues every process in a group that is orphaned while one of its
+  /// members is stopped. While `root` lives, its parent, this process, keeps its group from being orphaned,
+  /// so `root` is killed last, once the rest of its group has been.
+  static func killTree(from root: pid_t, maximumPasses: Int = 32, signals: ProcessSignals = .system) {
     guard isKillable(root) else { return }
     let group = group(ledBy: root)
-    if let group { _ = killpg(group, SIGSTOP) }
+    if let group { signals.group(group, SIGSTOP) }
     var tree: [pid_t] = []
     func take(_ pid: pid_t) {
-      if getpgid(pid) != getpgrp() { _ = kill(pid, SIGSTOP) }
+      if getpgid(pid) != getpgrp() { signals.process(pid, SIGSTOP) }
       tree.append(pid)
     }
     take(root)
@@ -274,8 +277,9 @@ enum ChildProcess {
       }
       quietPasses = grew ? 0 : quietPasses + 1
     }
-    for pid in tree.reversed() { _ = kill(pid, SIGKILL) }
-    if let group { _ = killpg(group, SIGKILL) }
+    for pid in tree.dropFirst().reversed() { signals.process(pid, SIGKILL) }
+    if let group { signals.group(group, SIGKILL) }
+    signals.process(root, SIGKILL)
   }
 
   /// Whether `pid` may be stopped and killed as part of a tree: never launchd, this process, or a pid that `kill`
@@ -302,7 +306,7 @@ enum ChildProcess {
 /// The child a run started, so that canceling the run kills it at once. Its pid, and its group in a slot of
 /// `groups`, are held only until it is about to be reaped, or a wait for it fails, and it is killed, with what it
 /// started, at most once.
-private final class RunningChild: Sendable {
+final class RunningChild: Sendable {
   private struct State {
     var pid: pid_t?
     var canceled = false
@@ -377,26 +381,36 @@ final class ChildGroups: Sendable {
   private static let signaling: pid_t = -2
 
   private let slots: Slots
+  /// Set once ``killAll()`` has begun, for good.
+  private let ending = Atomic(false)
+  private let signals: ProcessSignals
 
-  init() { slots = Slots { _ in Atomic(Self.free) } }
+  init(signals: ProcessSignals = .system) {
+    slots = Slots { _ in Atomic(Self.free) }
+    self.signals = signals
+  }
 
-  /// A free slot, now reserved; nil when every one is taken.
+  /// A free slot, now reserved; nil when every one is taken, or once the client is ending.
   func reserve() -> Int? {
+    guard !ending.load(ordering: .sequentiallyConsistent) else { return nil }
     for slot in slots.indices where exchange(slot, from: Self.free, to: Self.reserved) { return slot }
     return nil
   }
 
   /// Holds the group `leader` leads in `slot`, unless no group may be signaled for it
-  /// (``ChildProcess/group(ledBy:)``).
+  /// (``ChildProcess/group(ledBy:)``). Once the client is ending, the group is killed at once, as the ending may
+  /// have looked at the slot before it was held. `leader` must not yet be reaped.
   func hold(_ leader: pid_t, in slot: Int) {
     guard let group = ChildProcess.group(ledBy: leader) else { return }
-    slots[slot].store(group, ordering: .releasing)
+    // Sequentially consistent with the ending's, so that one of the two sees the other.
+    slots[slot].store(group, ordering: .sequentiallyConsistent)
+    if ending.load(ordering: .sequentiallyConsistent) { signals.group(group, SIGKILL) }
   }
 
   /// Forgets the group held in `slot`, before its leader is reaped, waiting out a signal to it under way.
   func forget(_ slot: Int) {
     while true {
-      let held = slots[slot].load(ordering: .acquiring)
+      let held = slots[slot].load(ordering: .sequentiallyConsistent)
       if held != Self.signaling, exchange(slot, from: held, to: Self.reserved) { return }
     }
   }
@@ -404,23 +418,43 @@ final class ChildGroups: Sendable {
   /// Forgets the group held in `slot`, then frees the slot.
   func release(_ slot: Int) {
     forget(slot)
-    slots[slot].store(Self.free, ordering: .releasing)
+    slots[slot].store(Self.free, ordering: .sequentiallyConsistent)
   }
 
-  /// Kills every group held. What left a child's group is not reached.
+  /// Kills every group held, and from now on every group as it is held, and refuses new children. What left a
+  /// child's group is not reached. Two endings may run at once, as two terminating signals can: a group the other
+  /// is signaling is waited for and signaled again, so that neither ends the process before it is killed.
   func killAll() {
-    for slot in slots.indices {
-      let group = slots[slot].load(ordering: .acquiring)
-      guard group > 1, exchange(slot, from: group, to: Self.signaling) else { continue }
-      _ = killpg(group, SIGKILL)
-      slots[slot].store(group, ordering: .releasing)
+    ending.store(true, ordering: .sequentiallyConsistent)
+    for slot in slots.indices { killGroup(in: slot) }
+  }
+
+  private func killGroup(in slot: Int) {
+    while true {
+      let held = slots[slot].load(ordering: .sequentiallyConsistent)
+      if held == Self.signaling { continue }
+      guard held > 1 else { return }
+      guard exchange(slot, from: held, to: Self.signaling) else { continue }
+      signals.group(held, SIGKILL)
+      slots[slot].store(held, ordering: .sequentiallyConsistent)
+      return
     }
   }
 
   /// Whether `slot` held `expected`, and now holds `desired`.
   private func exchange(_ slot: Int, from expected: pid_t, to desired: pid_t) -> Bool {
     let (exchanged, _) = slots[slot].compareExchange(
-      expected: expected, desired: desired, ordering: .acquiringAndReleasing)
+      expected: expected, desired: desired, ordering: .sequentiallyConsistent)
     return exchanged
   }
+}
+
+/// How a kill sends its signals: to the system, or, in a test, to a record of them.
+struct ProcessSignals: Sendable {
+  /// Sends a signal to one process.
+  var process: @Sendable (pid_t, Int32) -> Void
+  /// Sends a signal to every process in a group.
+  var group: @Sendable (pid_t, Int32) -> Void
+
+  static let system = ProcessSignals(process: { _ = kill($0, $1) }, group: { _ = killpg($0, $1) })
 }
