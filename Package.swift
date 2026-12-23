@@ -80,6 +80,8 @@ var targets: [Target] = [
       "CerebryteCore", "CerebryteLocalAPI", "CerebryteMetrics", "CerebryteProtocol", "CerebryteStorage",
       .product(name: "Crypto", package: "swift-crypto"),
       .product(name: "Hummingbird", package: "hummingbird"),
+      // The connection limit's delegate protocol, which Hummingbird does not re-export.
+      .product(name: "HummingbirdCore", package: "hummingbird"),
       .product(name: "OpenAPIHummingbird", package: "swift-openapi-hummingbird"),
       .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
       .product(name: "Logging", package: "swift-log"),
