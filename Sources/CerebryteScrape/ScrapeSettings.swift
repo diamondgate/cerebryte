@@ -12,6 +12,9 @@ public struct ScrapeSettings: Equatable, Sendable {
   public var cacheSeconds: Int64 = 1
   /// Seconds between two `metrics_scrape_refused` lines for one reason; the refusals between are counted.
   public var refusalLogWindowSeconds: Int64 = 60
+  /// Connections the listener holds open at most; past it, new ones wait until one closes (docs/operations.md,
+  /// "Connection limits").
+  public var connectionsMaximum: Int64 = 8
 
   public init() {}
 
@@ -19,7 +22,16 @@ public struct ScrapeSettings: Equatable, Sendable {
     Setting(name: "metrics_scrape_cache_seconds", range: 1...60, keyPath: \.cacheSeconds),
     Setting(
       name: "metrics_scrape_refusal_log_window_seconds", range: 1...3_600, keyPath: \.refusalLogWindowSeconds),
+    connectionsLimit,
   ]
+
+  public static let connectionsLimit = Setting(
+    name: "metrics_scrape_connections_max", range: 2...64, keyPath: \.connectionsMaximum)
+
+  /// The listener's connection limit, for its process's descriptor check.
+  public var connectionLimit: DescriptorBudget.Listener {
+    DescriptorBudget.Listener(setting: Self.connectionsLimit.name, maximum: connectionsMaximum)
+  }
 
   /// A setting outside its range.
   public struct OutOfRange: Error, Equatable, CustomStringConvertible {

@@ -27,6 +27,14 @@ public enum MetricCatalog {
     "metrics_scrapes_total", .counter, "Requests to the scrape listener, by how each was answered.",
     labels: [.enumeration("result", ScrapeResult.self)])
 
+  public static let listenerConnections = MetricFamily(
+    "listener_connections", .gauge, "Connections a listener holds open.",
+    labels: [.enumeration("listener", ListenerLabel.self)])
+  public static let listenerAcceptPausedTotal = MetricFamily(
+    "listener_accept_paused_total", .counter,
+    "Times a listener reached its connection limit and stopped accepting until one closed.",
+    labels: [.enumeration("listener", ListenerLabel.self)])
+
   // MARK: Queue
 
   public static let queueJobs = MetricFamily(
@@ -337,7 +345,7 @@ public enum MetricCatalog {
   /// Every family, in the order above.
   public static let all: [MetricFamily] = [
     startTimeSeconds, buildInfo, metricsSeries, metricsSeriesDroppedTotal, metricsReadsTotal,
-    metricsScrapesTotal,
+    metricsScrapesTotal, listenerConnections, listenerAcceptPausedTotal,
     queueJobs, queueTransitionsTotal, queueRejectionsTotal, queueOldestWaitSeconds, queueJobsWithoutRecipient,
     queueRosterChangedTotal,
     nodes, nodeHeartbeatAgeSeconds, nodeOffersLapsedTotal, nodeOverCapacityTotal, nodeClockRefusalsTotal,

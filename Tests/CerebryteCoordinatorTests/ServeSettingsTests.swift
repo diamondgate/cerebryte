@@ -12,16 +12,33 @@ import Testing
   // Not covered: the development-only `--clock-offset-seconds`, whose line the command logs itself, before it hands
   // the offset over, so it would prove nothing.
 
-  /// `serve` in a fresh state directory holding a development fleet's trust file, with `arguments` and its control
-  /// API on `port`, by default one of the system's choosing.
-  private func launchServe(_ arguments: [String], port: Int = 0) throws -> LaunchedExecutable {
+  /// A fresh state directory holding a development fleet's trust file, in a directory that also takes `serve`'s
+  /// output.
+  func serveStateDirectory() throws -> (directory: TemporaryDirectory, state: String) {
     let directory = try TemporaryDirectory()
     let state = directory.file("state")
     guard mkdir(state, 0o700) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
     try Fleet().writeTrustFile(in: state)
-    return try LaunchedExecutable(
-      "cerebryte-coordinator", arguments: ["serve", "--state-dir", state, "--port", "\(port)"] + arguments,
-      outputIn: directory, keeping: directory)
+    return (directory, state)
+  }
+
+  /// `serve` in a fresh state directory holding a development fleet's trust file, with `arguments` and its control
+  /// API on `port`, by default one of the system's choosing, under `descriptorLimit` if one is given.
+  func launchServe(_ arguments: [String], port: Int = 0, descriptorLimit: Int64? = nil) throws
+    -> LaunchedExecutable
+  {
+    try launchServe(arguments, in: try serveStateDirectory(), port: port, descriptorLimit: descriptorLimit)
+  }
+
+  /// `serve` on `serve`'s state directory, as ``launchServe(_:port:descriptorLimit:)`` runs it.
+  func launchServe(
+    _ arguments: [String], in serve: (directory: TemporaryDirectory, state: String), port: Int = 0,
+    descriptorLimit: Int64? = nil
+  ) throws -> LaunchedExecutable {
+    try LaunchedExecutable(
+      "cerebryte-coordinator",
+      arguments: ["serve", "--state-dir", serve.state, "--port", "\(port)"] + arguments,
+      outputIn: serve.directory, keeping: serve.directory, descriptorLimit: descriptorLimit)
   }
 
   /// Each option as `--name value`, and the setting it is logged as: its name, with `_` for `-`.
@@ -91,6 +108,10 @@ import Testing
     ])
   }
 
+  @Test(.timeLimit(.minutes(1))) func serveHandsItsConnectionSettingsToTheListeners() async throws {
+    try await expectServeHandsOver([("connections-max", "129"), ("descriptors-reserved", "65")])
+  }
+
   @Test(.timeLimit(.minutes(1))) func serveHandsItsClockResetRefusalLogWindowToTheClockAPI() async throws {
     try await expectServeHandsOver([("clock-reset-refusal-log-window-seconds", "61")])
   }
@@ -100,6 +121,7 @@ import Testing
   {
     let (arguments, changed) = options([
       ("metrics-scrape-cache-seconds", "2"), ("metrics-scrape-refusal-log-window-seconds", "61"),
+      ("metrics-scrape-connections-max", "9"),
     ])
     let (process, _) = try await launchListening(on: "127.0.0.1") { port in
       try launchServe(["--metrics-listen", "127.0.0.1:\(port)"] + arguments)

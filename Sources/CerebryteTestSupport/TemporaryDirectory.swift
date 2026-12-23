@@ -33,3 +33,15 @@ public final class TemporaryDirectory {
     return (attributes[.posixPermissions] as? Int ?? -1) & 0o777
   }
 }
+
+/// Everything under `directory`, by path relative to it: each file's bytes, and nil for a directory.
+public func contents(ofDirectory directory: String) throws -> [String: Data?] {
+  var contents: [String: Data?] = [:]
+  for path in try FileManager.default.subpathsOfDirectory(atPath: directory) {
+    var isDirectory: ObjCBool = false
+    let full = "\(directory)/\(path)"
+    guard FileManager.default.fileExists(atPath: full, isDirectory: &isDirectory) else { continue }
+    contents[path] = isDirectory.boolValue ? .some(nil) : try Data(contentsOf: URL(fileURLWithPath: full))
+  }
+  return contents
+}

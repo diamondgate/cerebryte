@@ -49,14 +49,15 @@ struct Coordinator {
   func application(
     _ configuration: CoordinatorServer.Configuration = .init(), log: CapturedLog? = nil,
     sessionSettings: SessionSettings = SessionSettings(),
+    connectionSettings: ConnectionSettings = ConnectionSettings(),
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil
   ) throws -> some ApplicationProtocol {
     let logger =
       log.map { log in Logger(label: "test") { _ in log } } ?? Logger(label: "cerebryte-coordinator")
     return try CoordinatorServer.makeApplication(
       queue: queue, clockGuard: clockGuard, alerts: alertSink(logger, metrics: queue.metrics),
-      configuration: configuration, sessionSettings: sessionSettings, responderKey: responderKey,
-      logger: logger)
+      configuration: configuration, sessionSettings: sessionSettings, connectionSettings: connectionSettings,
+      responderKey: responderKey, logger: logger)
   }
 }
 

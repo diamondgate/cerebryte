@@ -289,6 +289,21 @@ public actor WorkerEngine {
     }
   }
 
+  /// Descriptors the worker holds back beside those open at its start and its scrape listener's socket and
+  /// connections, for its databases and the files it reads: fixed, not a setting. Not sized for its client's
+  /// connections to the coordinator or for what a job's task opens (docs/operations.md, "Connection limits").
+  static let descriptorsReserved: Int64 = 64
+
+  /// Refuses a scrape listener with `settings` when its socket, its connection limit with its burst, and the
+  /// ``descriptorsReserved``, together with the descriptors `usage` has open, could need more than its limit. `run`
+  /// checks before it makes or opens anything in its state directory, so a refused start changes nothing there.
+  public static func checkDescriptors(
+    scrape settings: ScrapeSettings, in usage: DescriptorBudget.Usage
+  ) throws(DescriptorBudget.Exceeded) {
+    try DescriptorBudget.check(
+      [settings.connectionLimit], reserved: descriptorsReserved, reserveSetting: nil, in: usage)
+  }
+
   /// The scrape listener over the worker's metrics, labeled with its node id, ready to run.
   private func scrapeListener(
     _ configuration: ScrapeListener.Configuration, onListening: @escaping @Sendable (Int?) async -> Void

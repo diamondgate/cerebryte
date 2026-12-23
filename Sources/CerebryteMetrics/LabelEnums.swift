@@ -344,6 +344,11 @@ public enum ScrapeResult: String, MetricLabelEnum {
   case failed
 }
 
+/// A listener of the process: the control API's, or the scrape listener.
+public enum ListenerLabel: String, MetricLabelEnum {
+  case api, scrape
+}
+
 /// The outcome of a session handshake.
 public enum HandshakeResult: String, MetricLabelEnum {
   case opened, refused

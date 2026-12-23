@@ -411,6 +411,10 @@ struct Run: AsyncParsableCommand {
   @Option(help: "Log metrics_scrape_refused at most once within this long for each reason.")
   var metricsScrapeRefusalLogWindowSeconds = ScrapeSettings().refusalLogWindowSeconds
 
+  @Option(
+    help: "Connections the scrape listener holds open at most; past it, new ones wait until one closes.")
+  var metricsScrapeConnectionsMax = ScrapeSettings().connectionsMaximum
+
   private static func scrapeAddress(_ text: String) throws -> ScrapeAddress {
     do {
       return try ScrapeAddress(parsing: text)
@@ -423,6 +427,7 @@ struct Run: AsyncParsableCommand {
     var settings = ScrapeSettings()
     settings.cacheSeconds = metricsScrapeCacheSeconds
     settings.refusalLogWindowSeconds = metricsScrapeRefusalLogWindowSeconds
+    settings.connectionsMaximum = metricsScrapeConnectionsMax
     return settings
   }
 
@@ -499,6 +504,10 @@ struct Run: AsyncParsableCommand {
     let limits = try limits
     let stateDirectory = state.stateDir
     let systemReserveBytes = systemReserveBytes
+    // Before anything in the state directory is made or opened, so a refused start changes none of it.
+    if metricsListen != nil {
+      try WorkerEngine.checkDescriptors(scrape: scrapeSettings, in: DescriptorBudget.current())
+    }
     // Made before anything starts, so a token that cannot be read or written stops the command.
     let scrape = try metricsListen.map { address in
       ScrapeListener.Configuration(
