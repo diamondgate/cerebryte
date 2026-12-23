@@ -12,11 +12,12 @@ public struct SubmittedJobs: Sendable {
   /// Records looked at per prune, the oldest first, so pruning never makes one submit slow.
   public static let pruneBatch = 256
 
-  /// How long past its spec's expiry, by this client's clock, a worker may still begin a job: the 120 s clock
-  /// tolerance past which a worker never begins one (docs/spec/worker.md, "Running an attempt"); 240 s more by the
-  /// coordinator's clock, for a worker whose clock is that far behind it as its heartbeat is still taken
-  /// (docs/spec/job-queue.md, "Fencing"); and 120 s more for this client's clock, which may have been up to that far
-  /// ahead of the coordinator's when it signed the spec, since the coordinator refuses a spec issued further ahead.
+  /// How long past its spec's expiry, by this client's clock as it prunes, a worker may still begin a job: the 120 s
+  /// clock tolerance past which a worker never begins one (docs/spec/worker.md, "Running an attempt"); 240 s more by
+  /// the coordinator's clock, for a worker whose clock is that far behind it as its heartbeat is still taken
+  /// (docs/spec/job-queue.md, "Fencing"); and 120 s more for this client's clock, which is at most that far ahead of
+  /// the coordinator's: the caller prunes only in a session it has opened, and the coordinator refuses a session
+  /// hello issued further ahead (`not_yet_valid`).
   static let latestStartPastExpiry: Int64 = 480
   /// The coordinator's default runtime grace (docs/spec/job-queue.md, "Runtime deadline"), as a margin: the worker
   /// itself stops a run at its maximum runtime.
@@ -48,7 +49,8 @@ public struct SubmittedJobs: Sendable {
 
   /// Removes, in one transaction, the records among the oldest ``pruneBatch`` recorded more than `retention` seconds
   /// before `now` whose jobs can no longer run at `now`; answers how many it removed. A record whose spec does not
-  /// parse is kept, since nothing shows that its job has ended.
+  /// parse is kept, since nothing shows that its job has ended. `now` must be read while a session the coordinator
+  /// accepted is open, which bounds this client's clock (``latestStartPastExpiry``).
   public func prune(at now: Int64, retainingFor retention: Int64) throws(SubmittedJobsUnavailable) -> Int {
     let (recordedBefore, overflow) = now.subtractingReportingOverflow(retention)
     guard !overflow else { return 0 }

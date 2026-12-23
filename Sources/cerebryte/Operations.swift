@@ -181,7 +181,9 @@ extension Invocation {
   }
 
   /// Records `job`'s spec before it is sent, so its result can be judged against it (``SubmittedJobs``), then prunes
-  /// the oldest records past their use.
+  /// the oldest records past their use. Only once the session is open, as `sealedJob` opened it with its directory
+  /// read: the coordinator took this client's hello, so this clock is at most 120 s ahead of the coordinator's, which
+  /// ``SubmittedJobs/prune(at:retainingFor:)`` relies on. Keep pruning after the session opens.
   private func record(_ job: SealedJob) throws(Failure) {
     let now = wholeSeconds(environment.wallClock.now())
     do {

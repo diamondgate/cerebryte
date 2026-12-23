@@ -358,6 +358,50 @@ func aJobSpecRetentionOutOfRangeIsRefused() async throws {
   }
 }
 
+/// Pruning trusts this client's clock only as far as the session hello the coordinator took: a submit whose session
+/// never opens, here for a clock too far ahead, prunes nothing.
+@Test(.timeLimit(.minutes(1)))
+func submitPrunesNothingBeforeItsSessionOpens() async throws {
+  let scene = try await CommandScene()
+  let ended = try scene.fleet.unsealedJobSpec(expiringAt: Fleet.start - 99 * 86_400)
+  try recordSpecs([(ended, Fleet.start - 100 * 86_400)], in: scene)
+  let seeded = try recordedJobIDs(in: scene)
+  scene.clock.advance(by: 1_000)
+  try await serving(scene) { coordinator in
+    let refused = await scene.run(["submit", "--verbose"], at: coordinator)
+    #expect(refused.status == 1)
+    #expect(refused.error.contains("refused: not_yet_valid"))
+    #expect(!refused.error.contains("job_specs_pruned"))
+    #expect(seeded.count == 1)
+    let left = try recordedJobIDs(in: scene)
+    #expect(left == seeded)
+  }
+}
+
+/// A prune that fails leaves every record as it was, is logged as a warning, and does not stop the job being sent.
+@Test(.timeLimit(.minutes(1)))
+func aPruneThatFailsIsLoggedAndTheJobIsSubmittedAllTheSame() async throws {
+  let scene = try await CommandScene()
+  let ended = try scene.fleet.unsealedJobSpec(expiringAt: Fleet.start - 99 * 86_400)
+  try recordSpecs([(ended, Fleet.start - 100 * 86_400)], in: scene)
+  try StateDatabase.open(ClientDatabase.kind, in: scene.state.path, at: Fleet.start).withConnection {
+    try $0.execute(
+      "CREATE TRIGGER submitted_jobs_no_delete BEFORE DELETE ON submitted_jobs BEGIN SELECT RAISE(ABORT, 'held'); END"
+    )
+  }
+  let before = try recordedJobIDs(in: scene)
+  try await serving(scene) { coordinator in
+    let submitted = await scene.run(["submit"], at: coordinator)
+    #expect(submitted.status == 0, "\(submitted.error)")
+    let id = try jobID(in: submitted.output)
+    #expect(submitted.error.contains("warning job_specs_prune_failed error="))
+    #expect(!submitted.error.contains("job_specs_pruned"))
+    let after = try recordedJobIDs(in: scene)
+    #expect(after == before.union([id]))
+    #expect(submitted.output.contains("state: queued\n"))
+  }
+}
+
 /// Records each spec in the client's database as if it had been submitted at its time.
 private func recordSpecs(_ specs: [(spec: Data, at: Int64)], in scene: CommandScene) throws {
   try StateDatabase.open(ClientDatabase.kind, in: scene.state.path, at: Fleet.start).withConnection {
