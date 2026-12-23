@@ -19,8 +19,8 @@ private let events: [(String, QueueEvent)] = [
   ("late_infrastructure_failure", .lateResult(.infrastructureFailure)),
   ("late_refused", .lateResult(.refused)), ("runtime_exceeded", .runtimeExceeded),
   ("cancel_while_held", .cancelWhileHeld), ("stopped_after_expiry", .stoppedAfterExpiry),
-  ("never_ran_canceled", .neverRanCancelled), ("never_ran_expired", .neverRanExpired),
-  ("late_refusal", .lateRefusal), ("late_refusal_canceled", .lateRefusalCancelled),
+  ("never_ran_canceled", .neverRanCanceled), ("never_ran_expired", .neverRanExpired),
+  ("late_refusal", .lateRefusal), ("late_refusal_canceled", .lateRefusalCanceled),
   ("late_refusal_expired", .lateRefusalExpired),
 ]
 
@@ -111,7 +111,7 @@ func infrastructureFailuresFollowRetrySafety(event: QueueEvent, cause: Transitio
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func cancellingARunningSideEffectsJobLeavesItsOutcomeUnknown() {
+@Test(.timeLimit(.minutes(1))) func cancelingARunningSideEffectsJobLeavesItsOutcomeUnknown() {
   for event in [QueueEvent.result(.canceled), .result(.infrastructureFailure), .nodeLost, .runtimeExceeded] {
     #expect(
       transition(from: .cancelRequested, on: event, retrySafety: .sideEffects, retry: .allowed)?.to
@@ -149,7 +149,7 @@ func infrastructureFailuresFollowRetrySafety(event: QueueEvent, cause: Transitio
     (.assigned, .cancelWhileHeld, Transition(to: .cancelRequested, reason: .cancelRequested)),
     (.cancelRequested, .cancelWhileHeld, Transition(to: .cancelRequested, reason: .cancelRequested)),
     (.assigned, .stoppedAfterExpiry, Transition(to: .cancelRequested, reason: .specExpired)),
-    (.cancelRequested, .neverRanCancelled, Transition(to: .canceled, reason: .cancelledBySubmitter)),
+    (.cancelRequested, .neverRanCanceled, Transition(to: .canceled, reason: .canceledBySubmitter)),
     (.cancelRequested, .neverRanExpired, Transition(to: .expired, reason: .specExpired)),
   ]
   for (state, event, expected) in held {
@@ -165,7 +165,7 @@ func infrastructureFailuresFollowRetrySafety(event: QueueEvent, cause: Transitio
 @Test(.timeLimit(.minutes(1))) func aLateRefusalResolvesAnOutcomeUnknownJobByWhatWasPending() {
   let refusals: [(QueueEvent, Transition)] = [
     (.lateRefusal, Transition(to: .queued, reason: .lateRefusal)),
-    (.lateRefusalCancelled, Transition(to: .canceled, reason: .lateRefusal)),
+    (.lateRefusalCanceled, Transition(to: .canceled, reason: .lateRefusal)),
     (.lateRefusalExpired, Transition(to: .expired, reason: .lateRefusal)),
   ]
   for (event, expected) in refusals {

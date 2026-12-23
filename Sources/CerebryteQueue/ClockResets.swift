@@ -99,7 +99,7 @@ extension JobQueue {
       try connection.holdClockReset(reset, at: now)
       return true
     }
-    if isNew { metrics.increment(MetricCatalogue.clockResetPublishedTotal) }
+    if isNew { metrics.increment(MetricCatalog.clockResetPublishedTotal) }
     return ClockResetHolding(
       nodeID: nodeID, replacesHighWater: reset.replacesHighWater, contentHash: reset.contentHash, isNew: isNew
     )

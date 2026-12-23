@@ -115,7 +115,7 @@ import Testing
 /// A `Retry-After` is honored up to the configured ceiling, however long the coordinator asks for.
 @Test(
   .timeLimit(.minutes(1)), arguments: [WorkerLimits.standard, try WorkerLimits(retryAfterCeilingSeconds: 30)])
-func aRetryAfterIsHonouredUpToItsCeiling(limits: WorkerLimits) async throws {
+func aRetryAfterIsHonoredUpToItsCeiling(limits: WorkerLimits) async throws {
   let setup = try EngineSetup(limits: limits)
   let engine = try setup.engine()
   try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: try setup.chain()))

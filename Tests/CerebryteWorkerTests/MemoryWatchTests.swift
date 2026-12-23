@@ -83,7 +83,7 @@ final class FakeMemoryWatch: MemoryWatch {
   #expect(logged.map(\.level) == [.warning])
   #expect(logged.map { $0.metadata["level"] } == ["warning"])
   #expect(
-    engine.metrics.series(MetricCatalogue.workerMemoryPressureEventsTotal) == [["level": "warning"]: 1])
+    engine.metrics.series(MetricCatalog.workerMemoryPressureEventsTotal) == [["level": "warning"]: 1])
 }
 
 /// Swap in use is read with each heartbeat and logged while an attempt runs and swap is in use.
@@ -93,7 +93,7 @@ final class FakeMemoryWatch: MemoryWatch {
   setup.memory.setSwap(3 << 30)
   try await setup.heartbeatRound(engine, reply: try setup.reply())
   #expect(setup.log.entries("swap_in_use").isEmpty)
-  #expect(engine.metrics.value(MetricCatalogue.workerSwapUsedBytes) == nil)
+  #expect(engine.metrics.value(MetricCatalog.workerSwapUsedBytes) == nil)
 
   try await setup.started(try setup.fleet.offer(try setup.fleet.diagnosticSpec()), on: engine)
   try await eventually { await engine.isRunningAttempts }
@@ -103,7 +103,7 @@ final class FakeMemoryWatch: MemoryWatch {
   let logged = setup.log.entries("swap_in_use")
   #expect(logged.map(\.level) == [.info])
   #expect(logged.map { $0.metadata["bytes"] } == ["\(3 << 30)"])
-  #expect(engine.metrics.value(MetricCatalogue.workerSwapUsedBytes) == 0)
+  #expect(engine.metrics.value(MetricCatalog.workerSwapUsedBytes) == 0)
 }
 
 /// The host's own detector and swap reading give sane values on the build Mac; no exact numbers.
@@ -122,7 +122,7 @@ final class FakeMemoryWatch: MemoryWatch {
 }
 
 /// Watching memory pressure stops when the watch is no longer wanted.
-@Test(.timeLimit(.minutes(1))) func theSystemPressureWatchEndsWhenCancelled() async throws {
+@Test(.timeLimit(.minutes(1))) func theSystemPressureWatchEndsWhenCanceled() async throws {
   let watching = Task {
     for await _ in SystemMemoryWatch().pressureEvents() {}
   }

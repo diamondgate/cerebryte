@@ -399,7 +399,7 @@ final class LogRecord: Sendable {
 
 /// A caller cancelled while its line waits on a held lock still gets the whole line, and is answered only once
 /// the line has been synced.
-@Test(.timeLimit(.minutes(1))) func aCancelledCallerIsAnsweredOnlyAfterItsLineIsSynced() async throws {
+@Test(.timeLimit(.minutes(1))) func aCanceledCallerIsAnsweredOnlyAfterItsLineIsSynced() async throws {
   try await withTemporaryDirectory { directory in
     let path = directory + "/audit.jsonl"
     let synced = SharedCount()

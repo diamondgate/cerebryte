@@ -37,9 +37,9 @@ public enum TransitionReason: String, Codable, Sendable, CaseIterable {
   /// stood, or late for a held side-effects offer.
   case startedByHeartbeat = "started_by_heartbeat"
   case specExpired = "spec_expired"
-  case cancelledBySubmitter = "canceled_by_submitter"
+  case canceledBySubmitter = "canceled_by_submitter"
   case cancelRequested = "cancel_requested"
-  case cancelledByWorker = "canceled_by_worker"
+  case canceledByWorker = "canceled_by_worker"
   case submitterNotActive = "submitter_not_active"
   case offerTimedOut = "offer_timed_out"
   case nodeSuspect = "node_suspect"
@@ -103,14 +103,14 @@ enum QueueEvent: Equatable {
   case stoppedAfterExpiry
   /// The node showed it never ran the attempt (not listing it, a start request or a refusal) while a cancel
   /// was pending.
-  case neverRanCancelled
+  case neverRanCanceled
   /// As `neverRanCancelled`, with only the spec's expiry pending.
   case neverRanExpired
   /// The node of an outcome-unknown job's attempt, never told to start it, refused it late: it never ran, and
   /// nothing was pending.
   case lateRefusal
   /// As `lateRefusal`, with a cancel pending.
-  case lateRefusalCancelled
+  case lateRefusalCanceled
   /// As `lateRefusal`, with the spec expired.
   case lateRefusalExpired
 }
@@ -142,7 +142,7 @@ func transition(
   case (.queued, .specExpired), (.assigned, .specExpired):
     return Transition(to: .expired, reason: .specExpired)
   case (.queued, .cancel), (.assigned, .cancel):
-    return Transition(to: .canceled, reason: .cancelledBySubmitter)
+    return Transition(to: .canceled, reason: .canceledBySubmitter)
   case (.assigned, .started): return Transition(to: .running, reason: .started)
   case (.assigned, .startedByHeartbeat): return Transition(to: .running, reason: .startedByHeartbeat)
   case (.assigned, .nodeLost) where sideEffects:
@@ -160,8 +160,8 @@ func transition(
     return Transition(to: .cancelRequested, reason: .cancelRequested)
   case (.assigned, .stoppedAfterExpiry) where sideEffects:
     return Transition(to: .cancelRequested, reason: .specExpired)
-  case (.cancelRequested, .neverRanCancelled) where sideEffects:
-    return Transition(to: .canceled, reason: .cancelledBySubmitter)
+  case (.cancelRequested, .neverRanCanceled) where sideEffects:
+    return Transition(to: .canceled, reason: .canceledBySubmitter)
   case (.cancelRequested, .neverRanExpired) where sideEffects:
     return Transition(to: .expired, reason: .specExpired)
   // A newer cancel replaces the one held: the job keeps waiting for its node.
@@ -172,9 +172,9 @@ func transition(
   case (.running, .result(.failed)), (.cancelRequested, .result(.failed)):
     return Transition(to: .failed, reason: .jobFailed)
   case (.running, .result(.canceled)):
-    return Transition(to: sideEffects ? .outcomeUnknown : .canceled, reason: .cancelledByWorker)
+    return Transition(to: sideEffects ? .outcomeUnknown : .canceled, reason: .canceledByWorker)
   case (.cancelRequested, .result(.canceled)):
-    return Transition(to: sideEffects ? .outcomeUnknown : .canceled, reason: .cancelledBySubmitter)
+    return Transition(to: sideEffects ? .outcomeUnknown : .canceled, reason: .canceledBySubmitter)
   case (.running, .result(.infrastructureFailure)), (.running, .nodeLost), (.running, .runtimeExceeded):
     let cause = infrastructureCause(of: event)
     if sideEffects { return Transition(to: .outcomeUnknown, reason: cause) }
@@ -192,7 +192,7 @@ func transition(
   case (.outcomeUnknown, .lateResult(.canceled)): return Transition(to: .canceled, reason: .lateResult)
   // It never ran: safe to run again, and not a retry, since nothing failed.
   case (.outcomeUnknown, .lateRefusal) where sideEffects: return Transition(to: .queued, reason: .lateRefusal)
-  case (.outcomeUnknown, .lateRefusalCancelled) where sideEffects:
+  case (.outcomeUnknown, .lateRefusalCanceled) where sideEffects:
     return Transition(to: .canceled, reason: .lateRefusal)
   case (.outcomeUnknown, .lateRefusalExpired) where sideEffects:
     return Transition(to: .expired, reason: .lateRefusal)

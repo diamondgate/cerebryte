@@ -235,7 +235,7 @@ func theStateAHeartbeatWasSignedUnderDecidesWhetherItsStaleRefusalIsAnAnswer(sig
   #expect(fleet.clock.unixSeconds - taken > tuning.nodeLostAfter)
   #expect(try node() == "\(taken) alive")
   #expect(
-    queue.metrics.value(MetricCatalogue.nodeHeartbeatsCreditedTotal, ["node": Fleet.mac]) == Double(credited))
+    queue.metrics.value(MetricCatalog.nodeHeartbeatsCreditedTotal, ["node": Fleet.mac]) == Double(credited))
   #expect(clockGuard.status.state == .ok)
   let reply = try await queue.heartbeat(try heartbeat())
   #expect(reply.attempts.map(\.attempt) == [offer.attempt])

@@ -197,7 +197,7 @@ func failureAfterALineIsNeverRetried(failure: any Error, expected: ProviderError
   #expect(transport.sendCount == 1)
 }
 
-@Test(.timeLimit(.minutes(1))) func cancellingStopsARetrySleep() async throws {
+@Test(.timeLimit(.minutes(1))) func cancelingStopsARetrySleep() async throws {
   let transport = FakeTransport(
     .answer(status: 529, lines: []), .answer(status: 200, lines: lines(of: textStream)))
   let clock = SuspendingClock()
@@ -212,7 +212,7 @@ func failureAfterALineIsNeverRetried(failure: any Error, expected: ProviderError
   #expect(clock.wasEntered)
 }
 
-@Test(.timeLimit(.minutes(1))) func cancellingTheReadIsNotAStreamEnd() async throws {
+@Test(.timeLimit(.minutes(1))) func cancelingTheReadIsNotAStreamEnd() async throws {
   let silent = HTTPStreamResponse(status: 200, headers: [:], lines: AsyncThrowingStream { _ in })
   let task = Task { try await silent.readEvents { _ in } }
   task.cancel()
@@ -441,7 +441,7 @@ func splitterRefusesInvalidUTF8(bytes: [UInt8]) {
     #expect(StubProtocol.requests(to: "elsewhere.invalid").isEmpty)
   }
 
-  @Test(.timeLimit(.minutes(1))) func cancellingTheLinesStopsTheURLSessionTask() async throws {
+  @Test(.timeLimit(.minutes(1))) func cancelingTheLinesStopsTheURLSessionTask() async throws {
     let transport = URLSessionModelTransport(protocolClasses: [StubProtocol.self])
     let response = try await transport.send(try stubRequest(to: "hang.invalid"))
 
@@ -490,7 +490,7 @@ func splitterRefusesInvalidUTF8(bytes: [UInt8]) {
       ("basic401.invalid", nil), ("proxy407.invalid", ProviderError.unreachable),
       ("certificate.invalid", .unreachable),
     ])
-  func cancelledChallengeEndsTheRequestWithItsStatus(host: String, expected: ProviderError?) async throws {
+  func canceledChallengeEndsTheRequestWithItsStatus(host: String, expected: ProviderError?) async throws {
     let transport = URLSessionModelTransport(protocolClasses: [StubProtocol.self])
     let clock = RecordingClock()
 
@@ -512,7 +512,7 @@ func splitterRefusesInvalidUTF8(bytes: [UInt8]) {
     #expect(RecordingSender.answers(to: host).isEmpty)
   }
 
-  @Test(.timeLimit(.minutes(1))) func sessionCancelOfAnUncancelledCallerIsUnreachable() async throws {
+  @Test(.timeLimit(.minutes(1))) func sessionCancelOfAnUncanceledCallerIsUnreachable() async throws {
     let transport = URLSessionModelTransport(protocolClasses: [StubProtocol.self])
 
     await #expect(throws: ProviderError.unreachable) {

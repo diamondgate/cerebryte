@@ -82,7 +82,7 @@ private struct SetBack {
   }
 
   func credits(_ node: String = Fleet.mac) -> Double? {
-    harness.queue.metrics.value(MetricCatalogue.nodeHeartbeatsCreditedTotal, ["node": node])
+    harness.queue.metrics.value(MetricCatalog.nodeHeartbeatsCreditedTotal, ["node": node])
   }
 
   var creditNotices: [QueueNotice] {
@@ -106,7 +106,7 @@ private struct SetBack {
   let setBack = try await SetBack()
   let harness = setBack.harness
   let latest = try harness.database.withConnection { try RequestFloorStore.latest(of: Fleet.mac, in: $0) }
-  let samples = harness.queue.metrics.series(MetricCatalogue.nodeClockSamplesTotal)
+  let samples = harness.queue.metrics.series(MetricCatalog.nodeClockSamplesTotal)
   var credited = 0
   while harness.clock.unixSeconds + JobObjects.heartbeatInterval - back < setBack.taken {
     try await setBack.pass()
@@ -128,7 +128,7 @@ private struct SetBack {
         highWater: setBack.taken))
   #expect(
     try harness.database.withConnection { try RequestFloorStore.latest(of: Fleet.mac, in: $0) } == latest)
-  #expect(harness.queue.metrics.series(MetricCatalogue.nodeClockSamplesTotal) == samples)
+  #expect(harness.queue.metrics.series(MetricCatalog.nodeClockSamplesTotal) == samples)
 
   try await setBack.pass()
   let issuedAt = harness.clock.unixSeconds - back
@@ -168,7 +168,7 @@ private struct SetBack {
   harness.clock.advance(by: 15)
   await expectRejection(.object(.replayed)) { try await harness.queue.heartbeat(taken) }
   #expect(
-    harness.queue.metrics.value(MetricCatalogue.nodeHeartbeatsCreditedTotal, ["node": Fleet.mac]) == nil)
+    harness.queue.metrics.value(MetricCatalog.nodeHeartbeatsCreditedTotal, ["node": Fleet.mac]) == nil)
 }
 
 /// What a stale heartbeat's `clock` may say that does not show its node set back since the last heartbeat taken.
@@ -296,12 +296,12 @@ func aStaleHeartbeatThatShowsNoSetBackCreditsNothing(_ unproven: UnprovenSetBack
   let setBack = try await SetBack()
   let harness = setBack.harness
   let queued = try await harness.submit()
-  let standing = harness.queue.metrics.series(MetricCatalogue.nodeClockStanding)
+  let standing = harness.queue.metrics.series(MetricCatalog.nodeClockStanding)
   try await setBack.pass()
   let heartbeat = try setBack.setBack()
   await expectRejection(.staleHeartbeat) { try await harness.queue.heartbeat(heartbeat) }
   #expect(try await harness.queue.job(queued.jobID, for: Fleet.laptop).state == .queued)
-  #expect(harness.queue.metrics.series(MetricCatalogue.nodeClockStanding) == standing)
+  #expect(harness.queue.metrics.series(MetricCatalog.nodeClockStanding) == standing)
   #expect(setBack.credits() == 1)
 }
 
@@ -343,7 +343,7 @@ func aStaleHeartbeatThatShowsNoSetBackCreditsNothing(_ unproven: UnprovenSetBack
   #expect(try setBack.node() == received)
   #expect(setBack.credits() == nil)
   #expect(
-    harness.queue.metrics.value(MetricCatalogue.nodeHeartbeatCreditFailuresTotal, ["node": Fleet.mac]) == 1)
+    harness.queue.metrics.value(MetricCatalog.nodeHeartbeatCreditFailuresTotal, ["node": Fleet.mac]) == 1)
   #expect(
     harness.notices.all.contains {
       if case .heartbeatCreditFailed(node: Fleet.mac, _) = $0 { true } else { false }
@@ -371,7 +371,7 @@ func aStaleHeartbeatThatShowsNoSetBackCreditsNothing(_ unproven: UnprovenSetBack
   #expect(try setBack.node() == received)
   #expect(setBack.credits() == nil)
   #expect(
-    harness.queue.metrics.value(MetricCatalogue.nodeHeartbeatCreditFailuresTotal, ["node": Fleet.mac]) == nil)
+    harness.queue.metrics.value(MetricCatalog.nodeHeartbeatCreditFailuresTotal, ["node": Fleet.mac]) == nil)
   #expect(
     !harness.notices.all.contains { if case .heartbeatCreditFailed = $0 { true } else { false } })
 }

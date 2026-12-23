@@ -3,7 +3,7 @@ import CerebryteCore
 /// Every metric the engine exports, compiled in (docs/spec/metrics.md). A name outside it cannot be recorded.
 /// Each family's labels say the values they may take; the families' names are the reserved names of
 /// `docs/operations.md`, spelled without the exported namespace.
-public enum MetricCatalogue {
+public enum MetricCatalog {
   // MARK: Process
 
   public static let startTimeSeconds = MetricFamily(
@@ -87,7 +87,7 @@ public enum MetricCatalogue {
     "Time since the coordinator took the node's newest metrics report.", labels: [.node])
   public static let nodeMetricsSamplesDroppedTotal = MetricFamily(
     "node_metrics_samples_dropped_total", .counter,
-    "Samples of a node's reports not kept: unknown to the catalogue, or past the caps.", labels: [.node])
+    "Samples of a node's reports not kept: unknown to the catalog, or past the caps.", labels: [.node])
   public static let nodeMetricsRunChangesTotal = MetricFamily(
     "node_metrics_run_changes_total", .counter,
     "Reports that replaced a node's held report of another run: its restarts, or two processes under one identity.",

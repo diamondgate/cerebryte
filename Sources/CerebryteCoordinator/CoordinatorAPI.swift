@@ -322,7 +322,7 @@ extension CoordinatorAPI {
 
   private func countMetricsRead(_ operation: OperationLabel, _ result: HandlingResult) {
     queue.metrics.increment(
-      MetricCatalogue.metricsReadsTotal, labels: [LabelValue(operation), LabelValue(result)])
+      MetricCatalog.metricsReadsTotal, labels: [LabelValue(operation), LabelValue(result)])
   }
 }
 
@@ -682,7 +682,7 @@ extension CoordinatorAPI {
       switch error {
       case .queue(let rejection), .refusedWithRosters(let rejection, _, _, _):
         queue.metrics.increment(
-          MetricCatalogue.queueRejectionsTotal,
+          MetricCatalog.queueRejectionsTotal,
           labels: [LabelValue(operation), LabelValue(Reason(token: rejection.reason))])
       default:
         break
@@ -696,7 +696,7 @@ extension CoordinatorAPI {
   /// The refusal of `operation` while the clock refuses new work, counted; nil while it takes work.
   func clockRefusal(of operation: OperationLabel) -> APIProblem? {
     guard let reason = clockGuard.status.state.refusalReason else { return nil }
-    queue.metrics.increment(MetricCatalogue.clockWorkRefusedTotal, labels: [LabelValue(operation)])
+    queue.metrics.increment(MetricCatalog.clockWorkRefusedTotal, labels: [LabelValue(operation)])
     return .clockRefused(reason: reason)
   }
 }

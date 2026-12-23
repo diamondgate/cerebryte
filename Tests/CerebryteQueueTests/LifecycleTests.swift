@@ -51,17 +51,17 @@ import Testing
   #expect(try await harness.claim() == nil)
 }
 
-@Test(.timeLimit(.minutes(1))) func cancellingAQueuedJobIsImmediate() async throws {
+@Test(.timeLimit(.minutes(1))) func cancelingAQueuedJobIsImmediate() async throws {
   let harness = try Harness()
   let job = try await harness.submit()
   let canceled = try await harness.queue.cancel(try harness.fleet.cancel(job.jobID), jobID: job.jobID)
   #expect(canceled.state == .canceled)
-  #expect(canceled.stateReason == .cancelledBySubmitter)
+  #expect(canceled.stateReason == .canceledBySubmitter)
   try await harness.heartbeat()
   #expect(try await harness.claim() == nil)
 }
 
-@Test(.timeLimit(.minutes(1))) func cancellingAnOfferedJobWithdrawsTheOffer() async throws {
+@Test(.timeLimit(.minutes(1))) func cancelingAnOfferedJobWithdrawsTheOffer() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   let offer = try await harness.offer()
@@ -71,7 +71,7 @@ import Testing
   await expectRejection(.staleAttempt) { try await harness.start(offer) }
 }
 
-@Test(.timeLimit(.minutes(1))) func cancellingARunningJobGoesThroughItsWorker() async throws {
+@Test(.timeLimit(.minutes(1))) func cancelingARunningJobGoesThroughItsWorker() async throws {
   let harness = try Harness()
   let offer = try await harness.running()
   let cancel = try harness.fleet.cancel(offer.jobID)
@@ -90,10 +90,10 @@ import Testing
 
   let canceled = try await harness.report(offer, .canceled)
   #expect(canceled.state == .canceled)
-  #expect(canceled.stateReason == .cancelledBySubmitter)
+  #expect(canceled.stateReason == .canceledBySubmitter)
 }
 
-@Test(.timeLimit(.minutes(1))) func cancellingARunningSideEffectsJobLeavesItsOutcomeUnknown() async throws {
+@Test(.timeLimit(.minutes(1))) func cancelingARunningSideEffectsJobLeavesItsOutcomeUnknown() async throws {
   let harness = try Harness()
   var schedule = Fleet.defaultSchedule
   schedule.retrySafety = .sideEffects
@@ -109,7 +109,7 @@ import Testing
   #expect(try await harness.report(offer, .succeeded).state == .succeeded)
 }
 
-@Test(.timeLimit(.minutes(1))) func cancellingAFinishedJobIsRefused() async throws {
+@Test(.timeLimit(.minutes(1))) func cancelingAFinishedJobIsRefused() async throws {
   let harness = try Harness()
   let offer = try await harness.running()
   try await harness.report(offer, .succeeded)
@@ -118,7 +118,7 @@ import Testing
   }
 }
 
-@Test(.timeLimit(.minutes(1))) func cancellingTwiceAnswersWithTheCancelledJob() async throws {
+@Test(.timeLimit(.minutes(1))) func cancelingTwiceAnswersWithTheCanceledJob() async throws {
   let harness = try Harness()
   let job = try await harness.submit()
   let cancel = try harness.fleet.cancel(job.jobID)
@@ -372,7 +372,7 @@ func aLostNodesRetryableJobIsRetriedAfterBackOff(safety: RetrySafety) async thro
   #expect(try await harness.report(offer, .succeeded).state == .succeeded)
 }
 
-@Test(.timeLimit(.minutes(1))) func aSuspendedSubmittersQueuedJobsAreCancelledAtOfferTime() async throws {
+@Test(.timeLimit(.minutes(1))) func aSuspendedSubmittersQueuedJobsAreCanceledAtOfferTime() async throws {
   let harness = try Harness()
   let job = try await harness.submit(by: Fleet.agent)
   let suspended = try harness.fleet.successor(of: harness.fleet.roster) { document in

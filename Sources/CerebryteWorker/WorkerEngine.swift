@@ -201,7 +201,7 @@ public actor WorkerEngine {
     }
     clockReport = report
     metrics.exportClock(environment.clockGuard.status)
-    metrics.set(MetricCatalogue.clockOffsetMeasured, to: 0)
+    metrics.set(MetricCatalog.clockOffsetMeasured, to: 0)
     gaugeCapacity()
   }
 
@@ -414,7 +414,7 @@ public actor WorkerEngine {
         }
       case (.toldStarted, .some), (.executing, .some):
         try finish(attempt.reference, from: attempt.phase, .canceled, exitCode: nil, reason: nil)
-        countRecovery(.cancelledRun)
+        countRecovery(.canceledRun)
       case (.toldStarted, .none):
         awaitingConfirmation.insert(attempt.reference)
       case (.executing, .none):
@@ -512,7 +512,7 @@ public actor WorkerEngine {
   /// Reads the swap in use while attempts run, and logs it when any is.
   private func readSwap() {
     guard isRunningAttempts, let used = environment.memory.swapUsedBytes() else { return }
-    metrics.set(MetricCatalogue.workerSwapUsedBytes, to: Double(used))
+    metrics.set(MetricCatalog.workerSwapUsedBytes, to: Double(used))
     guard used > 0 else { return }
     environment.logger.info("swap_in_use", metadata: ["bytes": "\(used)"])
   }
@@ -545,7 +545,7 @@ public actor WorkerEngine {
     watchPrekeyPublication()
     gaugeOutbox()
     let unanswered = uptime.seconds - lastAnsweredAt
-    metrics.set(MetricCatalogue.workerCoordinatorUnansweredSeconds, to: Double(unanswered))
+    metrics.set(MetricCatalog.workerCoordinatorUnansweredSeconds, to: Double(unanswered))
     // A node its roster takes out of service expects its heartbeats refused.
     guard unanswered > environment.alertThresholds.coordinatorUnreachableAfterSeconds, !unreachableRaised,
       !standing.isOutOfService
@@ -621,7 +621,7 @@ public actor WorkerEngine {
         "coordinator_reachable", metadata: ["unanswered_seconds": "\(uptime.seconds - lastAnsweredAt)"])
     }
     lastAnsweredAt = uptime.seconds
-    metrics.set(MetricCatalogue.workerCoordinatorUnansweredSeconds, to: 0)
+    metrics.set(MetricCatalog.workerCoordinatorUnansweredSeconds, to: 0)
   }
 
   /// Raises `clock_skew_suspected` for a refusal for a request's time window, once per episode, and not while a
@@ -871,7 +871,7 @@ public actor WorkerEngine {
   /// coordinator asks for it.
   func countResend(of objectType: ObjectType) {
     metrics.increment(
-      MetricCatalogue.workerRequestsResentTotal,
+      MetricCatalog.workerRequestsResentTotal,
       labels: [LabelValue(ObjectTypeLabel(objectType)), LabelValue(Reason.rosterChanged)])
     environment.logger.info(
       "request_resent_roster_changed", metadata: ["object_type": "\(objectType.name)"])

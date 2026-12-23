@@ -171,10 +171,10 @@ private actor SkewedNode {
   let raised = alerts.withLock { $0 }
   #expect(raised.filter { if case .clockOffsetRefused(Fleet.mac, _) = $0 { true } else { false } }.count == 1)
   #expect(
-    coordinator.queue.metrics.value(MetricCatalogue.nodeClockOffsetWithheldTotal, ["node": Fleet.mac]) == 3)
+    coordinator.queue.metrics.value(MetricCatalog.nodeClockOffsetWithheldTotal, ["node": Fleet.mac]) == 3)
   #expect(
     coordinator.queue.metrics.value(
-      MetricCatalogue.nodeClockStanding, ["node": Fleet.mac, "standing": "ok"]) == 1)
+      MetricCatalog.nodeClockStanding, ["node": Fleet.mac, "standing": "ok"]) == 1)
 }
 
 /// A vault node is refused at the vault's 2 s, where another node is only warned. The first heartbeat of each, its

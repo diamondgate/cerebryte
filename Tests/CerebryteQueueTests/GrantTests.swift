@@ -414,7 +414,7 @@ private func schedule(class jobClass: String = "build", memory: Int64 = 1 << 30,
 
 /// A permission outside the catalogue allows no narrowing: this binding would otherwise load, narrow nothing
 /// the node's permissions have, and leave it running every class.
-@Test(.timeLimit(.minutes(1))) func aNarrowingOnlyAnUncataloguedPermissionCouldTakeIsRefused() async throws {
+@Test(.timeLimit(.minutes(1))) func aNarrowingOnlyAnUncatalogedPermissionCouldTakeIsRefused() async throws {
   let harness = try Harness()
   #expect(throws: RosterRejection.scopeNotAllowed) {
     try harness.changeRoster { document in

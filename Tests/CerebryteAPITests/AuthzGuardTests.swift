@@ -169,24 +169,24 @@ struct AuthzGuardTests {
   }
 
   /// The permissions verifiers evaluate are compiled in; the registry must name exactly those.
-  @Test(.timeLimit(.minutes(1))) func theRegistryIsTheCompiledCatalogue() {
-    #expect(registry == Self.reservedPermissions.union(Permission.catalogue.map(\.name)))
+  @Test(.timeLimit(.minutes(1))) func theRegistryIsTheCompiledCatalog() {
+    #expect(registry == Self.reservedPermissions.union(Permission.catalog.map(\.name)))
   }
 
   /// What an operation declares is what its permission's catalogue entry enforces.
-  @Test(.timeLimit(.minutes(1))) func operationsDeclareTheirPermissionsCatalogueEntry() throws {
+  @Test(.timeLimit(.minutes(1))) func operationsDeclareTheirPermissionsCatalogEntry() throws {
     for op in operations where !Self.reservedPermissions.contains(op.authz?["permission"] as? String ?? "") {
       let name = op.authz?["permission"] as? String
-      let permission = try #require(Permission.catalogue.first { $0.name == name }, "\(op.id)")
+      let permission = try #require(Permission.catalog.first { $0.name == name }, "\(op.id)")
       let scopes = try #require(op.authz?["scopes"] as? [String], "\(op.id) scopes is not a list")
       #expect(
-        Set(scopes) == Set(permission.scopes.map(\.rawValue)), "\(op.id) scopes differ from the catalogue")
+        Set(scopes) == Set(permission.scopes.map(\.rawValue)), "\(op.id) scopes differ from the catalog")
       let floor =
         switch permission.floor {
         case .byTier: "by-tier"
         case .condition(let condition): condition.rawValue
         }
-      #expect(op.authz?["condition"] as? String == floor, "\(op.id) condition differs from the catalogue")
+      #expect(op.authz?["condition"] as? String == floor, "\(op.id) condition differs from the catalog")
     }
   }
 
@@ -370,10 +370,10 @@ struct AuthzGuardTests {
       #expect(op.authz?["transport"] as? String == "any", "\(op.id) is not offered on every transport")
       #expect(op.authz?["session"] as? String == "required", "\(op.id) may travel outside a session")
     }
-    let catalogued = try #require(Permission.catalogue.first { $0.name == "metrics.read" })
-    #expect(catalogued.scopes.isEmpty)
-    #expect(catalogued.floor == .condition(.none))
-    #expect(!catalogued.nodeOnly)
+    let cataloged = try #require(Permission.catalog.first { $0.name == "metrics.read" })
+    #expect(cataloged.scopes.isEmpty)
+    #expect(cataloged.floor == .condition(.none))
+    #expect(!cataloged.nodeOnly)
   }
 
   /// The handshake and the frames come before a session or are one, enrollment is never relayed, the health check

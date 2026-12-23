@@ -5,15 +5,15 @@ import Testing
 private func isValidName(_ name: String) -> Bool { name.wholeMatch(of: /[a-z][a-z0-9_]*/) != nil }
 
 @Suite(.timeLimit(.minutes(1)))
-struct CatalogueTests {
+struct CatalogTests {
   @Test(.timeLimit(.minutes(1))) func everyFamilyNameIsUnique() {
-    let names = MetricCatalogue.all.map(\.name)
+    let names = MetricCatalog.all.map(\.name)
     #expect(Set(names).count == names.count)
-    #expect(Set(MetricCatalogue.all.map(\.exportedName)).count == names.count)
+    #expect(Set(MetricCatalog.all.map(\.exportedName)).count == names.count)
   }
 
   @Test(.timeLimit(.minutes(1))) func everyNameAndLabelNameIsValid() {
-    for family in MetricCatalogue.all {
+    for family in MetricCatalog.all {
       #expect(isValidName(family.name), "\(family.name)")
       #expect(!family.name.hasPrefix("cerebryte_"), "\(family.name) carries the namespace twice")
       #expect(family.exportedName.hasPrefix("cerebryte_"))
@@ -29,19 +29,19 @@ struct CatalogueTests {
   }
 
   @Test(.timeLimit(.minutes(1))) func counterNamesEndInTotalAndNoOtherKindDoes() {
-    for family in MetricCatalogue.all {
+    for family in MetricCatalog.all {
       #expect(
         (family.kind == .counter) == family.name.hasSuffix("_total"), "\(family.name) is a \(family.kind)")
     }
   }
 
   @Test(.timeLimit(.minutes(1))) func aFamilysNameSaysItsUnit() {
-    for family in MetricCatalogue.all where family.unit != .none {
+    for family in MetricCatalog.all where family.unit != .none {
       #expect(
         family.name.contains("_\(family.unit.rawValue)"),
         "\(family.name) has the unit \(family.unit.rawValue)")
     }
-    for family in MetricCatalogue.all where family.unit == .none {
+    for family in MetricCatalog.all where family.unit == .none {
       for unit in ["seconds", "bytes", "millis"] {
         #expect(!family.name.hasSuffix("_\(unit)"), "\(family.name) names a unit it does not declare")
       }
@@ -49,15 +49,15 @@ struct CatalogueTests {
   }
 
   @Test(.timeLimit(.minutes(1))) func everyFamilyHasOneLineOfHelp() {
-    for family in MetricCatalogue.all {
+    for family in MetricCatalog.all {
       #expect(!family.help.isEmpty && !family.help.contains("\n"), "\(family.name)")
     }
   }
 
   @Test(.timeLimit(.minutes(1))) func familyNamedFindsEachFamilyAndNoOther() {
-    for family in MetricCatalogue.all { #expect(MetricCatalogue.family(named: family.name) == family) }
-    #expect(MetricCatalogue.family(named: "cerebryte_queue_jobs") == nil)
-    #expect(MetricCatalogue.family(named: "invented") == nil)
+    for family in MetricCatalog.all { #expect(MetricCatalog.family(named: family.name) == family) }
+    #expect(MetricCatalog.family(named: "cerebryte_queue_jobs") == nil)
+    #expect(MetricCatalog.family(named: "invented") == nil)
   }
 
   @Test(.timeLimit(.minutes(1))) func nodeIDsFollowTheRostersTokenRule() {
@@ -107,7 +107,7 @@ struct CatalogueTests {
     let guide = try String(contentsOf: Self.operationsGuide, encoding: .utf8)
     for name in Self.reservedNames {
       #expect(guide.contains("`\(name)"), "\(name) is not in docs/operations.md")
-      #expect(MetricCatalogue.family(named: name) != nil, "\(name) has no family")
+      #expect(MetricCatalog.family(named: name) != nil, "\(name) has no family")
     }
   }
 
@@ -135,7 +135,7 @@ struct CatalogueTests {
       "clock_work_refused_total": ["operation"],
     ]
     for (name, labels) in expected {
-      #expect(MetricCatalogue.family(named: name)?.labels.map(\.name) == labels, "\(name)")
+      #expect(MetricCatalog.family(named: name)?.labels.map(\.name) == labels, "\(name)")
     }
   }
 
@@ -150,7 +150,7 @@ struct CatalogueTests {
       "worker_capacity_memory_bytes", "worker_capacity_cpu_millis", "worker_coordinator_unanswered_seconds",
       "start_time_seconds", "build_info", "metrics_series", "metrics_series_dropped_total",
     ]
-    for name in planned { #expect(MetricCatalogue.family(named: name) != nil, "\(name)") }
+    for name in planned { #expect(MetricCatalog.family(named: name) != nil, "\(name)") }
   }
 
   private static var operationsGuide: URL {

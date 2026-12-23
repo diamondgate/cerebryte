@@ -74,7 +74,7 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
     let late = try await client.post("/nodes/heartbeat", try fleet.heartbeat(clock: behind()))
     #expect(try late.json(CarriedReset.self).reset == nil)
   }
-  #expect(coordinator.queue.metrics.value(MetricCatalogue.clockResetPublishedTotal) == 1)
+  #expect(coordinator.queue.metrics.value(MetricCatalog.clockResetPublishedTotal) == 1)
   let lines = log.all.filter { $0.1 == "clock_reset_published" }.map(\.2)
   #expect(lines.count == 2)
   #expect(lines.first?["outcome"] == "held")
@@ -129,10 +129,10 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
   }
   #expect(refused.map { $0["reason"] } == reasons)
   #expect(refused.first?["node_id"] == "\(Fleet.mac)")
-  let counted = coordinator.queue.metrics.series(MetricCatalogue.clockResetRefusedTotal)
+  let counted = coordinator.queue.metrics.series(MetricCatalog.clockResetRefusedTotal)
   #expect(counted[["reason": "signers_not_authorized"]] == 1)
   #expect(counted[["reason": "not_found"]] == 2)
-  #expect(coordinator.queue.metrics.value(MetricCatalogue.clockResetPublishedTotal) == nil)
+  #expect(coordinator.queue.metrics.value(MetricCatalog.clockResetPublishedTotal) == nil)
 }
 
 /// A reset for a node the roster has suspended is not held: its node takes no work to be reset for.
@@ -176,7 +176,7 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
   #expect(lines.map { $0["suppressed"] } == ["0", "3"])
   let reason = try #require(lines.first?["reason"]).description
   #expect(
-    coordinator.queue.metrics.series(MetricCatalogue.clockResetRefusedTotal)[[
+    coordinator.queue.metrics.series(MetricCatalog.clockResetRefusedTotal)[[
       "reason": Reason(token: reason).rawValue
     ]] == 5)
 }
@@ -219,11 +219,11 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
     #expect(claimed.status == .noContent)
   }
   let metrics = coordinator.queue.metrics
-  #expect(metrics.series(MetricCatalogue.clockWorkRefusedTotal).isEmpty)
+  #expect(metrics.series(MetricCatalog.clockWorkRefusedTotal).isEmpty)
   for operation in ["claimJob", "reportHeartbeat"] {
     #expect(
       metrics.value(
-        MetricCatalogue.queueRejectionsTotal, ["operation": operation, "reason": "signed_before_reset"]) == 1)
+        MetricCatalog.queueRejectionsTotal, ["operation": operation, "reason": "signed_before_reset"]) == 1)
   }
 }
 
@@ -260,7 +260,7 @@ private func behind(_ highWater: Int64 = futureMark) -> HeartbeatClock {
     #expect(try held.json(Publication.self).outcome == "held")
   }
   #expect(
-    coordinator.queue.metrics.series(MetricCatalogue.clockResetRefusedTotal) == [
+    coordinator.queue.metrics.series(MetricCatalog.clockResetRefusedTotal) == [
       ["reason": "reset_predates_coordinator_reset"]: 1
     ])
   #expect(log.lines("clock_reset_refused").map { $0["reason"] } == ["reset_predates_coordinator_reset"])
@@ -339,10 +339,10 @@ func aResetOfTheCoordinatorsMarkMustAgreeWithItsClockWithinItsRefuseLimit(refuse
     #expect(again.problem?.reason == "mark_mismatch")
   }
   let metrics = coordinator.queue.metrics
-  #expect(metrics.value(MetricCatalogue.clockResetAppliedTotal) == 1)
-  #expect(metrics.value(MetricCatalogue.clockResetPublishedTotal) == 1)
-  #expect(metrics.value(MetricCatalogue.clockWorkRefusedTotal, ["operation": "publishClockReset"]) == 1)
-  #expect(metrics.series(MetricCatalogue.clockResetRefusedTotal)[["reason": "mark_mismatch"]] == 2)
+  #expect(metrics.value(MetricCatalog.clockResetAppliedTotal) == 1)
+  #expect(metrics.value(MetricCatalog.clockResetPublishedTotal) == 1)
+  #expect(metrics.value(MetricCatalog.clockWorkRefusedTotal, ["operation": "publishClockReset"]) == 1)
+  #expect(metrics.series(MetricCatalog.clockResetRefusedTotal)[["reason": "mark_mismatch"]] == 2)
   let alert = try #require(log.all.first { $0.1 == "clock_reset_applied" })
   #expect(alert.2["alert"] == "true")
   #expect(alert.2["replaced_high_water"] == "\(futureMark)")

@@ -109,12 +109,12 @@ extension JobQueue {
       }
       let publication = try await publishPrekey(request)
       metrics.increment(
-        MetricCatalogue.prekeyPublicationsTotal,
+        MetricCatalog.prekeyPublicationsTotal,
         labels: [LabelValue(HandlingResult.accepted), LabelValue(Reason.none)])
       return publication
     } catch {
       metrics.increment(
-        MetricCatalogue.prekeyPublicationsTotal,
+        MetricCatalog.prekeyPublicationsTotal,
         labels: [LabelValue(HandlingResult.refused), LabelValue(Reason(token: error.reason))])
       throw error
     }
@@ -183,7 +183,7 @@ extension JobQueue {
       failingSealingChecks.remove(check)
     } catch {
       metrics.increment(
-        MetricCatalogue.sealingChecksFailedTotal, labels: [LabelValue(SealingCheckLabel(check))])
+        MetricCatalog.sealingChecksFailedTotal, labels: [LabelValue(SealingCheckLabel(check))])
       if failingSealingChecks.insert(check).inserted {
         alerts(.sealingCheckFailed(check: check, reason: error.reason))
       }

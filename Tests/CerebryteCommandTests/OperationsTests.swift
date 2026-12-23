@@ -83,7 +83,7 @@ func diagnosticSpecRangesAreThoseAJobIsRefusedOutside() async throws {
 }
 
 @Test(.timeLimit(.minutes(1)))
-func cancelReturnsTheCancelledJob() async throws {
+func cancelReturnsTheCanceledJob() async throws {
   let scene = try await CommandScene()
   try await serving(scene) { coordinator in
     let (submitted, canceled) = try await operating(scene, at: coordinator) {

@@ -17,8 +17,8 @@ private func rejected(_ objectType: String, _ reason: String) -> [String: String
 private func rosterRejections(_ queue: JobQueue) -> [[String: String]: Double] {
   var all: [[String: String]: Double] = [:]
   let families = [
-    (MetricCatalogue.rosterRejectionsTotal, "roster"),
-    (MetricCatalogue.rosterCheckpointRejectionsTotal, "roster-checkpoint"),
+    (MetricCatalog.rosterRejectionsTotal, "roster"),
+    (MetricCatalog.rosterCheckpointRejectionsTotal, "roster-checkpoint"),
   ]
   for (family, objectType) in families {
     for (labels, count) in queue.metrics.series(family) {

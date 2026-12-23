@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import cerebryte_tool_catalogue
+@testable import cerebryte_tool_catalog
 
 private let jobsPath = """
     /jobs:
@@ -39,18 +39,18 @@ private func summaryLiteral(in source: String) throws -> String {
 }
 
 @Test(.timeLimit(.minutes(1))) func generatesOneEntryPerOperation() throws {
-  let source = try CatalogueGenerator.source(fromYAML: spec(jobsPath, healthPath))
+  let source = try CatalogGenerator.source(fromYAML: spec(jobsPath, healthPath))
 
   #expect(source.matches(of: /operationID: "(\w+)"/).map { String($0.1) } == ["getHealth", "submitJob"])
 }
 
 @Test(.timeLimit(.minutes(1))) func entryCarriesTheOperationsFacts() throws {
-  let source = try CatalogueGenerator.source(fromYAML: spec(jobsPath))
+  let source = try CatalogGenerator.source(fromYAML: spec(jobsPath))
 
   #expect(
     source.contains(
       """
-          CatalogueOperation(
+          CatalogOperation(
             operationID: "submitJob",
             method: "post",
             path: "/jobs",
@@ -64,7 +64,7 @@ private func summaryLiteral(in source: String) throws -> String {
 }
 
 @Test(.timeLimit(.minutes(1))) func absentSessionAndRequestBodyAreNilAndUnsigned() throws {
-  let source = try CatalogueGenerator.source(fromYAML: spec(healthPath))
+  let source = try CatalogGenerator.source(fromYAML: spec(healthPath))
 
   #expect(source.contains("session: nil,\n      signedRequest: false),"))
 }
@@ -72,7 +72,7 @@ private func summaryLiteral(in source: String) throws -> String {
 @Test(.timeLimit(.minutes(1))) func pathLevelKeysAreNotOperations() throws {
   let shared = healthPath + "\n    parameters:\n      - name: id"
 
-  let source = try CatalogueGenerator.source(fromYAML: spec(shared))
+  let source = try CatalogGenerator.source(fromYAML: spec(shared))
 
   #expect(source.matches(of: /operationID:/).count == 1)
 }
@@ -81,7 +81,7 @@ private func summaryLiteral(in source: String) throws -> String {
   let yaml = spec("  /x:\n    get:\n      operationId: getX\n      summary: X")
 
   #expect(throws: GeneratorError.missing("x-cerebryte-authz", operation: "getX")) {
-    try CatalogueGenerator.source(fromYAML: yaml)
+    try CatalogGenerator.source(fromYAML: yaml)
   }
 }
 
@@ -92,7 +92,7 @@ func missingAuthzFactIsAnError(key: String) {
   let yaml = spec(healthPath.replacing("\(key):", with: "other:"))
 
   #expect(throws: GeneratorError.missing(key, operation: "getHealth")) {
-    try CatalogueGenerator.source(fromYAML: yaml)
+    try CatalogGenerator.source(fromYAML: yaml)
   }
 }
 
@@ -100,13 +100,13 @@ func missingAuthzFactIsAnError(key: String) {
   let yaml = spec(healthPath.replacing("operationId:", with: "other:"))
 
   #expect(throws: GeneratorError.missing("operationId", operation: "get /health")) {
-    try CatalogueGenerator.source(fromYAML: yaml)
+    try CatalogGenerator.source(fromYAML: yaml)
   }
 }
 
 @Test(.timeLimit(.minutes(1))) func documentWithoutPathsIsAnError() {
   #expect(throws: GeneratorError.noPaths) {
-    try CatalogueGenerator.source(fromYAML: "openapi: 3.1.0\n")
+    try CatalogGenerator.source(fromYAML: "openapi: 3.1.0\n")
   }
 }
 
@@ -115,7 +115,7 @@ func pathItemThatIsNotAMappingIsAnError(item: String) {
   let yaml = spec(healthPath, "  /x:\(item)")
 
   #expect(throws: GeneratorError.notAMapping(path: "/x")) {
-    try CatalogueGenerator.source(fromYAML: yaml)
+    try CatalogGenerator.source(fromYAML: yaml)
   }
 }
 
@@ -124,7 +124,7 @@ func sessionThatIsNotAStringIsAnError(value: String) {
   let yaml = spec(healthPath.replacing("transport: any", with: "transport: any\n        session:\(value)"))
 
   #expect(throws: GeneratorError.notAString("session", operation: "getHealth")) {
-    try CatalogueGenerator.source(fromYAML: yaml)
+    try CatalogGenerator.source(fromYAML: yaml)
   }
 }
 
@@ -132,21 +132,21 @@ func sessionThatIsNotAStringIsAnError(value: String) {
   let other = healthPath.replacing("/health:", with: "/alive:")
 
   #expect(throws: GeneratorError.duplicateOperationID("getHealth")) {
-    try CatalogueGenerator.source(fromYAML: spec(healthPath, other))
+    try CatalogGenerator.source(fromYAML: spec(healthPath, other))
   }
 }
 
 @Test(.timeLimit(.minutes(1))) func outputIsDeterministic() throws {
-  let first = try CatalogueGenerator.source(fromYAML: spec(jobsPath, healthPath))
+  let first = try CatalogGenerator.source(fromYAML: spec(jobsPath, healthPath))
 
-  #expect(try CatalogueGenerator.source(fromYAML: spec(jobsPath, healthPath)) == first)
-  #expect(try CatalogueGenerator.source(fromYAML: spec(healthPath, jobsPath)) == first)
+  #expect(try CatalogGenerator.source(fromYAML: spec(jobsPath, healthPath)) == first)
+  #expect(try CatalogGenerator.source(fromYAML: spec(healthPath, jobsPath)) == first)
 }
 
 @Test(.timeLimit(.minutes(1))) func stringsAreEscaped() throws {
   let yaml = spec(healthPath.replacing("Liveness check", with: #""a \"b\" \\(c)\nd""#))
 
-  let literal = try summaryLiteral(in: CatalogueGenerator.source(fromYAML: yaml))
+  let literal = try summaryLiteral(in: CatalogGenerator.source(fromYAML: yaml))
 
   #expect(literal == #""a \"b\" \\(c)\nd""#)
   // These escapes mean the same in JSON as in Swift, so decoding the literal gives back the summary.
@@ -156,7 +156,7 @@ func sessionThatIsNotAStringIsAnError(value: String) {
 @Test(.timeLimit(.minutes(1))) func controlCharactersAreEscaped() throws {
   let yaml = spec(healthPath.replacing("Liveness check", with: #""a\r\t\x01\x7f""#))
 
-  let literal = try summaryLiteral(in: CatalogueGenerator.source(fromYAML: yaml))
+  let literal = try summaryLiteral(in: CatalogGenerator.source(fromYAML: yaml))
 
   #expect(literal == #""a\r\t\u{1}\u{7f}""#)
 }

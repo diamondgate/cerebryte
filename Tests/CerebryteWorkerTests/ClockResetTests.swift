@@ -72,11 +72,11 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
       == .clockResetApplied(
         replacedHighWater: mark, highWater: Fleet.start,
         resetHash: try SignedObject(parsing: reset).contentHash.lowercaseHex))
-  #expect(engine.metrics.value(MetricCatalogue.clockResetAppliedTotal) == 1)
-  #expect(engine.metrics.value(MetricCatalogue.clockEventsTotal, ["event": "reset_applied"]) == 1)
-  #expect(engine.metrics.value(MetricCatalogue.clockHighWaterTimestampSeconds) == Double(Fleet.start))
-  #expect(engine.metrics.value(MetricCatalogue.clockEventsTotal, ["event": "quarantine_completed"]) == 1)
-  #expect(engine.metrics.value(MetricCatalogue.clockState, ["state": "ok"]) == 1)
+  #expect(engine.metrics.value(MetricCatalog.clockResetAppliedTotal) == 1)
+  #expect(engine.metrics.value(MetricCatalog.clockEventsTotal, ["event": "reset_applied"]) == 1)
+  #expect(engine.metrics.value(MetricCatalog.clockHighWaterTimestampSeconds) == Double(Fleet.start))
+  #expect(engine.metrics.value(MetricCatalog.clockEventsTotal, ["event": "quarantine_completed"]) == 1)
+  #expect(engine.metrics.value(MetricCatalog.clockState, ["state": "ok"]) == 1)
   #expect(setup.log.entries("development_key_accepted").map { $0.metadata["object_type"] } == ["clock-reset"])
   // The next heartbeat names it, so the coordinator takes it though it is older than the last one taken.
   let next = try await round(setup, engine, carrying: reset)
@@ -134,7 +134,7 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
   }
   #expect(
     setup.log.entries("clock_reset_refused").map { $0.metadata["reason"] } == refusals.map { .string($0.1) })
-  #expect(engine.metrics.series(MetricCatalogue.clockResetRefusedTotal).values.reduce(0, +) == 6)
+  #expect(engine.metrics.series(MetricCatalog.clockResetRefusedTotal).values.reduce(0, +) == 6)
   #expect(await engine.environment.clockGuard.status.highWater == mark)
   #expect(!setup.alerts.all.contains { if case .clockResetApplied = $0 { true } else { false } })
 }
@@ -161,7 +161,7 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
   _ = try await round(setup, engine, carrying: reset)
   #expect(
     setup.log.entries("clock_reset_refused").map { $0.metadata["reason"] } == ["not_behind", "mark_mismatch"])
-  #expect(engine.metrics.value(MetricCatalogue.clockResetAppliedTotal) == 1)
+  #expect(engine.metrics.value(MetricCatalog.clockResetAppliedTotal) == 1)
 }
 
 /// Under production trust a reset needs a vault node's identity key with a console's presence key, as a roster does.
@@ -195,7 +195,7 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
   await engine.watch()
   #expect(!handoff.isWaiting)
   #expect(await engine.environment.clockGuard.status.highWater == Fleet.start)
-  #expect(engine.metrics.value(MetricCatalogue.clockResetAppliedTotal) == 1)
+  #expect(engine.metrics.value(MetricCatalog.clockResetAppliedTotal) == 1)
 }
 
 /// What the worker refuses of a reset handed over is logged with its source; a file larger than any reset is

@@ -19,9 +19,9 @@ public struct AlertSink: Sendable {
   }
 
   public func raise(_ alert: AlertLabel, _ details: Logger.Metadata = [:]) {
-    metrics.increment(MetricCatalogue.alertsTotal, labels: [LabelValue(alert)])
+    metrics.increment(MetricCatalog.alertsTotal, labels: [LabelValue(alert)])
     metrics.set(
-      MetricCatalogue.alertLastRaisedTimestampSeconds, to: clock.now().timeIntervalSince1970,
+      MetricCatalog.alertLastRaisedTimestampSeconds, to: clock.now().timeIntervalSince1970,
       labels: [LabelValue(alert)])
     var metadata = details
     metadata["alert"] = "true"

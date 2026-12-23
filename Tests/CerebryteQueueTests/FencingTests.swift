@@ -146,7 +146,7 @@ func aLateResultFromTheAssignedNodeResolvesAnOutcomeUnknownJob(outcome: Outcome,
   #expect(try harness.scalar("SELECT count(*) FROM node_events") == 0)
 }
 
-@Test(.timeLimit(.minutes(1))) func aHeartbeatListingASupersededOrCancelledOfferWithdrawsIt() async throws {
+@Test(.timeLimit(.minutes(1))) func aHeartbeatListingASupersededOrCanceledOfferWithdrawsIt() async throws {
   let harness = try Harness()
   _ = try await harness.submit()
   let lapsed = try await harness.offer()
@@ -154,10 +154,10 @@ func aLateResultFromTheAssignedNodeResolvesAnOutcomeUnknownJob(outcome: Outcome,
   let newer = try await harness.offer(to: Fleet.otherMac)
   #expect(newer.attempt == 2)
   _ = try await harness.submit()
-  let cancelledOffer = try await harness.offer()
+  let canceledOffer = try await harness.offer()
   _ = try await harness.queue.cancel(
-    try harness.fleet.cancel(cancelledOffer.jobID), jobID: cancelledOffer.jobID)
-  let replies = try await harness.heartbeat(running: [reference(lapsed), reference(cancelledOffer)])
+    try harness.fleet.cancel(canceledOffer.jobID), jobID: canceledOffer.jobID)
+  let replies = try await harness.heartbeat(running: [reference(lapsed), reference(canceledOffer)])
   #expect(replies.statuses == [.withdrawn, .withdrawn])
   #expect(
     try harness.scalar("SELECT count(*) FROM job_events WHERE reason = 'fenced_superseded'") == 2)

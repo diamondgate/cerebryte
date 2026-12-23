@@ -79,7 +79,7 @@ private func refuse(_ harness: Harness, carried: Bool) async {
     _ = try await harness.queue.claim(try harness.fleet.claim(by: Fleet.mac, waitSeconds: 0))
   }
   #expect(
-    harness.queue.metrics.value(MetricCatalogue.nodeClockOffsetWithheldTotal, ["node": Fleet.mac]) == 2)
+    harness.queue.metrics.value(MetricCatalog.nodeClockOffsetWithheldTotal, ["node": Fleet.mac]) == 2)
 }
 
 /// While a node is `refused`, a heartbeat that lists an offer it holds is taken, and the offer `withdrawn`, ended
@@ -141,8 +141,8 @@ private func refuse(_ harness: Harness, carried: Bool) async {
   #expect(
     harness.notices.all.filter { if case .clockStandingChanged = $0 { true } else { false } }.count == 6)
   #expect(
-    harness.queue.metrics.value(MetricCatalogue.nodeClockOffsetWithheldTotal, ["node": Fleet.mac]) == 6)
-  #expect(harness.queue.metrics.value(MetricCatalogue.nodeExclusionsTotal, ["node": Fleet.mac]) == nil)
+    harness.queue.metrics.value(MetricCatalog.nodeClockOffsetWithheldTotal, ["node": Fleet.mac]) == 6)
+  #expect(harness.queue.metrics.value(MetricCatalog.nodeExclusionsTotal, ["node": Fleet.mac]) == nil)
 }
 
 /// A lapsed `side_effects` offer is held until its node's next heartbeat signed after the claim, as the node may have
@@ -187,14 +187,14 @@ private func refuse(_ harness: Harness, carried: Bool) async {
   await harness.queue.clockStandingChanged(try #require(headerOnly(harness, ahead: 6, limits: limits)))
   await harness.queue.clockStandingChanged(try #require(headerOnly(harness, ahead: 0, limits: limits)))
   #expect(try await harness.job(job.jobID).attempts.last?.endReason == .clockOffset)
-  #expect(harness.queue.metrics.value(MetricCatalogue.nodeExclusionsTotal, ["node": Fleet.mac]) == nil)
+  #expect(harness.queue.metrics.value(MetricCatalog.nodeExclusionsTotal, ["node": Fleet.mac]) == nil)
 
   #expect(try await harness.offer().attempt == 2)
   harness.clock.advance(by: 61)
   try await harness.heartbeat()
   try await harness.queue.sweep()
   #expect(try await harness.job(job.jobID).attempts.last?.endReason == .offerTimedOut)
-  #expect(harness.queue.metrics.value(MetricCatalogue.nodeExclusionsTotal, ["node": Fleet.mac]) == 1)
+  #expect(harness.queue.metrics.value(MetricCatalog.nodeExclusionsTotal, ["node": Fleet.mac]) == 1)
 }
 
 /// A vault node is judged by the lesser of the vault's limits and the fleet's, never looser.

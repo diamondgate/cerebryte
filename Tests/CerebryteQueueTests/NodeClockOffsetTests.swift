@@ -34,7 +34,7 @@ extension NodeClockOffsets {
 }
 
 private func samples(_ metrics: MetricRegistry, _ result: String) -> Double? {
-  metrics.value(MetricCatalogue.nodeClockSamplesTotal, ["node": Fleet.mac, "result": result])
+  metrics.value(MetricCatalog.nodeClockSamplesTotal, ["node": Fleet.mac, "result": result])
 }
 
 /// A node 2 s ahead, 10 ms each way from the coordinator, which held its heartbeat 3 ms: the echo of the exchange
@@ -45,7 +45,7 @@ private func samples(_ metrics: MetricRegistry, _ result: String) -> Double? {
   offsets.exchanged(
     by: Fleet.mac, reporting: clock(sentAt: start + 2_000), receivedAt: start + 10, repliedAt: start + 13)
   #expect(offsets.estimate(of: Fleet.mac) == nil)
-  #expect(metrics.value(MetricCatalogue.nodeClockOffsetSeconds, ["node": Fleet.mac]) == nil)
+  #expect(metrics.value(MetricCatalog.nodeClockOffsetSeconds, ["node": Fleet.mac]) == nil)
   offsets.exchanged(
     by: Fleet.mac,
     reporting: clock(
@@ -55,11 +55,11 @@ private func samples(_ metrics: MetricRegistry, _ result: String) -> Double? {
   let estimate = try #require(offsets.estimate(of: Fleet.mac))
   #expect(estimate.sample.lowest == 1_989)
   #expect(estimate.sample.highest == 2_011)
-  #expect(metrics.value(MetricCatalogue.nodeClockOffsetSeconds, ["node": Fleet.mac]) == 2)
+  #expect(metrics.value(MetricCatalog.nodeClockOffsetSeconds, ["node": Fleet.mac]) == 2)
   // Within 11 ms when the heartbeat was received, and 15 s later, as the echo is, within 7.511 ms more: 500 ppm of
   // those 15 s and of the sample's 22 ms width.
   #expect(estimate.dispersionMicroseconds == 7_511)
-  let bound = try #require(metrics.value(MetricCatalogue.nodeClockOffsetBoundSeconds, ["node": Fleet.mac]))
+  let bound = try #require(metrics.value(MetricCatalog.nodeClockOffsetBoundSeconds, ["node": Fleet.mac]))
   #expect(abs(bound - 0.018511) < 1e-9)
   #expect(samples(metrics, "taken") == 1)
 }
@@ -205,7 +205,7 @@ private func exchange(
   let estimate = try #require(offsets.estimate(of: Fleet.mac))
   #expect(estimate.sample.lowest == 2_994)
   #expect(estimate.sample.highest == 3_015)
-  #expect(metrics.value(MetricCatalogue.nodeClockOffsetSeconds, ["node": Fleet.mac]) == 3.0045)
+  #expect(metrics.value(MetricCatalog.nodeClockOffsetSeconds, ["node": Fleet.mac]) == 3.0045)
 }
 
 /// After 8 h without an exchange, the narrow samples from before are widened by the drift those hours allow, so the
@@ -228,7 +228,7 @@ func anEstimateGrownStaleGivesWayToTheNextExchangeAtOnce(behind: Int64) throws {
   #expect(estimate.sample.highest == behind + 15)
   #expect(samples(metrics, "reset") == (behind == 3_000 ? 1 : nil))
   // Its bound is the sample's 10.5 ms and the drift in the 15 s and 21 ms since it began: 500 ppm, 7.511 ms.
-  let bound = try #require(metrics.value(MetricCatalogue.nodeClockOffsetBoundSeconds, ["node": Fleet.mac]))
+  let bound = try #require(metrics.value(MetricCatalog.nodeClockOffsetBoundSeconds, ["node": Fleet.mac]))
   #expect(abs(bound - 0.018011) < 1e-9)
 }
 
@@ -255,8 +255,8 @@ func anEstimateGrownStaleGivesWayToTheNextExchangeAtOnce(behind: Int64) throws {
   exchange(offsets, sentAt: start + 30_000)
   #expect(offsets.estimate(of: Fleet.mac) == nil)
   #expect(samples(metrics, "reset") == 1)
-  #expect(metrics.value(MetricCatalogue.nodeClockOffsetSeconds, ["node": Fleet.mac]) == nil)
-  #expect(metrics.value(MetricCatalogue.nodeClockOffsetBoundSeconds, ["node": Fleet.mac]) == nil)
+  #expect(metrics.value(MetricCatalog.nodeClockOffsetSeconds, ["node": Fleet.mac]) == nil)
+  #expect(metrics.value(MetricCatalog.nodeClockOffsetBoundSeconds, ["node": Fleet.mac]) == nil)
   // Nothing held, nothing to count; the answer it got is still the one the next heartbeat completes.
   exchange(offsets, sentAt: start + 45_000)
   #expect(samples(metrics, "reset") == 1)
@@ -275,16 +275,16 @@ func anEstimateGrownStaleGivesWayToTheNextExchangeAtOnce(behind: Int64) throws {
       sentAt: start + 15_000,
       echo: HeartbeatExchange(sentAtMilliseconds: start, receivedAtMilliseconds: start + 4)),
     receivedAt: start + 15_000, repliedAt: start + 15_000)
-  #expect(metrics.value(MetricCatalogue.nodeClockStanding, ["node": Fleet.mac, "standing": "ok"]) == 1)
+  #expect(metrics.value(MetricCatalog.nodeClockStanding, ["node": Fleet.mac, "standing": "ok"]) == 1)
   #expect(
-    metrics.value(MetricCatalogue.nodeClockStanding, ["node": Fleet.mac, "standing": "unmeasured"]) == 0)
+    metrics.value(MetricCatalog.nodeClockStanding, ["node": Fleet.mac, "standing": "unmeasured"]) == 0)
   offsets.retain([Fleet.otherMac])
   #expect(offsets.estimate(of: Fleet.mac) == nil)
   #expect(offsets.standing(of: Fleet.mac) == nil)
-  #expect(metrics.value(MetricCatalogue.nodeClockStanding, ["node": Fleet.mac, "standing": "ok"]) == nil)
+  #expect(metrics.value(MetricCatalog.nodeClockStanding, ["node": Fleet.mac, "standing": "ok"]) == nil)
   // Its gauges go with it, under the same lock, whatever the registry's own pruning does meanwhile.
-  #expect(metrics.value(MetricCatalogue.nodeClockOffsetSeconds, ["node": Fleet.mac]) == nil)
-  #expect(metrics.value(MetricCatalogue.nodeClockOffsetBoundSeconds, ["node": Fleet.mac]) == nil)
+  #expect(metrics.value(MetricCatalog.nodeClockOffsetSeconds, ["node": Fleet.mac]) == nil)
+  #expect(metrics.value(MetricCatalog.nodeClockOffsetBoundSeconds, ["node": Fleet.mac]) == nil)
 }
 
 /// The queue measures with the window it is given, taken within the setting's range.

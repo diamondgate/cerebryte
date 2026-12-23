@@ -319,15 +319,15 @@ public struct WorkerVerifier: Sendable {
     }
 
     let checked: CheckedObject
-    let canceller: RosterIdentity
+    let canceler: RosterIdentity
     do {
       checked = try verifier.check(
         encoded, expecting: .jobCancel, signers: roster, highestEpochSeen: highestEpochSeen)
-      canceller = try signer(of: checked.object)
+      canceler = try signer(of: checked.object)
     } catch {
       throw .object(error)
     }
-    guard JobObjects.submitterKinds.contains(canceller.kind) else { throw .wrongIdentityKind }
+    guard JobObjects.submitterKinds.contains(canceler.kind) else { throw .wrongIdentityKind }
     let body: CancelBody
     do {
       body = try StrictJSONBody.decode(CancelBody.self, from: checked.object.body)
@@ -335,9 +335,9 @@ public struct WorkerVerifier: Sendable {
       throw .body(error)
     }
     guard body.jobID == target.jobID else { throw .jobMismatch }
-    guard canceller.id == target.submitter else { throw .notOwn }
+    guard canceler.id == target.submitter else { throw .notOwn }
     let decision = GrantEvaluator(roster: roster).evaluate(
-      .jobsCancel, by: canceller.id, attributes: RequestAttributes(jobClass: target.jobClass, own: true),
+      .jobsCancel, by: canceler.id, attributes: RequestAttributes(jobClass: target.jobClass, own: true),
       evidence: AuthorizationEvidence(checked), at: wholeSeconds(clock.now()))
     if case .denied(let denial) = decision { throw .permissionDenied(denial) }
     return AcceptedCancel(

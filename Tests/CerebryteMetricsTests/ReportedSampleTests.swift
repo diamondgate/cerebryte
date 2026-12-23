@@ -6,20 +6,20 @@ import Testing
 /// exactly its labels and each value one of its compiled set (docs/spec/metrics.md, "Worker reports").
 @Suite(.timeLimit(.minutes(1)))
 struct ReportedSampleTests {
-  @Test(.timeLimit(.minutes(1))) func aWorkerSampleOfTheCatalogueIsTaken() throws {
+  @Test(.timeLimit(.minutes(1))) func aWorkerSampleOfTheCatalogIsTaken() throws {
     let labels = ["result": "refused", "reason": "stale_offer"]
     let sample = try #require(ReportedSample(name: "worker_offers_total", labels: labels, value: 3))
-    #expect(sample.family == MetricCatalogue.workerOffersTotal)
+    #expect(sample.family == MetricCatalog.workerOffersTotal)
     #expect(sample.labels == ["result": "refused", "reason": "stale_offer"])
     #expect(sample.value == 3)
     #expect(ReportedSample(name: "worker_attempts_running", labels: [:], value: 0) != nil)
   }
 
   @Test(.timeLimit(.minutes(1))) func theReportedFamiliesAreTheWorkerSection() {
-    #expect(MetricCatalogue.reported.map(\.name).allSatisfy { $0.hasPrefix("worker_") })
+    #expect(MetricCatalog.reported.map(\.name).allSatisfy { $0.hasPrefix("worker_") })
     #expect(
-      Set(MetricCatalogue.reported.map(\.name))
-        == Set(MetricCatalogue.all.map(\.name).filter { $0.hasPrefix("worker_") }))
+      Set(MetricCatalog.reported.map(\.name))
+        == Set(MetricCatalog.all.map(\.name).filter { $0.hasPrefix("worker_") }))
   }
 
   /// Nothing a report carries becomes a name or a label value: an unknown name, a coordinator family, a label
@@ -39,7 +39,7 @@ struct ReportedSampleTests {
       ("worker_attempts_running", ["node": "mac-2"], 1),
       ("worker_attempts_running", [:], -1),
     ] as [(String, [String: String], Int64)])
-  func aSampleOutsideTheCatalogueIsNotTaken(name: String, labels: [String: String], value: Int64) {
+  func aSampleOutsideTheCatalogIsNotTaken(name: String, labels: [String: String], value: Int64) {
     #expect(ReportedSample(name: name, labels: labels, value: value) == nil)
   }
 

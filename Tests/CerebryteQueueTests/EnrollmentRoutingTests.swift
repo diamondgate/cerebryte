@@ -253,7 +253,7 @@ private struct Routing {
     try await routing.queue.submitEnrollmentRequest(envelope.dropLast())
   }
   #expect(
-    routing.queue.metrics.series(MetricCatalogue.enrollmentAttemptsTotal) == [
+    routing.queue.metrics.series(MetricCatalog.enrollmentAttemptsTotal) == [
       ["result": "received"]: 1, ["result": "repeated"]: 1, ["result": "refused"]: 3,
     ])
   #expect(try await routing.queue.pendingEnrollmentCount() == 1)
@@ -297,7 +297,7 @@ private struct Routing {
   #expect(
     routing.harness.alerts.everything.last
       == .enrollmentWithoutToken(tokenID: guessed.envelope.tokenID.uuidString.lowercased(), suppressed: 5))
-  #expect(routing.queue.metrics.series(MetricCatalogue.enrollmentAttemptsTotal) == [["result": "refused"]: 7])
+  #expect(routing.queue.metrics.series(MetricCatalog.enrollmentAttemptsTotal) == [["result": "refused"]: 7])
   #expect(try routing.harness.scalar("SELECT count(*) FROM enrollment_requests") == 0)
 }
 
@@ -328,7 +328,7 @@ private struct Routing {
   #expect(try routing.harness.scalar("SELECT count(*) FROM enrollment_tokens") == 0)
   #expect(try await routing.queue.submitEnrollmentRequest(pending.envelope.encoded).received == false)
   #expect(
-    routing.queue.metrics.series(MetricCatalogue.enrollmentAttemptsTotal) == [
+    routing.queue.metrics.series(MetricCatalog.enrollmentAttemptsTotal) == [
       ["result": "received"]: 1, ["result": "repeated"]: 1,
     ])
   routing.fleet.clock.advance(by: TimeInterval(SignedObjectVerifier.clockTolerance))

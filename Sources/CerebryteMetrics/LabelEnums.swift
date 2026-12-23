@@ -194,9 +194,9 @@ public enum TransitionReasonLabel: String, MetricLabelEnum {
   case offered, started
   case startedByHeartbeat = "started_by_heartbeat"
   case specExpired = "spec_expired"
-  case cancelledBySubmitter = "canceled_by_submitter"
+  case canceledBySubmitter = "canceled_by_submitter"
   case cancelRequested = "cancel_requested"
-  case cancelledByWorker = "canceled_by_worker"
+  case canceledByWorker = "canceled_by_worker"
   case submitterNotActive = "submitter_not_active"
   case offerTimedOut = "offer_timed_out"
   case nodeSuspect = "node_suspect"
@@ -396,7 +396,7 @@ public enum RecoveryKind: String, MetricLabelEnum {
   /// A run the previous process left executing, which may have run in part: reported `infrastructure_failure`.
   case interruptedRun = "interrupted_run"
   /// A run whose cancel was obeyed before the restart: reported `cancelled`.
-  case cancelledRun = "canceled_run"
+  case canceledRun = "canceled_run"
 }
 
 /// The alerts the engine raises, by their log token.

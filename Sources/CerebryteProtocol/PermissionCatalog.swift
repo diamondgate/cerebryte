@@ -83,7 +83,7 @@ public struct Permission: Hashable, Sendable {
   public static let metricsRead = Permission("metrics.read")
 
   /// Every permission in the catalogue. The API's permission registry lists exactly these, plus `public`.
-  public static let catalogue: [Permission] = [
+  public static let catalog: [Permission] = [
     .jobsSubmit, .jobsStatusRead, .jobsCancel, .nodeJobsRun, .nodeHeartbeat, .nodeResultsReport, .nodeRoute,
     .scheduleTuningWrite, .policyRead, .rosterRead, .metricsRead,
   ]
@@ -91,8 +91,8 @@ public struct Permission: Hashable, Sendable {
   /// The catalogue's permissions that may be bound only to a console: those whose floor is the console
   /// condition. Neither the coordinator nor a worker evaluates one; the vault, which signs every roster, does.
   public static var consoleOnly: Set<String> {
-    Set(catalogue.filter { $0.floor == .condition(.console) }.map(\.name))
+    Set(catalog.filter { $0.floor == .condition(.console) }.map(\.name))
   }
 
-  static func named(_ name: String) -> Permission? { catalogue.first { $0.name == name } }
+  static func named(_ name: String) -> Permission? { catalog.first { $0.name == name } }
 }

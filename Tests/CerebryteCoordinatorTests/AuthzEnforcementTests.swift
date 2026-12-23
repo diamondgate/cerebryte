@@ -40,7 +40,7 @@ private func operationsEnforcingGrants() throws -> [EnforcedOperation] {
       let name = authz["permission"] as? String,
       !["public", "roster-signers", "prekey-signers", "handshake-signers", "session-peer"].contains(name)
     else { continue }
-    let permission = try #require(Permission.catalogue.first { $0.name == name }, "\(id): \(name)")
+    let permission = try #require(Permission.catalog.first { $0.name == name }, "\(id): \(name)")
     let scopes = authz["scopes"] as? [String] ?? []
     found.append(EnforcedOperation(id: id, permission: permission, hasScopes: !scopes.isEmpty))
   }
@@ -172,7 +172,7 @@ private func grant(_ permission: Permission, _ scope: GrantScope = GrantScope())
 
 /// Every catalogued permission the subject of `operation` may be bound to, each unrestricted.
 private func everyGrant(for operation: String) -> [Grant] {
-  Permission.catalogue.filter { !$0.nodeOnly || Scene.subject(of: operation) == Fleet.mac }.map { grant($0) }
+  Permission.catalog.filter { !$0.nodeOnly || Scene.subject(of: operation) == Fleet.mac }.map { grant($0) }
 }
 
 @Test(.timeLimit(.minutes(1))) func everyOperationEnforcingGrantsRefusesAnIdentityWithoutThePermission()

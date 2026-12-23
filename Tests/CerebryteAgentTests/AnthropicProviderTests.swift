@@ -166,7 +166,7 @@ func refreshReturningSameValueIsNotResent(fromAnotherSource: Bool) async throws 
   #expect(transport.sent.count == 1)
 }
 
-@Test(.timeLimit(.minutes(1))) func cancellingDuringARetryWaitSendsNothingMore() async throws {
+@Test(.timeLimit(.minutes(1))) func cancelingDuringARetryWaitSendsNothingMore() async throws {
   let transport = RecordingTransport(.answer(status: 529, text: ""), .answer(status: 200, text: textStream))
   let clock = ParkedClock()
   let stream = AnthropicProvider(

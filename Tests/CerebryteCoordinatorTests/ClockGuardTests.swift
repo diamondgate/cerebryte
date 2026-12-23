@@ -301,8 +301,8 @@ func whileTheClockRefusesWorkEveryOperationButHealthIsUnavailable(state: ClockSt
   }
   // A metrics read the clock refused is counted as refused for the clock only, not as a read refused.
   let metrics = coordinator.queue.metrics
-  #expect(metrics.series(MetricCatalogue.metricsReadsTotal).isEmpty)
-  #expect(metrics.value(MetricCatalogue.clockWorkRefusedTotal, ["operation": "getMetrics"]) == 1)
+  #expect(metrics.series(MetricCatalog.metricsReadsTotal).isEmpty)
+  #expect(metrics.value(MetricCatalog.clockWorkRefusedTotal, ["operation": "getMetrics"]) == 1)
 }
 
 /// A coordinator behind its mark takes work again by itself once its clock is back.
@@ -672,7 +672,7 @@ func anOfferMadeAfterARefusalEndsLapsesOnTime(claim: ClaimAfterRefusal) async th
   coordinator.pass(3_000)
   #expect(coordinator.clockGuard.status.state == .behind)
   try await queue.sweep()
-  let age = { queue.metrics.value(MetricCatalogue.nodeMetricsReportAgeSeconds, ["node": Fleet.mac]) }
+  let age = { queue.metrics.value(MetricCatalog.nodeMetricsReportAgeSeconds, ["node": Fleet.mac]) }
   #expect(age() == 3_000)
   let scraped = queue.scrapeSnapshot(collectedAt: 0)
   #expect(scraped.nodes?.first?.stale == true)
@@ -716,16 +716,16 @@ func anOfferMadeAfterARefusalEndsLapsesOnTime(claim: ClaimAfterRefusal) async th
   #expect(gap?.2["state"] == "behind")
 
   let metrics = opened.queue.metrics
-  #expect(metrics.value(MetricCatalogue.alertsTotal, ["alert": "clock_behind"]) == 1)
+  #expect(metrics.value(MetricCatalog.alertsTotal, ["alert": "clock_behind"]) == 1)
   #expect(
-    metrics.series(MetricCatalogue.clockState) == [
+    metrics.series(MetricCatalog.clockState) == [
       ["state": "ok"]: 0, ["state": "holding"]: 0, ["state": "behind"]: 1, ["state": "unconfirmed"]: 0,
       ["state": "quarantined"]: 0,
     ])
-  #expect(metrics.value(MetricCatalogue.clockHighWaterTimestampSeconds) == Double(Fleet.start + 600))
-  #expect(metrics.value(MetricCatalogue.clockBehindSeconds) == 600)
-  #expect(metrics.value(MetricCatalogue.clockEventsTotal, ["event": "started"]) == 1)
-  #expect(metrics.value(MetricCatalogue.clockWorkRefusedTotal, ["operation": "reportHeartbeat"]) == 2)
+  #expect(metrics.value(MetricCatalog.clockHighWaterTimestampSeconds) == Double(Fleet.start + 600))
+  #expect(metrics.value(MetricCatalog.clockBehindSeconds) == 600)
+  #expect(metrics.value(MetricCatalog.clockEventsTotal, ["event": "started"]) == 1)
+  #expect(metrics.value(MetricCatalog.clockWorkRefusedTotal, ["operation": "reportHeartbeat"]) == 2)
 }
 
 /// A forward step seen while the coordinator runs is logged and raises `clock_stepped_forward` at the next
@@ -751,8 +751,8 @@ func anOfferMadeAfterARefusalEndsLapsesOnTime(claim: ClaimAfterRefusal) async th
   #expect(raised.map { $0.2["alert"] } == [nil, "true"])
   #expect(raised.last?.2["step_seconds"] == "3600")
   #expect(raised.last?.2["settle_seconds"] == "120")
-  #expect(metrics.value(MetricCatalogue.clockEventsTotal, ["event": "stepped_forward"]) == 1)
-  #expect(metrics.value(MetricCatalogue.clockState, ["state": "unconfirmed"]) == 1)
+  #expect(metrics.value(MetricCatalog.clockEventsTotal, ["event": "stepped_forward"]) == 1)
+  #expect(metrics.value(MetricCatalog.clockState, ["state": "unconfirmed"]) == 1)
 
   fleet.clock.advance(by: 120)
   monotonic.advance(by: .seconds(120))
@@ -760,7 +760,7 @@ func anOfferMadeAfterARefusalEndsLapsesOnTime(claim: ClaimAfterRefusal) async th
   let adopted = log.all.last { $0.1 == "clock_state_changed" }
   #expect(adopted?.0 == .info)
   #expect(adopted?.2["to"] == "ok")
-  #expect(metrics.value(MetricCatalogue.clockState, ["state": "ok"]) == 1)
+  #expect(metrics.value(MetricCatalog.clockState, ["state": "ok"]) == 1)
 }
 
 /// A clock setting other than its default is logged at start, as every coordinator setting is.

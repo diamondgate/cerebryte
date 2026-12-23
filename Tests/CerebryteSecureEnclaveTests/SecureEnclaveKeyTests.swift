@@ -120,9 +120,9 @@ func blobsOfAnotherKeyThanTheRecordedOneAreRefused() throws {
   let other = try SecureEnclaveCompositeSigningKey()
   let contents = try Data(contentsOf: URL(fileURLWithPath: path))
   let blobs = contents.prefix(contents.count - 32 - 2017)
-  let relabelled = blobs + other.publicKey.rawRepresentation
-  let copy = directory.file("relabelled")
-  try writeOwnerOnly(relabelled + Data(SHA256.hash(data: relabelled)), to: copy)
+  let relabeled = blobs + other.publicKey.rawRepresentation
+  let copy = directory.file("relabeled")
+  try writeOwnerOnly(relabeled + Data(SHA256.hash(data: relabeled)), to: copy)
   #expect(throws: SecureEnclaveKeyFileError.malformed) { try SecureEnclaveKeyFile.load(at: copy) }
 }
 

@@ -105,7 +105,7 @@ func theRefusedShareAlertPointsAtTheCoordinatorsOwnClock(median: Int64?, logged:
   for alert in everyQueueAlert { alerts.queueAlerts(alert) }
   alerts.raise(.sessionCapacityReached)
   alerts.raise(.sessionCapacityReached)
-  let counted = metrics.series(MetricCatalogue.alertsTotal)
+  let counted = metrics.series(MetricCatalog.alertsTotal)
   #expect(counted.count == everyQueueAlert.count + 1)
   #expect(counted[["alert": "session_capacity_reached"]] == 2)
   #expect(counted[["alert": "node_without_prekey"]] == 1)
@@ -119,7 +119,7 @@ func theRefusedShareAlertPointsAtTheCoordinatorsOwnClock(median: Int64?, logged:
   sink(log, metrics, at: 1_500).raise(.rosterStale)
   sink(log, metrics, at: 1_200).raise(.jobWithoutRecipient)
   #expect(
-    metrics.series(MetricCatalogue.alertLastRaisedTimestampSeconds) == [
+    metrics.series(MetricCatalog.alertLastRaisedTimestampSeconds) == [
       ["alert": "roster_stale"]: 1_500, ["alert": "job_without_recipient"]: 1_200,
     ])
 }

@@ -160,7 +160,7 @@ public actor JobQueue {
         floorMilliseconds: clockOffsetRestartFloor, driftPartsPerMillion: clockOffsetRestartDriftPPM),
       metrics: metrics)
     self.clockOffsetLimits = clockOffsetLimits.clamped
-    metrics.set(MetricCatalogue.nodeClockRefusedShareFiring, to: 0)
+    metrics.set(MetricCatalog.nodeClockRefusedShareFiring, to: 0)
     self.startedAt = wholeSeconds(clock.now())
     self.clockRefusals = clockRefusals
     self.clockRefusalsExclusionThreshold = clockRefusalsExclusionThreshold
@@ -320,7 +320,7 @@ public actor JobQueue {
           // Its node may have it in hand: the cancel waits for the node.
           event = .cancelWhileHeld
         } else if live.state == .offered {
-          try end(&live, as: .canceled, reason: .cancelledBySubmitter, at: now, in: connection)
+          try end(&live, as: .canceled, reason: .canceledBySubmitter, at: now, in: connection)
         }
       }
       try applyExpected(event, to: &job, attempt: attemptNumber, node: node, at: now, in: connection)
@@ -568,9 +568,9 @@ public actor JobQueue {
         let canceled = job.cancelObject != nil
         try end(
           &attempt, as: canceled ? .canceled : .abandoned,
-          reason: canceled ? .cancelledBySubmitter : .specExpired, at: now, in: connection)
+          reason: canceled ? .canceledBySubmitter : .specExpired, at: now, in: connection)
         try applyExpected(
-          canceled ? .neverRanCancelled : .neverRanExpired, to: &job, attempt: attempt.number,
+          canceled ? .neverRanCanceled : .neverRanExpired, to: &job, attempt: attempt.number,
           node: attempt.nodeID, at: now, in: connection)
       }
       wakeWaiters()
@@ -694,7 +694,7 @@ public actor JobQueue {
           if !refusedForTheClock { try refuse(job.id, by: attempt.nodeID, at: now, in: connection) }
           event =
             job.cancelObject != nil
-            ? .lateRefusalCancelled : now > job.expiresAt ? .lateRefusalExpired : .lateRefusal
+            ? .lateRefusalCanceled : now > job.expiresAt ? .lateRefusalExpired : .lateRefusal
         } else {
           event = .lateResult(outcome)
         }
@@ -707,7 +707,7 @@ public actor JobQueue {
         try end(
           &attempt, as: .refused, reason: .refusedByWorker, at: now, result: request.encoded, in: connection)
         try applyExpected(
-          job.cancelObject == nil ? .neverRanExpired : .neverRanCancelled, to: &job, attempt: attempt.number,
+          job.cancelObject == nil ? .neverRanExpired : .neverRanCanceled, to: &job, attempt: attempt.number,
           node: attempt.nodeID, at: now, in: connection)
       } else if refusedForTheClock {
         // Not taken while the node's clock refuses new work: offered again at once and, like a start not
@@ -953,7 +953,7 @@ public actor JobQueue {
     guard var job = try connection.job(attempt.jobID) else { throw CorruptRow() }
     let (state, reason, event): (AttemptState, TransitionReason, QueueEvent) =
       if job.state == .cancelRequested {
-        (.canceled, .cancelledBySubmitter, .neverRanCancelled)
+        (.canceled, .canceledBySubmitter, .neverRanCanceled)
       } else if now > job.expiresAt {
         (.abandoned, .specExpired, .specExpired)
       } else {
@@ -1043,7 +1043,7 @@ public actor JobQueue {
       && tally.refused * 100 > clockOffsetLimits.refusedSharePercent * tally.measured
     guard reached != refusedShareRaised else { return }
     refusedShareRaised = reached
-    metrics.set(MetricCatalogue.nodeClockRefusedShareFiring, to: reached ? 1 : 0)
+    metrics.set(MetricCatalog.nodeClockRefusedShareFiring, to: reached ? 1 : 0)
     if reached {
       alerts(
         .clockOffsetRefusedShare(
@@ -1437,7 +1437,7 @@ public actor JobQueue {
   private nonisolated func count(_ objectType: ObjectType, _ source: RosterSource, _ reason: String) {
     metrics.increment(
       objectType == .roster
-        ? MetricCatalogue.rosterRejectionsTotal : MetricCatalogue.rosterCheckpointRejectionsTotal,
+        ? MetricCatalog.rosterRejectionsTotal : MetricCatalog.rosterCheckpointRejectionsTotal,
       labels: [LabelValue(RosterSourceLabel(source)), LabelValue(Reason(token: reason))])
   }
 
@@ -1915,7 +1915,7 @@ public actor JobQueue {
     _ objectType: ObjectType?, checked: VerifiedRoster, current: VerifiedRoster
   ) -> QueueRejection {
     metrics.increment(
-      MetricCatalogue.queueRosterChangedTotal, labels: [LabelValue(ObjectTypeLabel(objectType))])
+      MetricCatalog.queueRosterChangedTotal, labels: [LabelValue(ObjectTypeLabel(objectType))])
     return .rosterChanged(checked: checked.rosterVersion, current: current.rosterVersion)
   }
 
@@ -1957,7 +1957,7 @@ public actor JobQueue {
     if writing {
       uncommitted.append(.decision(labels: labels, denied: decision != .allowed))
     } else {
-      metrics.increment(MetricCatalogue.authzDecisionsTotal, labels: labels)
+      metrics.increment(MetricCatalog.authzDecisionsTotal, labels: labels)
     }
     return decision
   }

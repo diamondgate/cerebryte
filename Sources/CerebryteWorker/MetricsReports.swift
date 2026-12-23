@@ -99,7 +99,7 @@ extension WorkerEngine {
   /// counts, bytes, thousandths of a core and seconds. One past 2^53 - 1, which the coordinator would refuse the
   /// report for, is left out.
   static func reportedSamples(of snapshot: MetricsSnapshot) -> [NodeMetricSample] {
-    let names = Dictionary(uniqueKeysWithValues: MetricCatalogue.reported.map { ($0.exportedName, $0.name) })
+    let names = Dictionary(uniqueKeysWithValues: MetricCatalog.reported.map { ($0.exportedName, $0.name) })
     return snapshot.families.flatMap { family -> [NodeMetricSample] in
       guard let name = names[family.name] else { return [] }
       return family.samples.compactMap { sample in

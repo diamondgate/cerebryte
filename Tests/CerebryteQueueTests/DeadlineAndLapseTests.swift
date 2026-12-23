@@ -122,7 +122,7 @@ private final class SetRefusals: Sendable {
       == [AttemptReply(jobID: offer.jobID, attempt: 1, status: .stop(.superseded, cancelObject: nil))])
 }
 
-@Test(.timeLimit(.minutes(1))) func aCancelledJobThatOverrunsIsCancelledNotRetried() async throws {
+@Test(.timeLimit(.minutes(1))) func aCanceledJobThatOverrunsIsCanceledNotRetried() async throws {
   let harness = try Harness()
   let offer = try await harness.running()
   _ = try await harness.queue.cancel(try harness.fleet.cancel(offer.jobID), jobID: offer.jobID)
@@ -349,7 +349,7 @@ private func cancel(_ offer: Offer, in harness: Harness) async throws -> (Data, 
   #expect(try await harness.heartbeat(Fleet.mac).isEmpty)
   let job = try await harness.job(offer.jobID)
   #expect(job.state == .canceled)
-  #expect(job.stateReason == .cancelledBySubmitter)
+  #expect(job.stateReason == .canceledBySubmitter)
   #expect(job.attempts.map(\.state) == [.canceled])
 }
 
@@ -383,7 +383,7 @@ private func cancel(_ offer: Offer, in harness: Harness) async throws -> (Data, 
   #expect(job.attempts.map(\.state) == [.abandoned])
 }
 
-@Test(.timeLimit(.minutes(1))) func anUnlistedHeldOfferWithACancelAndAnExpiryPendingIsCancelled() async throws
+@Test(.timeLimit(.minutes(1))) func anUnlistedHeldOfferWithACancelAndAnExpiryPendingIsCanceled() async throws
 {
   let harness = try Harness()
   let offer = try await heldOffer(in: harness, lifetime: 120)
@@ -436,7 +436,7 @@ private func cancel(_ offer: Offer, in harness: Harness) async throws -> (Data, 
   #expect(try await harness.heartbeat(Fleet.mac, running: [reference(offer)]).statuses == [stop])
 }
 
-@Test(.timeLimit(.minutes(1))) func aListedHeldOfferWithACancelAndAnExpiryPendingIsStoppedAsCancelled()
+@Test(.timeLimit(.minutes(1))) func aListedHeldOfferWithACancelAndAnExpiryPendingIsStoppedAsCanceled()
   async throws
 {
   let harness = try Harness()

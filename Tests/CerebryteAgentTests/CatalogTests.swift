@@ -2,8 +2,8 @@ import CerebryteAgent
 import Foundation
 import Testing
 
-private func operation(_ id: String) throws -> CatalogueOperation {
-  try #require(ToolCatalogue.operations.first { $0.operationID == id })
+private func operation(_ id: String) throws -> CatalogOperation {
+  try #require(ToolCatalog.operations.first { $0.operationID == id })
 }
 
 private func specText() throws -> String {
@@ -13,20 +13,20 @@ private func specText() throws -> String {
   return try String(contentsOf: specURL, encoding: .utf8)
 }
 
-@Test(.timeLimit(.minutes(1))) func catalogueMatchesTheSpec() throws {
+@Test(.timeLimit(.minutes(1))) func catalogMatchesTheSpec() throws {
   let spec = try specText()
   let declared = spec.matches(of: /\n +operationId: (\w+)/).map { String($0.1) }
-  let catalogued = ToolCatalogue.operations.map(\.operationID)
+  let cataloged = ToolCatalog.operations.map(\.operationID)
 
   #expect(!declared.isEmpty)
-  #expect(catalogued == declared.sorted())
+  #expect(cataloged == declared.sorted())
 }
 
 @Test(.timeLimit(.minutes(1))) func everySignedObjectBodyIsASignedRequest() throws {
   let references = try specText().matches(of: /\$ref: "#\/components\/requestBodies\/SignedObject"/)
 
   #expect(!references.isEmpty)
-  #expect(ToolCatalogue.operations.count(where: \.signedRequest) == references.count)
+  #expect(ToolCatalog.operations.count(where: \.signedRequest) == references.count)
 }
 
 @Test(.timeLimit(.minutes(1)), arguments: ["submitEnrollmentRequest", "exchangeSessionFrame"])
