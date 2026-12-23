@@ -1,4 +1,5 @@
 import ArgumentParser
+import CerebryteCommandLine
 import CerebryteCore
 import CerebryteProtocol
 import Foundation
@@ -21,6 +22,8 @@ struct DevCommand: AsyncParsableCommand {
       EnrollmentCommand.self,
     ]
   )
+
+  static func main() async { await mainQuotingNothing() }
 }
 
 /// Sends what a command wrote to a coordinator on this machine.
