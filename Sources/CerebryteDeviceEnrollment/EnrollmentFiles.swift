@@ -75,8 +75,8 @@ public enum EnrollmentFileError: Error, Equatable, Sendable, CustomStringConvert
 }
 
 /// The files an enrollment keeps in the device's state directory while it runs (docs/spec/worker.md, "Enrollment";
-/// a coordinator keeps the same). Each is written whole and never replaced, so which of them exist says how far it
-/// got, and a restart resumes from there.
+/// a coordinator keeps the same). Each is written whole, and all but an operator device's coordinator address are
+/// never replaced, so which of them exist says how far it got, and a restart resumes from there.
 /// All are mode 0600 and none is in the device's database, whose snapshots would keep them. They are removed once
 /// the device is enrolled, or when the enrollment fails.
 public struct EnrollmentFiles: Sendable {
@@ -90,6 +90,9 @@ public struct EnrollmentFiles: Sendable {
   static let hardwareAttemptName = "enrollment-hardware-key-attempt"
   /// The request as made: ``PendingEnrollment/saved()``.
   static let requestName = "enrollment-request.json"
+  /// The coordinator address an operator device sends its request to, with the request's id, kept just before the
+  /// request and replaced by a given address that answers about it, so `enroll` resumed sends there again.
+  static let coordinatorName = "enrollment-coordinator.json"
   /// When the coordinator took the request: the words can be compared from then on.
   static let sentName = "enrollment-sent.json"
   package static let adoptedName = "enrollment-adopted.json"
@@ -151,6 +154,35 @@ public struct EnrollmentFiles: Sendable {
   func request() throws(EnrollmentFileError) -> Data? { try read(Self.requestName, limit: Self.requestLimit) }
 
   func storeRequest(_ saved: Data) throws(EnrollmentFileError) { try write(saved, Self.requestName) }
+
+  /// The coordinator address kept for the request kept, as written and not checked; nil when none is kept for it:
+  /// none at all, as by an enrollment that began before addresses were kept, one kept for another request, or no
+  /// request kept, or none this device could restore.
+  public func coordinatorAddress() throws(EnrollmentFileError) -> String? {
+    guard let saved = try request(), let pending = try? PendingEnrollment(restoring: saved),
+      let kept = try decoded(KeptCoordinator.self, Self.coordinatorName, limit: Self.smallLimit),
+      pending.requestID == kept.requestID
+    else { return nil }
+    return kept.coordinator
+  }
+
+  /// The coordinator address the bundle handed over names; nil when none is handed over, or its bundle does not
+  /// parse, which ends the enrollment before anything is sent.
+  public func handedOffAddressHint() throws(EnrollmentFileError) -> String? {
+    guard let handoff = try handoff() else { return nil }
+    return try? EnrollmentBundle(parsing: handoff.bundle).addressHint
+  }
+
+  /// Keeps `address` for the request `requestID`, in place of any address kept before, as one write.
+  func storeCoordinatorAddress(_ address: String, for requestID: UUID) throws(EnrollmentFileError) {
+    let name = path(Self.coordinatorName)
+    let encoded = try Self.encoded(KeptCoordinator(coordinator: address, requestID: requestID), name: name)
+    do {
+      try OwnerOnlyPath.replace(name, contents: encoded)
+    } catch {
+      throw .storage(error)
+    }
+  }
 
   func sentAt() throws(EnrollmentFileError) -> Int64? {
     try decoded(SentRequest.self, Self.sentName, limit: Self.smallLimit)?.sentAt
@@ -214,7 +246,7 @@ public struct EnrollmentFiles: Sendable {
     // The time first, so a stop partway never leaves it to start the window of the next bundle.
     var names = [
       Self.takenUpName, Self.handoffName, Self.replyKeyName, Self.hardwareAttemptName, Self.requestName,
-      Self.sentName, Self.adoptedName,
+      Self.coordinatorName, Self.sentName, Self.adoptedName,
     ]
     if nodeKeys { names += [NodeKeyFile.name, HardwareNodeKey.name] }
     for name in names { try remove(name) }
@@ -232,6 +264,16 @@ public struct EnrollmentFiles: Sendable {
     var sentAt: Int64
 
     enum CodingKeys: String, CodingKey { case sentAt = "sent_at" }
+  }
+
+  private struct KeptCoordinator: Codable {
+    var coordinator: String
+    var requestID: UUID
+
+    enum CodingKeys: String, CodingKey {
+      case coordinator
+      case requestID = "request_id"
+    }
   }
 
   private struct TakenUp: Codable {
