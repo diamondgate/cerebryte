@@ -694,14 +694,41 @@ struct LeakNeedles {
     ]
   }
 
-  /// `bytes` and their first 24 bytes, in base64 with and without padding, base64url, and lower and upper case hex.
-  private static func encodings(of bytes: Data) -> [String] {
+  /// `bytes` and their first 24 bytes, in base64 and base64url at each of the three alignments, and lower and
+  /// upper case hex.
+  static func encodings(of bytes: Data) -> [String] {
     [bytes, bytes.prefix(24)].flatMap { bytes -> [String] in
-      let base64 = bytes.base64EncodedString()
-      let unpadded = base64.trimmingCharacters(in: ["="])
-      let url = unpadded.replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+      let base64 = (0..<3).flatMap { offset -> [String] in
+        let text = aligned(bytes, at: offset)
+        return [text, text.replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")]
+      }
       let hex = bytes.map { String(format: "%02x", $0) }.joined()
-      return [base64, unpadded, url, hex, hex.uppercased()]
+      return base64 + [hex, hex.uppercased()]
     }
+  }
+
+  /// The base64 characters that `bytes` alone decide when `offset` bytes come before them in their first group of
+  /// three, whatever those and the bytes after them are.
+  private static func aligned(_ bytes: Data, at offset: Int) -> String {
+    let encoded = (Data(count: offset) + bytes).base64EncodedString()
+    let first = (offset * 8 + 5) / 6
+    let end = (offset + bytes.count) * 8 / 6
+    return String(encoded.prefix(end).dropFirst(first))
+  }
+}
+
+/// A secret inside a longer run of base64 is spelled by where it starts in its group of three bytes, so there is a
+/// needle for each of the three.
+@Test(.timeLimit(.minutes(1)), arguments: [0, 1, 2], [32, 33, 34])
+func leakNeedlesFindASecretInLongerBase64(offset: Int, length: Int) {
+  // High bytes, so that base64 and base64url differ.
+  let secret = Data((0..<length).map { UInt8(255 - $0 * 7 % 256) })
+  let around = Data([0x5A, 0xA5, 0x3C])
+  let encoded = (around.prefix(offset) + secret + around).base64EncodedString()
+  let url = encoded.replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+  let needles = LeakNeedles.encodings(of: secret)
+
+  for text in [encoded, url] {
+    #expect(needles.contains { text.contains($0) })
   }
 }
