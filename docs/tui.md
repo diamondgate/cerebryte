@@ -208,14 +208,14 @@ Claude Opus 5.6 requires 30-day data retention on your Anthropic account, unless
 
 ## Transcripts
 
-Each conversation is written as it happens to `transcripts/<id>.jsonl` in the state directory, starting with your first message. The files are not encrypted, and hold what you typed, the replies and the tool results. The client adds no credential, and no key or signature of the fleet's; a secret you type or paste is stored as part of your message. Each line is JSON with its `kind` and `time`:
+Each conversation is written as it happens to `transcripts/<id>.jsonl` in the state directory, starting with your first message. The files are not encrypted, and hold what you typed, the replies and the tool results. The client adds no credential, and no key or signature of the fleet's; a secret you type or paste is stored as part of your message. `--continue`, `--resume` and `/resume <n>` print the restored messages again, so anything you pasted earlier, secrets included, shows on the screen and in the terminal's scrollback again. Each line is JSON with its `kind` and `time`:
 
 | Kind | Holds |
 |---|---|
 | `operator` | A message of yours |
 | `assistant` | The model's message, as the provider returned it |
 | `tool_result` | The results sent to the model |
-| `tool_call` | A call that started to run |
+| `tool_call` | A call that started to run, or that you answered at a card |
 | `approval` | Your answer at a card |
 | `route` | The route the conversation answers on from here |
 | `title` | The conversation's title |
@@ -223,15 +223,15 @@ Each conversation is written as it happens to `transcripts/<id>.jsonl` in the st
 
 ### Resuming
 
-`--continue` resumes the conversation written to last. `--resume` and `/resume` list up to 20, each with its title and when it was last written; `/resume <n>` picks one. A resumed conversation answers on the route it was last on, under the rules file and the built-in rules: session rules are not restored, and earlier messages are not printed again.
+`--continue` resumes the conversation written to last. `--resume` and `/resume` list up to 20, each with its title and when it was last written; `/resume <n>` picks one. A resumed conversation answers on the route it was last on, under the rules file and the built-in rules: session rules are not restored. The earlier messages are printed again, with a line for each tool call that ends in `done`, or in `error` when its result was one, such as a declined, refused or interrupted call or an unknown outcome.
 
 One conversation cannot be open in two clients at once.
 
 If your last messages got no answer, as after an interrupt, they are put back in the input. If together they are too long for it, the conversation is not resumed and its transcript is left as it is.
 
-A transcript is refused when it is damaged, belongs to another user, has the wrong mode, is a link or has a second name (a hard link), is in use, ends in tool calls with no results, or is longer than 64 MiB. The client says why and starts a new conversation, also when `/resume` was asked from another one.
+A transcript is refused when it is damaged, belongs to another user, has the wrong mode, is a link or has a second name (a hard link), is in use, or is longer than 64 MiB. The client says why and starts a new conversation, also when `/resume` was asked from another one.
 
-Known limitation: a signal that ends the client (closing the terminal window, `SIGTERM`) while a tool call runs or waits for approval can leave a transcript whose calls have no results, which does not resume.
+A signal that ends the client (closing the terminal window, `SIGTERM`) while a tool call runs or waits for approval can leave a transcript whose calls have no results. A resume leaves out the message that asked for them and everything written after it, cuts the file to match, and says so. It names each tool among them that changes state, whose result is unknown: check with `cerebryte jobs` or `cerebryte status <job id>` before asking again. A change among those calls may have been carried out: the [audit journal](#the-audit-journal) records it.
 
 ### Retention
 

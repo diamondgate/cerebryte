@@ -2,6 +2,7 @@ import CerebryteAgent
 import CerebryteMetrics
 import CerebryteTerminal
 import Foundation
+import Logging
 import Synchronization
 
 /// A conversation for the app to go on with, and what to tell the operator of it.
@@ -104,6 +105,10 @@ final class ConversationKeeper: Sendable {
       await held.writer.release()
       return try await start(saying: "not resumed: its history cannot be resumed")
     }
+    if let cut = held.transcript.cut {
+      held.writer.cutBack(to: cut.end)
+      notices += leftOut(cut)
+    }
     transcript.switched(to: route)
     current.withLock { $0 = (id, transcript) }
     if !unanswered.isEmpty {
@@ -113,6 +118,28 @@ final class ConversationKeeper: Sendable {
           : "your last \(unanswered.count) messages had no answer, so they are back in the input")
     }
     return OpenedConversation(conversation: conversation, notices: notices, input: input)
+  }
+
+  /// Logs that a resumed transcript was cut, and says so to the operator: of each tool that may have changed
+  /// something, that what became of its call is not known.
+  private func leftOut(_ cut: LoadedTranscript.Cut) -> [String] {
+    let called = cut.messages.flatMap(\.parts).compactMap { part in
+      if case .toolCall(let call) = part { call.name } else { nil }
+    }
+    let changing = maker.tools.map(\.definition)
+      .filter { $0.effect == .signedChange && called.contains($0.name) }.map(\.name)
+    maker.logger.notice(
+      "tui_transcript_cut",
+      metadata: ["messages": "\(cut.messages.count)", "changes_state": "\(!changing.isEmpty)"])
+    let notice =
+      "its last tool calls had no results kept, so they are left out; \(TuiConversation.journalFileName) records "
+      + "any change they made"
+    guard !changing.isEmpty else { return [notice] }
+    return [
+      notice,
+      "no result is known for \(changing.joined(separator: " and ")): check with cerebryte jobs or "
+        + "cerebryte status <job id> before asking again",
+    ]
   }
 
   /// The conversation kept last, resumed; a new one when none is kept.
@@ -197,7 +224,6 @@ extension TranscriptError {
     case .notFound: "it is no longer kept"
     case .unsafeFile(let reason): reason
     case .damaged(let line): "line \(line) of it is damaged"
-    case .unfinished: "it ends in tool calls whose results were never kept"
     case .inUse: "it is open in another cerebryte tui"
     }
   }
@@ -216,6 +242,10 @@ final class ConversationTranscript: Sendable {
     /// Whether it has a title, or one is on its way.
     var titled: Bool
     var titling: Task<Void, Never>?
+    /// The calls of the model's last message, as it gave them.
+    var asked: [ToolCall] = []
+    /// The ids of the calls kept.
+    var keptCalls: Set<String> = []
   }
 
   private let writer: TranscriptWriter
@@ -241,12 +271,31 @@ final class ConversationTranscript: Sendable {
         state.withdrawing = 0
       }
       writer.append(message)
+      if message.role == .assistant {
+        state.asked = message.parts.compactMap { part in
+          if case .toolCall(let call) = part { call } else { nil }
+        }
+      }
     }
   }
 
-  func toolStarted(_ call: ToolCall) { writer.toolCall(call) }
+  func toolStarted(_ call: ToolCall) {
+    state.withLock { keep(call, &$0) }
+  }
 
-  func approval(_ decision: ApprovalDecision, for call: ToolCall) { writer.approval(decision, for: call) }
+  /// Keeps the answer about `call`, after the call itself: the app reads that a call started only once it is
+  /// answered, and a call declined never starts.
+  func approval(_ decision: ApprovalDecision, for call: ToolCall) {
+    state.withLock { state in
+      // `call` is as it would run, with the tool's defaults filled in.
+      keep(state.asked.first { $0.id == call.id } ?? call, &state)
+      writer.approval(decision, for: call)
+    }
+  }
+
+  private func keep(_ call: ToolCall, _ state: inout State) {
+    if state.keptCalls.insert(call.id).inserted { writer.toolCall(call) }
+  }
 
   func switched(to route: String) {
     state.withLock { state in
@@ -327,7 +376,7 @@ enum ConversationTitle {
   /// that can be used.
   private static func answer(to request: ModelRequest, router: Router, metrics: AgentMetrics) async -> String?
   {
-    let tried = TriedRoutes()
+    let tried = AttemptLog()
     var text = ""
     do {
       for try await event in router.stream(request, use: "summary", onAttempt: tried.add) {
@@ -343,39 +392,15 @@ enum ConversationTitle {
         case .toolCall, .invalidToolCall, .assistantContent: break
         }
       }
+      throw ProviderError.streamEnded
     } catch {
-      if !Task.isCancelled { tried.count(as: .failed, in: metrics) }
-    }
-    return nil
-  }
-}
-
-/// The routes one request tried, in order, and when each was.
-private final class TriedRoutes: Sendable {
-  struct Attempt {
-    var route: Route
-    var start: ContinuousClock.Instant
-  }
-
-  private let attempts = Mutex<[Attempt]>([])
-
-  var all: [Attempt] { attempts.withLock { $0 } }
-
-  @Sendable func add(_ route: Route) {
-    attempts.withLock { $0.append(Attempt(route: route, start: .now)) }
-  }
-
-  /// Counts every route given up for the next as a fallback, and the last as `outcome`.
-  func count(as outcome: ModelOutcomeLabel, in metrics: AgentMetrics) {
-    let attempts = all
-    let now = ContinuousClock.now
-    for (index, attempt) in attempts.enumerated() {
-      let isLast = index == attempts.count - 1
-      let end = isLast ? now : attempts[index + 1].start
-      let duration = attempt.start.duration(to: end).components
-      metrics.modelRequest(
-        route: attempt.route.name, provider: attempt.route.provider, outcome: isLast ? outcome : .fallback,
-        seconds: Double(duration.seconds) + Double(duration.attoseconds) / 1e18)
+      if !Task.isCancelled {
+        tried.count(as: .failed, in: metrics)
+        if let route = tried.all.last?.route {
+          metrics.providerError(provider: route.provider, reason: ProviderErrorLabel(error))
+        }
+      }
+      return nil
     }
   }
 }
