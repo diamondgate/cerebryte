@@ -249,7 +249,7 @@ Inside a session, a request carries its method, its path with any query, its con
 
 Reads outside a session are answered `session_required` (401). The coordinator's limits on sessions and its log lines are in [operations.md](../operations.md#sessions).
 
-A copy of a hello is checked in full each time it is sent: its signatures verify, and it is refused as `replayed` while it is fresh and `expired` after, or for whatever its signer's standing has become. Anyone who saw a hello can therefore make the coordinator refuse it after its signatures as often as they like. The coordinator counts every such refusal, and logs it once per window per signer and reason; the copies of a hello whose session it holds, it logs once while it holds that session.
+A copy of a hello is checked in full each time it is sent: its signatures verify, and it is refused before its signer's standing is checked, as `replayed` while it is fresh, `expired` after, or `stale_epoch` once the roster's epoch has moved on. Anyone who saw a hello can therefore make the coordinator refuse it after its signatures as often as they like. The coordinator counts every such refusal, and logs it once per window per signer and reason; the copies of a hello whose session it holds, it logs once while it holds that session.
 
 ### The initiator's roster
 
