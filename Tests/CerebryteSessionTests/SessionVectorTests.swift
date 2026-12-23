@@ -759,10 +759,16 @@ struct SessionVectorGenerator {
         .requests, [step(request2, "counter_out_of_order"), request(request1, 0), request(request2, 1)]),
       SessionVectorCase(
         "request-truncated", "The first request without its last byte, then the first request.", .requests,
-        [step(add("request-truncated", requestFrames[0].dropLast()), "malformed_frame"), request(request1, 0)]),
+        [
+          step(add("request-truncated", requestFrames[0].dropLast()), "malformed_frame"),
+          request(request1, 0),
+        ]),
       SessionVectorCase(
         "request-version-2", "The first request with the frame version 2, then the first request.", .requests,
-        [step(add("request-version-2", with(requestFrames[0], byte: 1, 2)), "malformed_frame"), request(request1, 0)]
+        [
+          step(add("request-version-2", with(requestFrames[0], byte: 1, 2)), "malformed_frame"),
+          request(request1, 0),
+        ]
       ),
       SessionVectorCase(
         "request-retyped-as-close",
@@ -775,13 +781,18 @@ struct SessionVectorGenerator {
         "request-flipped",
         "The first request with the last byte of its tag flipped, then the first request: a frame that does not open moves no counter.",
         .requests,
-        [step(add("request-flipped", flippedLast(requestFrames[0])), "frame_unseal_failed"), request(request1, 0)]),
+        [
+          step(add("request-flipped", flippedLast(requestFrames[0])), "frame_unseal_failed"),
+          request(request1, 0),
+        ]),
       SessionVectorCase(
         "request-of-another-session",
-        "The first request of another session of the same parties, then this session's first request.", .requests,
+        "The first request of another session of the same parties, then this session's first request.",
+        .requests,
         [step(add("request-of-another-session", otherRequest), "wrong_session"), request(request1, 0)]),
       SessionVectorCase(
-        "response-to-the-responder", "The first response, given back to the responder, then the first request.",
+        "response-to-the-responder",
+        "The first response, given back to the responder, then the first request.",
         .requests, [step(response1, "unexpected_frame_type"), request(request1, 0)]),
       SessionVectorCase(
         "request-not-whole-buckets", "A request whose plaintext is 1023 bytes, then the first request.",
@@ -810,7 +821,10 @@ struct SessionVectorGenerator {
         "request-not-a-request",
         "A request frame holding the one byte 0xFF: it opens, so it ends the session, and the first request is not opened.",
         .requests,
-        [step(add("request-not-a-request", try crafted(paddedGarbage)), "invalid_message"), step(request1, "ended")]
+        [
+          step(add("request-not-a-request", try crafted(paddedGarbage)), "invalid_message"),
+          step(request1, "ended"),
+        ]
       ),
       SessionVectorCase(
         "close-not-empty",
@@ -821,7 +835,8 @@ struct SessionVectorGenerator {
           step(request1, "ended"),
         ]),
       SessionVectorCase(
-        "close-forged", "A close frame whose ciphertext is 1040 bytes of 0x5A, then the first request.", .requests,
+        "close-forged", "A close frame whose ciphertext is 1040 bytes of 0x5A, then the first request.",
+        .requests,
         [step(add("close-forged", forged.bytes), "frame_unseal_failed"), request(request1, 0)]),
       SessionVectorCase(
         "responses", "Two responses, then the responder's close.", .responses,
@@ -838,7 +853,10 @@ struct SessionVectorGenerator {
       SessionVectorCase(
         "response-flipped",
         "The first response with the last byte of its tag flipped, then the first response.", .responses,
-        [step(add("response-flipped", flippedLast(responseFrames[0])), "frame_unseal_failed"), try response(response1, 0)]
+        [
+          step(add("response-flipped", flippedLast(responseFrames[0])), "frame_unseal_failed"),
+          try response(response1, 0),
+        ]
       ),
     ]
 

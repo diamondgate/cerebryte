@@ -357,9 +357,10 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   #expect(log.closeReasons == ["frame_rejected"])
   #expect(sessions.activeCount == 0)
   #expect(throws: SessionRefusal.unknown) {
-    try sessions.receive(try session.channel.withLock { channel in
-      try channel.seal(.request, #require(SessionRequest(method: "GET", path: "/jobs").encoded))
-    })
+    try sessions.receive(
+      try session.channel.withLock { channel in
+        try channel.seal(.request, #require(SessionRequest(method: "GET", path: "/jobs").encoded))
+      })
   }
 }
 

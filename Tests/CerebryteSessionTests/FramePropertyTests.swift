@@ -7,7 +7,9 @@ import Testing
 /// messages in order, none skipped or repeated. None of those frames opens, so each is refused and changes nothing: no
 /// side ends, and the genuine frame, sent once more where it was lost or altered, still opens. Seeded, so a failure
 /// repeats.
-@Test(.timeLimit(.minutes(1))) func anyInterleavingOfValidAndCorruptedFramesDeliversInOrderAndEndsNothing() throws {
+@Test(.timeLimit(.minutes(1))) func anyInterleavingOfValidAndCorruptedFramesDeliversInOrderAndEndsNothing()
+  throws
+{
   let fleet = try SessionFleet()
   var random = SplitMix64(state: 0x5E55_10A5_F4A3_E000)
   let (stranger, strangerResponder) = try fleet.open()
@@ -40,7 +42,8 @@ import Testing
       let response = SessionResponse(status: 200 + exchange)
       let answer = try responder.seal(response)
       var responsesOpened = 0
-      for incoming in tamper(answer, history: history + [frame], foreign: foreign, using: &random) + [answer] {
+      for incoming in tamper(answer, history: history + [frame], foreign: foreign, using: &random) + [answer]
+      {
         do {
           guard case .response(let opened) = try initiator.open(incoming) else {
             Issue.record("trial \(trial): a close no one sent")
