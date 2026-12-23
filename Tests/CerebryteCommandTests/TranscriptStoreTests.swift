@@ -215,7 +215,7 @@ func writerRefusesWhatIsNotAConversationID(id: String) throws {
 func truncatedLastLineIsDamaged(cut: Int) async throws {
   let state = try TemporaryDirectory()
   let store = keeping(in: state)
-  let id = try await kept([asked, calls, answered], in: store)
+  let id = try await kept([asked, calls, answered], in: store, of: state)
   let path = transcriptPath(id, in: state)
   let file = try #require(FileHandle(forUpdatingAtPath: path))
   try file.truncate(atOffset: try file.seekToEnd() - UInt64(cut))
@@ -244,7 +244,7 @@ func truncatedLastLineIsDamaged(cut: Int) async throws {
 func unreadableLineIsDamaged(line: String) async throws {
   let state = try TemporaryDirectory()
   let store = keeping(in: state)
-  let id = try await kept([asked, reply, asked], in: store)
+  let id = try await kept([asked, reply, asked], in: store, of: state)
   let path = transcriptPath(id, in: state)
   var lines = try String(contentsOfFile: path, encoding: .utf8).split(
     separator: "\n", omittingEmptySubsequences: false)
@@ -278,7 +278,7 @@ func unreadableLineIsDamaged(line: String) async throws {
 func historyThatCannotResumeIsRefused(history: [ModelMessage], refusal: TranscriptError) async throws {
   let state = try TemporaryDirectory()
   let store = keeping(in: state)
-  let id = try await kept(history, in: store)
+  let id = try await kept(history, in: store, of: state)
 
   #expect(throws: refusal) { try store.load(id) }
 }
@@ -333,7 +333,7 @@ func historyThatCannotResumeIsRefused(history: [ModelMessage], refusal: Transcri
 func providerContentThatSaysOtherwiseIsDamaged(history: [ModelMessage]) async throws {
   let state = try TemporaryDirectory()
   let store = keeping(in: state)
-  let id = try await kept(history, in: store)
+  let id = try await kept(history, in: store, of: state)
   let line = history.count == 1 ? 1 : 2
 
   #expect(throws: TranscriptError.damaged(line: line)) { try store.load(id) }
@@ -353,7 +353,7 @@ func providerContentThatSaysOtherwiseIsDamaged(history: [ModelMessage]) async th
       ])
     ])
   let history = [asked, both, ModelMessage(role: .operator_, parts: [result("1"), result("2")])]
-  let id = try await kept(history, in: store)
+  let id = try await kept(history, in: store, of: state)
 
   #expect(try store.load(id).history == history)
 }
@@ -368,7 +368,7 @@ func providerContentThatSaysOtherwiseIsDamaged(history: [ModelMessage]) async th
 func unansweredEndIsReported(history: [ModelMessage], endsUnanswered: Bool) async throws {
   let state = try TemporaryDirectory()
   let store = keeping(in: state)
-  let id = try await kept(history, in: store)
+  let id = try await kept(history, in: store, of: state)
 
   let loaded = try store.load(id)
   #expect(loaded.history == history)
@@ -388,7 +388,7 @@ func unansweredEndIsReported(history: [ModelMessage], endsUnanswered: Bool) asyn
     let log = CapturedLog()
     let store = keeping(in: state, logger: log.logger)
     let deep = try #require(try deepMessage(levels: levels))
-    let id = try await kept([asked, deep, answered, reply], in: store)
+    let id = try await kept([asked, deep, answered, reply], in: store, of: state)
 
     let loaded = try store.load(id)
     if isKept {
@@ -457,7 +457,7 @@ func unansweredEndIsReported(history: [ModelMessage], endsUnanswered: Bool) asyn
 @Test(.timeLimit(.minutes(1))) func resumedTranscriptIsAddedTo() async throws {
   let state = try TemporaryDirectory()
   let store = keeping(in: state)
-  let id = try await kept([asked, calls, answered, reply], in: store)
+  let id = try await kept([asked, calls, answered, reply], in: store, of: state)
   let path = transcriptPath(id, in: state)
   let before = try #require(FileManager.default.contents(atPath: path))
 
@@ -606,7 +606,7 @@ func unansweredEndIsReported(history: [ModelMessage], endsUnanswered: Bool) asyn
 @Test(.timeLimit(.minutes(1))) func hardLinkIsRefused() async throws {
   let state = try TemporaryDirectory()
   let store = keeping(in: state)
-  let id = try await kept([asked], in: store)
+  let id = try await kept([asked], in: store, of: state)
   let other = UUID().uuidString
   try #require(link(transcriptPath(id, in: state), transcriptPath(other, in: state)) == 0)
 
@@ -687,7 +687,7 @@ func unansweredEndIsReported(history: [ModelMessage], endsUnanswered: Bool) asyn
   let state = try TemporaryDirectory()
   let store = keeping(in: state)
   let second = ModelMessage(role: .operator_, parts: [.text("and the other?")])
-  let id = try await kept([asked, reply, asked, second], in: store)
+  let id = try await kept([asked, reply, asked, second], in: store, of: state)
   #expect(try store.load(id).endsUnanswered)
 
   let writer = try store.writer(for: id)
@@ -716,7 +716,7 @@ func unansweredEndIsReported(history: [ModelMessage], endsUnanswered: Bool) asyn
 func withdrawnLineThatFitsNothingIsDamaged(history: [ModelMessage], count: Int) async throws {
   let state = try TemporaryDirectory()
   let store = keeping(in: state)
-  let id = try await kept(history, in: store)
+  let id = try await kept(history, in: store, of: state)
   let writer = try store.writer(for: id)
   writer.withdraw(count)
   await writer.flush()
@@ -777,7 +777,7 @@ func withdrawnLineThatFitsNothingIsDamaged(history: [ModelMessage], count: Int) 
   let day: TimeInterval = 86_400
   var ages: [String: TimeInterval] = [:]
   for age in [31 * day, 30 * day, 29 * day, 0] {
-    let id = try await kept([asked], in: store)
+    let id = try await kept([asked], in: store, of: state)
     try setModified(transcriptPath(id, in: state), to: now.addingTimeInterval(-age))
     ages[id] = age
   }
@@ -807,7 +807,7 @@ func withdrawnLineThatFitsNothingIsDamaged(history: [ModelMessage], count: Int) 
   #expect(!FileManager.default.fileExists(atPath: state.file("transcripts")))
 
   // What was kept before is still pruned.
-  let earlier = try await kept([asked], in: keeping(in: state))
+  let earlier = try await kept([asked], in: keeping(in: state), of: state)
   try setModified(transcriptPath(earlier, in: state), to: Date().addingTimeInterval(-31 * 86_400))
   #expect(off.prune(now: Date()) == 1)
   #expect(!FileManager.default.fileExists(atPath: transcriptPath(earlier, in: state)))
@@ -973,11 +973,18 @@ private final class FailingFlush: Sendable {
 }
 
 /// Writes `history` to a new transcript, as a conversation's `onAppend` would, and returns its id.
-private func kept(_ history: [ModelMessage], in store: TranscriptStore) async throws -> String {
+private func kept(
+  _ history: [ModelMessage], in store: TranscriptStore, of state: TemporaryDirectory
+) async throws -> String {
   let id = UUID().uuidString
   let writer = try store.writer(for: id)
   for message in history { writer.append(message) }
   await writer.flush()
+  let path = transcriptPath(id, in: state)
+  let written = try String(contentsOfFile: path, encoding: .utf8)
+  await writer.release()
+  // A release cuts off calls that still wait for their results, which some histories here end in.
+  try replaceContents(of: path, with: written)
   return id
 }
 
