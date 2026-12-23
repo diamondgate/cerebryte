@@ -414,6 +414,79 @@ import Testing
   #expect(await neverAppears(started, for: .seconds(1)))
 }
 
+/// Groups of no process: the signals sent to them are only recorded, never sent.
+private let leaders: [pid_t] = [pid_t.max - 1, pid_t.max - 2]
+
+/// A group forgotten before its leader is reaped is never signaled, and one still held is.
+@Test(.timeLimit(.minutes(1))) func endingKillsOnlyTheGroupsStillHeld() throws {
+  let recorder = SignalRecorder()
+  let groups = ChildGroups(signals: recorder.signals)
+  let forgotten = try #require(groups.reserve())
+  let held = try #require(groups.reserve())
+  groups.hold(leaders[0], in: forgotten)
+  groups.hold(leaders[1], in: held)
+  groups.forget(forgotten)
+
+  groups.killAll()
+
+  #expect(recorder.sent == [.group(leaders[1], SIGKILL)])
+}
+
+/// Once the client is ending, a child spawned before the ending looked at its slot is killed as its group is held,
+/// and no other child is started.
+@Test(.timeLimit(.minutes(1))) func endingKillsAGroupHeldAfterIt() throws {
+  let recorder = SignalRecorder()
+  let groups = ChildGroups(signals: recorder.signals)
+  let slot = try #require(groups.reserve())
+
+  groups.killAll()
+  #expect(recorder.sent.isEmpty)
+  groups.hold(leaders[0], in: slot)
+
+  #expect(recorder.sent == [.group(leaders[0], SIGKILL)])
+  #expect(groups.reserve() == nil)
+}
+
+/// A group being signaled is not forgotten, and so its leader not reaped, until the signal is sent.
+@Test(.timeLimit(.minutes(1))) func forgettingWaitsOutASignalUnderWay() throws {
+  let recorder = SignalRecorder(holdingTheFirst: true)
+  // So that no thread is left waiting if the test stops early.
+  defer { recorder.releaseTheFirst() }
+  let groups = ChildGroups(signals: recorder.signals)
+  let slot = try #require(groups.reserve())
+  groups.hold(leaders[0], in: slot)
+  let ending = inBackground { groups.killAll() }
+  try #require(recorder.firstArrived(within: .seconds(20)))
+
+  let forgetting = inBackground { groups.forget(slot) }
+
+  #expect(forgetting.wait(timeout: .now() + .milliseconds(100)) == .timedOut)
+  recorder.releaseTheFirst()
+  #expect(forgetting.wait(timeout: .now() + .seconds(20)) == .success)
+  #expect(ending.wait(timeout: .now() + .seconds(20)) == .success)
+}
+
+/// Of two endings at once, as two terminating signals can start, the second waits for the group the first is
+/// signaling and signals it too, rather than passing over it and ending the process first.
+@Test(.timeLimit(.minutes(1))) func aSecondEndingWaitsForAGroupTheFirstIsSignaling() throws {
+  let recorder = SignalRecorder(holdingTheFirst: true)
+  // So that no thread is left waiting if the test stops early.
+  defer { recorder.releaseTheFirst() }
+  let groups = ChildGroups(signals: recorder.signals)
+  let slot = try #require(groups.reserve())
+  groups.hold(leaders[0], in: slot)
+  let first = inBackground { groups.killAll() }
+  try #require(recorder.firstArrived(within: .seconds(20)))
+
+  let second = inBackground { groups.killAll() }
+
+  #expect(second.wait(timeout: .now() + .milliseconds(100)) == .timedOut)
+  recorder.releaseTheFirst()
+  #expect(second.wait(timeout: .now() + .seconds(20)) == .success)
+  #expect(first.wait(timeout: .now() + .seconds(20)) == .success)
+  #expect(recorder.sent == [.group(leaders[0], SIGKILL), .group(leaders[0], SIGKILL)])
+}
+
 /// Whether `pid` is gone, polled for at most `limit`.
 func isGone(_ pid: pid_t, within limit: Duration) async -> Bool {
   let deadline = ContinuousClock.now + limit
@@ -612,4 +685,61 @@ private final class StopWatcher: Sendable {
     let count = pids.withUnsafeMutableBytes { proc_listpgrppids(group, $0.baseAddress, Int32($0.count)) }
     return count > 0 ? Array(pids[..<min(Int(count), pids.count)]) : []
   }
+}
+
+/// The signals a kill sends, in order, sent on to the system only when `forwarding`. One `holdingTheFirst` holds
+/// the first signal until `releaseTheFirst`, as a signal under way.
+private final class SignalRecorder: Sendable {
+  enum Sent: Equatable {
+    case process(pid_t, Int32)
+    case group(pid_t, Int32)
+  }
+
+  private let record = Mutex<[Sent]>([])
+  private let forwarding: Bool
+  private let holding: Bool
+  private let first = Atomic(true)
+  private let arrived = DispatchSemaphore(value: 0)
+  private let released = DispatchSemaphore(value: 0)
+
+  init(forwarding: Bool = false, holdingTheFirst: Bool = false) {
+    self.forwarding = forwarding
+    holding = holdingTheFirst
+  }
+
+  var signals: ProcessSignals {
+    ProcessSignals(
+      process: { [self] in note(.process($0, $1)) }, group: { [self] in note(.group($0, $1)) })
+  }
+
+  var sent: [Sent] { record.withLock { $0 } }
+
+  func firstArrived(within limit: Duration) -> Bool {
+    arrived.wait(timeout: .now() + .milliseconds(Int(limit / .milliseconds(1)))) == .success
+  }
+
+  func releaseTheFirst() { released.signal() }
+
+  private func note(_ signal: Sent) {
+    record.withLock { $0.append(signal) }
+    if holding, first.exchange(false, ordering: .acquiringAndReleasing) {
+      arrived.signal()
+      released.wait()
+    }
+    guard forwarding else { return }
+    switch signal {
+    case .process(let pid, let number): _ = kill(pid, number)
+    case .group(let group, let number): _ = killpg(group, number)
+    }
+  }
+}
+
+/// Runs `body` on a thread of its own, and gives what is signaled once it returns.
+private func inBackground(_ body: @escaping @Sendable () -> Void) -> DispatchSemaphore {
+  let done = DispatchSemaphore(value: 0)
+  Thread.detachNewThread {
+    body()
+    done.signal()
+  }
+  return done
 }
