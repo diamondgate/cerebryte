@@ -435,8 +435,8 @@ func unansweredEndIsReported(history: [ModelMessage], endsUnanswered: Bool) asyn
   #expect(try store.load(id).history == [asked])
 }
 
-/// A transcript pruned while its conversation goes on is not made again part way through.
-@Test(.timeLimit(.minutes(1))) func prunedTranscriptIsGoneForItsWriter() async throws {
+/// A transcript removed while its conversation goes on is not made again part way through.
+@Test(.timeLimit(.minutes(1))) func removedTranscriptIsGoneForItsWriter() async throws {
   let state = try TemporaryDirectory()
   let log = CapturedLog()
   let store = keeping(in: state, logger: log.logger)
@@ -445,8 +445,7 @@ func unansweredEndIsReported(history: [ModelMessage], endsUnanswered: Bool) asyn
   writer.append(asked)
   await writer.flush()
   let path = transcriptPath(id, in: state)
-  try setModified(path, to: Date().addingTimeInterval(-31 * 86_400))
-  #expect(store.prune(now: Date()) == 1)
+  try FileManager.default.removeItem(atPath: path)
 
   writer.append(reply)
   writer.append(asked)
@@ -457,6 +456,26 @@ func unansweredEndIsReported(history: [ModelMessage], endsUnanswered: Bool) asyn
     log.lines("tui_transcript_write_failed") == [
       ["conversation": "\(id)", "reason": "transcripts/\(id).jsonl is gone"]
     ])
+}
+
+/// A conversation idle for longer than the retention period keeps its transcript while its writer lives, and loses
+/// it to the next prune once the writer is released.
+@Test(.timeLimit(.minutes(1))) func pruneLeavesATranscriptAWriterHolds() async throws {
+  let state = try TemporaryDirectory()
+  let store = keeping(in: state)
+  let id = UUID().uuidString
+  var writer: TranscriptWriter? = try store.writer(for: id)
+  writer?.append(asked)
+  await writer?.flush()
+  let path = transcriptPath(id, in: state)
+  try setModified(path, to: Date().addingTimeInterval(-31 * 86_400))
+
+  #expect(store.prune(now: Date()) == 0)
+  #expect(try store.load(id).history == [asked])
+
+  writer = nil
+  #expect(store.prune(now: Date()) == 1)
+  #expect(!FileManager.default.fileExists(atPath: path))
 }
 
 @Test(.timeLimit(.minutes(1))) func hardLinkIsRefused() async throws {

@@ -126,7 +126,8 @@ final class TranscriptStore: Sendable {
   }
 
   /// Deletes every transcript not written to for longer than the retention period before `now`, whether
-  /// transcripts are kept or off, and returns how many. Only this user's regular files named as transcripts are.
+  /// transcripts are kept or off, and returns how many. Only this user's regular files named as transcripts are,
+  /// and none that a writer holds.
   func prune(now: Date) -> Int {
     let cutoff = now.addingTimeInterval(-Double(settings.retentionDays) * 86_400)
     do throws(Refusal) {
@@ -137,7 +138,7 @@ final class TranscriptStore: Sendable {
         guard let info = directory.info(of: name, in: opened), info.st_mode & S_IFMT == S_IFREG,
           info.st_uid == directory.userID, Self.lastWritten(info) < cutoff
         else { continue }
-        if unlinkat(opened, name, 0) == 0 { removed += 1 }
+        if directory.removeUnlessHeld(name, in: opened, identifiedBy: info) { removed += 1 }
       }
       return removed
     } catch {
@@ -574,6 +575,19 @@ private struct TranscriptDirectory: Sendable {
   func info(of name: String, in directory: Int32) -> stat? {
     var info = stat()
     return fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0 ? info : nil
+  }
+
+  /// Removes the transcript `name` in the open directory `directory`, still the file `info` describes, unless a
+  /// writer holds it. The lock a writer would take is held while it goes, so none can take the file up meanwhile.
+  func removeUnlessHeld(_ name: String, in directory: Int32, identifiedBy info: stat) -> Bool {
+    let descriptor = openat(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    guard descriptor >= 0 else { return false }
+    defer { close(descriptor) }
+    var opened = stat()
+    guard fstat(descriptor, &opened) == 0, opened.st_dev == info.st_dev, opened.st_ino == info.st_ino,
+      flock(descriptor, LOCK_EX | LOCK_NB) == 0
+    else { return false }
+    return unlinkat(directory, name, 0) == 0
   }
 
   /// Takes the lock a writer holds on the transcript `name`, open as `descriptor`, without waiting for another.
