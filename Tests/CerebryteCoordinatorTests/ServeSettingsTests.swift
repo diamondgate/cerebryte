@@ -1,8 +1,8 @@
-#if os(macOS)
-  import CerebryteTestSupport
-  import Foundation
-  import Testing
+import CerebryteTestSupport
+import Foundation
+import Testing
 
+#if os(macOS)
   // `serve` parses its settings, and the command tests check the values parsed. These run the built
   // `cerebryte-coordinator serve` as a real process, with every setting of one group away from its default, and read
   // the settings back from the `coordinator_setting_changed` lines the engine logs from the values it was given. A
