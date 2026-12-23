@@ -504,8 +504,8 @@ private func listening(on port: Int) throws -> Int32 {
     let job = try await pair.submit(runSeconds: 86_400)
     try await pair.until { try await pair.isRunning(job) }
     #expect(try await pair.cancel(job) == 200)
-    try await pair.until { try await pair.state(job) == .cancelled }
-    #expect(try await pair.result(job).outcome == .cancelled)
+    try await pair.until { try await pair.state(job) == .canceled }
+    #expect(try await pair.result(job).outcome == .canceled)
     #expect(try await pair.events().contains { $0.event == .cancelObeyed })
   }
 }
@@ -526,7 +526,7 @@ private func listening(on port: Int) throws -> Int32 {
     #expect(try await pair.state(job) == .cancelRequested)
     #expect(try await pair.phase(job) == .executing)
     #expect(try await pair.cancel(job) == 200)
-    try await pair.until { try await pair.state(job) == .cancelled }
+    try await pair.until { try await pair.state(job) == .canceled }
   }
 }
 
@@ -634,7 +634,7 @@ private func listening(on port: Int) throws -> Int32 {
 }
 
 /// A roster that suspends a running job's submitter reaches the worker with a heartbeat reply; the worker stops
-/// the job and reports it cancelled.
+/// the job and reports it canceled.
 @Test(.timeLimit(.minutes(1))) func aRosterSuspendingTheSubmitterStopsItsRunningJob() async throws {
   try await EndToEnd.scenario { pair in
     let job = try await pair.submit(runSeconds: 86_400)
@@ -655,10 +655,10 @@ private func listening(on port: Int) throws -> Int32 {
       try await pair.events().contains { $0.event == .finished && $0.reason == "submitter_not_active" })
     // Reinstated, the submitter can read what the coordinator recorded.
     try await pair.publishNext(setLaptop(.active))
-    #expect(try await pair.state(job) == .cancelled)
+    #expect(try await pair.state(job) == .canceled)
     #expect(
       try await pair.result(job)
-        == ResultBody(jobID: job, attempt: 1, outcome: .cancelled, reason: "submitter_not_active"))
+        == ResultBody(jobID: job, attempt: 1, outcome: .canceled, reason: "submitter_not_active"))
   }
 }
 

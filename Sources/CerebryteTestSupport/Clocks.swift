@@ -94,7 +94,7 @@ public func eventually(
 
 public struct ConditionNotReached: Error {}
 
-/// The task's value, waited for no longer than `timeout`. Past it the task is cancelled and
+/// The task's value, waited for no longer than `timeout`. Past it the task is canceled and
 /// ``TaskDidNotFinish`` thrown, whether or not the task ever ends, so a hang fails the test instead of
 /// stalling the run.
 public func value<T: Sendable>(

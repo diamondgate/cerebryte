@@ -234,7 +234,7 @@ private func cancel(_ jobID: String, issuedAt: Int64, _ fleet: Fleet) throws -> 
 }
 
 /// A relayed cancel is checked and obeyed while the worker is behind, at its guarded time, which never goes back:
-/// the run stops and its cancelled result is delivered. The submitter's clock is not the one turned back.
+/// the run stops and its canceled result is delivered. The submitter's clock is not the one turned back.
 @Test(.timeLimit(.minutes(1))) func aCancelIsObeyedWhileTheWorkerIsBehind() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
@@ -244,10 +244,10 @@ private func cancel(_ jobID: String, issuedAt: Int64, _ fleet: Fleet) throws -> 
   try await setup.heartbeatRound(
     engine,
     reply: try setup.reply(attempts: [
-      AttemptAnswer(reference: offer.reference, status: .stop(.cancelled, cancel: relayed))
+      AttemptAnswer(reference: offer.reference, status: .stop(.canceled, cancel: relayed))
     ]))
   let result = try await setup.nextResult()
-  #expect(try StrictJSONBody.decode(ResultBody.self, from: try result.object.body).outcome == .cancelled)
+  #expect(try StrictJSONBody.decode(ResultBody.self, from: try result.object.body).outcome == .canceled)
   #expect(try setup.attempt(offer.reference)?.cancelHash != nil)
   #expect(setup.log.entries("stop_not_obeyed").isEmpty)
 }
@@ -340,7 +340,7 @@ func aCancelIsHeldWhileAStepSettlesOnlyWhenNotYetValid(issuedOnTheNewTime: Bool)
   let issuedAt = issuedOnTheNewTime ? fleet.clock.unixSeconds : Fleet.start
   let stop = AttemptAnswer(
     reference: offer.reference,
-    status: .stop(.cancelled, cancel: try cancel(offer.jobID, issuedAt: issuedAt, fleet)))
+    status: .stop(.canceled, cancel: try cancel(offer.jobID, issuedAt: issuedAt, fleet)))
   try await setup.heartbeatRound(engine, reply: try setup.reply(attempts: [stop]))
   if issuedOnTheNewTime {
     #expect(try setup.attempt(offer.reference)?.phase == .executing)
@@ -355,7 +355,7 @@ func aCancelIsHeldWhileAStepSettlesOnlyWhenNotYetValid(issuedOnTheNewTime: Bool)
     try await setup.heartbeatRound(engine, reply: try setup.reply(attempts: [stop]))
   }
   let result = try await setup.nextResult()
-  #expect(try StrictJSONBody.decode(ResultBody.self, from: try result.object.body).outcome == .cancelled)
+  #expect(try StrictJSONBody.decode(ResultBody.self, from: try result.object.body).outcome == .canceled)
   #expect(setup.log.entries("cancel_refused").isEmpty)
 }
 
@@ -376,7 +376,7 @@ private func cancelRefusals(_ setup: EngineSetup) -> [String?] {
   try await setup.heartbeatRound(
     engine,
     reply: try setup.reply(attempts: [
-      AttemptAnswer(reference: offer.reference, status: .stop(.cancelled, cancel: early))
+      AttemptAnswer(reference: offer.reference, status: .stop(.canceled, cancel: early))
     ]))
   #expect(cancelRefusals(setup) == ["not_yet_valid"])
   #expect(setup.log.entries("stop_not_obeyed").isEmpty)
@@ -396,7 +396,7 @@ private func cancelRefusals(_ setup: EngineSetup) -> [String?] {
   try await setup.heartbeatRound(
     engine,
     reply: try setup.reply(attempts: [
-      AttemptAnswer(reference: offer.reference, status: .stop(.cancelled, cancel: expired))
+      AttemptAnswer(reference: offer.reference, status: .stop(.canceled, cancel: expired))
     ]))
   #expect(cancelRefusals(setup) == ["expired"])
   #expect(setup.log.entries("stop_not_obeyed").isEmpty)

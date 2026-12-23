@@ -18,7 +18,7 @@ final class ScriptedTerminal: TerminalDevice {
     var waiting: CheckedContinuation<TerminalRead?, Never>?
     var now: (@Sendable () -> Duration)?
     var asked = 0
-    var cancelled = false
+    var canceled = false
     var ended = false
   }
 
@@ -114,7 +114,7 @@ final class ScriptedTerminal: TerminalDevice {
       await withCheckedContinuation { (continuation: CheckedContinuation<TerminalRead?, Never>) in
         let ready = input.withLock { input -> TerminalRead?? in
           input.asked += 1
-          if input.cancelled { return .some(nil) }
+          if input.canceled { return .some(nil) }
           if !input.queued.isEmpty {
             let typed = input.queued.removeFirst()
             return .some(TerminalRead(bytes: typed.bytes, time: typed.time ?? input.now?() ?? .zero))
@@ -127,7 +127,7 @@ final class ScriptedTerminal: TerminalDevice {
       }
     } onCancel: {
       let waiting = input.withLock { input in
-        input.cancelled = true
+        input.canceled = true
         defer { input.waiting = nil }
         return input.waiting
       }
@@ -162,7 +162,7 @@ func eventually(_ condition: () -> Bool) async -> Bool {
 let testSigner = OperatorIdentity(kind: "operator", deviceID: "device-1")
 
 /// A clock that moves only when the test moves it. A sleep ends once the clock reaches its deadline, or throws if
-/// its task is cancelled first.
+/// its task is canceled first.
 final class HandClock: Clock, Sendable {
   struct Instant: InstantProtocol {
     var offset: Duration
@@ -180,7 +180,7 @@ final class HandClock: Clock, Sendable {
   private struct State {
     var now = Duration.zero
     var sleepers: [Int: Sleeper] = [:]
-    var cancelled: Set<Int> = []
+    var canceled: Set<Int> = []
     var nextID = 0
   }
 
@@ -200,7 +200,7 @@ final class HandClock: Clock, Sendable {
     try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
         let outcome: Result<Void, any Error>? = state.withLock { state in
-          if state.cancelled.remove(id) != nil { return .failure(CancellationError()) }
+          if state.canceled.remove(id) != nil { return .failure(CancellationError()) }
           if deadline.offset <= state.now { return .success(()) }
           state.sleepers[id] = Sleeper(deadline: deadline.offset, continuation: continuation)
           return nil
@@ -210,7 +210,7 @@ final class HandClock: Clock, Sendable {
     } onCancel: {
       let sleeper = state.withLock { state in
         guard let sleeper = state.sleepers.removeValue(forKey: id) else {
-          state.cancelled.insert(id)
+          state.canceled.insert(id)
           return Sleeper?.none
         }
         return sleeper
@@ -230,7 +230,7 @@ final class HandClock: Clock, Sendable {
   }
 }
 
-/// A provider whose response never ends until its request is cancelled.
+/// A provider whose response never ends until its request is canceled.
 final class HangingProvider: ModelProvider {
   let id = "hanging"
   private let open = Mutex<[AsyncThrowingStream<ModelEvent, any Error>.Continuation]>([])
@@ -632,7 +632,7 @@ struct LoopHarness {
   #expect(harness.device.writes.last?.contains("clock:") == false)
 }
 
-/// A change that never ends, even when its task is cancelled, until it is released.
+/// A change that never ends, even when its task is canceled, until it is released.
 final class StuckHandler: ToolHandler {
   private struct State {
     var running = false
@@ -718,7 +718,7 @@ func changeToolLinesKeepTheirOutcomeWhole(width: Int) async throws {
   let cases: [(ToolCall, ToolOutcome, String)] = [
     (submit, .result(.object(["job_id": .string(id)]), untrusted: []), "done (job \(id))"),
     (submit, .outcomeUnknown(jobID: id), "outcome unknown (job \(id))"),
-    (cancel, .result(.object(["state": .string("cancelled")]), untrusted: []), "done (job \(id))"),
+    (cancel, .result(.object(["state": .string("canceled")]), untrusted: []), "done (job \(id))"),
   ]
   for (call, outcome, summary) in cases {
     let directory = try JournalDirectory()

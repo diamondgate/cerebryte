@@ -135,7 +135,7 @@ public enum WorkerStartup {
       throw error
     }
     let physical = detector.physicalMemoryBytes
-    metrics.set(MetricCatalogue.workerSystemReserveBytes, to: Double(physical - capacity.memoryBytes))
+    metrics.set(MetricCatalog.workerSystemReserveBytes, to: Double(physical - capacity.memoryBytes))
     let rosterVersion = await engine.heldRosterVersion
     logger.info(
       "worker_started",

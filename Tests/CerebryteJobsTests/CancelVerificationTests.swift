@@ -44,10 +44,10 @@ private struct Scene {
 
 /// diamondgate/cerebryte#12: a cancel from another identity is refused, whatever its own grants allow.
 @Test(.timeLimit(.minutes(1)), arguments: [Fleet.phone, Fleet.agent])
-func aCancelFromAnotherIdentityIsNotObeyed(canceller: String) throws {
+func aCancelFromAnotherIdentityIsNotObeyed(canceler: String) throws {
   let scene = try Scene()
   expectCancelRefusal(.notOwn) {
-    try scene.worker.checkCancel(try scene.cancel(by: canceller), for: scene.target)
+    try scene.worker.checkCancel(try scene.cancel(by: canceler), for: scene.target)
   }
 }
 

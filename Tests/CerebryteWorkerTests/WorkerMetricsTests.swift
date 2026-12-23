@@ -9,7 +9,7 @@ import Testing
 
 @testable import CerebryteWorker
 
-// The worker's families of the catalogue, each counted at the event it names (docs/operations.md, "Worker
+// The worker's families of the catalog, each counted at the event it names (docs/operations.md, "Worker
 // metrics"). Restart recoveries are counted in RecoveryTests, resends where each request is sent again, and memory
 // pressure and swap in MemoryWatchTests.
 
@@ -18,10 +18,10 @@ import Testing
   let setup = try EngineSetup()
   let engine = try setup.engine()
   #expect(
-    engine.metrics.value(MetricCatalogue.workerCapacityMemoryBytes) == Double(setup.capacity.memoryBytes))
-  #expect(engine.metrics.value(MetricCatalogue.workerCapacityCpuMillis) == Double(setup.capacity.cpuMillis))
-  #expect(engine.metrics.value(MetricCatalogue.workerAttemptsRunning) == 0)
-  #expect(engine.metrics.value(MetricCatalogue.workerOutboxResults) == nil)
+    engine.metrics.value(MetricCatalog.workerCapacityMemoryBytes) == Double(setup.capacity.memoryBytes))
+  #expect(engine.metrics.value(MetricCatalog.workerCapacityCpuMillis) == Double(setup.capacity.cpuMillis))
+  #expect(engine.metrics.value(MetricCatalog.workerAttemptsRunning) == 0)
+  #expect(engine.metrics.value(MetricCatalog.workerOutboxResults) == nil)
 }
 
 /// An offer admitted counts as `admitted`; one refused counts under its reason, and, when the verifier refused the
@@ -38,12 +38,12 @@ import Testing
     Issue.record("an offer sealed to another node was \(refused)")
     return
   }
-  let offers = engine.metrics.series(MetricCatalogue.workerOffersTotal)
+  let offers = engine.metrics.series(MetricCatalog.workerOffersTotal)
   #expect(offers[["result": "admitted", "reason": "none"]] == 1)
   #expect(offers[["result": "refused", "reason": reason]] == 1)
   #expect(offers[["result": "refused", "reason": "insufficient_capacity"]] == 1)
   #expect(
-    engine.metrics.series(MetricCatalogue.workerVerificationFailuresTotal)
+    engine.metrics.series(MetricCatalog.workerVerificationFailuresTotal)
       == [["object_type": "job-spec", "reason": reason]: 1])
 }
 
@@ -55,7 +55,7 @@ import Testing
   #expect(try await engine.admit(offer) == .admitted)
   #expect(try await engine.admit(offer) == .duplicate)
   #expect(
-    engine.metrics.series(MetricCatalogue.workerOffersTotal) == [["result": "admitted", "reason": "none"]: 1])
+    engine.metrics.series(MetricCatalog.workerOffersTotal) == [["result": "admitted", "reason": "none"]: 1])
 }
 
 /// A relayed cancel that fails its checks is a verification failure of a `job-cancel`, every time.
@@ -67,11 +67,11 @@ import Testing
     try await setup.heartbeatRound(
       engine,
       reply: try setup.reply(attempts: [
-        AttemptAnswer(reference: offer.reference, status: .stop(.cancelled, cancel: Data([byte])))
+        AttemptAnswer(reference: offer.reference, status: .stop(.canceled, cancel: Data([byte])))
       ]))
   }
   #expect(
-    engine.metrics.series(MetricCatalogue.workerVerificationFailuresTotal)
+    engine.metrics.series(MetricCatalog.workerVerificationFailuresTotal)
       == [["object_type": "job-cancel", "reason": "malformed"]: 2])
 }
 
@@ -88,10 +88,10 @@ import Testing
   try await setup.advanceSleeper(by: .seconds(3))
   try await setup.nextResult().answer(.accepted)
   try await eventually {
-    engine.metrics.value(MetricCatalogue.workerOutboxRetriesTotal, ["reason": "unreachable"]) == 1
+    engine.metrics.value(MetricCatalog.workerOutboxRetriesTotal, ["reason": "unreachable"]) == 1
   }
   #expect(
-    engine.metrics.series(MetricCatalogue.workerOutboxRetriesTotal)
+    engine.metrics.series(MetricCatalog.workerOutboxRetriesTotal)
       == [["reason": "unreachable"]: 1, ["reason": "store_unavailable"]: 1])
 }
 
@@ -102,11 +102,11 @@ import Testing
   _ = try await setup.refusedOffer(on: engine)
   let result = try await setup.nextResult()
   await engine.watch()
-  #expect(engine.metrics.value(MetricCatalogue.workerOutboxResults) == 1)
+  #expect(engine.metrics.value(MetricCatalog.workerOutboxResults) == 1)
   result.answer(.accepted)
   try await eventually { try setup.database.withConnection { try $0.pendingResults() }.isEmpty }
   await engine.watch()
-  #expect(engine.metrics.value(MetricCatalogue.workerOutboxResults) == 0)
+  #expect(engine.metrics.value(MetricCatalog.workerOutboxResults) == 0)
 }
 
 /// The running gauge follows the attempts running in this process.
@@ -114,9 +114,9 @@ import Testing
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let offer = try await setup.running(on: engine)
-  try await eventually { engine.metrics.value(MetricCatalogue.workerAttemptsRunning) == 1 }
+  try await eventually { engine.metrics.value(MetricCatalog.workerAttemptsRunning) == 1 }
   try await setup.fence(offer, on: engine)
-  try await eventually { engine.metrics.value(MetricCatalogue.workerAttemptsRunning) == 0 }
+  try await eventually { engine.metrics.value(MetricCatalog.workerAttemptsRunning) == 0 }
 }
 
 /// The time since the coordinator last answered a heartbeat is gauged on the worker's monotonic clock, at each
@@ -124,13 +124,13 @@ import Testing
 @Test(.timeLimit(.minutes(1))) func theCoordinatorsSilenceIsGauged() async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
-  #expect(engine.metrics.value(MetricCatalogue.workerCoordinatorUnansweredSeconds) == 0)
+  #expect(engine.metrics.value(MetricCatalog.workerCoordinatorUnansweredSeconds) == 0)
   setup.fleet.clock.advance(by: 86_400)
   setup.clock.advance(by: .seconds(40))
   await engine.watch()
-  #expect(engine.metrics.value(MetricCatalogue.workerCoordinatorUnansweredSeconds) == 40)
+  #expect(engine.metrics.value(MetricCatalog.workerCoordinatorUnansweredSeconds) == 40)
   try await setup.heartbeatRound(engine, reply: try setup.reply())
-  #expect(engine.metrics.value(MetricCatalogue.workerCoordinatorUnansweredSeconds) == 0)
+  #expect(engine.metrics.value(MetricCatalog.workerCoordinatorUnansweredSeconds) == 0)
 }
 
 /// Every reason the worker refuses an offer or a cancel for has its own label value, so none counts under `other`.

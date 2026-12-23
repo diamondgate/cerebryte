@@ -55,7 +55,7 @@ import Testing
 
   #expect(approver.requests.map(\.call) == [cancelCall])
   #expect(approver.requests.map(\.definition.name) == ["cancelJob"])
-  #expect(approver.requests.map(\.summary) == [[#"job_id: "\#(cancelledJob)""#]])
+  #expect(approver.requests.map(\.summary) == [[#"job_id: "\#(canceledJob)""#]])
   #expect(cancel.inputs.isEmpty)
   #expect(!events.contains(.toolStarted(cancelCall)))
   #expect(
@@ -501,8 +501,8 @@ func cutOffResponseEndsTheTurn(withCall: Bool) async throws {
 }
 
 let readCall = ToolCall(id: "r", name: "getJob", input: .object(["job_id": .string("j1")]))
-let cancelledJob = String(repeating: "c1", count: 32)
-let cancelCall = ToolCall(id: "c", name: "cancelJob", input: .object(["job_id": .string(cancelledJob)]))
+let canceledJob = String(repeating: "c1", count: 32)
+let cancelCall = ToolCall(id: "c", name: "cancelJob", input: .object(["job_id": .string(canceledJob)]))
 let done: [ModelEvent] = [.textDelta("ok"), .stop(.endTurn)]
 
 func calling(_ calls: ToolCall...) -> [ModelEvent] {
@@ -619,7 +619,7 @@ final class CountingHandler: ToolHandler {
   }
 }
 
-/// Runs until its task is cancelled, then cannot say what became of the request.
+/// Runs until its task is canceled, then cannot say what became of the request.
 private final class BlockingHandler: ToolHandler {
   let started: AsyncStream<Void>
   private let signal: AsyncStream<Void>.Continuation
@@ -635,7 +635,7 @@ private final class BlockingHandler: ToolHandler {
     count.withLock { $0 += 1 }
     let (never, continuation) = AsyncStream<Void>.makeStream()
     signal.yield()
-    // Ends only when the task is cancelled.
+    // Ends only when the task is canceled.
     for await _ in never {}
     continuation.finish()
     return .outcomeUnknown()
@@ -669,7 +669,7 @@ private final class LateApprover: Approver {
   func approve(_ request: ApprovalRequest) async -> ApprovalDecision {
     let (never, continuation) = AsyncStream<Void>.makeStream()
     signal.yield()
-    // Ends only when the task is cancelled.
+    // Ends only when the task is canceled.
     for await _ in never {}
     continuation.finish()
     return .once

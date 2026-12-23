@@ -13,7 +13,7 @@ enum RunEnding: Equatable, Sendable {
   /// The executor failed for reasons not the job's own.
   case failed
   /// Stopped from outside the run.
-  case cancelled
+  case canceled
 }
 
 extension WorkerEngine {
@@ -61,13 +61,13 @@ extension WorkerEngine {
         try finish(reference, .failed, exitCode: nil, reason: "max_runtime_exceeded")
       case .failed:
         try finish(reference, .infrastructureFailure, exitCode: nil, reason: "executor_failed")
-      case .cancelled:
+      case .canceled:
         // Stopped by the worker, or by its own shutdown, which records nothing. An executor that reports itself
-        // cancelled when neither stopped it failed.
+        // canceled when neither stopped it failed.
         if let request = stopRequests[reference] {
           try end(reference, from: .executing, request)
         } else if !Task.isCancelled {
-          try finish(reference, .infrastructureFailure, exitCode: nil, reason: "executor_cancelled")
+          try finish(reference, .infrastructureFailure, exitCode: nil, reason: "executor_canceled")
         }
       }
     } catch {
@@ -111,7 +111,7 @@ extension WorkerEngine {
         do {
           return .exited(try await executor.run(task))
         } catch is CancellationError {
-          return .cancelled
+          return .canceled
         } catch {
           return .failed
         }
@@ -129,7 +129,7 @@ extension WorkerEngine {
         group.cancelAll()
         return ending
       }
-      return .cancelled
+      return .canceled
     }
   }
 
@@ -137,7 +137,7 @@ extension WorkerEngine {
   private func standingStop(for attempt: WorkerAttempt) -> StopRequest? {
     guard heldRoster != nil else { return nil }
     if standing.isOutOfService { return .nodeNotActive }
-    if !isActive(attempt.submitter, at: currentTime) { return .cancelled(reason: "submitter_not_active") }
+    if !isActive(attempt.submitter, at: currentTime) { return .canceled(reason: "submitter_not_active") }
     return nil
   }
 

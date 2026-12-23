@@ -110,19 +110,19 @@ func aNodeIsExcludedFromAJobOnlyAtTheClockRefusalThreshold(refusals: Int64) asyn
     #expect(refused.stateReason == .clockRefused)
     #expect(refused.attempts.last?.endReason == .clockRefused)
   }
-  #expect(counted(MetricCatalogue.nodeClockRefusalsTotal, harness) == Double(refusals))
+  #expect(counted(MetricCatalog.nodeClockRefusalsTotal, harness) == Double(refusals))
   #expect(try await harness.job(job.jobID).infrastructureRetries == 0)
   if refusals < JobQueue.defaultClockRefusalsExclusionThreshold {
     let offer = try await harness.offer(to: Fleet.mac)
     #expect(try await harness.start(offer).state == .running)
     #expect(harness.alerts.all.isEmpty)
-    #expect(counted(MetricCatalogue.nodeExclusionsTotal, harness) == nil)
+    #expect(counted(MetricCatalog.nodeExclusionsTotal, harness) == nil)
   } else {
     try await harness.heartbeat(Fleet.mac)
     #expect(try await harness.claim(Fleet.mac) == nil)
     #expect(
       harness.alerts.all == [.clockRefusalsRepeated(node: Fleet.mac, jobID: job.jobID, refusals: refusals)])
-    #expect(counted(MetricCatalogue.nodeExclusionsTotal, harness) == 1)
+    #expect(counted(MetricCatalog.nodeExclusionsTotal, harness) == 1)
     #expect(try await harness.offer(to: Fleet.otherMac).jobID == job.jobID)
   }
 }

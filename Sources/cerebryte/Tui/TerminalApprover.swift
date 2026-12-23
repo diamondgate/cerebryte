@@ -3,7 +3,7 @@ import CerebryteTerminal
 import Synchronization
 
 /// Asks the operator at the terminal: hands the call to the app, which draws its card and waits for a key, and
-/// returns the answer. A cancelled call is declined.
+/// returns the answer. A canceled call is declined.
 struct TerminalApprover: Approver {
   let inbox: TuiInbox
   /// Whose key signs each change approved.
@@ -38,7 +38,7 @@ struct PendingApproval: Sendable {
   let answer: ApprovalAnswer
 }
 
-/// The answer to one approval, given once: by the operator's key, or as a decline when the call is cancelled or the
+/// The answer to one approval, given once: by the operator's key, or as a decline when the call is canceled or the
 /// app stops.
 final class ApprovalAnswer: Sendable {
   private enum State {

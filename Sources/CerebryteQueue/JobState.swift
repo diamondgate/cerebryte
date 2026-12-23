@@ -4,16 +4,16 @@ import CerebryteJobs
 public enum JobState: String, Codable, Sendable, CaseIterable {
   case queued, assigned, running
   case cancelRequested = "cancel_requested"
-  case succeeded, failed, cancelled, expired
+  case succeeded, failed, canceled, expired
   /// A side-effects job whose run may or may not have happened. Waits for the operator.
   case outcomeUnknown = "outcome_unknown"
 
   /// Terminal states never change; the database refuses it too.
-  public var isTerminal: Bool { [.succeeded, .failed, .cancelled, .expired].contains(self) }
+  public var isTerminal: Bool { [.succeeded, .failed, .canceled, .expired].contains(self) }
 }
 
 public enum AttemptState: String, Codable, Sendable, CaseIterable {
-  case offered, running, succeeded, failed, cancelled
+  case offered, running, succeeded, failed, canceled
   /// Offered, never started: the offer timed out, the node went suspect, or the spec expired.
   case abandoned
   /// The worker refused the job before starting it.
@@ -37,9 +37,9 @@ public enum TransitionReason: String, Codable, Sendable, CaseIterable {
   /// stood, or late for a held side-effects offer.
   case startedByHeartbeat = "started_by_heartbeat"
   case specExpired = "spec_expired"
-  case cancelledBySubmitter = "cancelled_by_submitter"
+  case canceledBySubmitter = "canceled_by_submitter"
   case cancelRequested = "cancel_requested"
-  case cancelledByWorker = "cancelled_by_worker"
+  case canceledByWorker = "canceled_by_worker"
   case submitterNotActive = "submitter_not_active"
   case offerTimedOut = "offer_timed_out"
   case nodeSuspect = "node_suspect"
@@ -66,7 +66,7 @@ public enum TransitionReason: String, Codable, Sendable, CaseIterable {
   case runtimeExceeded = "runtime_exceeded"
   /// The node reported a result for an attempt it was never told `started`: a protocol violation, logged on
   /// the node, never in the job's history.
-  case startedWithoutAcknowledgement = "started_without_acknowledgement"
+  case startedWithoutAcknowledgment = "started_without_acknowledgment"
   /// The assigned node's result for an outcome-unknown job, arriving after the node was lost.
   case lateResult = "late_result"
   /// The assigned node's `refused` for an outcome-unknown job's attempt it was never told to start: taken on its
@@ -103,14 +103,14 @@ enum QueueEvent: Equatable {
   case stoppedAfterExpiry
   /// The node showed it never ran the attempt (not listing it, a start request or a refusal) while a cancel
   /// was pending.
-  case neverRanCancelled
-  /// As `neverRanCancelled`, with only the spec's expiry pending.
+  case neverRanCanceled
+  /// As `neverRanCanceled`, with only the spec's expiry pending.
   case neverRanExpired
   /// The node of an outcome-unknown job's attempt, never told to start it, refused it late: it never ran, and
   /// nothing was pending.
   case lateRefusal
   /// As `lateRefusal`, with a cancel pending.
-  case lateRefusalCancelled
+  case lateRefusalCanceled
   /// As `lateRefusal`, with the spec expired.
   case lateRefusalExpired
 }
@@ -138,11 +138,11 @@ func transition(
   let sideEffects = retrySafety == .sideEffects
   switch (state, event) {
   case (.queued, .offered): return Transition(to: .assigned, reason: .offered)
-  case (.queued, .submitterNotActive): return Transition(to: .cancelled, reason: .submitterNotActive)
+  case (.queued, .submitterNotActive): return Transition(to: .canceled, reason: .submitterNotActive)
   case (.queued, .specExpired), (.assigned, .specExpired):
     return Transition(to: .expired, reason: .specExpired)
   case (.queued, .cancel), (.assigned, .cancel):
-    return Transition(to: .cancelled, reason: .cancelledBySubmitter)
+    return Transition(to: .canceled, reason: .canceledBySubmitter)
   case (.assigned, .started): return Transition(to: .running, reason: .started)
   case (.assigned, .startedByHeartbeat): return Transition(to: .running, reason: .startedByHeartbeat)
   case (.assigned, .nodeLost) where sideEffects:
@@ -160,8 +160,8 @@ func transition(
     return Transition(to: .cancelRequested, reason: .cancelRequested)
   case (.assigned, .stoppedAfterExpiry) where sideEffects:
     return Transition(to: .cancelRequested, reason: .specExpired)
-  case (.cancelRequested, .neverRanCancelled) where sideEffects:
-    return Transition(to: .cancelled, reason: .cancelledBySubmitter)
+  case (.cancelRequested, .neverRanCanceled) where sideEffects:
+    return Transition(to: .canceled, reason: .canceledBySubmitter)
   case (.cancelRequested, .neverRanExpired) where sideEffects:
     return Transition(to: .expired, reason: .specExpired)
   // A newer cancel replaces the one held: the job keeps waiting for its node.
@@ -171,10 +171,10 @@ func transition(
     return Transition(to: .succeeded, reason: .succeeded)
   case (.running, .result(.failed)), (.cancelRequested, .result(.failed)):
     return Transition(to: .failed, reason: .jobFailed)
-  case (.running, .result(.cancelled)):
-    return Transition(to: sideEffects ? .outcomeUnknown : .cancelled, reason: .cancelledByWorker)
-  case (.cancelRequested, .result(.cancelled)):
-    return Transition(to: sideEffects ? .outcomeUnknown : .cancelled, reason: .cancelledBySubmitter)
+  case (.running, .result(.canceled)):
+    return Transition(to: sideEffects ? .outcomeUnknown : .canceled, reason: .canceledByWorker)
+  case (.cancelRequested, .result(.canceled)):
+    return Transition(to: sideEffects ? .outcomeUnknown : .canceled, reason: .canceledBySubmitter)
   case (.running, .result(.infrastructureFailure)), (.running, .nodeLost), (.running, .runtimeExceeded):
     let cause = infrastructureCause(of: event)
     if sideEffects { return Transition(to: .outcomeUnknown, reason: cause) }
@@ -186,14 +186,14 @@ func transition(
   case (.cancelRequested, .result(.infrastructureFailure)), (.cancelRequested, .nodeLost),
     (.cancelRequested, .runtimeExceeded):
     // The submitter wanted it stopped: never retried.
-    return Transition(to: sideEffects ? .outcomeUnknown : .cancelled, reason: infrastructureCause(of: event))
+    return Transition(to: sideEffects ? .outcomeUnknown : .canceled, reason: infrastructureCause(of: event))
   case (.outcomeUnknown, .lateResult(.succeeded)): return Transition(to: .succeeded, reason: .lateResult)
   case (.outcomeUnknown, .lateResult(.failed)): return Transition(to: .failed, reason: .lateResult)
-  case (.outcomeUnknown, .lateResult(.cancelled)): return Transition(to: .cancelled, reason: .lateResult)
+  case (.outcomeUnknown, .lateResult(.canceled)): return Transition(to: .canceled, reason: .lateResult)
   // It never ran: safe to run again, and not a retry, since nothing failed.
   case (.outcomeUnknown, .lateRefusal) where sideEffects: return Transition(to: .queued, reason: .lateRefusal)
-  case (.outcomeUnknown, .lateRefusalCancelled) where sideEffects:
-    return Transition(to: .cancelled, reason: .lateRefusal)
+  case (.outcomeUnknown, .lateRefusalCanceled) where sideEffects:
+    return Transition(to: .canceled, reason: .lateRefusal)
   case (.outcomeUnknown, .lateRefusalExpired) where sideEffects:
     return Transition(to: .expired, reason: .lateRefusal)
   default:

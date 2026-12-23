@@ -230,7 +230,7 @@ public actor Conversation {
   }
 
   /// Starts a turn with the operator's message. A message sent while a turn is running is refused, and so is one
-  /// with nothing but whitespace, which would stay in the history for every later request. Cancelling the task
+  /// with nothing but whitespace, which would stay in the history for every later request. Canceling the task
   /// that reads the events interrupts the turn.
   public func send(_ text: String) -> AsyncStream<ConversationEvent> {
     let (stream, events) = AsyncStream<ConversationEvent>.makeStream()

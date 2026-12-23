@@ -23,7 +23,7 @@ private func refuse(_ problem: APIProblem, in api: CoordinatorAPI, as operation:
     await refuse(.queue(rejection), in: api, as: .submitJob)
     let reason = Reason(token: rejection.reason)
     #expect(
-      api.queue.metrics.series(MetricCatalogue.queueRejectionsTotal) == [
+      api.queue.metrics.series(MetricCatalog.queueRejectionsTotal) == [
         ["operation": "submitJob", "reason": reason.rawValue]: 1
       ], "\(caseName(rejection))")
   }
@@ -34,7 +34,7 @@ private func refuse(_ problem: APIProblem, in api: CoordinatorAPI, as operation:
   let delivery = RosterDelivery(rosters: [], rosterVersion: 1, checkpoint: nil)
   await refuse(.refusedWithRosters(.staleHeartbeat, delivery, clockReset: nil), in: api, as: .reportHeartbeat)
   #expect(
-    api.queue.metrics.series(MetricCatalogue.queueRejectionsTotal) == [
+    api.queue.metrics.series(MetricCatalog.queueRejectionsTotal) == [
       ["operation": "reportHeartbeat", "reason": "stale_heartbeat"]: 1
     ])
 }
@@ -43,7 +43,7 @@ private func refuse(_ problem: APIProblem, in api: CoordinatorAPI, as operation:
   let api = try api()
   await refuse(.sessionRequired, in: api, as: .listJobs)
   await refuse(.sessionUnknown, in: api, as: .exchangeSessionFrame)
-  #expect(api.queue.metrics.series(MetricCatalogue.queueRejectionsTotal).isEmpty)
+  #expect(api.queue.metrics.series(MetricCatalog.queueRejectionsTotal).isEmpty)
 }
 
 @Test(.timeLimit(.minutes(1))) func aHandlerThatSucceedsCountsNothing() async throws {
@@ -52,7 +52,7 @@ private func refuse(_ problem: APIProblem, in api: CoordinatorAPI, as operation:
     () async throws(APIProblem) -> Int in 200
   }
   #expect(answer == 200)
-  #expect(api.queue.metrics.series(MetricCatalogue.queueRejectionsTotal).isEmpty)
+  #expect(api.queue.metrics.series(MetricCatalog.queueRejectionsTotal).isEmpty)
 }
 
 @Test(.timeLimit(.minutes(1))) func aRefusedRequestIsCountedOnceUnderItsRoute() async throws {
@@ -63,7 +63,7 @@ private func refuse(_ problem: APIProblem, in api: CoordinatorAPI, as operation:
     let second = try await client.post("/nodes/heartbeat", Data("not a signed object".utf8))
     #expect(second.status == .badRequest)
   }
-  let counted = coordinator.queue.metrics.series(MetricCatalogue.queueRejectionsTotal)
+  let counted = coordinator.queue.metrics.series(MetricCatalog.queueRejectionsTotal)
   #expect(counted.values.reduce(0, +) == 2)
   #expect(Set(counted.keys.compactMap { $0["operation"] }) == ["submitJob", "reportHeartbeat"])
 }

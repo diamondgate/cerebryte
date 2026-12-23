@@ -54,7 +54,7 @@ final class CoordinatorClock: Sendable {
   /// writes is logged, counted and raised at once.
   func apply(_ reset: ClockReset, as nodeID: String) throws(ClockResetRefusal) {
     let events = try clockGuard.applyReset(reset, nodeID: nodeID, agreementLimit: resetAgreementLimit)
-    metrics.increment(MetricCatalogue.clockResetAppliedTotal)
+    metrics.increment(MetricCatalog.clockResetAppliedTotal)
     record(events)
     metrics.exportClock(clockGuard.status)
     alerts.raise(

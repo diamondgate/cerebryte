@@ -65,7 +65,7 @@ private func cleared(_ harness: Harness) -> [QueueNotice] {
 }
 
 private func firing(_ harness: Harness) -> Double? {
-  harness.queue.metrics.value(MetricCatalogue.nodeClockRefusedShareFiring)
+  harness.queue.metrics.value(MetricCatalog.nodeClockRefusedShareFiring)
 }
 
 private let nodes = [Fleet.mac, Fleet.otherMac, Fleet.linux, Fleet.vault]
@@ -111,10 +111,10 @@ func theRefusedShareNeedsItsMinimumOfMeasuredNodes(minimumNodes: Int64, raises: 
   try await measure(harness, Fleet.mac, ahead: 6_000)
   #expect(raised(harness).isEmpty)
   let metrics = harness.queue.metrics
-  #expect(metrics.value(MetricCatalogue.nodeClockStandings, ["standing": "unmeasured"]) == 1)
-  #expect(metrics.value(MetricCatalogue.nodeClockStandings, ["standing": "ok"]) == 1)
-  #expect(metrics.value(MetricCatalogue.nodeClockStandings, ["standing": "warning"]) == 0)
-  #expect(metrics.value(MetricCatalogue.nodeClockStandings, ["standing": "refused"]) == 1)
+  #expect(metrics.value(MetricCatalog.nodeClockStandings, ["standing": "unmeasured"]) == 1)
+  #expect(metrics.value(MetricCatalog.nodeClockStandings, ["standing": "ok"]) == 1)
+  #expect(metrics.value(MetricCatalog.nodeClockStandings, ["standing": "warning"]) == 0)
+  #expect(metrics.value(MetricCatalog.nodeClockStandings, ["standing": "refused"]) == 1)
 
   // Once measured and refused, it makes two of three.
   try await measure(harness, Fleet.vault, ahead: 6_000, heartbeat: false)

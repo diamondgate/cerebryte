@@ -26,8 +26,8 @@ private let allowedPairs: Set<String> = {
   let events: [QueueEvent] =
     [
       .offered, .specExpired, .cancel, .submitterNotActive, .started, .startedByHeartbeat, .refused,
-      .nodeLost, .runtimeExceeded, .cancelWhileHeld, .stoppedAfterExpiry, .neverRanCancelled,
-      .neverRanExpired, .lateRefusal, .lateRefusalCancelled, .lateRefusalExpired,
+      .nodeLost, .runtimeExceeded, .cancelWhileHeld, .stoppedAfterExpiry, .neverRanCanceled,
+      .neverRanExpired, .lateRefusal, .lateRefusalCanceled, .lateRefusalExpired,
     ]
     + [.offerTimedOut, .nodeSuspect, .startNotPermitted, .overCapacity].map { QueueEvent.offerAbandoned($0) }
     + Outcome.allCases.map { QueueEvent.result($0) } + Outcome.allCases.map { QueueEvent.lateResult($0) }
@@ -66,9 +66,9 @@ func aSeedReplaysTheSameJobHistories(seed: UInt64) async throws {
   var reached: Set<String> = []
   for seed in seeds { reached.formUnion(try await runRandomSequence(seed: seed).reasons) }
   let wanted: Set<String> = [
-    "offered", "started", "started_by_heartbeat", "refused_by_worker", "cancelled_by_submitter",
+    "offered", "started", "started_by_heartbeat", "refused_by_worker", "canceled_by_submitter",
     "spec_expired", "node_suspect", "fenced_superseded", "runtime_exceeded",
-    "started_without_acknowledgement",
+    "started_without_acknowledgment",
   ]
   #expect(reached.isSuperset(of: wanted), "missed \(wanted.subtracting(reached).sorted())")
 }

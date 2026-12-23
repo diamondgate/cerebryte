@@ -243,7 +243,7 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
   #expect(lines.first?["timeout_milliseconds"] == "200")
 }
 
-/// Cancelling the task that asks ends the run, and the child is killed and reaped without finishing. The timeout is
+/// Canceling the task that asks ends the run, and the child is killed and reaped without finishing. The timeout is
 /// set past the test's own time limit, so only the cancel can end the run: one that left the child running would
 /// leave it alive and finishing. Nothing here is bounded by elapsed time, which a loaded machine stretches.
 @Test(.timeLimit(.minutes(1))) func antCanceledKillsTheChild() async throws {

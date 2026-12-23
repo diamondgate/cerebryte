@@ -78,8 +78,8 @@ public enum StopReason: String, Sendable, CaseIterable {
   case superseded
   case notAssignedToNode = "not_assigned_to_node"
   case unknownAttempt = "unknown_attempt"
-  /// The submitter cancelled the job; the signed cancel is attached for the worker to verify.
-  case cancelled
+  /// The submitter canceled the job; the signed cancel is attached for the worker to verify.
+  case canceled
   /// The job's spec expired while its offer was held; the worker checks the spec's own expiry.
   case jobExpired = "job_expired"
 }
@@ -89,9 +89,9 @@ public enum StopReason: String, Sendable, CaseIterable {
 public enum AttemptStatus: Equatable, Sendable {
   /// Run it: started by this heartbeat, or already running.
   case started
-  /// Never started, and no longer offered: the offer lapsed, was superseded or was cancelled. Do not run it.
+  /// Never started, and no longer offered: the offer lapsed, was superseded or was canceled. Do not run it.
   case withdrawn
-  /// Stop it. For `cancelled`, the submitter's signed cancel, for the worker to verify.
+  /// Stop it. For `canceled`, the submitter's signed cancel, for the worker to verify.
   case stop(StopReason, cancelObject: Data?)
 }
 
@@ -112,7 +112,7 @@ public struct JobPage: Equatable, Sendable {
 /// metrics and alerting consume them (docs/spec/job-queue.md, "Offers that lapse").
 public enum QueueAlert: Equatable, Sendable {
   /// The node reported a result for an attempt it was never told `started`, against the worker contract.
-  case startedWithoutAcknowledgement(node: String, jobID: String, attempt: Int64)
+  case startedWithoutAcknowledgment(node: String, jobID: String, attempt: Int64)
   /// A new roster or a new engine default moved a setting in force; `reason` names which. Values are as on the
   /// wire, in JSON.
   case schedulingSettingChanged(

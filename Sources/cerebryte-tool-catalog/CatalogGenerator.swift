@@ -1,6 +1,6 @@
 import Yams
 
-/// Why the spec cannot be turned into a catalogue.
+/// Why the spec cannot be turned into a catalog.
 enum GeneratorError: Error, Equatable, CustomStringConvertible {
   case noPaths
   case missing(String, operation: String)
@@ -19,8 +19,8 @@ enum GeneratorError: Error, Equatable, CustomStringConvertible {
   }
 }
 
-/// Writes the Swift source of `ToolCatalogue.operations` from the control API's spec.
-enum CatalogueGenerator {
+/// Writes the Swift source of `ToolCatalog.operations` from the control API's spec.
+enum CatalogGenerator {
   /// The keys of a path item that are operations; the others, such as `parameters`, apply to all of them.
   private static let methods: Set = ["get", "put", "post", "delete", "options", "head", "patch", "trace"]
 
@@ -42,10 +42,10 @@ enum CatalogueGenerator {
       throw GeneratorError.duplicateOperationID(next.id)
     }
     return """
-      // Generated from openapi.yaml by cerebryte-tool-catalogue. Do not edit.
+      // Generated from openapi.yaml by cerebryte-tool-catalog. Do not edit.
 
-      extension ToolCatalogue {
-        public static let operations: [CatalogueOperation] = [
+      extension ToolCatalog {
+        public static let operations: [CatalogOperation] = [
       \(operations.map(entry).joined(separator: "\n"))
         ]
       }
@@ -96,7 +96,7 @@ enum CatalogueGenerator {
 
   private static func entry(_ operation: Operation) -> String {
     """
-        CatalogueOperation(
+        CatalogOperation(
           operationID: \(literal(operation.id)),
           method: \(literal(operation.method)),
           path: \(literal(operation.path)),

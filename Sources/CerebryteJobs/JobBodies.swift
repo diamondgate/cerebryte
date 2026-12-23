@@ -319,7 +319,7 @@ public struct Capacity: Codable, Equatable, Sendable {
 
 /// How an attempt ended, as its worker reports it.
 public enum Outcome: String, Codable, Sendable, CaseIterable {
-  case succeeded, failed, cancelled
+  case succeeded, failed, canceled
   /// The worker refused the job before starting it, for example because the spec failed its checks.
   case refused
   /// The run broke for reasons outside the job: VM crash, disk full.

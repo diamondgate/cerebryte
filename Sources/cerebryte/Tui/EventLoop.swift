@@ -16,7 +16,7 @@ enum TuiInput: Sendable {
   /// A session opened with a coordinator whose clock is this far from this one's.
   case clockOffset(seconds: Int64, boundSeconds: Int64)
   case approval(PendingApproval)
-  /// The call waiting for this answer was cancelled.
+  /// The call waiting for this answer was canceled.
   case approvalWithdrawn(ApprovalAnswer)
 }
 

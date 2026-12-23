@@ -265,7 +265,7 @@ extension GrantVectorFile {
           name: "touch-reader", builtin: false, grants: [grant("jobs.status.read", GrantScope(), .device)]),
         RosterRole(
           name: "console-reader", builtin: false, grants: [grant("jobs.status.read", GrantScope(), .console)]),
-        RosterRole(name: "canceller", builtin: false, grants: [grant("jobs.cancel", GrantScope(own: true))]),
+        RosterRole(name: "canceler", builtin: false, grants: [grant("jobs.cancel", GrantScope(own: true))]),
         RosterRole(name: "vaulted", builtin: false, grants: [grant("jobs.cancel", GrantScope(), .vault)]),
         RosterRole(name: "submitter", builtin: false, grants: [grant("jobs.submit")]),
         RosterRole(
@@ -304,7 +304,7 @@ extension GrantVectorFile {
         subject("dave", presence: nil, roles: ["touch-reader"]),
         subject("erin", roles: ["reader"], status: .suspended),
         subject("frank", roles: ["reader"], expires: now - 1),
-        subject("grace", roles: ["canceller"]),
+        subject("grace", roles: ["canceler"]),
         subject("heidi", roles: ["vaulted"]),
         subject("ivan", roles: ["submitter"]),
         subject("judy", roles: ["reader", "touch-reader"]),

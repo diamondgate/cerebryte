@@ -165,7 +165,7 @@ func aRestoreHoldsAJobThroughTheLastSecondItsSpecCanPassFreshness(secondsPast: I
     try await queue.report(
       try fleet.result(offer.jobID, attempt: 1, outcome: .succeeded), jobID: offer.jobID, attempt: 1)
   }
-  #expect(alerts.all == [.startedWithoutAcknowledgement(node: Fleet.mac, jobID: offer.jobID, attempt: 1)])
+  #expect(alerts.all == [.startedWithoutAcknowledgment(node: Fleet.mac, jobID: offer.jobID, attempt: 1)])
 }
 
 /// A restore reverts the tuning to the snapshot's chain head; the objects applied since stay spent.

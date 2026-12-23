@@ -215,7 +215,7 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
     #expect(reads.first?["peer"]?.description == Fleet.laptop)
     #expect(reads[1]["session_id"]?.description == agent.sessionID.description)
     #expect(
-      scene.coordinator.queue.metrics.series(MetricCatalogue.authzDecisionsTotal) == [
+      scene.coordinator.queue.metrics.series(MetricCatalog.authzDecisionsTotal) == [
         decision("jobs.status.read", "allowed", "none"): 3,
         decision("policy.read", "allowed", "none"): 1,
         decision("policy.read", "denied", "permission_not_granted"): 1,
@@ -262,7 +262,7 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
       ["operation": operation, "result": result]
     }
     #expect(
-      scene.coordinator.queue.metrics.series(MetricCatalogue.metricsReadsTotal) == [
+      scene.coordinator.queue.metrics.series(MetricCatalog.metricsReadsTotal) == [
         read("getMetrics", "accepted"): 1, read("getMetricsText", "accepted"): 1,
         read("getMetrics", "refused"): 2, read("getMetricsText", "refused"): 2,
       ])
@@ -320,7 +320,7 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
       String(decoding: text.body, as: UTF8.self).contains(
         "cerebryte_worker_attempts_running{node=\"mac-1\"} 1"))
     #expect(
-      scene.coordinator.queue.metrics.series(MetricCatalogue.metricsReadsTotal) == [
+      scene.coordinator.queue.metrics.series(MetricCatalog.metricsReadsTotal) == [
         ["operation": "getNodeMetricsReport", "result": "accepted"]: 1,
         ["operation": "getNodeMetricsReport", "result": "refused"]: 3,
         ["operation": "getMetrics", "result": "accepted"]: 1,

@@ -7,16 +7,16 @@ extension MetricRegistry {
   public func exportClock(_ status: ClockStatus) {
     let current = ClockStateLabel(status.state)
     for state in ClockStateLabel.allCases {
-      set(MetricCatalogue.clockState, to: state == current ? 1 : 0, labels: [LabelValue(state)])
+      set(MetricCatalog.clockState, to: state == current ? 1 : 0, labels: [LabelValue(state)])
     }
-    set(MetricCatalogue.clockHighWaterTimestampSeconds, to: Double(status.highWater))
-    set(MetricCatalogue.clockBehindSeconds, to: Double(status.behindSeconds))
+    set(MetricCatalog.clockHighWaterTimestampSeconds, to: Double(status.highWater))
+    set(MetricCatalog.clockBehindSeconds, to: Double(status.behindSeconds))
   }
 
   /// Counts each event written to the guard's event log, by kind.
   public func countClockEvents(_ events: [ClockEvent]) {
     for event in events {
-      increment(MetricCatalogue.clockEventsTotal, labels: [LabelValue(ClockEventLabel(event.kind))])
+      increment(MetricCatalog.clockEventsTotal, labels: [LabelValue(ClockEventLabel(event.kind))])
     }
   }
 }

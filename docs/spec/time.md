@@ -201,7 +201,7 @@ For every other object, something besides the replay record refuses a second cop
 | Object type | What a second copy meets |
 |---|---|
 | `job-spec` | Its job id is its content hash: a copy is the job that exists. A worker no longer holds the prekey it was sealed to, unless an attempt not yet ended was sealed to it |
-| `job-cancel` | The job's state: a cancelled job is terminal, and a copy changes nothing. A worker keeps the cancel with the attempt it stopped, which has ended |
+| `job-cancel` | The job's state: a canceled job is terminal, and a copy changes nothing. A worker keeps the cancel with the attempt it stopped, which has ended |
 | `job-claim` | Its node's floor: a copy signed no later than the latest claim or heartbeat the coordinator took from that node before the reset is `signed_before_reset` ([Claims and heartbeats signed before a reset](#claims-and-heartbeats-signed-before-a-reset)) |
 | `attempt-start`, `attempt-result` | The attempt's state: a started or ended attempt changes nothing |
 | `heartbeat` | Its node's floor, as for a claim: a copy is `signed_before_reset`, the node's last accepted one too, or `stale_heartbeat` when older than that ([Claims and heartbeats signed before a reset](#claims-and-heartbeats-signed-before-a-reset)). A heartbeat held in transit rather than copied decides a held `side_effects` offer it does not list only when signed after the claim that drew it ([job-queue.md](job-queue.md#offers-that-lapse)) |

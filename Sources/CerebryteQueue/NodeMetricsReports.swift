@@ -20,7 +20,7 @@ public struct NodeMetricsReport: Equatable, Sendable {
   public let samples: [ReportedSample]
   public let encoded: Data
 
-  /// What a body's samples come to: those the catalogue holds, each series once and in the order sent, and how
+  /// What a body's samples come to: those the catalog holds, each series once and in the order sent, and how
   /// many were dropped.
   struct Checked: Equatable {
     var kept: [ReportedSample]
@@ -112,9 +112,9 @@ extension JobQueue {
         throw error
       }
       metrics.increment(
-        MetricCatalogue.nodeMetricsReportsTotal, labels: [LabelValue(HandlingResult.accepted)])
+        MetricCatalog.nodeMetricsReportsTotal, labels: [LabelValue(HandlingResult.accepted)])
     } catch {
-      metrics.increment(MetricCatalogue.nodeMetricsReportsTotal, labels: [LabelValue(HandlingResult.refused)])
+      metrics.increment(MetricCatalog.nodeMetricsReportsTotal, labels: [LabelValue(HandlingResult.refused)])
       throw error
     }
   }
@@ -139,14 +139,14 @@ extension JobQueue {
     }
     guard let id = MetricNodeID(node) else { return }
     if runChanged {
-      metrics.increment(MetricCatalogue.nodeMetricsRunChangesTotal, labels: [LabelValue(node: id)])
+      metrics.increment(MetricCatalog.nodeMetricsRunChangesTotal, labels: [LabelValue(node: id)])
     }
     if dropped > 0 {
       metrics.increment(
-        MetricCatalogue.nodeMetricsSamplesDroppedTotal, by: UInt64(dropped), labels: [LabelValue(node: id)])
+        MetricCatalog.nodeMetricsSamplesDroppedTotal, by: UInt64(dropped), labels: [LabelValue(node: id)])
     }
     if kept {
-      metrics.set(MetricCatalogue.nodeMetricsReportAgeSeconds, to: 0, labels: [LabelValue(node: id)])
+      metrics.set(MetricCatalog.nodeMetricsReportAgeSeconds, to: 0, labels: [LabelValue(node: id)])
     }
   }
 

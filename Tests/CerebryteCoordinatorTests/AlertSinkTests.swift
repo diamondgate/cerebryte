@@ -17,8 +17,8 @@ import Testing
 /// under (see `QueueAlert.token`), which then needs an answer here.
 private func queueAlert(_ token: AlertLabel) -> QueueAlert? {
   switch token {
-  case .startedWithoutAcknowledgement:
-    .startedWithoutAcknowledgement(node: Fleet.mac, jobID: "ab", attempt: 1)
+  case .startedWithoutAcknowledgment:
+    .startedWithoutAcknowledgment(node: Fleet.mac, jobID: "ab", attempt: 1)
   case .schedulingSettingChanged:
     .schedulingSettingChanged(
       reason: .boundsClamped, setting: "queued_limit", from: "20", to: "40", rosterVersion: 3)
@@ -105,7 +105,7 @@ func theRefusedShareAlertPointsAtTheCoordinatorsOwnClock(median: Int64?, logged:
   for alert in everyQueueAlert { alerts.queueAlerts(alert) }
   alerts.raise(.sessionCapacityReached)
   alerts.raise(.sessionCapacityReached)
-  let counted = metrics.series(MetricCatalogue.alertsTotal)
+  let counted = metrics.series(MetricCatalog.alertsTotal)
   #expect(counted.count == everyQueueAlert.count + 1)
   #expect(counted[["alert": "session_capacity_reached"]] == 2)
   #expect(counted[["alert": "node_without_prekey"]] == 1)
@@ -119,7 +119,7 @@ func theRefusedShareAlertPointsAtTheCoordinatorsOwnClock(median: Int64?, logged:
   sink(log, metrics, at: 1_500).raise(.rosterStale)
   sink(log, metrics, at: 1_200).raise(.jobWithoutRecipient)
   #expect(
-    metrics.series(MetricCatalogue.alertLastRaisedTimestampSeconds) == [
+    metrics.series(MetricCatalog.alertLastRaisedTimestampSeconds) == [
       ["alert": "roster_stale"]: 1_500, ["alert": "job_without_recipient"]: 1_200,
     ])
 }
@@ -137,7 +137,7 @@ func theRefusedShareAlertPointsAtTheCoordinatorsOwnClock(median: Int64?, logged:
   let log = CapturedLog()
   let alerts = sink(log, registry())
   for token in [
-    AlertLabel.startedWithoutAcknowledgement, .schedulingSettingChanged, .livenessThresholdsAtEngineDefaults,
+    AlertLabel.startedWithoutAcknowledgment, .schedulingSettingChanged, .livenessThresholdsAtEngineDefaults,
   ] {
     if let alert = queueAlert(token) { alerts.queueAlerts(alert) }
   }

@@ -165,13 +165,13 @@ struct PrometheusTextEncoderTests {
   @Test(.timeLimit(.minutes(1))) func eachFamilyHasOneHelpThenOneTypeThenItsSamples() throws {
     let registry = MetricRegistry(role: .coordinator, nodeID: nil, startedAt: 100)
     registry.increment(
-      MetricCatalogue.queueRejectionsTotal,
+      MetricCatalog.queueRejectionsTotal,
       labels: [LabelValue(OperationLabel.submitJob), LabelValue(Reason.expired)])
     registry.increment(
-      MetricCatalogue.queueRejectionsTotal,
+      MetricCatalog.queueRejectionsTotal,
       labels: [LabelValue(OperationLabel.listJobs), LabelValue(Reason.expired)])
-    registry.set(MetricCatalogue.sessionsActive, to: 3)
-    registry.observe(MetricCatalogue.handshakeSeconds, seconds: 0.25)
+    registry.set(MetricCatalog.sessionsActive, to: 3)
+    registry.observe(MetricCatalog.handshakeSeconds, seconds: 0.25)
     let text = PrometheusTextEncoder.encode(registry.snapshot(collectedAt: 200))
     let parsed = try ParsedExposition(parsing: text)
     #expect(parsed.order.count == Set(parsed.order).count)
@@ -185,8 +185,8 @@ struct PrometheusTextEncoderTests {
 
   @Test(.timeLimit(.minutes(1))) func aSummaryWritesItsSumAndCountWithoutBuckets() throws {
     let registry = MetricRegistry(role: .coordinator, nodeID: nil, startedAt: 0)
-    registry.observe(MetricCatalogue.handshakeSeconds, seconds: 0.5)
-    registry.observe(MetricCatalogue.handshakeSeconds, seconds: 1.5)
+    registry.observe(MetricCatalog.handshakeSeconds, seconds: 0.5)
+    registry.observe(MetricCatalog.handshakeSeconds, seconds: 1.5)
     let text = PrometheusTextEncoder.encode(registry.snapshot(collectedAt: 1))
     #expect(text.contains("cerebryte_handshake_seconds_sum 2\n"))
     #expect(text.contains("cerebryte_handshake_seconds_count 2\n"))
@@ -197,9 +197,9 @@ struct PrometheusTextEncoderTests {
   @Test(.timeLimit(.minutes(1))) func familiesAndSamplesComeOutInAStableOrder() throws {
     let registry = MetricRegistry(role: .coordinator, nodeID: nil, startedAt: 0)
     for band in [BandLabel.batch, .urgent, .ci] {
-      registry.set(MetricCatalogue.queueOldestWaitSeconds, to: 1, labels: [LabelValue(band)])
+      registry.set(MetricCatalog.queueOldestWaitSeconds, to: 1, labels: [LabelValue(band)])
     }
-    registry.set(MetricCatalogue.sessionsActive, to: 1)
+    registry.set(MetricCatalog.sessionsActive, to: 1)
     let first = PrometheusTextEncoder.encode(registry.snapshot(collectedAt: 1))
     #expect(first == PrometheusTextEncoder.encode(registry.snapshot(collectedAt: 1)))
     let names = try ParsedExposition(parsing: first).order
@@ -246,11 +246,11 @@ struct PrometheusTextEncoderTests {
   @Test(.timeLimit(.minutes(1))) func aCompleteRegistryParsesUnderTheGrammar() throws {
     let registry = MetricRegistry(role: .worker, nodeID: MetricNodeID("worker-1"), startedAt: 1_700_000_000)
     registry.increment(
-      MetricCatalogue.workerOffersTotal,
+      MetricCatalog.workerOffersTotal,
       labels: [LabelValue(OfferResult.refused), LabelValue(Reason.overCapacity)])
-    registry.set(MetricCatalogue.workerAttemptsRunning, to: 2)
+    registry.set(MetricCatalog.workerAttemptsRunning, to: 2)
     registry.set(
-      MetricCatalogue.nodeHeartbeatAgeSeconds, to: 1.5,
+      MetricCatalog.nodeHeartbeatAgeSeconds, to: 1.5,
       labels: [LabelValue(node: try #require(MetricNodeID("worker-1")))])
     let text = PrometheusTextEncoder.encode(registry.snapshot(collectedAt: 1_700_000_100))
     let parsed = try ParsedExposition(parsing: text)

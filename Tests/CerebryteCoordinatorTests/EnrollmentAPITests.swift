@@ -167,7 +167,7 @@ private func enrollment(
     ])
   #expect(refused.allSatisfy { $0.2["suppressed"] == "0" })
   #expect(
-    coordinator.queue.metrics.series(MetricCatalogue.enrollmentAttemptsTotal) == [
+    coordinator.queue.metrics.series(MetricCatalog.enrollmentAttemptsTotal) == [
       ["result": "refused"]: 4, ["result": "received"]: 1,
     ])
   coordinator.fleet.clock.advance(by: TimeInterval(JobQueue.defaultEnrollmentLogWindow))

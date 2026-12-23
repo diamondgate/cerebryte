@@ -49,7 +49,7 @@ public enum RosterRejection: Error, Equatable, Sendable {
   case emptyScopeList
   /// `own` is `false`. Only `true` restricts; absent is unrestricted.
   case invalidScope
-  /// A grant of a catalogued permission restricts a dimension that permission does not have, or a binding
+  /// A grant of a cataloged permission restricts a dimension that permission does not have, or a binding
   /// narrows a dimension none of its role's permissions has.
   case scopeNotAllowed
   /// A grant of a node-only permission has a condition other than `none`: nodes act unattended, so no
@@ -217,7 +217,7 @@ public struct RosterVerifier: Sendable {
   private let instance = RosterVerifierInstance()
 
   /// - Parameter consoleOnlyPermissions: permissions that may only be bound to a console identity. Required
-  ///   until the permission catalogue lists the console permissions; there is deliberately no default.
+  ///   until the permission catalog lists the console permissions; there is deliberately no default.
   public init(
     fleetID: UUID, audiences: Set<String>, trust: RosterTrust, consoleOnlyPermissions: Set<String>,
     clock: any VerifyingClock, replayStore: any ReplayStore
@@ -563,8 +563,8 @@ public struct RosterVerifier: Sendable {
     }
   }
 
-  /// The dimensions a binding of `role` may narrow: those of its catalogued permissions. A permission outside
-  /// the catalogue has none, since no operation asks for it.
+  /// The dimensions a binding of `role` may narrow: those of its cataloged permissions. A permission outside
+  /// the catalog has none, since no operation asks for it.
   private static func dimensions(of role: RosterRole) -> Set<ScopeDimension> {
     role.grants.reduce(into: []) { dimensions, grant in
       dimensions.formUnion(Permission.named(grant.permission)?.scopes ?? [])

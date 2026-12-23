@@ -163,17 +163,17 @@ func changeIsNotStartedWhileBusy() async throws {
     let id = try await submit(tools)
     let held = try HeldDirectory(scene)
     defer { held.release() }
-    let cancelled = await tools.change { (invocation) async throws(Failure) in
+    let canceled = await tools.change { (invocation) async throws(Failure) in
       try await invocation.cancel(jobID: id).job_id
     }
-    #expect(token(cancelled) == "state_directory_busy")
+    #expect(token(canceled) == "state_directory_busy")
     #expect(pauses.sleeps.isEmpty)
     #expect(try await scene.queue.job(id, for: CommandScene.client).state == .queued)
   }
 }
 
 @Test(.timeLimit(.minutes(1)))
-func changeCancelledBeforeSendingSendsNothing() async throws {
+func changeCanceledBeforeSendingSendsNothing() async throws {
   let scene = try await CommandScene()
   try await serving(scene) { coordinator in
     let tools = try invocations(scene, at: coordinator)
@@ -184,9 +184,9 @@ func changeCancelledBeforeSendingSendsNothing() async throws {
         try await invocation.cancel(jobID: id).job_id
       }
     }
-    let cancelled = await interrupted.value
-    guard case .failure(let failure) = cancelled else {
-      Issue.record("not refused: \(cancelled)")
+    let canceled = await interrupted.value
+    guard case .failure(let failure) = canceled else {
+      Issue.record("not refused: \(canceled)")
       return
     }
     #expect(ToolFailure.outcome(for: failure, sent: false) == .refused(reason: "interrupted"))

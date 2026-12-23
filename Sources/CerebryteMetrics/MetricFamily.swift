@@ -13,7 +13,7 @@ public enum MetricUnit: String, Sendable {
   case none, seconds, bytes, millis
 }
 
-/// One metric of the compiled catalogue. Only the catalogue makes them, so nothing is created at run time.
+/// One metric of the compiled catalog. Only the catalog makes them, so nothing is created at run time.
 public struct MetricFamily: Hashable, Sendable {
   /// The namespace every exported name carries.
   public static let namespace = "cerebryte_"

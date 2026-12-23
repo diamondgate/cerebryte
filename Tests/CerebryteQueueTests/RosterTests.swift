@@ -17,8 +17,8 @@ private func rejected(_ objectType: String, _ reason: String) -> [String: String
 private func rosterRejections(_ queue: JobQueue) -> [[String: String]: Double] {
   var all: [[String: String]: Double] = [:]
   let families = [
-    (MetricCatalogue.rosterRejectionsTotal, "roster"),
-    (MetricCatalogue.rosterCheckpointRejectionsTotal, "roster-checkpoint"),
+    (MetricCatalog.rosterRejectionsTotal, "roster"),
+    (MetricCatalog.rosterCheckpointRejectionsTotal, "roster-checkpoint"),
   ]
   for (family, objectType) in families {
     for (labels, count) in queue.metrics.series(family) {
@@ -717,7 +717,7 @@ private func signedByDevelopmentKey(
       "SELECT state || ' ' || state_reason FROM jobs WHERE lower(hex(job_id)) = ?1", [.text(theirs.jobID)]
     ) { try $0.text(0) }
   }
-  #expect(job == "cancelled submitter_not_active")
+  #expect(job == "canceled submitter_not_active")
   #expect(try await harness.job(mine.jobID).state == .queued)
 }
 

@@ -88,7 +88,7 @@ public final class NodeClockOffsets: Sendable {
       guard let id else { return moved }
       if let result {
         metrics.increment(
-          MetricCatalogue.nodeClockSamplesTotal, labels: [LabelValue(node: id), LabelValue(result)])
+          MetricCatalog.nodeClockSamplesTotal, labels: [LabelValue(node: id), LabelValue(result)])
       }
       export(estimate, of: id)
       export(held.judge.standing, of: id)
@@ -100,7 +100,7 @@ public final class NodeClockOffsets: Sendable {
   private func export(_ standing: ClockStanding, of node: MetricNodeID) {
     for each in ClockStanding.allCases {
       metrics.set(
-        MetricCatalogue.nodeClockStanding, to: each == standing ? 1 : 0,
+        MetricCatalog.nodeClockStanding, to: each == standing ? 1 : 0,
         labels: [LabelValue(node: node), LabelValue(each)])
     }
   }
@@ -108,7 +108,7 @@ public final class NodeClockOffsets: Sendable {
   /// Clears `node`'s standing gauge.
   private func clearStanding(of node: MetricNodeID) {
     for each in ClockStanding.allCases {
-      metrics.clear(MetricCatalogue.nodeClockStanding, labels: [LabelValue(node: node), LabelValue(each)])
+      metrics.clear(MetricCatalog.nodeClockStanding, labels: [LabelValue(node: node), LabelValue(each)])
     }
   }
 
@@ -116,14 +116,14 @@ public final class NodeClockOffsets: Sendable {
   private func export(_ estimate: ClockOffsetEstimate?, of node: MetricNodeID) {
     if let estimate {
       metrics.set(
-        MetricCatalogue.nodeClockOffsetSeconds, to: estimate.offsetMilliseconds / 1_000,
+        MetricCatalog.nodeClockOffsetSeconds, to: estimate.offsetMilliseconds / 1_000,
         labels: [LabelValue(node: node)])
       metrics.set(
-        MetricCatalogue.nodeClockOffsetBoundSeconds, to: estimate.boundMilliseconds / 1_000,
+        MetricCatalog.nodeClockOffsetBoundSeconds, to: estimate.boundMilliseconds / 1_000,
         labels: [LabelValue(node: node)])
     } else {
-      metrics.clear(MetricCatalogue.nodeClockOffsetSeconds, labels: [LabelValue(node: node)])
-      metrics.clear(MetricCatalogue.nodeClockOffsetBoundSeconds, labels: [LabelValue(node: node)])
+      metrics.clear(MetricCatalog.nodeClockOffsetSeconds, labels: [LabelValue(node: node)])
+      metrics.clear(MetricCatalog.nodeClockOffsetBoundSeconds, labels: [LabelValue(node: node)])
     }
   }
 
@@ -209,7 +209,7 @@ public final class NodeClockOffsets: Sendable {
     let counts = Self.counts(of: nodes)
     for each in ClockStanding.allCases {
       metrics.set(
-        MetricCatalogue.nodeClockStandings, to: Double(counts[each] ?? 0), labels: [LabelValue(each)])
+        MetricCatalog.nodeClockStandings, to: Double(counts[each] ?? 0), labels: [LabelValue(each)])
     }
   }
 }

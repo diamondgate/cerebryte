@@ -1,0 +1,68 @@
+{
+  "description": "British spellings the engine once used, and the names others own that keep theirs. Read by scripts/spelling_guard.py and Tests/CerebryteCoreTests/AmericanSpellingTests.swift. A spelling matches without regard to case, then widens to its whole word; an exception matches case-sensitively and is blanked out first. Patterns use only syntax Python and Swift read alike.",
+  "checked_paths": ["Sources", "Plugins", "docs", "spec", "Package.swift", "README.md", "CONTRIBUTING.md"],
+  "minimum_files": 250,
+  "spellings": [
+    { "stem": "cancell", "pattern": "cancell(?:ed|ing|ers?)" },
+    { "stem": "catalogu", "pattern": "catalogu" },
+    { "stem": "labell", "pattern": "labell(?:ed|ing)" },
+    { "stem": "authoris", "pattern": "authoris" },
+    { "stem": "honour", "pattern": "honour" },
+    { "stem": "artefact", "pattern": "artefact" },
+    { "stem": "acknowledgement", "pattern": "acknowledgement" },
+    { "stem": "misspelt", "pattern": "misspelt" }
+  ],
+  "exceptions": [
+    { "why": "Swift's own cancellation check, on a task.", "path": null, "pattern": "\\bTask\\.isCancelled\\b" },
+    { "why": "Swift's own cancellation check, on a task group.", "path": null, "pattern": "\\bgroup\\.isCancelled\\b" },
+    {
+      "why": "A word of the BIP-39 list, which fingerprints encode with; changing it would change every fingerprint.",
+      "path": "Sources/CerebryteEnrollment/FingerprintWords.swift",
+      "pattern": "\\bartefact\\b"
+    }
+  ],
+  "self_check": [
+    { "path": "Sources/A.swift", "line": "a cancelled b", "words": ["cancelled"] },
+    { "path": "Sources/A.swift", "line": "a Cancelled b", "words": ["Cancelled"] },
+    { "path": "Sources/A.swift", "line": "a CANCELLED b", "words": ["CANCELLED"] },
+    { "path": "Sources/A.swift", "line": "a uncancelled b", "words": ["uncancelled"] },
+    { "path": "Sources/A.swift", "line": "a cancelling b", "words": ["cancelling"] },
+    { "path": "Sources/A.swift", "line": "a canceller b", "words": ["canceller"] },
+    { "path": "Sources/A.swift", "line": "a cancellers b", "words": ["cancellers"] },
+    { "path": "Sources/A.swift", "line": "a cancelled_by_submitter b", "words": ["cancelled_by_submitter"] },
+    { "path": "Sources/A.swift", "line": "a neverRanCancelled b", "words": ["neverRanCancelled"] },
+    { "path": "Sources/A.swift", "line": "a cancelledCatalogue b", "words": ["cancelledCatalogue"] },
+    { "path": "Sources/A.swift", "line": "a catalogue b", "words": ["catalogue"] },
+    { "path": "Sources/A.swift", "line": "a Catalogued b", "words": ["Catalogued"] },
+    { "path": "Sources/A.swift", "line": "a cataloguing b", "words": ["cataloguing"] },
+    { "path": "Sources/A.swift", "line": "a MetricCatalogue b", "words": ["MetricCatalogue"] },
+    { "path": "Sources/A.swift", "line": "a relabelled b", "words": ["relabelled"] },
+    { "path": "Sources/A.swift", "line": "a labelling b", "words": ["labelling"] },
+    { "path": "Sources/A.swift", "line": "a authorised b", "words": ["authorised"] },
+    { "path": "Sources/A.swift", "line": "a authorisation b", "words": ["authorisation"] },
+    { "path": "Sources/A.swift", "line": "a honour b", "words": ["honour"] },
+    { "path": "Sources/A.swift", "line": "a honoured b", "words": ["honoured"] },
+    { "path": "Sources/A.swift", "line": "a artefact b", "words": ["artefact"] },
+    { "path": "Sources/A.swift", "line": "a acknowledgement b", "words": ["acknowledgement"] },
+    { "path": "Sources/A.swift", "line": "a Acknowledgement b", "words": ["Acknowledgement"] },
+    { "path": "Sources/A.swift", "line": "a startedWithoutAcknowledgement b", "words": ["startedWithoutAcknowledgement"] },
+    { "path": "Sources/A.swift", "line": "a started_without_acknowledgement b", "words": ["started_without_acknowledgement"] },
+    { "path": "Sources/A.swift", "line": "a misspelt b", "words": ["misspelt"] },
+    {
+      "path": "Sources/A.swift",
+      "line": "canceled canceling canceler catalog cataloged relabeled labeling authorized honored artifact acknowledgment started_without_acknowledgment misspelled cancellation CancellationError checkCancellation withTaskCancellationHandler Task.isCancelled group.isCancelled",
+      "words": []
+    },
+    { "path": "Sources/A.swift", "line": "job.isCancelled", "words": ["isCancelled"] },
+    { "path": "Sources/A.swift", "line": "isCancelled", "words": ["isCancelled"] },
+    { "path": "Sources/A.swift", "line": "Task.isCancelledJob", "words": ["isCancelledJob"] },
+    { "path": "Sources/A.swift", "line": "myTask.isCancelled", "words": ["isCancelled"] },
+    { "path": "Sources/A.swift", "line": "taskgroup.isCancelled", "words": ["isCancelled"] },
+    { "path": "Sources/A.swift", "line": "x.Task.isCancelled", "words": [] },
+    { "path": "Sources/A.swift", "line": "Task.isCancelled && cancelled", "words": ["cancelled"] },
+    { "path": "Sources/CerebryteEnrollment/FingerprintWords.swift", "line": "art artefact artist", "words": [] },
+    { "path": "Sources/Other.swift", "line": "art artefact artist", "words": ["artefact"] },
+    { "path": "Sources/CerebryteEnrollment/FingerprintWords.swift", "line": "artefacts", "words": ["artefacts"] },
+    { "path": "Sources/CerebryteEnrollment/FingerprintWords.swift", "line": "artefact cancelled", "words": ["cancelled"] }
+  ]
+}

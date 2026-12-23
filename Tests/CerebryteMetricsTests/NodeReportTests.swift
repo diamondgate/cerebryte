@@ -19,7 +19,7 @@ struct NodeReportTests {
 
   private func snapshot(nodes: [MetricsSnapshot.NodeReport]?) -> MetricsSnapshot {
     let registry = MetricRegistry(role: .coordinator, nodeID: nil, startedAt: 100)
-    registry.increment(MetricCatalogue.handshakesTotal, labels: [LabelValue(HandshakeResult.opened)])
+    registry.increment(MetricCatalog.handshakesTotal, labels: [LabelValue(HandshakeResult.opened)])
     var snapshot = registry.snapshot(collectedAt: 250)
     snapshot.nodes = nodes
     return snapshot

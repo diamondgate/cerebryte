@@ -69,7 +69,7 @@ private func job() throws -> Data {
           ["job_id": jobID, "attempt": 1, "status": "started"],
           ["job_id": jobID, "attempt": 2, "status": "withdrawn"],
           [
-            "job_id": jobID, "attempt": 3, "status": "stop", "reason": "cancelled",
+            "job_id": jobID, "attempt": 3, "status": "stop", "reason": "canceled",
             "cancel_object": cancel.base64EncodedString(),
           ],
           ["job_id": jobID, "attempt": 4, "status": "stop", "reason": "superseded"],
@@ -94,7 +94,7 @@ private func job() throws -> Data {
           attempts: [
             AttemptAnswer(reference: reference(1), status: .started),
             AttemptAnswer(reference: reference(2), status: .withdrawn),
-            AttemptAnswer(reference: reference(3), status: .stop(.cancelled, cancel: cancel)),
+            AttemptAnswer(reference: reference(3), status: .stop(.canceled, cancel: cancel)),
             AttemptAnswer(reference: reference(4), status: .stop(.superseded, cancel: nil)),
           ],
           maximumClaimWaitSeconds: 20,

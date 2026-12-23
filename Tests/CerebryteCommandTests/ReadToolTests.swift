@@ -88,7 +88,7 @@ func definitionsAreReadsThatNeedNoTouch() async throws {
   #expect(
     listJobs.definition.parameters.map(\.kind) == [
       .enumeration([
-        "queued", "assigned", "running", "cancel_requested", "succeeded", "failed", "cancelled", "expired",
+        "queued", "assigned", "running", "cancel_requested", "succeeded", "failed", "canceled", "expired",
         "outcome_unknown",
       ]),
       .enumeration(["urgent", "interactive", "ci", "batch", "background"]),

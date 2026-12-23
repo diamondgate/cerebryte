@@ -75,11 +75,11 @@ extension WorkerEngine {
     guard let times else { return }
     let added = clockOffset.answered(signed, at: answeredAt, times: times, took: took)
     let result = added.map(ClockSampleResult.init) ?? .stale
-    metrics.increment(MetricCatalogue.clockSamplesTotal, labels: [LabelValue(result)])
+    metrics.increment(MetricCatalog.clockSamplesTotal, labels: [LabelValue(result)])
     guard let sample = added?.sample, let estimate = clockOffset.estimate(at: answeredAt) else { return }
-    metrics.set(MetricCatalogue.clockRoundTripSeconds, to: Double(sample.roundTripMilliseconds) / 1_000)
-    metrics.set(MetricCatalogue.clockOffsetSeconds, to: -estimate.offsetMilliseconds / 1_000)
-    metrics.set(MetricCatalogue.clockOffsetBoundSeconds, to: estimate.boundMilliseconds / 1_000)
+    metrics.set(MetricCatalog.clockRoundTripSeconds, to: Double(sample.roundTripMilliseconds) / 1_000)
+    metrics.set(MetricCatalog.clockOffsetSeconds, to: -estimate.offsetMilliseconds / 1_000)
+    metrics.set(MetricCatalog.clockOffsetBoundSeconds, to: estimate.boundMilliseconds / 1_000)
     openStartGate(by: estimate)
     feedClockAgreement(at: answeredAt)
   }
@@ -104,7 +104,7 @@ extension WorkerEngine {
     let limit = environment.limits.clockOffsetRefuseMilliseconds
     guard !clockOffsetMeasured, ClockOffsetReading(estimate).isWithin(limit) else { return }
     clockOffsetMeasured = true
-    metrics.set(MetricCatalogue.clockOffsetMeasured, to: 1)
+    metrics.set(MetricCatalog.clockOffsetMeasured, to: 1)
     environment.logger.info(
       "clock_offset_measured",
       metadata: [
@@ -132,7 +132,7 @@ extension WorkerEngine {
     reportedClockStanding = reported.standing
     for each in ClockStanding.allCases {
       metrics.set(
-        MetricCatalogue.clockStanding, to: each == reported.standing ? 1 : 0, labels: [LabelValue(each)])
+        MetricCatalog.clockStanding, to: each == reported.standing ? 1 : 0, labels: [LabelValue(each)])
     }
     environment.logger.log(
       level: reported.standing.withholdsWork ? .warning : .info, "clock_standing_changed",
@@ -154,10 +154,10 @@ extension WorkerEngine {
     else {
       return
     }
-    metrics.increment(MetricCatalogue.clockSamplesTotal, labels: [LabelValue(ClockSampleResult.reset)])
-    metrics.clear(MetricCatalogue.clockOffsetSeconds)
-    metrics.clear(MetricCatalogue.clockOffsetBoundSeconds)
-    metrics.clear(MetricCatalogue.clockRoundTripSeconds)
+    metrics.increment(MetricCatalog.clockSamplesTotal, labels: [LabelValue(ClockSampleResult.reset)])
+    metrics.clear(MetricCatalog.clockOffsetSeconds)
+    metrics.clear(MetricCatalog.clockOffsetBoundSeconds)
+    metrics.clear(MetricCatalog.clockRoundTripSeconds)
     environment.clockGuard.observeAgreement(.unsure)
   }
 }

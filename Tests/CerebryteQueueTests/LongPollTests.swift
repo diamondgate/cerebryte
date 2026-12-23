@@ -40,7 +40,7 @@ import Testing
   #expect(await harness.queue.waitingClaims == 0)
 }
 
-@Test(.timeLimit(.minutes(1))) func aCancelledClaimStopsWaitingAndTakesNoOffer() async throws {
+@Test(.timeLimit(.minutes(1))) func aCanceledClaimStopsWaitingAndTakesNoOffer() async throws {
   let harness = try Harness()
   try await harness.heartbeat()
   let waiting = Task { try await harness.queue.claim(try harness.fleet.claim(waitSeconds: 25)) }

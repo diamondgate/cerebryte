@@ -172,7 +172,7 @@ When the coordinator has held no valid prekey of this node, one the worker holds
 
 ## Verifying a cancel
 
-A cancel reaches a worker only inside a heartbeat reply. The reply carries `stop` with reason `cancelled` and the signed cancel, for an attempt the worker listed ([job-queue.md](job-queue.md#fencing)). The worker checks the cancel against the attempt's job, as it recorded the job when it admitted it.
+A cancel reaches a worker only inside a heartbeat reply. The reply carries `stop` with reason `canceled` and the signed cancel, for an attempt the worker listed ([job-queue.md](job-queue.md#fencing)). The worker checks the cancel against the attempt's job, as it recorded the job when it admitted it.
 
 | # | Check | Reason it is not obeyed |
 |---|---|---|
@@ -236,8 +236,8 @@ How a run ends:
 | exit code 0 | `succeeded` |
 | any other exit code | `failed`, with the exit code |
 | `max_runtime_seconds` reached, measured on the worker's monotonic clock | `failed`, reason `max_runtime_exceeded`; not retried. The limit and the task race, so a task that takes exactly `max_runtime_seconds` may fail on the limit: give the limit headroom over the task's expected run |
-| a cancel that verifies ([above](#verifying-a-cancel)) | `cancelled` |
-| a roster that suspends or revokes the job's submitter | `cancelled`, reason `submitter_not_active` |
+| a cancel that verifies ([above](#verifying-a-cancel)) | `canceled` |
+| a roster that suspends or revokes the job's submitter | `canceled`, reason `submitter_not_active` |
 | a roster that takes the node itself out of service | `infrastructure_failure`, reason `node_not_active`; the worker claims nothing more |
 | a heartbeat refused for the node's own standing, with no roster that says so ([Claiming](#claiming)) | none: the run goes on and its result is queued as ever; the worker claims nothing until a heartbeat is accepted |
 | the executor failing for a reason that is not the job's | `infrastructure_failure` |
@@ -252,7 +252,7 @@ Every heartbeat lists the attempts the worker holds and has not reported. The re
 |---|---|
 | `started` | An attempt still waiting for its start answer is told started and runs; one running already carries on. |
 | `withdrawn` | It never ran: `dropped`, and nothing is sent. |
-| `stop`, reason `cancelled` | An attempt never told started is answered `refused`, whether or not its cancel verifies. For one that runs, the cancel is checked as [above](#verifying-a-cancel): one that verifies stops the run, which reports `cancelled`; one that does not is logged as `cancel_refused`, and the attempt runs on. |
+| `stop`, reason `canceled` | An attempt never told started is answered `refused`, whether or not its cancel verifies. For one that runs, the cancel is checked as [above](#verifying-a-cancel): one that verifies stops the run, which reports `canceled`; one that does not is logged as `cancel_refused`, and the attempt runs on. |
 | `stop`, reason `job_expired` | Obeyed only once the worker's own clock is past the spec's expiry plus 120 s. An attempt that never ran reports `refused`. |
 | `stop`, reason `superseded`, `not_assigned_to_node` or `unknown_attempt` | Fencing: the run stops and the attempt is `fenced`. No result is sent, since the coordinator has given the work to another attempt or never had it. |
 | an attempt the worker did not list | Ignored, and logged as `unexpected_attempt_reply`. |
@@ -282,7 +282,7 @@ At start, the worker settles what its last process left, by the phase each attem
 | `start_requested` | start sent, answer unknown | listed in the next heartbeat, whose reply settles it as above |
 | `told_started` | told started; never began running | runs, but only once a heartbeat reply says it is still this node's with no stop for it, since it may have been stopped or given to another node meanwhile |
 | `executing` | may have run in part | reports `infrastructure_failure`, reason `worker_restarted`, and never runs it again. The coordinator retries an idempotent job as a new attempt, and marks a `side_effects` job `outcome_unknown`. |
-| `told_started` or `executing`, with a cancel obeyed before the restart | stopped already | reports `cancelled` |
+| `told_started` or `executing`, with a cancel obeyed before the restart | stopped already | reports `canceled` |
 | `finished` | result not yet answered | delivered from the outbox |
 
 The built-in task runs inside the worker's own process, so nothing it started outlives the worker. A worker whose database cannot be settled refuses to start, naming the error; so does one whose stored roster chain no longer verifies ([Operations](../operations.md#worker-state)).
@@ -299,14 +299,14 @@ The worker treats no outage as permanent:
 
 ## Metrics reports
 
-The worker keeps its own metric registry, of the catalogue's worker families, every series labeled with its node id on its scrape listener and at the coordinator ([metrics.md](metrics.md#worker-reports), [Operations](../operations.md#worker-metrics)). It counts:
+The worker keeps its own metric registry, of the catalog's worker families, every series labeled with its node id on its scrape listener and at the coordinator ([metrics.md](metrics.md#worker-reports), [Operations](../operations.md#worker-metrics)). It counts:
 
 | Family | Counted when |
 |---|---|
 | `worker_offers_total{result,reason}` | an offer is admitted, or refused with the reason; not one offered again (`duplicate_offer`), nor one that lapsed before it was looked at |
 | `worker_verification_failures_total{object_type,reason}` | a job spec fails the verifier's checks, or its commit; a relayed cancel is not obeyed |
 | `worker_outbox_results`, `worker_outbox_retries_total{reason}` | results waiting, at each tick of the watch that also raises `coordinator_unreachable`; a result sent again, under the reason its last send did not settle (`unreachable`, a retryable refusal, a time-window refusal, or one of the node's standing). The first send after a restart is not a retry |
-| `worker_restart_recoveries_total{kind}` | at start, for what the last process left ([Restarts](#restarts)): `dropped_attempt` for an `admitted` one, `interrupted_run` for an `executing` one, `cancelled_run` for one whose cancel was obeyed; later, `confirmed_start` when a `told_started` one runs once a reply confirms it, and `delivered_result` when a result waiting at start is answered |
+| `worker_restart_recoveries_total{kind}` | at start, for what the last process left ([Restarts](#restarts)): `dropped_attempt` for an `admitted` one, `interrupted_run` for an `executing` one, `canceled_run` for one whose cancel was obeyed; later, `confirmed_start` when a `told_started` one runs once a reply confirms it, and `delivered_result` when a result waiting at start is answered |
 | `worker_attempts_running` | an attempt begins or ends |
 | `worker_capacity_memory_bytes`, `worker_capacity_cpu_millis`, `worker_system_reserve_bytes` | at start |
 | `worker_coordinator_unanswered_seconds` | at each tick of that watch; 0 once a heartbeat is answered, or refused for the node's standing |

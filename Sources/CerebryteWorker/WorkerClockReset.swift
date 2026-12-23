@@ -68,7 +68,7 @@ extension WorkerEngine {
       return error.rawValue
     }
     recordClockEvents(events)
-    metrics.increment(MetricCatalogue.clockResetAppliedTotal)
+    metrics.increment(MetricCatalog.clockResetAppliedTotal)
     if verified.acceptedUnderDevelopmentKey {
       environment.logger.warning(
         "development_key_accepted", metadata: ["object_type": "\(ObjectType.clockReset.name)"])
@@ -195,7 +195,7 @@ extension WorkerEngine {
     // Each handed over is the operator's own attempt: logged every time.
     let key = (try? SignedObject(parsing: encoded))?.contentHash ?? encoded
     guard refusedResets.insert(key) || source == .handoff else { return }
-    metrics.increment(MetricCatalogue.clockResetRefusedTotal, labels: [LabelValue(Reason(token: reason))])
+    metrics.increment(MetricCatalog.clockResetRefusedTotal, labels: [LabelValue(Reason(token: reason))])
     environment.logger.warning(
       "clock_reset_refused", metadata: ["reason": "\(reason)", "source": "\(source.rawValue)"])
   }
