@@ -4,14 +4,6 @@ import Darwin
 import Foundation
 import Logging
 
-/// The conversational client. For now only its credentials; the conversation itself comes next.
-struct Tui: ParsableCommand {
-  static let configuration = CommandConfiguration(
-    commandName: "tui",
-    abstract: "Ask a model about the fleet, and have it act for you after you approve each change.",
-    subcommands: [TuiCredentials.self, UnknownSubcommand.self], defaultSubcommand: UnknownSubcommand.self)
-}
-
 struct TuiCredentials: ParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "credentials",

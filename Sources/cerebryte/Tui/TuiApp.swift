@@ -5,12 +5,15 @@ import Logging
 /// What the operator can type after a slash in the editor. Only the operator's own submitted lines reach it.
 protocol SlashCommandTable: Sendable {
   /// Runs the command that `line`, given without its slash, names; nil when no command has that name.
-  func run(_ line: String) async -> SlashCommandOutcome?
+  /// `turnRunning` is whether the conversation is answering.
+  func run(_ line: String, turnRunning: Bool) async -> SlashCommandOutcome?
 }
 
 enum SlashCommandOutcome: Sendable {
   /// Lines to show the operator.
   case notices([String])
+  /// The app goes on with `conversation`, a new one, once it shows the lines.
+  case newConversation(Conversation, notices: [String])
   case quit
 }
 

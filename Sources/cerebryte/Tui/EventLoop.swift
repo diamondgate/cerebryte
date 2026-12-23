@@ -94,7 +94,7 @@ struct EventLoop {
 
   private let device: any TerminalDevice
   private let inbox: TuiInbox
-  private let conversation: Conversation
+  private var conversation: Conversation
   private let commands: any SlashCommandTable
   private let clock: any Clock<Duration>
   private let clockOffsetWarningSeconds: Int64
@@ -298,9 +298,14 @@ struct EventLoop {
   private mutating func submit(_ text: String) async -> Bool {
     say(.operatorMessage(text))
     if text.hasPrefix("/") {
-      switch await commands.run(String(text.dropFirst())) {
+      switch await commands.run(String(text.dropFirst()), turnRunning: turn != nil) {
       case nil: say(.notice("no command is named \(text)"))
       case .notices(let lines): lines.forEach { say(.notice($0)) }
+      case .newConversation(let fresh, let lines):
+        conversation = fresh
+        lastTool = nil
+        fallback = nil
+        lines.forEach { say(.notice($0)) }
       case .quit: return false
       }
       return true

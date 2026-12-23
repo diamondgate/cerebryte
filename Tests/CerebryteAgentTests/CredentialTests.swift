@@ -146,7 +146,28 @@ func throwingSourceStopsTheChain(failure: SourceFailure) async {
   await #expect(throws: failure.expected) { try await chain.credential(for: "anthropic") }
 
   #expect(later.asks == 0)
-  #expect(log.all == ["warning tui_credential_source_failed provider=anthropic source=broken"])
+  // An interrupt while a source answers is the operator's doing, not a failure of the source.
+  let logged =
+    failure == .cancellation ? [] : ["warning tui_credential_source_failed provider=anthropic source=broken"]
+  #expect(log.all == logged)
+}
+
+@Test(.timeLimit(.minutes(1))) func chainNamesTheSourceOfTheLastCredentialItGave() async throws {
+  let silent = FakeSource(name: "silent", answers: [.none])
+  let signIn = FakeSource(name: "sign-in", answers: [.value(fakeValue()), .none])
+  let later = FakeSource(name: "later", answers: [.value(fakeValue())])
+  let chain = CredentialChain([silent, signIn, later])
+  #expect(chain.lastSource == nil)
+
+  let first = try await chain.credential(for: "anthropic")
+  #expect(chain.lastSource == "sign-in")
+  _ = try await chain.refresh(after: first, for: "anthropic")
+  #expect(chain.lastSource == "later")
+
+  // A chain that never gave a credential names no source.
+  let none = CredentialChain([silent])
+  await #expect(throws: ProviderError.noCredential) { try await none.credential(for: "anthropic") }
+  #expect(none.lastSource == nil)
 }
 
 @Test(.timeLimit(.minutes(1))) func refreshFailsClosedWhenASourceThrows() async throws {

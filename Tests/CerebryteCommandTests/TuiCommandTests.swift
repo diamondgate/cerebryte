@@ -1,0 +1,230 @@
+import CerebryteAgent
+import CerebryteTerminal
+import CerebryteTestSupport
+import Foundation
+import Synchronization
+import Testing
+
+@testable import cerebryte
+
+extension Tag {
+  /// Calls a real model provider. Opt in with `CEREBRYTE_LIVE_MODEL_TESTS=1`; never run in CI.
+  @Tag static var live: Self
+}
+
+/// Answers every request with one streamed reply of text, and keeps the requests sent.
+private final class CannedTransport: ModelTransport {
+  private let sent = Mutex<[HTTPRequestParts]>([])
+
+  var requests: [HTTPRequestParts] { sent.withLock { $0 } }
+
+  func send(_ request: HTTPRequestParts) async throws -> HTTPStreamResponse {
+    sent.withLock { $0.append(request) }
+    let lines = Self.reply.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+    return HTTPStreamResponse(
+      status: 200, headers: [:],
+      lines: AsyncThrowingStream { continuation in
+        for line in lines { continuation.yield(line) }
+        continuation.finish()
+      })
+  }
+
+  private static let reply = #"""
+    event: message_start
+    data: {"type":"message_start","message":{"id":"msg_1","role":"assistant","content":[],"usage":{"input_tokens":25,"output_tokens":1}}}
+
+    event: content_block_start
+    data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+    event: content_block_delta
+    data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"All quiet."}}
+
+    event: content_block_stop
+    data: {"type":"content_block_stop","index":0}
+
+    event: message_delta
+    data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":5}}
+
+    event: message_stop
+    data: {"type":"message_stop"}
+
+    """#
+}
+
+/// Counts the times the command took the terminal over.
+private final class Opens: Sendable {
+  private let count = Mutex(0)
+
+  var taken: Int { count.withLock { $0 } }
+
+  func open(_ device: any TerminalDevice) -> @Sendable () throws(TerminalError) -> any TerminalDevice {
+    { [self] () throws(TerminalError) in
+      count.withLock { $0 += 1 }
+      return device
+    }
+  }
+}
+
+/// `cerebryte tui` with `arguments`, on the scene's state directory unless they name one, on `device`, run while
+/// `operate` types into it.
+private func runTui(
+  _ scene: CommandScene, _ arguments: [String] = [],
+  device: ScriptedTerminal = ScriptedTerminal(columns: 200),
+  transport: (any ModelTransport)? = CannedTransport(), variables: [String: String] = [:],
+  opens: Opens = Opens(),
+  operate: @Sendable (ScriptedTerminal) async -> Void = { _ in }
+) async -> Ran {
+  let terminal = TestTerminal()
+  var environment = scene.environment(terminal, variables: variables)
+  environment.openTerminal = opens.open(device)
+  environment.modelTransport = transport
+  let full =
+    arguments.contains("--state-directory") ? arguments : arguments + ["--state-directory", scene.state.path]
+  let running = Task { await Cerebryte.run(["tui"] + full, in: environment) }
+  await operate(device)
+  let status = await running.value
+  return Ran(status: status, output: terminal.output, error: terminal.error)
+}
+
+@Test(.timeLimit(.minutes(1))) func notATTYIsAUsageError() async throws {
+  let scene = try await CommandScene()
+  let refusal = "cerebryte: cerebryte tui needs a terminal; use the other cerebryte commands in scripts\n"
+
+  // No terminal at all, and one that is not a TTY, as when standard input or output is a pipe.
+  let none = await scene.run(["tui"], at: nil)
+  let terminal = TestTerminal()
+  var environment = scene.environment(terminal)
+  environment.openTerminal = { () throws(TerminalError) in throw .notATerminal }
+  let status = await Cerebryte.run(["tui", "--state-directory", scene.state.path], in: environment)
+
+  for ran in [none, Ran(status: status, output: terminal.output, error: terminal.error)] {
+    #expect(ran.status == 2)
+    #expect(ran.error == refusal)
+    #expect(ran.output.isEmpty)
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func jsonIsRefused() async throws {
+  let scene = try await CommandScene()
+  let opens = Opens()
+
+  let ran = await runTui(scene, ["--json"], opens: opens)
+
+  #expect(ran.status == 2)
+  #expect(ran.error.contains("tui takes no --json: it draws on a terminal."))
+  #expect(opens.taken == 0)
+}
+
+/// What follows `tui` that is none of its subcommands or options is refused without being repeated back, as a
+/// mistyped `tui credentials` is.
+@Test(.timeLimit(.minutes(1))) func unknownArgumentsAreRefusedWithoutRepeatingThem() async throws {
+  let scene = try await CommandScene()
+  for arguments in [["sk-test-value"], ["--key", "sk-test-value"], ["credentails", "sk-test-value"]] {
+    let opens = Opens()
+
+    let ran = await runTui(scene, arguments, opens: opens)
+
+    #expect(ran.status == 2)
+    #expect(!ran.output.contains("sk-test-value") && !ran.error.contains("sk-test-value"))
+    #expect(opens.taken == 0)
+  }
+}
+
+/// Startup reads the identity as whoami does, and fails as it would when there is none, drawing nothing.
+@Test(.timeLimit(.minutes(1))) func noEnrollmentExitsAsTheCLIDoes() async throws {
+  let scene = try await CommandScene()
+  let empty = try TemporaryDirectory()
+  let device = ScriptedTerminal()
+
+  let ran = await runTui(scene, ["--state-directory", empty.path], device: device)
+  let whoami = await scene.run(["whoami", "--state-directory", empty.path], at: nil)
+
+  #expect(ran.status == 4)
+  #expect(ran.status == whoami.status)
+  #expect(ran.error == whoami.error)
+  #expect(ran.error.hasPrefix("cerebryte: not_enrolled: "))
+  #expect(device.writes.isEmpty)
+}
+
+/// The whole command: the identity in the system prompt, the credential chain, a reply on the screen, a slash
+/// command, and quitting.
+@Test(.timeLimit(.minutes(1))) func tuiAnswersThroughTheCredentialChainAndQuits() async throws {
+  let scene = try await CommandScene()
+  let key = "sk-fake-\(UUID().uuidString)"
+  let transport = CannedTransport()
+
+  let ran = await runTui(scene, transport: transport, variables: ["ANTHROPIC_API_KEY": key]) { device in
+    device.type("how is the fleet?\r")
+    #expect(await device.waitForOutput(containing: "⏺ All quiet.\n"))
+    device.type("/stats\r")
+    #expect(await device.waitForOutput(containing: "! credential: environment\n"))
+    device.type("/quit\r")
+  }
+
+  #expect(ran.status == 0, "\(ran.error)")
+  let request = try #require(transport.requests.first)
+  #expect(request.headers["authorization"] == "Bearer \(key)")
+  let body = String(decoding: request.body, as: UTF8.self)
+  #expect(body.contains("The operator's enrolled identity is device \(CommandScene.client), of kind"))
+}
+
+/// A rules file the conversation would refuse as a whole is not in force at all, and the operator is told why; the
+/// app starts all the same.
+@Test(.timeLimit(.minutes(1))) func rulesFileTheConversationRefusesIsNotInForce() async throws {
+  let scene = try await CommandScene()
+  let path = scene.state.path + "/tui-permissions.json"
+  let rules =
+    #"{"rules":[{"effect":"deny","tool":"cancelJob"},{"effect":"allow","tool":"submitDiagnostic"}]}"#
+  #expect(
+    FileManager.default.createFile(
+      atPath: path, contents: Data(rules.utf8), attributes: [.posixPermissions: 0o600]))
+
+  let ran = await runTui(scene) { device in
+    #expect(
+      await device.waitForOutput(
+        containing:
+          "! tui-permissions.json is not in force, so no rule of it is: it allows submitDiagnostic, which "
+          + "can require your presence and so always asks; /permissions changes it\n"))
+    device.type("/permissions\r")
+    #expect(await device.waitForOutput(containing: "! 8  ask cancelJob  (built-in)\n"))
+    device.type("/quit\r")
+  }
+
+  #expect(ran.status == 0, "\(ran.error)")
+  #expect(!ran.error.contains("tui-permissions.json"))
+}
+
+/// A rules file that is not the operator's own is refused, as the other state files are.
+@Test(.timeLimit(.minutes(1))) func rulesFileOthersCanReadIsRefused() async throws {
+  let scene = try await CommandScene()
+  let path = scene.state.path + "/tui-permissions.json"
+  let rules = #"{"rules":[{"effect":"deny","tool":"cancelJob"}]}"#
+  #expect(
+    FileManager.default.createFile(
+      atPath: path, contents: Data(rules.utf8), attributes: [.posixPermissions: 0o644]))
+  let device = ScriptedTerminal()
+
+  let ran = await runTui(scene, device: device)
+
+  #expect(ran.status == 4)
+  #expect(ran.error == "cerebryte: tui_permissions_unusable: \(path): its mode is not 0600\n")
+  #expect(device.writes.isEmpty)
+}
+
+@Test(
+  .timeLimit(.minutes(1)), .tags(.live),
+  .enabled(
+    if: ProcessInfo.processInfo.environment["CEREBRYTE_LIVE_MODEL_TESTS"] == "1",
+    "needs CEREBRYTE_LIVE_MODEL_TESTS=1 and ANTHROPIC_API_KEY"))
+func liveTuiAnswers() async throws {
+  let scene = try await CommandScene()
+  let variables = ProcessInfo.processInfo.environment.filter { $0.key == "ANTHROPIC_API_KEY" }
+
+  let ran = await runTui(scene, transport: URLSessionModelTransport(), variables: variables) { device in
+    device.type("Reply with the one word ready, and call no tool.\r")
+    #expect(await device.waitForOutput(containing: "⏺ "))
+    device.type("/quit\r")
+  }
+
+  #expect(ran.status == 0, "\(ran.error)")
+}

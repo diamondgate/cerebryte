@@ -233,7 +233,7 @@ final class RecordingHandler: ToolHandler {
 
 /// The commands a test types after a slash: `quit`, and `echo` with what follows it.
 struct TestCommands: SlashCommandTable {
-  func run(_ line: String) async -> SlashCommandOutcome? {
+  func run(_ line: String, turnRunning: Bool) async -> SlashCommandOutcome? {
     if line == "quit" { return .quit }
     guard line.hasPrefix("echo ") else { return nil }
     return .notices([String(line.dropFirst(5))])
@@ -292,8 +292,16 @@ struct LoopHarness {
     device: ScriptedTerminal = ScriptedTerminal(), commands: any SlashCommandTable = TestCommands(),
     conversation: (TerminalApprover) throws -> Conversation
   ) throws {
+    try self.init(device: device, making: { approver in (try conversation(approver), commands) })
+  }
+
+  /// The loop over the conversation and the commands that `make` gives.
+  init(
+    device: ScriptedTerminal = ScriptedTerminal(),
+    making make: (TerminalApprover) throws -> (Conversation, any SlashCommandTable)
+  ) throws {
     self.device = device
-    let made = try conversation(TerminalApprover(inbox: inbox, signer: testSigner))
+    let (made, commands) = try make(TerminalApprover(inbox: inbox, signer: testSigner))
     loop = EventLoop(
       device: device, inbox: inbox, conversation: made, commands: commands, clock: clock,
       clockOffsetWarningSeconds: 5)
