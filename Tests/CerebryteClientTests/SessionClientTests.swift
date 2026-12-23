@@ -30,10 +30,13 @@ private struct Connected {
   ///   - coordinatorClockAhead: how far the coordinator's clock is ahead of the client's, in seconds.
   ///   - acceptTakes: how long each accept takes to come back, by the client's monotonic clock.
   ///   - onSessionOpened: the hook the client hands each session it opens.
+  ///   - resends: whether the client sends a request again in a new session itself.
+  ///   - onSessionEnded: the hook the client hands why each session ended.
   init(
     scene: ClientFleet? = nil, coordinatorRoster: VerifiedRoster? = nil,
     coordinatorClockAhead: TimeInterval = 0, acceptTakes: Duration = .zero,
-    onSessionOpened: (@Sendable (OpenedSession) -> Void)? = nil
+    onSessionOpened: (@Sendable (OpenedSession) -> Void)? = nil, resends: Bool = true,
+    onSessionEnded: (@Sendable (ClientSessionEnd) -> Void)? = nil
   ) throws {
     let scene = try scene ?? ClientFleet()
     let published = coordinatorRoster ?? scene.roster
@@ -53,8 +56,9 @@ private struct Connected {
     }
     client = SessionClient(
       identity: try ClientIdentity.load(stateDirectory: scene.directory.path, database: scene.database),
-      roster: roster, carrier: coordinator, clock: scene.clock, logger: log.logger, monotonic: monotonic,
-      onSessionOpened: onSessionOpened)
+      roster: roster, carrier: coordinator, clock: scene.clock, signingClock: scene.clock, logger: log.logger,
+      monotonic: monotonic, resends: resends, onSessionOpened: onSessionOpened, onSessionEnded: onSessionEnded
+    )
   }
 
   /// The generated API client, carried inside the session.
@@ -579,6 +583,64 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
   }
   #expect(connected.coordinator.hellos.count == 1)
   #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["exchange_refused"])
+}
+
+/// A client that leaves every resend to its caller, as the worker does, sends nothing again after any of the answers
+/// that would have it resend: the session ends, the request is an outcome unknown, since it may have run, as when a
+/// copy of its frame was opened first and its own frame is refused out of order, and the next call opens a new
+/// session. The hook hears why each session ended.
+@Test(.timeLimit(.minutes(1))) func aClientLeftToResendSendsNothingAgain() async throws {
+  // Each way to lose the session, why it ends, and whether the coordinator opened the request lost.
+  let scenarios: [(@Sendable (SessionCoordinator) -> Void, ClientSessionEnd, opened: Int)] = [
+    ({ $0.restart() }, .sessionUnknown, 0),
+    ({ $0.state.withLock { $0.altersNextResponse = true } }, .frameRejected, 1),
+    (
+      {
+        $0.state.withLock {
+          $0.refusesNextRequest = CoordinatorProblem(
+            status: 400, reason: FrameRejection.counterOutOfOrder.rawValue)
+        }
+      }, .frameRejected, 0
+    ),
+    ({ $0.state.withLock { $0.closesNextRequest = true } }, .peerClosed, 0),
+  ]
+  for (lose, reason, opened) in scenarios {
+    let ended = Mutex<[ClientSessionEnd]>([])
+    let connected = try Connected(
+      resends: false, onSessionEnded: { end in ended.withLock { $0.append(end) } })
+    #expect(try await connected.client.send(listing).status == 200)
+    lose(connected.coordinator)
+    do {
+      _ = try await connected.client.send(listing)
+      Issue.record("a lost session's request was answered")
+    } catch {
+      guard case .outcomeUnknown = error else {
+        Issue.record("a lost session's request failed as \(error)")
+        continue
+      }
+    }
+    #expect(connected.coordinator.hellos.count == 1)
+    #expect(connected.coordinator.requests.count == 1 + opened)
+    #expect(ended.withLock { $0 } == [reason])
+    #expect(try await connected.client.send(listing).status == 200)
+    #expect(connected.coordinator.hellos.count == 2)
+    #expect(connected.coordinator.requests.count == 2 + opened)
+  }
+}
+
+/// Left to resend, the client still tells a request that never left from one that may have run.
+@Test(.timeLimit(.minutes(1))) func aClientLeftToResendTellsNotSentFromUnknown() async throws {
+  let unopened = try Connected(resends: false)
+  unopened.coordinator.state.withLock { $0.blocksHellos = true }
+  await #expect(throws: ClientFailure.unreachable) { try await unopened.client.send(listing) }
+
+  let forgotten = try Connected(resends: false)
+  #expect(try await forgotten.client.send(listing).status == 200)
+  forgotten.coordinator.restart()
+  await #expect(
+    throws: ClientFailure.outcomeUnknown(.refused(CoordinatorProblem(status: 401, reason: "session_unknown")))
+  ) { try await forgotten.client.send(listing) }
+  #expect(forgotten.coordinator.hellos.count == 1)
 }
 
 /// A `close` in answer to a request ends the session: the client opens a new one once and sends the request again.

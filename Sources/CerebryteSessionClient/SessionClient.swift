@@ -6,7 +6,7 @@ import Foundation
 import Logging
 
 /// Why a session the client held ended. Raw values are stable log and metric labels.
-enum ClientSessionEnd: String, Sendable {
+public enum ClientSessionEnd: String, CaseIterable, Sendable {
   /// The client closed it at exit.
   case closed
   /// The coordinator sent `close`.
@@ -35,9 +35,9 @@ enum ClientSessionEnd: String, Sendable {
 /// when it first needs one: with a fresh roster, caught up through the directory when it is not, and only to the
 /// responder the hint names once its own roster lists that responder as an active node holding `node.route`. It
 /// carries one request at a time, in the order they were made. When the coordinator no longer holds the session or a
-/// frame is refused, it opens a new one once and sends the request again. Before each request it refreshes a roster
-/// past the bound, and closes the session if the coordinator's entry in its roster or the roster's epoch changed since
-/// the handshake, or the coordinator no longer holds `node.route`. ``close()`` sends `close`. Nothing of a session is
+/// frame is refused, it opens a new one once and sends the request again, unless made to leave every resend to its
+/// caller. Before each request it refreshes a roster past the bound, and closes the session if the coordinator's entry
+/// in its roster or the roster's epoch changed since the handshake, or the coordinator no longer holds `node.route`. ``close()`` sends `close`. Nothing of a session is
 /// written anywhere.
 public actor SessionClient {
   private struct OpenSession {
@@ -59,10 +59,13 @@ public actor SessionClient {
   private let identity: SessionIdentity
   private let roster: any SessionRoster
   private let carrier: any SessionCarrier
-  private let clock: any VerifyingClock & SigningClock
+  private let clock: any VerifyingClock
+  private let signingClock: any SigningClock
   private let logger: Logger
   private let monotonic: any Clock<Duration>
+  private let resends: Bool
   private let onSessionOpened: (@Sendable (OpenedSession) -> Void)?
+  private let onSessionEnded: (@Sendable (ClientSessionEnd) -> Void)?
   private var current: OpenSession?
   private var isClosed = false
   /// Whether a call holds the turn, and the calls waiting for it, oldest first.
@@ -79,13 +82,36 @@ public actor SessionClient {
     logger: Logger, monotonic: any Clock<Duration> = ContinuousClock(),
     onSessionOpened: (@Sendable (OpenedSession) -> Void)? = nil
   ) {
+    self.init(
+      identity: identity, roster: roster, carrier: carrier, clock: clock, signingClock: clock, logger: logger,
+      monotonic: monotonic, onSessionOpened: onSessionOpened)
+  }
+
+  /// - Parameters:
+  ///   - clock: what the coordinator's handshake and roster are judged by.
+  ///   - signingClock: what each hello and finish is issued at.
+  ///   - resends: whether a request is sent once more in a new session when its session ends under it as
+  ///     docs/spec/session.md, "The client", lists. When not, the session still ends, the failure is answered as it
+  ///     would be after a second attempt, and the next request opens a new session: what to send again is the
+  ///     caller's.
+  ///   - onSessionEnded: handed why each session ended, as it ends.
+  public init(
+    identity: SessionIdentity, roster: any SessionRoster, carrier: any SessionCarrier,
+    clock: any VerifyingClock, signingClock: any SigningClock, logger: Logger,
+    monotonic: any Clock<Duration> = ContinuousClock(), resends: Bool = true,
+    onSessionOpened: (@Sendable (OpenedSession) -> Void)? = nil,
+    onSessionEnded: (@Sendable (ClientSessionEnd) -> Void)? = nil
+  ) {
     self.identity = identity
     self.roster = roster
     self.carrier = carrier
     self.clock = clock
+    self.signingClock = signingClock
     self.logger = logger
     self.monotonic = monotonic
+    self.resends = resends
     self.onSessionOpened = onSessionOpened
+    self.onSessionEnded = onSessionEnded
   }
 
   /// Sends `request` inside the session, opening one first if none is open, and answers its response. Once a request
@@ -111,7 +137,7 @@ public actor SessionClient {
       case .ended(let reason, let error, let reopens, let left):
         await end(session, reason, sendingClose: false)
         sent = sent || left
-        guard reopens, !reopened else { throw sent ? .outcomeUnknown(error) : error }
+        guard resends, reopens, !reopened else { throw sent ? .outcomeUnknown(error) : error }
         reopened = true
       }
     }
@@ -251,8 +277,7 @@ public actor SessionClient {
     case .refused(let problem): throw .refused(problem)
     }
     if isRouting(hint.id, under: held) { return (hint.id, held) }
-    try await roster.refresh(through: carrier)
-    let refreshed = roster.held
+    let refreshed = try await roster.refresh(through: carrier)
     guard isRouting(hint.id, under: refreshed) else { throw .responderNotRouting(hint.id) }
     guard roster.isFresh(at: now) else { throw .rosterStale }
     return (hint.id, refreshed)
@@ -270,7 +295,7 @@ public actor SessionClient {
     do {
       return try SessionInitiator(
         identity: identity, responder: responder, roster: held.head, highestEpochSeen: held.highestEpochSeen,
-        clock: clock, monotonic: monotonic)
+        clock: clock, signingClock: signingClock, monotonic: monotonic)
     } catch {
       throw .handshake(error)
     }
@@ -357,6 +382,7 @@ public actor SessionClient {
         "session_id": "\(session.session.sessionID)", "responder": "\(session.session.responder)",
         "reason": "\(reason.rawValue)",
       ])
+    onSessionEnded?(reason)
   }
 
   // MARK: Turns
