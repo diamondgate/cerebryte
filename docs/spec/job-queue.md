@@ -385,11 +385,12 @@ Fixed values:
 | Heartbeat interval (workers) | 15 s; the liveness ranges are set from it |
 | Attempts listed per heartbeat | at most 256 |
 | Development-key acceptance log | kept 14 days |
-| HTTP idle timeout | 60 s; a claim held open is not idle |
 | `Retry-After` on HTTP 503 | 5 s |
 | Store busy timeout | 5 s |
 | Rosters per heartbeat reply | within 1 MiB of signed bytes, at least one |
 | `PUT /roster`, `PUT /roster/checkpoint` body | at most 1 MiB, 64 KiB |
+
+A claim held open waiting for work is not idle: the control API's idle bound, `connection_idle_seconds`, does not apply to it ([operations.md](../operations.md#connection-limits)).
 
 ## Prekeys
 
