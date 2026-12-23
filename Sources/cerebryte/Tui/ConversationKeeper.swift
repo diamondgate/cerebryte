@@ -216,6 +216,10 @@ final class ConversationTranscript: Sendable {
     /// Whether it has a title, or one is on its way.
     var titled: Bool
     var titling: Task<Void, Never>?
+    /// The calls of the model's last message, as it gave them.
+    var asked: [ToolCall] = []
+    /// The ids of the calls kept.
+    var keptCalls: Set<String> = []
   }
 
   private let writer: TranscriptWriter
@@ -241,12 +245,31 @@ final class ConversationTranscript: Sendable {
         state.withdrawing = 0
       }
       writer.append(message)
+      if message.role == .assistant {
+        state.asked = message.parts.compactMap { part in
+          if case .toolCall(let call) = part { call } else { nil }
+        }
+      }
     }
   }
 
-  func toolStarted(_ call: ToolCall) { writer.toolCall(call) }
+  func toolStarted(_ call: ToolCall) {
+    state.withLock { keep(call, &$0) }
+  }
 
-  func approval(_ decision: ApprovalDecision, for call: ToolCall) { writer.approval(decision, for: call) }
+  /// Keeps the answer about `call`, after the call itself: the app reads that a call started only once it is
+  /// answered, and a call declined never starts.
+  func approval(_ decision: ApprovalDecision, for call: ToolCall) {
+    state.withLock { state in
+      // `call` is as it would run, with the tool's defaults filled in.
+      keep(state.asked.first { $0.id == call.id } ?? call, &state)
+      writer.approval(decision, for: call)
+    }
+  }
+
+  private func keep(_ call: ToolCall, _ state: inout State) {
+    if state.keptCalls.insert(call.id).inserted { writer.toolCall(call) }
+  }
 
   func switched(to route: String) {
     state.withLock { state in

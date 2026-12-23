@@ -378,7 +378,7 @@ final class TranscriptWriter: Sendable {
   /// gave it, or the results the model was sent.
   func append(_ message: ModelMessage) { write(.message(message)) }
 
-  /// A call that started to run, as the model gave it.
+  /// A call that started to run, or that the operator answered about, as the model gave it.
   func toolCall(_ call: ToolCall) { write(.toolCall(call)) }
 
   /// The operator's answer about `call`.

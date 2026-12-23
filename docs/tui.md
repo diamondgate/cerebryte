@@ -215,7 +215,7 @@ Each conversation is written as it happens to `transcripts/<id>.jsonl` in the st
 | `operator` | A message of yours |
 | `assistant` | The model's message, as the provider returned it |
 | `tool_result` | The results sent to the model |
-| `tool_call` | A call that started to run |
+| `tool_call` | A call that started to run, or that you answered at a card |
 | `approval` | Your answer at a card |
 | `route` | The route the conversation answers on from here |
 | `title` | The conversation's title |

@@ -518,7 +518,41 @@ struct ResumeTests {
           ""
         }
       }
-    #expect(kinds == ["route", "operator"] + (canceled ? [] : ["approval"]))
+    #expect(kinds == ["route", "operator"] + (canceled ? [] : ["tool_call", "approval"]))
+  }
+
+  /// A call's line comes before the answer at its card, once, with the arguments the model gave rather than those
+  /// the call runs with, and whether or not the call then runs.
+  @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+  func callIsKeptBeforeItsApproval(starts: Bool) async throws {
+    let state = try TemporaryDirectory()
+    let store = TranscriptStore(
+      stateDirectory: state.path, settings: TuiSettings(), clock: ManualClock(1_000))
+    let id = UUID().uuidString
+    let transcript = ConversationTranscript(
+      writer: try store.writer(for: id), route: "default", resumed: false, titled: true, withdrawing: 0)
+    let given = ToolCall(id: "1", name: "cancelJob", input: .object([:]))
+    let resolved = ToolCall(id: "1", name: "cancelJob", input: .object(["job_id": .string("j")]))
+    transcript.append(said("cancel it"))
+    transcript.append(ModelMessage(role: .assistant, parts: [.toolCall(given)]))
+    let approver = TranscribingApprover(approver: ApprovesOnce(), transcript: transcript)
+    _ = await approver.approve(
+      ApprovalRequest(
+        call: resolved, definition: jobTool("cancelJob", .signedChange, RecordingHandler()).definition,
+        summary: []))
+    if starts { transcript.toolStarted(given) }
+    // A result, so that the release keeps the call's lines.
+    transcript.append(
+      ModelMessage(role: .operator_, parts: [.toolResult(id: "1", content: "done", isError: false)]))
+    await transcript.release()
+
+    let lines = try String(contentsOfFile: state.file("transcripts/\(id).jsonl"), encoding: .utf8)
+      .split(separator: "\n").map { try JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)) }
+    #expect(
+      lines.map { $0["kind"] }
+        == ["route", "operator", "assistant", "tool_call", "approval", "tool_result"]
+        .map { .string($0) })
+    #expect(lines.first { $0["kind"] == .string("tool_call") }?["input"] == .object([:]))
   }
 
   /// A resumed conversation answers on the route it was last on, or on the default route, with a notice, when that
@@ -739,9 +773,14 @@ struct ResumeTests {
     }
 
     let added = try lines(of: id, in: scene).dropFirst(2)
-    let calls = added.filter { $0["kind"] == .string("tool_call") }
+    // The call that asks for no approval is kept as the app reads that it started, which can be after the other's.
+    let calls = added.filter { $0["kind"] == .string("tool_call") }.sorted {
+      $0["id"] == .string("1") && $1["id"] != .string("1")
+    }
     #expect(calls.map { $0["name"] } == [.string("listJobs"), .string("cancelJob")])
     #expect(calls.map { $0["id"] } == [.string("1"), .string("2")])
+    let order = added.filter { $0["id"] == .string("2") }.map { $0["kind"] }
+    #expect(order == [.string("tool_call"), .string("approval")])
     let approvals = added.filter { $0["kind"] == .string("approval") }
     #expect(approvals.map { $0["id"] } == [.string("2")])
     #expect(approvals.map { $0["name"] } == [.string("cancelJob")])
