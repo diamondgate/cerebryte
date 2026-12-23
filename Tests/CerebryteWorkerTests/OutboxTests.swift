@@ -26,6 +26,20 @@ import Testing
   try await eventually { try setup.database.withConnection { try !$0.hasPendingResult(for: reference) } }
 }
 
+/// A result whose connection was never made is sent again like one that got no answer, after the same back-off.
+@Test(.timeLimit(.minutes(1))) func aResultThatWasNotSentIsSentAgain() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let reference = try await setup.refusedOffer(on: engine)
+  let first = try await setup.nextResult()
+  first.answer(.notSent)
+  try await setup.advanceSleeper(by: .seconds(1))
+  let second = try await setup.nextResult()
+  #expect(second.request.object == first.request.object)
+  second.answer(.accepted)
+  try await eventually { try setup.database.withConnection { try !$0.hasPendingResult(for: reference) } }
+}
+
 /// A result that expires before an answer is signed again, same body, and the new bytes are kept.
 @Test(.timeLimit(.minutes(1))) func anExpiredResultIsSignedAgain() async throws {
   let setup = try EngineSetup()

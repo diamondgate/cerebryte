@@ -211,6 +211,9 @@ final class SessionCoordinator: SessionCarrier {
     var closesNextRequest = false
     /// Refuses the next hello with this reason, without checking it.
     var refusesNextHello: String?
+    /// Fails every request frame with `RequestNotSent` once this many requests have been carried out, as a connection
+    /// refused for the frame does.
+    var refusesConnectionAfterRequests: Int?
     /// Throws on every hello, as a relay that blocks the handshake does.
     var blocksHellos = false
     /// Forgets this many of the next hellos accepted before their finish arrives, as a restart between them does.
@@ -304,6 +307,9 @@ final class SessionCoordinator: SessionCarrier {
       }
       guard let session = state.session else {
         return .refused(CoordinatorProblem(status: 401, reason: "session_unknown"))
+      }
+      if let carried = state.refusesConnectionAfterRequests, state.requests.count >= carried {
+        throw RequestNotSent()
       }
       if let problem = state.refusesNextRequest {
         state.refusesNextRequest = nil

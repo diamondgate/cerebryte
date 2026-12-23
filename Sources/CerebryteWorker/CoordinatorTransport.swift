@@ -7,7 +7,7 @@ import Foundation
 /// it is trusted for nothing the worker does not verify itself.
 public protocol CoordinatorTransport: Sendable {
   /// Sends `request` once and returns the coordinator's answer, or ``CoordinatorAnswer/unreachable`` when none came
-  /// back. Never retries: the engine decides what to send again.
+  /// back, or ``CoordinatorAnswer/notSent`` when none could, the connection never having been made. Never retries: the engine decides what to send again.
   func send(_ request: CoordinatorRequest) async -> CoordinatorAnswer
 }
 
@@ -43,8 +43,10 @@ public enum CoordinatorAnswer: Equatable, Sendable {
   /// newer one.
   case prekeyHeld(UUID)
   case refused(CoordinatorProblem)
-  /// No answer: a transport error or a timeout.
+  /// No answer: a transport error or a timeout. The request may have reached the coordinator.
   case unreachable
+  /// No answer, and the request never left: the connection was not made. Nothing was carried out.
+  case notSent
 }
 
 /// An offered attempt, as a claim's answer carries it. Nothing in it is trusted before the job spec verifies.

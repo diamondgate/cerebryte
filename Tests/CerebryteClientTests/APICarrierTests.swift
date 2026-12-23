@@ -232,3 +232,49 @@ func theCarrierReachesOnlyALoopbackCoordinator() throws {
   let address = try CoordinatorAddress("http://127.0.0.1:1")
   _ = APICarrier(address: address, logger: Logger(label: "test"))
 }
+
+private struct FailingTransport: ClientTransport {
+  let failure: any Error
+
+  func send(
+    _ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String
+  ) async throws -> (HTTPResponse, HTTPBody?) {
+    throw failure
+  }
+}
+
+/// The generated client wraps what its transport throws; the carrier's callers still tell a connection never made from
+/// any other failure.
+@Test(.timeLimit(.minutes(1))) func aTransportThatNeverConnectedIsNotSentWhateverTheClientWrapsItIn()
+  async throws
+{
+  let api = Client(
+    serverURL: try #require(URL(string: "http://127.0.0.1:23732")),
+    transport: FailingTransport(failure: RequestNotSent()))
+  let carrier = APICarrier(api: api, logger: Logger(label: "test"))
+  let failure = try await #require(throws: (any Error).self) {
+    try await carrier.exchange(Data("frame".utf8))
+  }
+  #expect(RequestNotSent.caused(failure))
+}
+
+@Test(.timeLimit(.minutes(1))) func anyOtherTransportFailureIsNotCalledNotSent() async throws {
+  let api = Client(
+    serverURL: try #require(URL(string: "http://127.0.0.1:23732")),
+    transport: FailingTransport(failure: URLError(.networkConnectionLost)))
+  let carrier = APICarrier(api: api, logger: Logger(label: "test"))
+  let failure = try await #require(throws: (any Error).self) {
+    try await carrier.exchange(Data("frame".utf8))
+  }
+  #expect(!RequestNotSent.caused(failure))
+}
+
+/// Over the real URL loading system: a refused connection is a request never sent.
+@Test(.timeLimit(.minutes(1))) func aRefusedConnectionOverURLSessionIsNotSent() async throws {
+  let carrier = APICarrier(
+    address: try CoordinatorAddress("http://127.0.0.1:1"), logger: Logger(label: "test"))
+  let failure = try await #require(throws: (any Error).self) {
+    try await carrier.exchange(Data("frame".utf8))
+  }
+  #expect(RequestNotSent.caused(failure))
+}
