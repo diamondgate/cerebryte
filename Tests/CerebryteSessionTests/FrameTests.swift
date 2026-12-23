@@ -202,6 +202,35 @@ private func exchangeOnce(_ initiator: InitiatorSession, _ responder: ResponderS
   #expect(try responder.open(frame) == .request(request))
 }
 
+/// A frame that does not open moves neither the counter nor HPKE's sequence number, each way: the genuine frame sealed
+/// at that counter opens after any number of altered copies, which it could not under a nonce one ahead.
+@Test(.timeLimit(.minutes(1))) func aFailedOpenLeavesTheUnsealCounterWhereItWas() throws {
+  let (initiator, responder) = try SessionFleet().open()
+  for _ in 0..<3 {
+    let frame = try initiator.seal(request)
+    for byte in [frame.count - 1, frame.count - 17, 40] {
+      var altered = frame
+      altered[byte] ^= 1
+      let before = responder.channel.withLock { $0.received }
+      #expect(throws: SessionFrameError.rejected(.unsealFailed)) { try responder.open(altered) }
+      #expect(responder.channel.withLock { $0.received } == before)
+    }
+    #expect(try responder.open(frame) == .request(request))
+
+    let answer = try responder.seal(response)
+    for byte in [answer.count - 1, answer.count - 17, 40] {
+      var altered = answer
+      altered[byte] ^= 1
+      let before = initiator.channel.withLock { $0.received }
+      #expect(throws: SessionFrameError.rejected(.unsealFailed)) { try initiator.open(altered) }
+      #expect(initiator.channel.withLock { $0.received } == before)
+    }
+    #expect(try initiator.open(answer) == .response(response))
+  }
+  #expect(initiator.end == nil)
+  #expect(responder.end == nil)
+}
+
 /// A frame that opens and then breaks the rules can come only from the peer, and ends the session for good.
 @Test(.timeLimit(.minutes(1))) func aSessionStaysEndedAfterAFrameThatOpenedAndBrokeTheRules() throws {
   let (initiator, responder) = try SessionFleet().open()
