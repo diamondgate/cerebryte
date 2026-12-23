@@ -90,8 +90,8 @@ public struct EnrollmentFiles: Sendable {
   static let hardwareAttemptName = "enrollment-hardware-key-attempt"
   /// The request as made: ``PendingEnrollment/saved()``.
   static let requestName = "enrollment-request.json"
-  /// The coordinator address an operator device sends its request to, kept just before the request, so
-  /// `enroll` resumed sends there again.
+  /// The coordinator address an operator device sends its request to, with the request's id, kept just before the
+  /// request and replaced by a given address that answers about it, so `enroll` resumed sends there again.
   static let coordinatorName = "enrollment-coordinator.json"
   /// When the coordinator took the request: the words can be compared from then on.
   static let sentName = "enrollment-sent.json"
@@ -155,18 +155,26 @@ public struct EnrollmentFiles: Sendable {
 
   func storeRequest(_ saved: Data) throws(EnrollmentFileError) { try write(saved, Self.requestName) }
 
-  /// The coordinator address kept with the request, as written and not checked; nil when none was kept, as by
-  /// an enrollment that began before addresses were kept.
+  /// The coordinator address kept for the request kept, as written and not checked; nil when none is kept for it:
+  /// none at all, as by an enrollment that began before addresses were kept, one kept for another request, or no
+  /// request kept, or none this device could restore.
   public func coordinatorAddress() throws(EnrollmentFileError) -> String? {
-    try decoded(KeptCoordinator.self, Self.coordinatorName, limit: Self.smallLimit)?.coordinator
+    guard let kept = try decoded(KeptCoordinator.self, Self.coordinatorName, limit: Self.smallLimit),
+      let saved = try request(), let pending = try? PendingEnrollment(restoring: saved),
+      pending.requestID == kept.requestID
+    else { return nil }
+    return kept.coordinator
   }
 
-  /// Keeps `address`, in place of one kept before: until the request is kept, nothing was sent through it.
-  func storeCoordinatorAddress(_ address: String) throws(EnrollmentFileError) {
-    try remove(Self.coordinatorName)
-    try write(
-      try Self.encoded(KeptCoordinator(coordinator: address), name: path(Self.coordinatorName)),
-      Self.coordinatorName)
+  /// Keeps `address` for the request `requestID`, in place of any address kept before, as one write.
+  func storeCoordinatorAddress(_ address: String, for requestID: UUID) throws(EnrollmentFileError) {
+    let name = path(Self.coordinatorName)
+    let encoded = try Self.encoded(KeptCoordinator(coordinator: address, requestID: requestID), name: name)
+    do {
+      try OwnerOnlyPath.replace(name, contents: encoded)
+    } catch {
+      throw .storage(error)
+    }
   }
 
   func sentAt() throws(EnrollmentFileError) -> Int64? {
@@ -253,6 +261,12 @@ public struct EnrollmentFiles: Sendable {
 
   private struct KeptCoordinator: Codable {
     var coordinator: String
+    var requestID: UUID
+
+    enum CodingKeys: String, CodingKey {
+      case coordinator
+      case requestID = "request_id"
+    }
   }
 
   private struct TakenUp: Codable {

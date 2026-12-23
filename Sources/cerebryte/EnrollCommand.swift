@@ -97,8 +97,9 @@ struct Enroll: Command {
     }
     var enrollment = ClientEnrollment(
       stateDirectory: directory, database: database, transport: environment.connect(address, enrolling),
-      coordinatorAddress: address, wallClock: environment.wallClock, monotonic: environment.monotonic,
-      clockOffsetLimitMilliseconds: clockOffsetLimitSeconds * 1_000, logger: enrolling)
+      coordinatorAddress: address, replacesKeptAddress: source == .option, wallClock: environment.wallClock,
+      monotonic: environment.monotonic, clockOffsetLimitMilliseconds: clockOffsetLimitSeconds * 1_000,
+      logger: enrolling)
     var shown = false
     var shownReading: EnrollmentClockReading.Reading?
     while true {
@@ -187,8 +188,8 @@ struct Enroll: Command {
     }
   }
 
-  /// The coordinator address saved with the request, unchecked; nil for an enrollment saved before addresses
-  /// were.
+  /// The coordinator address saved with the request, unchecked; nil when none was saved for it, as for an
+  /// enrollment saved before addresses were.
   private static func savedAddress(in files: EnrollmentFiles) throws(Failure) -> String? {
     do {
       return try files.coordinatorAddress()

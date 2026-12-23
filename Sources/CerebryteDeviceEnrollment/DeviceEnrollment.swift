@@ -76,6 +76,9 @@ package struct DeviceEnrollment {
   /// The address `transport` reaches, kept just before the request when given: an operator device's, so
   /// `enroll` resumed sends there again. A node's service is given its coordinator each time it starts.
   let coordinatorAddress: CoordinatorAddress?
+  /// Whether `coordinatorAddress` replaces the address kept with the request once the coordinator there holds or
+  /// answers it: when the operator gave it for a resumed enrollment.
+  let replacesKeptAddress: Bool
   let wallClock: any VerifyingClock
   /// What the device's requests are signed at: its clock as it reads, which on a node may be behind `wallClock`, the
   /// guarded time it judges by (docs/spec/time.md, "Two clocks").
@@ -95,19 +98,22 @@ package struct DeviceEnrollment {
   private let catchUpLimit: Int
   /// A response that opened, with the rosters caught up so far; kept in memory only, so a restart fetches it again.
   private var catchUp: (response: OpenedEnrollmentResponse, rosters: [Data])?
+  /// Whether this process replaced the address kept with the request.
+  private var keptAddressReplaced = false
 
   package init(
     stateDirectory: String, kind: IdentityKind = .node, pin: any EnrollmentPin,
     transport: any EnrollmentTransport, coordinatorAddress: CoordinatorAddress? = nil,
-    wallClock: any VerifyingClock, signingClock: any SigningClock, clockCheck: EnrollmentClockCheck,
-    alertResponseRefused: @escaping @Sendable (UUID, String) -> Void, logger: Logger,
-    adoptionLimit: Int = EnrollmentFiles.adoptionLimit
+    replacesKeptAddress: Bool = false, wallClock: any VerifyingClock, signingClock: any SigningClock,
+    clockCheck: EnrollmentClockCheck, alertResponseRefused: @escaping @Sendable (UUID, String) -> Void,
+    logger: Logger, adoptionLimit: Int = EnrollmentFiles.adoptionLimit
   ) {
     self.stateDirectory = stateDirectory
     self.kind = kind
     self.pin = pin
     self.transport = transport
     self.coordinatorAddress = coordinatorAddress
+    self.replacesKeptAddress = replacesKeptAddress
     self.wallClock = wallClock
     self.signingClock = signingClock
     self.clockCheck = clockCheck
@@ -230,7 +236,8 @@ package struct DeviceEnrollment {
     }
     // Before the request, so a request kept always has its address with it.
     if let coordinatorAddress {
-      try fileStep(files.storeCoordinatorAddress(coordinatorAddress.url.absoluteString))
+      try fileStep(
+        files.storeCoordinatorAddress(coordinatorAddress.url.absoluteString, for: pending.requestID))
     }
     try fileStep(files.storeRequest(saved))
     try fileStep(files.remove(EnrollmentFiles.handoffName))
@@ -330,6 +337,7 @@ package struct DeviceEnrollment {
       switch await transport.send(.request(pending.envelope.encoded)) {
       case .received:
         try fileStep(files.markSent(at: now))
+        try replaceKeptAddress(for: pending)
         logger.info(
           "enrollment_fingerprint_ready", metadata: ["request_id": "\(pending.requestID.lowercased)"])
         return .advanced
@@ -346,6 +354,7 @@ package struct DeviceEnrollment {
     if catchUp != nil { return try await catchUpChain(pending: pending) }
     switch await transport.send(.response(pending.requestID)) {
     case .response(let response):
+      try replaceKeptAddress(for: pending)
       let replyKey = try fileStep(files.replyKey())
       do {
         catchUp = (try pending.open(response, replyKey: replyKey, clock: wallClock), [])
@@ -354,6 +363,7 @@ package struct DeviceEnrollment {
       }
       return try await catchUpChain(pending: pending)
     case .waiting:
+      try replaceKeptAddress(for: pending)
       return try waitWithin(Self.tokenWindow, of: sentAt)
     case .refused(let problem) where problem.reason == "not_found":
       // Denied, refused or expired: the coordinator holds the request no longer.
@@ -367,6 +377,15 @@ package struct DeviceEnrollment {
     default:
       throw .refused(reason: "invalid_answer")
     }
+  }
+
+  /// Keeps `coordinatorAddress` for `pending`, once, when it is to replace the address kept: the coordinator there
+  /// holds the request or answered it. A refusal ends the enrollment, and with it the address kept, or is a failure
+  /// waited out as one that cannot be reached is, which shows nothing of the request.
+  private mutating func replaceKeptAddress(for pending: PendingEnrollment) throws(EnrollmentStop) {
+    guard replacesKeptAddress, !keptAddressReplaced, let coordinatorAddress else { return }
+    try fileStep(files.storeCoordinatorAddress(coordinatorAddress.url.absoluteString, for: pending.requestID))
+    keptAddressReplaced = true
   }
 
   /// Asks the directory for the rosters after the newest received, signed by the new key, until the chain reaches
@@ -549,6 +568,7 @@ package struct DeviceEnrollment {
     awaitingLogged = false
     startLogged = false
     catchUp = nil
+    keptAddressReplaced = false
   }
 
   /// Waits, unless `window` seconds have passed since `start`: then the token is closed, and the enrollment ends.

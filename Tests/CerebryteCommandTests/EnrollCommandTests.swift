@@ -27,6 +27,9 @@ private let hardwareTestsEnabled =
 
 /// The coordinator's enrollment operations and directory, in memory; it carries no session.
 private final class EnrollmentCoordinator: SessionCarrier, EnrollmentTransport {
+  /// A call the device makes once its request is kept.
+  enum Call { case request, response, directory }
+
   struct State {
     var authority: (key: Data, prekey: Data)?
     var envelopes: [Data] = []
@@ -34,6 +37,10 @@ private final class EnrollmentCoordinator: SessionCarrier, EnrollmentTransport {
     var rosters: [Data] = []
     /// Refuses every request with this reason.
     var refusesRequests: String?
+    /// Answers these calls as a coordinator that cannot be reached.
+    var unreachable: Set<Call> = []
+    /// Refuses every read of a response with this problem.
+    var refusesResponses: CoordinatorProblem?
     /// The clock the authority's answer is timed by, this far ahead of it, in milliseconds, and the client's
     /// monotonic clock, moved on by how long the answer takes to come back.
     var clock: ManualClock?
@@ -56,6 +63,11 @@ private final class EnrollmentCoordinator: SessionCarrier, EnrollmentTransport {
         return .authority(
           identityKey: authority.key, prekey: authority.prekey,
           clock: received.map { CoordinatorTimes(receivedAt: $0, repliedAt: $0) })
+      case .request where state.unreachable.contains(.request): return .unreachable
+      case .response where state.unreachable.contains(.response): return .unreachable
+      case .directory where state.unreachable.contains(.directory): return .unreachable
+      case .response where state.refusesResponses != nil:
+        return .refused(state.refusesResponses ?? CoordinatorProblem(status: 500, reason: "internal"))
       case .request(let envelope):
         if let reason = state.refusesRequests {
           return .refused(CoordinatorProblem(status: 403, reason: reason))
@@ -166,10 +178,25 @@ private final class Enrolling: @unchecked Sendable {
   /// The file the coordinator address is kept in with the request.
   var keptAddress: String { "\(state)/\(EnrollmentFiles.coordinatorName)" }
 
-  /// Puts `contents` in place of the address kept with the request.
+  /// The id of the request kept, as the kept address's file writes it.
+  var requestID: String {
+    get throws {
+      let saved = try #require(try EnrollmentFiles(stateDirectory: state).request())
+      return try PendingEnrollment(restoring: saved).requestID.uuidString
+    }
+  }
+
+  /// Puts `contents`, with `REQUEST_ID` standing for the id of the request kept, in place of the address kept
+  /// with the request.
   func keep(_ contents: String) throws {
     #expect(unlink(keptAddress) == 0 || errno == ENOENT)
-    try OwnerOnlyPath.writeNew(keptAddress, contents: Data(contents.utf8))
+    let bound = contents.replacingOccurrences(of: "REQUEST_ID", with: try requestID)
+    try OwnerOnlyPath.writeNew(keptAddress, contents: Data(bound.utf8))
+  }
+
+  /// The address kept for the request kept, if any.
+  var kept: String? {
+    get throws { try EnrollmentFiles(stateDirectory: state).coordinatorAddress() }
   }
 
   /// Runs `arguments` while approving the request the command sends, if it sends one. The approval ends with the
@@ -532,7 +559,7 @@ func aResumedEnrollmentSendsToTheAddressKeptWithItsRequest(
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
-    nil, #"{"coordinator":"http://localhost:23732"}"#, "not an address",
+    nil, #"{"coordinator":"http://localhost:23732","request_id":"REQUEST_ID"}"#, "not an address",
   ] as [String?])
 func anExplicitCoordinatorWinsOverTheAddressKeptWithTheRequest(kept: String?) async throws {
   let enrolling = try Enrolling(addressHint: "192.0.2.10:23732")
@@ -571,7 +598,7 @@ func anExplicitCoordinatorWinsOverTheAddressKeptWithTheRequest(kept: String?) as
 func aKeptAddressThatIsRefusedStopsTheResumedEnrollment(address: String, reason: String) async throws {
   let enrolling = try Enrolling(addressHint: "192.0.2.10:23732")
   _ = await enrolling.startAndStop()
-  try enrolling.keep(#"{"coordinator":"\#(address)"}"#)
+  try enrolling.keep(#"{"coordinator":"\#(address)","request_id":"REQUEST_ID"}"#)
   enrolling.connections.withLock { $0.removeAll() }
   let resumed = await enrolling.run(["enroll"])
   #expect(resumed.status == 2)
@@ -590,8 +617,10 @@ func aKeptAddressThatIsRefusedStopsTheResumedEnrollment(address: String, reason:
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
-    "not json", #"{"coordinator":"http://192.0.2.10:23732","port":1}"#,
-    #"{"address":"http://192.0.2.10:23732"}"#,
+    "not json", #"{"coordinator":"http://192.0.2.10:23732","port":1,"request_id":"REQUEST_ID"}"#,
+    #"{"address":"http://192.0.2.10:23732","request_id":"REQUEST_ID"}"#,
+    #"{"coordinator":"http://192.0.2.10:23732"}"#,
+    #"{"coordinator":"http://192.0.2.10:23732","request_id":"1"}"#,
   ])
 func aKeptAddressFileThatIsNotTheEnrollmentsStopsTheResumedEnrollment(contents: String) async throws {
   let enrolling = try Enrolling(addressHint: "192.0.2.10:23732")
@@ -617,7 +646,8 @@ func aKeptAddressFileThatIsNotOwnerOnlyStopsTheResumedEnrollment(linked: Bool) a
   _ = await enrolling.startAndStop()
   if linked {
     let elsewhere = enrolling.parent.file("elsewhere.json")
-    try OwnerOnlyPath.writeNew(elsewhere, contents: Data(#"{"coordinator":"http://192.0.2.10:23732"}"#.utf8))
+    let contents = try #require(FileManager.default.contents(atPath: enrolling.keptAddress))
+    try OwnerOnlyPath.writeNew(elsewhere, contents: contents)
     #expect(unlink(enrolling.keptAddress) == 0)
     #expect(symlink(elsewhere, enrolling.keptAddress) == 0)
   } else {
@@ -629,6 +659,94 @@ func aKeptAddressFileThatIsNotOwnerOnlyStopsTheResumedEnrollment(linked: Bool) a
   #expect(resumed.error.hasPrefix("cerebryte: state_directory_unusable: "))
   #expect(enrolling.connections.withLock { $0.isEmpty })
   #expect(enrolling.coordinator.state.withLock { $0.envelopes.count } == 1)
+}
+
+/// An address kept for another request is not the pending request's: resumed without `--coordinator`, the
+/// enrollment sends to the default, and leaves the file as it is.
+@Test(.timeLimit(.minutes(1)))
+func anAddressKeptForAnotherRequestIsNotUsed() async throws {
+  let enrolling = try Enrolling(addressHint: "192.0.2.10:23732")
+  _ = await enrolling.startAndStop()
+  let other = UUID().uuidString
+  try enrolling.keep(#"{"coordinator":"http://192.0.2.10:23732","request_id":"\#(other)"}"#)
+  let before = FileManager.default.contents(atPath: enrolling.keptAddress)
+  enrolling.connections.withLock { $0.removeAll() }
+  let resumed = await enrolling.run(["enroll"], sleeper: StoppedClock())
+  #expect(resumed.status == 4)
+  #expect(resumed.error.hasPrefix("cerebryte: coordinator: sending to http://127.0.0.1:23732, the default\n"))
+  #expect(enrolling.connections.withLock { $0.map(\.address) } == ["http://127.0.0.1:23732"])
+  #expect(FileManager.default.contents(atPath: enrolling.keptAddress) == before)
+}
+
+/// How a coordinator given with `--coordinator` shows it holds the request: taking it, answering that no response
+/// has come, or answering with the response.
+enum RequestHeld: CaseIterable, Sendable { case received, waiting, response }
+
+/// A coordinator given with `--coordinator` that holds the request or answers it replaces the address kept, which
+/// a resume without `--coordinator` then sends to.
+@Test(.timeLimit(.minutes(1)), arguments: RequestHeld.allCases)
+func aGivenCoordinatorThatHoldsTheRequestReplacesTheAddressKept(answer: RequestHeld) async throws {
+  let enrolling = try Enrolling(addressHint: "192.0.2.10:23732")
+  if answer == .received { enrolling.coordinator.state.withLock { $0.unreachable = [.request] } }
+  _ = await enrolling.startAndStop()
+  #expect(enrolling.coordinator.state.withLock { $0.envelopes.count } == (answer == .received ? 0 : 1))
+  #expect(try enrolling.kept == "http://192.0.2.10:23732")
+  enrolling.coordinator.state.withLock { $0.unreachable = answer == .response ? [.directory] : [] }
+  if answer == .response { _ = try await enrolling.approveWhenReceived() }
+
+  let given = await enrolling.run(
+    ["enroll", "--coordinator", "http://127.0.0.1:4000"], sleeper: StoppedClock())
+  #expect(given.status == 4)
+  #expect(given.error.contains("enrollment_stopped"))
+  #expect(try enrolling.kept == "http://127.0.0.1:4000")
+  #expect(try enrolling.parent.mode(of: enrolling.keptAddress) == 0o600)
+
+  enrolling.coordinator.state.withLock { $0.unreachable = [] }
+  enrolling.connections.withLock { $0.removeAll() }
+  let resumed =
+    answer == .response
+    ? await enrolling.run(["enroll"]) : try await enrolling.runApproving(["enroll"], input: [])
+  #expect(resumed.status == 0)
+  #expect(
+    resumed.error.hasPrefix(
+      "cerebryte: coordinator: sending to http://127.0.0.1:4000, the address saved with the request\n"))
+  #expect(enrolling.connections.withLock { $0.map(\.address) } == ["http://127.0.0.1:4000"])
+}
+
+/// A coordinator given with `--coordinator` that cannot be reached, or fails, shows nothing of the request: the
+/// address kept stays.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func aGivenCoordinatorThatDoesNotAnswerLeavesTheAddressKept(fails: Bool) async throws {
+  let enrolling = try Enrolling(addressHint: "192.0.2.10:23732")
+  _ = await enrolling.startAndStop()
+  enrolling.coordinator.state.withLock {
+    if fails {
+      $0.refusesResponses = CoordinatorProblem(status: 503, reason: "coordinator_unavailable")
+    } else {
+      $0.unreachable = [.response]
+    }
+  }
+  let given = await enrolling.run(
+    ["enroll", "--coordinator", "http://127.0.0.1:4000"], sleeper: StoppedClock())
+  #expect(given.status == 4)
+  #expect(given.error.contains("enrollment_stopped"))
+  #expect(try enrolling.kept == "http://192.0.2.10:23732")
+}
+
+/// A coordinator given with `--coordinator` that does not hold the request ends the enrollment as
+/// `request_not_held`, and the address kept goes with it.
+@Test(.timeLimit(.minutes(1)))
+func aGivenCoordinatorThatDoesNotHoldTheRequestEndsTheEnrollment() async throws {
+  let enrolling = try Enrolling(addressHint: "192.0.2.10:23732")
+  _ = await enrolling.startAndStop()
+  enrolling.coordinator.state.withLock {
+    $0.refusesResponses = CoordinatorProblem(status: 404, reason: "not_found")
+  }
+  let given = await enrolling.run(
+    ["enroll", "--coordinator", "http://127.0.0.1:4000"], sleeper: StoppedClock())
+  #expect(given.status == 1)
+  #expect(given.error.hasSuffix("cerebryte: refused: request_not_held\n"))
+  #expect(!FileManager.default.fileExists(atPath: enrolling.keptAddress))
 }
 
 /// An enrollment under way from before addresses were kept with the request has none: resumed without
