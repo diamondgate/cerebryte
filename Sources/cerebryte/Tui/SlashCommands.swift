@@ -68,7 +68,7 @@ final class SlashCommands: SlashCommandTable {
   }
 
   private enum Saved: Sendable {
-    case saved(Data?)
+    case saved(Data)
     /// The file is not as this run last read or wrote it.
     case changedElsewhere
   }
@@ -294,8 +294,7 @@ final class SlashCommands: SlashCommandTable {
     do throws(RulesFileError) {
       saved = try await Blocking.run { () throws(RulesFileError) -> Saved in
         guard SlashCommands.contents(at: path) == expected else { return .changedElsewhere }
-        try RulesFile.save(rules, to: path, definitions: definitions)
-        return .saved(SlashCommands.contents(at: path))
+        return .saved(try RulesFile.save(rules, to: path, definitions: definitions))
       }
     } catch {
       return "\(Self.rulesFileName) was not changed: \(RuleText.describe(error))"

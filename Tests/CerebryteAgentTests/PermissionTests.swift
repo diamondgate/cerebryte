@@ -188,9 +188,12 @@ func sessionRuleIsNotAddedForInputThatIsNotAnObject(exactArguments: Bool) {
       rule(.allow, "cancelJob"),
     ]
 
-    try RulesFile.save(
+    let written = try RulesFile.save(
       rules + [rule(.allow, "listJobs", source: .session), rule(.ask, "getJob", source: .builtin)],
       to: path, definitions: [cancelJob, submit])
+
+    // What was written, for a caller to know the file by without reading it again.
+    #expect(written == FileManager.default.contents(atPath: path))
 
     let saved = try RulesFile.load(at: path)
     #expect(saved == rules)
