@@ -487,6 +487,52 @@ struct ResumeTests {
     #expect(try store(of: scene).load(id).history == sent + [answered("Five nodes.")])
   }
 
+  /// A resumed conversation is shown again above the input as it was shown before, made safe for the terminal:
+  /// what each side said, and a line for each call, which says only whether its result was an error.
+  @Test(.timeLimit(.minutes(1)), arguments: ["--continue", "--resume"])
+  func resumedConversationIsShownAgain(flag: String) async throws {
+    let scene = try await CommandScene()
+    let calls = ModelMessage(
+      role: .assistant,
+      parts: [
+        .text("Looking\u{1B}[2J."), .toolCall(ToolCall(id: "1", name: "listNodes", input: .object([:]))),
+        .toolCall(ToolCall(id: "2", name: "getJob", input: .object(["job_id": .string("j\u{9B}1")]))),
+      ])
+    let results = ModelMessage(
+      role: .operator_,
+      parts: [
+        .toolResult(id: "1", content: "nodes-content", isError: false),
+        .toolResult(id: "2", content: "job-content", isError: true),
+      ])
+    _ = try await kept(
+      [said("how many\u{202E} nodes?"), calls, results, answered("Five nodes.")], in: scene)
+    let device = ScriptedTerminal(columns: 200)
+    try await serving(scene) { coordinator in
+      let tui = try await scene.tuiApp(
+        provider: model([]), device: device, at: coordinator, arguments: [flag])
+      if flag == "--resume" {
+        #expect(await device.waitForOutput(containing: "! /resume <n> goes on with conversation n\n"))
+        device.type("/resume 1\r")
+      }
+      #expect(await device.waitForOutput(containing: "! resumed a conversation with no title;"))
+      #expect(await tui.quit() == .done)
+    }
+
+    let output = device.output
+    let shown = [
+      "> how many? nodes?\n", "⏺ Looking?[2J.\n", "● listNodes() → done\n", "● getJob(job_id: j?1) → error\n",
+      "⏺ Five nodes.\n",
+    ]
+    let positions = try shown.map { try #require(output.range(of: $0), "\($0)").lowerBound }
+    #expect(positions == positions.sorted())
+    #expect(!output.contains("nodes-content") && !output.contains("job-content"))
+    #expect(!output.contains("\u{1B}[2J") && !output.contains("\u{9B}") && !output.contains("\u{202E}"))
+    // At startup it is above the first input area drawn.
+    if flag == "--continue" {
+      #expect(try #require(positions.last) < #require(output.range(of: "❯ ")).lowerBound)
+    }
+  }
+
   /// `/clear` and `/resume <n>` let go of the transcript of the conversation they leave before the next goes on, so
   /// that another tui can take it up at once, and each conversation's messages go to its own transcript.
   @Test(.timeLimit(.minutes(1)), arguments: ["/clear", "/resume 1"])

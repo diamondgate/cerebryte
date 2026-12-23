@@ -223,7 +223,7 @@ Each conversation is written as it happens to `transcripts/<id>.jsonl` in the st
 
 ### Resuming
 
-`--continue` resumes the conversation written to last. `--resume` and `/resume` list up to 20, each with its title and when it was last written; `/resume <n>` picks one. A resumed conversation answers on the route it was last on, under the rules file and the built-in rules: session rules are not restored, and earlier messages are not printed again.
+`--continue` resumes the conversation written to last. `--resume` and `/resume` list up to 20, each with its title and when it was last written; `/resume <n>` picks one. A resumed conversation answers on the route it was last on, under the rules file and the built-in rules: session rules are not restored. The earlier messages are printed again, with a line for each tool call that ends in `done`, or in `error` when its result was one, such as a declined, refused or interrupted call or an unknown outcome.
 
 One conversation cannot be open in two clients at once.
 
