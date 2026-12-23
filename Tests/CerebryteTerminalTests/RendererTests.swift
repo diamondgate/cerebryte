@@ -245,17 +245,40 @@ func cardEscapesNeverSplit(label: String) throws {
   }
 }
 
-/// A value of this size has to be chunked in time linear in its length, or the card takes minutes.
-@Test(
-  .timeLimit(.minutes(1)),
-  arguments: [
-    String(repeating: " ", count: 500_000),
-    String(repeating: "if x != \"a\\b\" { run(x) }\n", count: 20_000),
-  ])
-func cardValueOfHalfAMegabyteRendersPromptly(value: String) throws {
-  let start = ContinuousClock.now
-  let parts = literalParts(of: value, label: "v", width: 80)
-  // Generous for a slow runner: copying what is left at every row takes many times longer.
-  #expect(ContinuousClock.now - start < .seconds(20))
-  #expect(try JSONDecoder().decode(String.self, from: Data(parts.joined().utf8)) == value)
+/// What the calling thread has spent on the CPU, which other work on the machine does not add to.
+private func threadCPUTime() -> Duration {
+  var spec = timespec()
+  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &spec)
+  return .seconds(Int64(spec.tv_sec)) + .nanoseconds(Int64(spec.tv_nsec))
+}
+
+/// Runs `work` on a thread of its own, so that long synchronous work holds none of the threads that all the tests
+/// share for their tasks.
+private func onItsOwnThread(_ work: @escaping @Sendable () throws -> Void) async throws {
+  try await withCheckedThrowingContinuation { continuation in
+    Thread.detachNewThread { continuation.resume(with: Result { try work() }) }
+  }
+}
+
+/// Chunking a value has to be linear in its length, or a long card takes minutes: ten times the value must cost
+/// about ten times the CPU time, where copying what is left at every row costs far more.
+@Test(.timeLimit(.minutes(1)), arguments: [" ", "if x != \"a\\b\" { run(x) }\n"])
+func longCardValueRendersPromptly(unit: String) async throws {
+  let short = String(repeating: unit, count: 20_000 / unit.utf8.count)
+  let long = String(repeating: short, count: 10)
+  try await onItsOwnThread {
+    func cost(of value: String) throws -> Duration {
+      let start = threadCPUTime()
+      let parts = literalParts(of: value, label: "v", width: 80)
+      let spent = threadCPUTime() - start
+      #expect(try JSONDecoder().decode(String.self, from: Data(parts.joined().utf8)) == value)
+      return spent
+    }
+    let shortCost = try cost(of: short)
+    let start = ContinuousClock.now
+    let longCost = try cost(of: long)
+    // Only a cap against a hang: the ratio is what shows the growth.
+    #expect(ContinuousClock.now - start < .seconds(20))
+    #expect(longCost < shortCost * 30, "short value: \(shortCost), ten times as long: \(longCost)")
+  }
 }
