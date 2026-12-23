@@ -257,7 +257,14 @@ func untrustedTextIsWrappedAndCloseTagNeutralized(text: String, wrapped: String)
 }
 
 /// An empty text block is refused by the API, and the history only grows, so one would fail every later turn.
-@Test(.timeLimit(.minutes(1)), arguments: ["", " \n\t\r\n "])
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    "", " \n\t\r\n ",
+    // Nothing but characters that do not show: format, control and other default-ignorable ones.
+    "\u{FEFF}", "\u{2060}", "\u{0}", "\u{200B}\u{200D}", "\u{1B}\u{7F}\u{85}", "\u{202E}\u{2028}",
+    "\u{FE0F}\u{3164}", " \u{FEFF}\n\u{0}\t\u{2060} ",
+  ])
 func blankMessageIsNotSent(text: String) async throws {
   let provider = ScriptedProvider(turns: [done])
   let conversation = try conversation(provider)
@@ -273,6 +280,17 @@ func blankMessageIsNotSent(text: String) async throws {
 
   #expect(next.last == .turnEnded(.completed))
   #expect(provider.requests.map(\.messages) == [[operatorSays("hi")]])
+}
+
+/// One visible character is enough, and the message goes as it was typed.
+@Test(.timeLimit(.minutes(1)), arguments: ["\u{FEFF}hi\u{0}", " . ", "\u{1F469}\u{200D}\u{1F4BB}"])
+func messageWithAVisibleCharacterIsSentUnchanged(text: String) async throws {
+  let provider = ScriptedProvider(turns: [done])
+  let conversation = try conversation(provider)
+
+  _ = await events(of: conversation.send(text))
+
+  #expect(provider.requests.map(\.messages) == [[operatorSays(text)]])
 }
 
 /// A paused response is not continued: a request that ends in the model's own message is rejected.
