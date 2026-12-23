@@ -302,7 +302,9 @@ jobs:
           restore-keys: |
             macos-release-${{ hashFiles('Package.resolved') }}-
             macos-release-
-      # Both commands exit 64 for other usage errors too, so the check also needs the unknown-option message.
+      # Both commands exit 64 for other usage errors too, so the check also needs the parser's refusal, which a
+      # command line it reads in full never gets. It quotes none of the command line, so it does not name the option:
+      # the same command line without the option must not get it, which pins the refusal to the option.
       - name: Release build refuses development options
         run: |
           release=(-c release --scratch-path .build-release)
@@ -315,12 +317,20 @@ jobs:
           swift build "${release[@]}" --product cerebryte-coordinator
           swift build "${release[@]}" --product cerebryte-worker
           bin=$(swift build "${release[@]}" --show-bin-path)
+          refusal="The command line was not understood."
           refuses_offset() {
             code=0
             output=$("$@" --state-dir /nonexistent --clock-offset-seconds 5 2>&1) || code=$?
             echo "$output"
-            if [ "$code" -ne 64 ] || ! grep -qF "Unknown option '--clock-offset-seconds'" <<<"$output"; then
+            if [ "$code" -ne 64 ] || ! grep -qF "$refusal" <<<"$output"; then
               echo "::error::$* took --clock-offset-seconds (exit $code); a release build must refuse it"
+              exit 1
+            fi
+            # It fails on the missing state directory, with any exit code, but must be read in full.
+            output=$("$@" --state-dir /nonexistent 2>&1) || true
+            echo "$output"
+            if grep -qF "$refusal" <<<"$output"; then
+              echo "::error::$* is refused without --clock-offset-seconds too, so the check does not show the option is refused"
               exit 1
             fi
           }

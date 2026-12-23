@@ -1,4 +1,5 @@
 import ArgumentParser
+import CerebryteCommandLine
 import CerebryteCoordinator
 import CerebryteCore
 import CerebryteDeviceEnrollment
@@ -21,6 +22,8 @@ struct CoordinatorCommand: AsyncParsableCommand {
     subcommands: [Serve.self, Enroll.self, RestoreSnapshot.self],
     defaultSubcommand: Serve.self
   )
+
+  static func main() async { await mainQuotingNothing() }
 }
 
 /// The state directory option every subcommand takes.

@@ -262,6 +262,12 @@ var targets: [Target] = [
       ],
       swiftSettings: strict
     ),
+    // What the command-line tools share: a command line the parser refuses is refused without being repeated.
+    .target(
+      name: "CerebryteCommandLine",
+      dependencies: [.product(name: "ArgumentParser", package: "swift-argument-parser")],
+      swiftSettings: strict
+    ),
     // The node's identity key held in the Secure Enclave.
     .target(
       name: "CerebryteSecureEnclave",
@@ -281,8 +287,8 @@ var targets: [Target] = [
     .executableTarget(
       name: "cerebryte",
       dependencies: [
-        "CerebryteAgent", "CerebryteAPI", "CerebryteClient", "CerebryteCore", "CerebryteDeviceEnrollment",
-        "CerebryteEnrollment",
+        "CerebryteAgent", "CerebryteAPI", "CerebryteClient", "CerebryteCommandLine", "CerebryteCore",
+        "CerebryteDeviceEnrollment", "CerebryteEnrollment",
         "CerebryteJobs", "CerebryteMetrics", "CerebryteProtocol", "CerebryteSession", "CerebryteStorage",
         "CerebryteTerminal",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
@@ -295,8 +301,9 @@ var targets: [Target] = [
     .executableTarget(
       name: "cerebryte-coordinator",
       dependencies: [
-        "CerebryteCoordinator", "CerebryteCore", "CerebryteDeviceEnrollment", "CerebryteEnrollment",
-        "CerebryteMetrics", "CerebryteProtocol", "CerebryteQueue", "CerebryteScrape", "CerebryteStorage",
+        "CerebryteCommandLine", "CerebryteCoordinator", "CerebryteCore", "CerebryteDeviceEnrollment",
+        "CerebryteEnrollment", "CerebryteMetrics", "CerebryteProtocol", "CerebryteQueue", "CerebryteScrape",
+        "CerebryteStorage",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
         .product(name: "Logging", package: "swift-log"),
         .product(name: "ServiceLifecycle", package: "swift-service-lifecycle"),
@@ -306,8 +313,8 @@ var targets: [Target] = [
     .executableTarget(
       name: "cerebryte-worker",
       dependencies: [
-        "CerebryteCore", "CerebryteDeviceEnrollment", "CerebryteEnrollment", "CerebryteProtocol",
-        "CerebryteScrape", "CerebryteStorage", "CerebryteWorker",
+        "CerebryteCommandLine", "CerebryteCore", "CerebryteDeviceEnrollment", "CerebryteEnrollment",
+        "CerebryteProtocol", "CerebryteScrape", "CerebryteStorage", "CerebryteWorker",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
         .product(name: "Logging", package: "swift-log"),
       ],
@@ -365,8 +372,8 @@ var targets: [Target] = [
     .executableTarget(
       name: "cerebryte-dev",
       dependencies: [
-        "CerebryteCore", "CerebryteDeviceEnrollment", "CerebryteEnrollment", "CerebryteJobs",
-        "CerebryteProtocol", "CerebryteStorage",
+        "CerebryteCommandLine", "CerebryteCore", "CerebryteDeviceEnrollment", "CerebryteEnrollment",
+        "CerebryteJobs", "CerebryteProtocol", "CerebryteStorage",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
       ],
       swiftSettings: strict
