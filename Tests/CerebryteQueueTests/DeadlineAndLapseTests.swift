@@ -662,6 +662,44 @@ func aLateRefusalOfAStoppedAttemptPastItsDeadlineEndsTheJob(canceled: Bool) asyn
   #expect(harness.alerts.all.isEmpty)
 }
 
+/// A worker's `refused` for `offer`, with `reason`: by default the one a worker gives for an attempt it was told to
+/// start and never began, once the spec has expired.
+@discardableResult
+private func refuse(
+  _ offer: Offer, in harness: Harness, reason: String? = ResultBody.jobExpiredReason
+) async throws -> JobRecord {
+  try await harness.queue.report(
+    try harness.fleet.result(offer.jobID, attempt: offer.attempt, outcome: .refused, reason: reason),
+    jobID: offer.jobID, attempt: offer.attempt)
+}
+
+/// A side-effects job started on its node, then lost with it once `seconds` have passed: `outcome_unknown`.
+private func lostAfterItStarted(
+  in harness: Harness, lifetime: Int64, after seconds: TimeInterval, canceled: Bool = false
+) async throws -> Offer {
+  _ = try await harness.submit(schedule: sideEffects, lifetime: lifetime)
+  let offer = try await harness.offer()
+  try await harness.start(offer)
+  if canceled { try await cancel(offer, in: harness) }
+  try await harness.sweep(after: seconds)
+  #expect(try await harness.job(offer.jobID).state == .outcomeUnknown)
+  return offer
+}
+
+/// A job with `safety` started on its node, still running there `seconds` later.
+private func runningAfterItStarted(
+  in harness: Harness, safety: RetrySafety, lifetime: Int64, after seconds: Int64
+) async throws -> Offer {
+  var schedule = Fleet.defaultSchedule
+  schedule.retrySafety = safety
+  _ = try await harness.submit(schedule: schedule, lifetime: lifetime)
+  let offer = try await harness.offer()
+  try await harness.start(offer)
+  try await elapse(seconds, in: harness, running: [reference(offer)])
+  #expect(try await harness.job(offer.jobID).state == .running)
+  return offer
+}
+
 /// A node told to start an attempt may have run it, so its word that it never did is taken only once the spec has
 /// expired by the coordinator's clock, when no worker begins it any more. Here the spec expires as the refusal
 /// arrives: not yet past it.
@@ -669,34 +707,26 @@ func aLateRefusalOfAStoppedAttemptPastItsDeadlineEndsTheJob(canceled: Bool) asyn
   async throws
 {
   let harness = try Harness()
-  _ = try await harness.submit(schedule: sideEffects, lifetime: 181)
-  let offer = try await harness.offer()
-  try await harness.start(offer)
-  try await harness.sweep(after: 181)
-  #expect(try await harness.job(offer.jobID).state == .outcomeUnknown)
-  await expectRejection(.outcomeNotAllowed) { try await harness.report(offer, .refused) }
-  #expect(try await harness.job(offer.jobID).state == .outcomeUnknown)
+  let offer = try await lostAfterItStarted(in: harness, lifetime: 181, after: 181)
+  await expectRejection(.outcomeNotAllowed) { try await refuse(offer, in: harness) }
+  let job = try await harness.job(offer.jobID)
+  #expect(job.state == .outcomeUnknown, "\(job.state) \(job.stateReason)")
 }
 
 /// The path of a recovered attempt: a node told to start a side-effects job, lost before it ran it, refuses it
 /// once the spec has expired, as its worker does rather than begin it. The job ends `expired`, or `canceled` with a
-/// cancel pending, as a late refusal: never queued again on the word of a node told to start it.
+/// cancel pending, as a late refusal: never queued again on the word of a node told to start it, even a second
+/// past the expiry.
 @Test(.timeLimit(.minutes(1)), arguments: [false, true])
 func aLateRefusalFromANodeToldToStartEndsTheJobOnceTheSpecHasExpired(canceled: Bool) async throws {
   let harness = try Harness()
-  _ = try await harness.submit(schedule: sideEffects, lifetime: 120)
-  let offer = try await harness.offer()
-  try await harness.start(offer)
-  if canceled { try await cancel(offer, in: harness) }
-  try await harness.sweep(after: 181)
-  #expect(try await harness.job(offer.jobID).state == .outcomeUnknown)
-  let refusal = try harness.fleet.result(
-    offer.jobID, attempt: offer.attempt, outcome: .refused, reason: "job_expired")
-  let job = try await harness.queue.report(refusal, jobID: offer.jobID, attempt: offer.attempt)
+  let offer = try await lostAfterItStarted(in: harness, lifetime: 180, after: 181, canceled: canceled)
+  let job = try await refuse(offer, in: harness)
   #expect(job.state == (canceled ? .canceled : .expired))
   #expect(job.stateReason == .lateRefusal)
   #expect(job.attempts.map(\.state) == [.lost])
-  #expect(job.resultObject == refusal)
+  let stored = try SignedObject(parsing: try #require(job.resultObject))
+  #expect(try StrictJSONBody.decode(ResultBody.self, from: stored.body).reason == ResultBody.jobExpiredReason)
   #expect(harness.alerts.all.isEmpty)
 }
 
@@ -705,17 +735,45 @@ func aLateRefusalFromANodeToldToStartEndsTheJobOnceTheSpecHasExpired(canceled: B
 @Test(.timeLimit(.minutes(1)), arguments: [RetrySafety.sideEffects, .idempotent])
 func aRefusalFromANodeToldToStartExpiresItsRunningJobOnceTheSpecHasExpired(safety: RetrySafety) async throws {
   let harness = try Harness()
-  var schedule = Fleet.defaultSchedule
-  schedule.retrySafety = safety
-  _ = try await harness.submit(schedule: schedule, lifetime: 120)
-  let offer = try await harness.offer()
-  try await harness.start(offer)
-  try await elapse(121, in: harness, running: [reference(offer)])
-  #expect(try await harness.job(offer.jobID).state == .running)
-  let job = try await harness.report(offer, .refused)
+  let offer = try await runningAfterItStarted(in: harness, safety: safety, lifetime: 120, after: 121)
+  let job = try await refuse(offer, in: harness)
   #expect(job.state == .expired)
   #expect(job.stateReason == .refusedByWorker)
   #expect(job.attempts.map(\.state) == [.refused])
   #expect(job.attempts.map(\.endReason) == [.refusedByWorker])
   #expect(harness.alerts.all.isEmpty)
+}
+
+/// The same refusal with the submitter's cancel pending ends the job `canceled`: the cancel wins, as it does when
+/// the refusal arrives after the node was lost, and a job that never ran is not left `outcome_unknown`.
+@Test(.timeLimit(.minutes(1)), arguments: [RetrySafety.sideEffects, .idempotent])
+func aRefusalFromANodeToldToStartCancelsItsCancelRequestedJobOnceTheSpecHasExpired(safety: RetrySafety)
+  async throws
+{
+  let harness = try Harness()
+  let offer = try await runningAfterItStarted(in: harness, safety: safety, lifetime: 120, after: 121)
+  try await cancel(offer, in: harness)
+  #expect(try await harness.job(offer.jobID).state == .cancelRequested)
+  let job = try await refuse(offer, in: harness)
+  #expect(job.state == .canceled)
+  #expect(job.stateReason == .canceledBySubmitter)
+  #expect(job.attempts.map(\.state) == [.refused])
+  #expect(job.attempts.map(\.endReason) == [.refusedByWorker])
+  #expect(harness.alerts.all.isEmpty)
+}
+
+/// Past the spec's expiry, a node told to start an attempt is taken at its word that it never ran it only when it
+/// says why: the spec expired. Any other refusal from it stays `outcome_not_allowed`, lost or running.
+@Test(
+  .timeLimit(.minutes(1)), arguments: [nil, ResultBody.clockRefusedReason, "submitter_not_active"],
+  [false, true])
+func aRefusalFromANodeToldToStartIsTakenOnlyForTheSpecsExpiry(reason: String?, lost: Bool) async throws {
+  let harness = try Harness()
+  let offer =
+    lost
+    ? try await lostAfterItStarted(in: harness, lifetime: 120, after: 181)
+    : try await runningAfterItStarted(in: harness, safety: .sideEffects, lifetime: 120, after: 121)
+  let before = try await harness.job(offer.jobID)
+  await expectRejection(.outcomeNotAllowed) { try await refuse(offer, in: harness, reason: reason) }
+  #expect(try await harness.job(offer.jobID).state == before.state)
 }

@@ -671,7 +671,9 @@ public actor JobQueue {
     let unacknowledged = !toldStarted && outcome != .refused
     let late = attempt.state == .lost
     let refusedForTheClock = outcome == .refused && request.body.reason == ResultBody.clockRefusedReason
-    if let rejection = Self.rejection(of: outcome, for: attempt, of: job, toldStarted: toldStarted, at: now) {
+    if let rejection = Self.rejection(
+      of: outcome, reason: request.body.reason, for: attempt, of: job, toldStarted: toldStarted, at: now)
+    {
       if unacknowledged,
         let alert = try write({ try violation(by: attempt.nodeID, of: attempt, at: now, in: $0) })
       {
@@ -692,9 +694,11 @@ public actor JobQueue {
           // It never ran, on its node's signed word: the job goes where it was headed, and never to that node,
           // unless the node refused it only for its clock.
           if !refusedForTheClock { try refuse(job.id, by: attempt.nodeID, at: now, in: connection) }
+          // Never queued again on the word of a node told to start it, which is taken only past the expiry.
           event =
             job.cancelObject != nil
-            ? .lateRefusalCanceled : now > job.expiresAt ? .lateRefusalExpired : .lateRefusal
+            ? .lateRefusalCanceled
+            : toldStarted || now > job.expiresAt ? .lateRefusalExpired : .lateRefusal
         } else {
           event = .lateResult(outcome)
         }
@@ -702,6 +706,14 @@ public actor JobQueue {
           event, to: &job, attempt: attempt.number, node: attempt.nodeID, at: now, in: connection)
         attempt.resultObject = request.encoded
         try connection.updateAttempt(attempt)
+      } else if outcome == .refused, toldStarted {
+        // Told to start but never begun, as its node says, once the spec has expired: it never ran, and the job
+        // ends, canceled if a cancel is pending.
+        try end(
+          &attempt, as: .refused, reason: .refusedByWorker, at: now, result: request.encoded, in: connection)
+        try applyExpected(
+          .refusedAfterExpiry, to: &job, attempt: attempt.number, node: attempt.nodeID, at: now,
+          in: connection)
       } else if outcome == .refused, job.state == .cancelRequested {
         // Never ran, as its node says, with a cancel or the spec's expiry pending: that ends the job.
         try end(
@@ -709,13 +721,6 @@ public actor JobQueue {
         try applyExpected(
           job.cancelObject == nil ? .neverRanExpired : .neverRanCanceled, to: &job, attempt: attempt.number,
           node: attempt.nodeID, at: now, in: connection)
-      } else if outcome == .refused, toldStarted {
-        // Told to start but never begun, as its node says, once the spec has expired: it never ran, and expires.
-        try end(
-          &attempt, as: .refused, reason: .refusedByWorker, at: now, result: request.encoded, in: connection)
-        try applyExpected(
-          .refusedAfterExpiry, to: &job, attempt: attempt.number, node: attempt.nodeID, at: now,
-          in: connection)
       } else if refusedForTheClock {
         // Not taken while the node's clock refuses new work: offered again at once and, like a start not
         // permitted, never counted toward excluding the node.
@@ -752,18 +757,20 @@ public actor JobQueue {
 
   /// Why a result cannot be taken for the attempt in its current state, or nil if it can. A running attempt its
   /// node was never told to start (a held offer it was told to stop) may still be refused; one it was told to start,
-  /// only once the spec has expired.
+  /// only for the spec's expiry, once it has passed.
   private static func rejection(
-    of outcome: Outcome, for attempt: AttemptRow, of job: JobRow, toldStarted: Bool, at now: Int64
+    of outcome: Outcome, reason: String?, for attempt: AttemptRow, of job: JobRow, toldStarted: Bool,
+    at now: Int64
   ) -> QueueRejection? {
     // A node told to start an attempt may have run it, so its word that it never did is taken only once no worker
-    // begins it any more, past the spec's expiry, when taking it ends the job: it is never queued again on that word.
-    let refusalTaken = !toldStarted || now > job.expiresAt
+    // begins it any more, past the spec's expiry, and only when that is its reason. Taking it ends the job: it is
+    // never queued again on that word.
+    let refusalTaken = !toldStarted || (now > job.expiresAt && reason == ResultBody.jobExpiredReason)
     switch attempt.state {
     case .offered: return outcome == .refused ? nil : .outcomeNotAllowed
     case .running:
       guard outcome == .refused, toldStarted else { return nil }
-      return refusalTaken && job.state == .running ? nil : .outcomeNotAllowed
+      return refusalTaken ? nil : .outcomeNotAllowed
     case .lost where job.state == .outcomeUnknown:
       // Whether a side-effects job ran is exactly what its node can still tell; nothing else would resolve it.
       // A late result moves the job on, so it is taken once; the schema refuses a second as well. `refused`
