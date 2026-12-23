@@ -685,7 +685,7 @@ Or one Prometheus scrapes the coordinator alone, as in [Scraping the metrics](#s
 
 ### The conversational client
 
-The library behind the conversational client (`CerebryteAgent`) counts what it does in a registry of its own process. The registry is not exported: there is no scrape listener and no report to the coordinator, and the counts end with the process. A `/stats` command of the client, added in a later step, is to show them ([metrics](spec/metrics.md#client)).
+The library behind the conversational client (`CerebryteAgent`) counts what it does in a registry of its own process. The registry is not exported: there is no scrape listener and no report to the coordinator, and the counts end with the process. The `/stats` command of [`cerebryte tui`](tui.md) shows them ([metrics](spec/metrics.md#client)).
 
 | Family | Labels | Counts or reads |
 |---|---|---|
@@ -715,9 +715,24 @@ The client raises its alerts as the rest of the engine does: a warning under the
 |---|---|---|
 | `tui_audit_write_failed` | `line`, `reason` | a line of the audit journal could not be written; every time |
 
-The client's Anthropic provider takes its credential from `ANTHROPIC_API_KEY` in its environment, which is the only source today. An empty value counts as none; a value that is not 1 to 4096 visible ASCII characters is refused. A source that holds a credential but cannot give it ends the search, so a less preferred credential is never used in its place. It is logged as a warning `tui_credential_source_failed` with its `provider` and `source`, never the value or the error. When the API answers 401, the client asks its sources once for another credential and sends the request once more, never with the refused value. Until that reply begins, any failure counts as a refused credential: the turn fails and no other route is tried. A 403 fails the turn at once and asks no source for another.
+The client's Anthropic provider takes its credential from the first of these that has one: the keychain item `cerebryte.provider.anthropic`, `ant auth print-credentials --access-token`, then `ANTHROPIC_API_KEY` in its environment ([tui.md](tui.md#credentials)). A refused keychain prompt, and an `ant` that is signed out or takes more than 10 s, move on to the next. An empty value of the variable counts as none; a value that is not 1 to 4096 visible ASCII characters is refused. A source that holds a credential but cannot give it ends the search, so a less preferred credential is never used in its place. It is logged as a warning `tui_credential_source_failed` with its `provider` and `source`, never the value or the error. When the API answers 401, the client asks its sources once for another credential and sends the request once more, never with the refused value. A rejected value that its source still gives is then passed over for the rest of the run. If the replacement is rejected too, the turn fails, and the replacement is tried once more on your next message before it is passed over ([issue #155](https://github.com/diamondgate/cerebryte/issues/155)). Until that reply begins, any failure counts as a refused credential: the turn fails and no other route is tried. A 403 fails the turn at once and asks no source for another.
 
 The provider contacts only `https://api.anthropic.com`, with the credential in the `authorization` header and nowhere else. It follows no redirect, answers no authentication challenge (it only checks the server's certificate), and offers no stored credential, cookie or cache. A response's lines are at most 1 MiB each and its error body at most 64 KiB. Its blocks are at most 256: the deltas of one block add at most 4 MiB of content, and the blocks' starts and deltas together at most 16 MiB. A reply that goes past a limit, that has a kind of delta the client does not recognize, or that has content out of place ends the turn, and nothing in it is run. Kinds of event the client does not know are passed over, as the API asks. A kind of block it does not know, which no delta adds to, is kept and sent back as it came, and a stop reason it does not know ends the reply as a normal end would. A reply the model pauses also ends the turn, with a notice; the operator can ask it to continue.
+
+`cerebryte tui` shows its log lines in the conversation. Beside `tui_audit_write_failed` and the [client log](#client-log)'s tokens, it writes:
+
+| Token | Level | Metadata | When |
+|---|---|---|---|
+| `tui_credential_source_failed` | warning | `provider`, `source` | a credential source could not give what it holds |
+| `tui_keychain_access_refused` | warning | `status` | access to the keychain item was refused at macOS's prompt; once per run |
+| `tui_ant_timed_out` | warning | `timeout_milliseconds` | `ant` did not answer in time; once per run |
+| `tui_transcript_write_failed` | warning | `conversation`, `reason` | a transcript line could not be written; the conversation goes on unkept |
+| `tui_transcripts_not_pruned` | warning | `reason` | old transcripts could not be deleted |
+| `tui_transcripts_pruned` | info | `count` | old transcripts were deleted at start |
+
+One token is an exception: `tui_audit_close_failed`, a warning that the journal file could not be closed after its line was written, is not shown in the conversation. It goes to standard error in swift-log's own format, over the screen ([issue #156](https://github.com/diamondgate/cerebryte/issues/156)).
+
+The `tui_..._unusable` reasons it stops with are listed in [tui.md](tui.md#files-in-the-state-directory).
 
 ### Refused transactions
 
