@@ -298,7 +298,7 @@ Both processes log:
 | `clock_gap_at_start` | info | `gap_seconds` (the system clock less the stored mark; negative when behind it, `none` with no mark), `state` (the state the node starts in), `high_water` |
 | `clock_state_changed` | warning, or info when back to `ok` | `from`, `to`, `behind_seconds`, `high_water` |
 | `clock_stepped_forward` | warning | `step_seconds`, `settle_seconds`, `cause` (`step`, or `drift` for smaller steps that added up to one) |
-| `clock_mark_write_failed` | error | `error`; the mark and its events are written again at the next checkpoint, and the mark only lags |
+| `clock_mark_write_failed` | error | `error`; the mark and its events are written again at the next checkpoint, and the mark only lags. An `error` of `SQLite rolled_back` is a [refused transaction](#refused-transactions) |
 | `clock_reset_refused` | info on the coordinator, warning on a worker | `reason` ([time.md](spec/time.md#reset), or the reason any signed object is refused for); on the coordinator `node_id`, the path's, or `invalid` when it could be no roster id, and `suppressed`, logged at most once per reason within `clock_reset_refusal_log_window_seconds`; on a worker `source` (`heartbeat` or `handoff`), and logged once per reset relayed, every time for one handed over |
 | `dated_ahead_dropped` | info | `object_type`, `issued_at`; on the coordinator `node_id` for a node's prekey. Dropped by the quarantine after a reset ([time.md](spec/time.md#quarantine)) |
 | `dated_ahead_moved` | info | `column`, `count`. The coordinator's quarantine brought back that many times it stamped after the new time ([time.md](spec/time.md#quarantine)) |
@@ -599,6 +599,15 @@ The client's Anthropic provider takes its credential from `ANTHROPIC_API_KEY` in
 
 The provider contacts only `https://api.anthropic.com`, with the credential in the `authorization` header and nowhere else. It follows no redirect, answers no authentication challenge (it only checks the server's certificate), and offers no stored credential, cookie or cache. A response's lines are at most 1 MiB each and its error body at most 64 KiB. Its blocks are at most 256: the deltas of one block add at most 4 MiB of content, and the blocks' starts and deltas together at most 16 MiB. A reply that goes past a limit, that has a kind of delta the client does not recognize, or that has content out of place ends the turn, and nothing in it is run. Kinds of event the client does not know are passed over, as the API asks. A kind of block it does not know, which no delta adds to, is kept and sent back as it came, and a stop reason it does not know ends the reply as a normal end would. A reply the model pauses also ends the turn, with a notice; the operator can ask it to continue.
 
+### Refused transactions
+
+An `error` of `SQLite rolled_back (…)` is a transaction the engine refused because code went on running past the transaction's end. After some errors, such as an interrupted write or a full database, SQLite rolls the whole transaction back by itself. Code that swallowed such an error and carried on would otherwise store its later writes one at a time, so while a transaction's code runs, the engine refuses every commit but the one that ends it:
+
+- `531` is a refused commit while the code still ran: a write after SQLite's rollback, which SQLite then undoes, or the code trying to commit the transaction itself.
+- `516` is the transaction refused when its code returned, because it had been rolled back meanwhile, even if the code had begun another since.
+
+Either way nothing the transaction wrote is stored: not what came before the rollback, and not what came after. The error is not retried, and it is a defect, so report it.
+
 ### Worker log
 
 The worker logs with a stable token as each line's message:
@@ -608,7 +617,7 @@ The worker logs with a stable token as each line's message:
 | `worker_started` | info | `node_id`, `coordinator`, `roster_version` (`none` before the first roster), `physical_memory_bytes`, `system_reserve_bytes`, `memory_bytes`, `cpu_millis`, `gpus` |
 | `worker_setting_changed` | warning | `setting`, `value`, `default`; at start, for each setting not at its default |
 | `worker_stopping` | info | `signal` |
-| `worker_recovery_failed` | error | `error`; the worker does not start |
+| `worker_recovery_failed` | error | `error`; the worker does not start. An `error` of `SQLite rolled_back` is a [refused transaction](#refused-transactions) |
 | `roster_load_failed` | error | `version`, `reason`; the worker does not start |
 | `roster_adopted` | info | `version`, `epoch`, `content_hash`, `source` (`heartbeat`), `development` |
 | `roster_delivery_refused`, `roster_checkpoint_delivery_refused` | info | `reason`, `source`; a roster or checkpoint from a reply that is refused before its signatures verified, or is a copy, so it is no alert |
@@ -633,7 +642,7 @@ The worker logs with a stable token as each line's message:
 | `result_kept` | info or warning | `job_id`, `attempt`, `reason`; a result refused for the node's standing (info) or its time window (warning), kept to send again |
 | `result_refused` | warning | `job_id`, `attempt`, `reason`; a result refused for good |
 | `result_after_fencing` | info | `job_id`, `attempt`, `reason`; the refusal of an attempt fenced before it started, which the coordinator had moved on from |
-| `result_delivery_failed`, `outbox_prune_failed`, `standing_not_applied`, `worker_event_not_recorded`, `worker_loop_failed` | error | `error`; the worker carries on and tries again. An `error` of `SQLite rolled_back` is a write refused because SQLite had already rolled its transaction back after an earlier error that the code went on past: nothing of that transaction is stored, but it is a defect, so report it |
+| `result_delivery_failed`, `outbox_prune_failed`, `standing_not_applied`, `worker_event_not_recorded`, `worker_loop_failed` | error | `error`; the worker carries on and tries again. An `error` of `SQLite rolled_back` is a [refused transaction](#refused-transactions) |
 | `memory_pressure` | warning | `level` (`warning` or `critical`); each memory-pressure event the system signals while an attempt runs |
 | `metrics_listener_failed` | error | `error`; the scrape listener could not start or stopped, and the worker stops with it |
 | `metrics_scrape_refused` | info | `reason`, `suppressed`; as the coordinator's ([Scraping the metrics](#scraping-the-metrics)) |
