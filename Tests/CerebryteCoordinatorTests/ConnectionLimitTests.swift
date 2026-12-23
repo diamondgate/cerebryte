@@ -187,7 +187,8 @@ private func serving(
 
   /// A real `serve` whose listener is full, under a descriptor limit of no more than its limit, its burst and its
   /// reserve: the connections take no more than the limit and its burst, so the reserve stays free for the database
-  /// and the logs. The held connections are still served, and those waiting are served as held ones close.
+  /// and the logs. The held connections are still served, a read of the database among them, and those waiting are
+  /// served as held ones close.
   @Test(.timeLimit(.minutes(1))) func aFullListenerLeavesTheReserveFreeAndKeepsServing() async throws {
     let maximum: Int64 = 16
     // The documented sizing on macOS: the event loops take one descriptor per core.
@@ -207,6 +208,10 @@ private func serving(
     let full = try openDescriptors(of: process.processIdentifier)
     #expect(full - idle <= Int(maximum) + ConnectionLimit.burstOvershoot, "\(idle) open idle, \(full) full")
     #expect(try await held[0].get("/health").status == .ok)
+    // Written as the API writes ids, so the queue looks the request up in the database before it can say there is
+    // none: another spelling is refused before any lookup.
+    let unknown = UUID().uuidString.lowercased()
+    #expect(try await held[1].get("/enrollment/requests/\(unknown)/response").status == .notFound)
 
     // Two closing let the waiting in: in one read, so in a burst that can take the listener past its limit.
     for client in held.suffix(2) { try await client.shutdown() }
