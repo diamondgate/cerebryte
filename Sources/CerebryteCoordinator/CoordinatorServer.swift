@@ -35,17 +35,10 @@ public enum CoordinatorServer {
   public struct Configuration: Sendable {
     public var host: String
     public var port: Int
-    /// Closes connections idle this long. Longer than the longest claim wait, which the server does not
-    /// count as idle anyway: a request is in progress.
-    public var idleTimeoutSeconds: Int64
 
-    public init(
-      host: String = CoordinatorServer.defaultHost, port: Int = CoordinatorServer.defaultPort,
-      idleTimeoutSeconds: Int64 = 60
-    ) {
+    public init(host: String = CoordinatorServer.defaultHost, port: Int = CoordinatorServer.defaultPort) {
       self.host = host
       self.port = port
-      self.idleTimeoutSeconds = idleTimeoutSeconds
     }
   }
 
@@ -61,9 +54,9 @@ public enum CoordinatorServer {
   ///     sweep writes its mark.
   ///   - sessionSettings: refused when one is outside its range; each one not at its default is logged as
   ///     `coordinator_setting_changed`.
-  ///   - connectionSettings: the API listener's connection limit and the descriptors held back, refused and logged
-  ///     as the session settings are. `serve` checks them against the process's descriptors before it opens
-  ///     anything (``ConnectionSettings/checkDescriptors(scrape:limit:)``).
+  ///   - connectionSettings: the API listener's connection limit, idle bound and request read deadline, and the
+  ///     descriptors held back, refused and logged as the session settings are. `serve` checks them against the
+  ///     process's descriptors before it opens anything (``ConnectionSettings/checkDescriptors(scrape:limit:)``).
   ///   - alerts: where the sessions' alerts go: the sink the queue's go to as well.
   ///   - responderKey: loads the coordinator's key, to answer sessions as its pinned identity once it is enrolled;
   ///     with none, the session operations answer `session_unavailable`.
@@ -132,9 +125,15 @@ public enum CoordinatorServer {
     ]
     if let listener { running.append(listener) }
     running.append(contentsOf: services)
+    let readDeadlineClosings = RequestReadDeadline.Closings(
+      listener: .api, seconds: connectionSettings.requestReadSeconds, metrics: queue.metrics,
+      clock: clockGuard.rawClock, logger: logger)
     return Application(
       router: router,
-      server: .http1(configuration: .init(idleTimeout: .seconds(configuration.idleTimeoutSeconds))),
+      server: .http1(
+        configuration: .init(
+          additionalChannelHandlers: [RequestReadDeadline(closings: readDeadlineClosings)],
+          idleTimeout: .seconds(connectionSettings.idleSeconds))),
       configuration: .init(
         address: .hostname(configuration.host, port: configuration.port), serverName: "cerebryte-coordinator",
         availableConnectionsDelegate: ConnectionLimit(

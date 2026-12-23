@@ -1,7 +1,8 @@
 import CerebryteScrape
 
-/// The control API listener's connection limit, and the descriptors the coordinator holds back beside its listeners
-/// (docs/operations.md, "Connection limits"), each a `serve` setting with a range.
+/// The control API listener's connection limit, its bound on a connection's idle time and its deadline for reading a
+/// request, and the descriptors the coordinator holds back beside its listeners (docs/operations.md, "Connection limits"), each a `serve` setting with
+/// a range.
 public struct ConnectionSettings: Equatable, Sendable {
   /// A setting's name, as `serve` and the log write it, and its range.
   public struct Setting: Sendable {
@@ -15,14 +16,24 @@ public struct ConnectionSettings: Equatable, Sendable {
   /// Descriptors held back beside those open at the start and every listener's socket, connections and burst: for
   /// what the coordinator opens after its start, its database and the files it reads.
   public var descriptorsReserved: Int64 = 64
+  /// Seconds the control API's listener gives a request, headers and body, to arrive whole from its first byte; past
+  /// them it answers 408 and closes the connection (``RequestReadDeadline``).
+  public var requestReadSeconds: Int64 = 10
+  /// Seconds the control API's listener keeps a connection on which it reads no part of a request and writes no
+  /// answer: from when it opens, and between requests. A request waiting for its answer, such as a claim's long poll,
+  /// is not idle. Well above the workers' 15 s heartbeat interval, so a worker's connection is not closed just as
+  /// the worker sends its next heartbeat on it.
+  public var idleSeconds: Int64 = 30
 
   public init() {}
 
-  public static let settings: [Setting] = [connectionsLimit, reserve]
+  public static let settings: [Setting] = [connectionsLimit, reserve, requestRead, idle]
 
   static let connectionsLimit = Setting(name: "connections_max", range: 16...4_096, keyPath: \.maximum)
   static let reserve = Setting(
     name: "descriptors_reserved", range: 32...1_024, keyPath: \.descriptorsReserved)
+  static let requestRead = Setting(name: "request_read_seconds", range: 1...60, keyPath: \.requestReadSeconds)
+  static let idle = Setting(name: "connection_idle_seconds", range: 1...60, keyPath: \.idleSeconds)
 
   /// A setting outside its range.
   public struct OutOfRange: Error, Equatable, CustomStringConvertible {

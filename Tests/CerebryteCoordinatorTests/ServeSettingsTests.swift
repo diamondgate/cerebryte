@@ -109,7 +109,10 @@ import Testing
   }
 
   @Test(.timeLimit(.minutes(1))) func serveHandsItsConnectionSettingsToTheListeners() async throws {
-    try await expectServeHandsOver([("connections-max", "129"), ("descriptors-reserved", "65")])
+    try await expectServeHandsOver([
+      ("connections-max", "129"), ("descriptors-reserved", "65"), ("request-read-seconds", "11"),
+      ("connection-idle-seconds", "16"),
+    ])
   }
 
   @Test(.timeLimit(.minutes(1))) func serveHandsItsClockResetRefusalLogWindowToTheClockAPI() async throws {

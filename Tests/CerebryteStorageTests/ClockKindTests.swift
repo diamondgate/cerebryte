@@ -229,6 +229,9 @@ private func findings(in source: String, at path: String) -> (declared: Set<Stri
   if unguardedClockUses(in: source) > 0, !unguardedClockUsers.contains(where: { isWithin(path, $0) }) {
     issues.append("\(path) uses the unguarded system clock")
   }
+  // Every pattern below needs a kind's name, and `codeOnly` only blanks, so a source with neither has nothing to
+  // find. Looked for first, as the patterns take seconds over all the sources.
+  guard source.contains("VerifyingClock") || source.contains("SigningClock") else { return ([], issues) }
   let code = codeOnly(source)
   if unaccountedKindMentions(in: source) > 0 || unaccountedKindMentions(in: code) > 0 {
     issues.append("\(path) names a clock kind outside any form the scan reads")

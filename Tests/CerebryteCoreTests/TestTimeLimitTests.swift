@@ -71,7 +71,8 @@ private func blankingCommentsAndStrings(in source: String) -> String {
   var output = ""
   var rest = Substring(source)
   func blank(_ count: Int) {
-    output += String(repeating: " ", count: min(count, rest.count))
+    // Never `rest.count`, which walks all that is left of the file.
+    output += String(repeating: " ", count: rest.prefix(count).count)
     rest = rest.dropFirst(count)
   }
   while let next = rest.first {

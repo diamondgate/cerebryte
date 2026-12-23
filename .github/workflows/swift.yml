@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+env:
+  # The Linux jobs' Swift: swift:6.2-noble, pinned to its multi-arch index digest. The image is pulled in a step
+  # rather than as a job's `container:`, whose pull cannot be retried when the registry fails or rate-limits.
+  SWIFT_IMAGE: swift:6.2-noble@sha256:0c3cb5ee1d26d362bed002529027e9eda5389bd67319a2bb0734ede78be6e122
+  SWIFT_LOCAL_IMAGE: cerebryte-ci/swift:6.2-noble
+
 concurrency:
   group: swift-${{ github.ref }}
   cancel-in-progress: true
@@ -377,29 +383,48 @@ jobs:
           path: .build-asan
           key: ${{ steps.asan-cache.outputs.cache-primary-key }}
 
-  linux:
-    name: linux (portable core)
+  # The Linux build runs once, and the tests run as four parallel shards (#110), structured as the macOS jobs above
+  # are; `linux` below gathers the build and the shards into the one required check.
+  #
+  # WHY SHARD. One process started all of the tests at once, and their synchronous CPU work queued on the shared
+  # cooperative pool of a small arm64 runner, so waits begun at the start of the run expired after about 30 s.
+  # scripts/test_shard.py partitions the Linux test list as it does the macOS one. Package.swift declares only the
+  # portable targets on Linux, so the last shard holds the coordinator's tests: there are no worker tests, and no
+  # executables for a test to start.
+  #
+  # CORRECTNESS. As on macOS: the artifact is named for the commit and the build job's run attempt, the shards take
+  # that name from the build job, and a shard never builds or falls back to other products. Build and shards run in
+  # the same pinned image, at the same workspace path, with the same -Xcc -O2, so nothing rebuilds.
+  #
+  # The steps that start the container are written once, in the build job, and reused by the shards through YAML
+  # anchors. scripts/ci-toolchains.sh mirrors the build: update it, and its test, with these jobs.
+  linux-build:
+    name: linux build
     needs: changes
     if: needs.changes.outputs.swift == 'true'
     runs-on: ubuntu-24.04-arm
-    # Runs take 2-3 minutes warm; a cold build of the server dependencies takes longer.
+    # A cold build of the server dependencies takes longer than a warm one.
     timeout-minutes: 20
-    env:
-      # swift:6.2-noble, pinned to its multi-arch index digest. The image is pulled in a step rather than as
-      # the job's `container:`, whose pull cannot be retried when the registry fails or rate-limits.
-      SWIFT_IMAGE: swift:6.2-noble@sha256:0c3cb5ee1d26d362bed002529027e9eda5389bd67319a2bb0734ede78be6e122
-      SWIFT_LOCAL_IMAGE: cerebryte-ci/swift:6.2-noble
+    outputs:
+      artifact: ${{ steps.name.outputs.artifact }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # Only main saves the build cache, so pull requests restore it and add no entries of their own.
+      # The key changes weekly, so main saves a newer build at most once a week and unused entries expire after 7
+      # days. Only main saves the build cache, so pull requests restore it and add no entries of their own.
+      - name: Week of the build cache
+        id: linux-cache-week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
       - name: Restore the build
         id: linux-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
-          key: linux-build-${{ hashFiles('Package.resolved') }}
-          restore-keys: linux-build-
-      - name: Pull the Swift image (retried with backoff on transient failure)
+          key: linux-build-${{ hashFiles('Package.resolved') }}-${{ steps.linux-cache-week.outputs.week }}
+          restore-keys: |
+            linux-build-${{ hashFiles('Package.resolved') }}-
+            linux-build-
+      - &linux-pull
+        name: Pull the Swift image (retried with backoff on transient failure)
         # Pulls anonymously (the runner's preset Docker Hub credentials have been failing) and falls back to
         # Google's public Docker Hub mirror. The digest pins the same image from either source.
         run: |
@@ -417,14 +442,17 @@ jobs:
             if [ "$i" -lt 5 ]; then sleep "$delay"; delay=$((delay * 2)); fi
           done
           exit 1
-      - name: Start the Swift container
+      - &linux-start
+        name: Start the Swift container
         run: >-
           docker run --pull=never --detach --name swift
           --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" --workdir "$GITHUB_WORKSPACE"
           "$SWIFT_LOCAL_IMAGE" sleep infinity
-      - run: docker exec swift swift --version
+      - &linux-version
+        run: docker exec swift swift --version
       # The coordinator storage links the system SQLite (CSQLite) and needs its development headers.
-      - name: Install SQLite headers (retried on transient failure)
+      - &linux-headers
+        name: Install SQLite headers (retried on transient failure)
         run: |
           docker exec swift bash -c '
             for i in 1 2 3; do
@@ -438,11 +466,9 @@ jobs:
           'for i in 1 2 3; do swift package resolve && exit 0; sleep $((i * 15)); done; exit 1'
       # Package.swift only declares the Linux-portable targets on Linux.
       # The C targets (BoringSSL in swift-crypto) are built with optimization: unoptimized, its ML-DSA is slow
-      # enough to stall the whole test process (#11). Build and Test pass the same flags, so nothing rebuilds.
+      # enough to stall the whole test process (#11). The shards pass the same flags, so nothing rebuilds.
       - name: Build
-        run: docker exec swift swift build -Xcc -O2
-      - name: Test
-        run: docker exec swift swift test -Xcc -O2
+        run: docker exec swift swift build --build-tests -Xcc -O2
       # The container runs as root; hand .build back to the runner user so the cache can be saved.
       - name: Return build output to the runner user
         if: always()
@@ -453,3 +479,136 @@ jobs:
         with:
           path: .build
           key: ${{ steps.linux-cache.outputs.cache-primary-key }}
+      - name: Name the products
+        id: name
+        run: echo "artifact=linux-products-${GITHUB_SHA}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+      # What `swift test --skip-build` needs, leaving out what the macOS job leaves out.
+      - name: Pack the products
+        run: |
+          tar -czf "$RUNNER_TEMP/products.tgz" \
+            --exclude='.build/aarch64-unknown-linux-gnu/debug/*.build' \
+            --exclude='.build/aarch64-unknown-linux-gnu/debug/ModuleCache' \
+            --exclude='.build/aarch64-unknown-linux-gnu/debug/index' \
+            --exclude='.build/aarch64-unknown-linux-gnu/debug/Modules' \
+            --exclude='.build/aarch64-unknown-linux-gnu/debug/Modules-tool' \
+            --exclude='.build/aarch64-unknown-linux-gnu/debug/*.product' \
+            --exclude='.build/repositories' \
+            .build
+          ls -l "$RUNNER_TEMP/products.tgz"
+          echo "::notice::the products artifact is $(du -h "$RUNNER_TEMP/products.tgz" | cut -f1)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.name.outputs.artifact }}
+          path: ${{ runner.temp }}/products.tgz
+          # Already gzipped.
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  linux-shard:
+    name: linux shard ${{ matrix.shard }}/${{ strategy.job-total }}
+    needs: [changes, linux-build]
+    if: needs.changes.outputs.swift == 'true'
+    runs-on: ubuntu-24.04-arm
+    # The time is a checkout, the image pull, the download and the tests.
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      # Every shard runs to completion, so one run reports every failure.
+      fail-fast: false
+      matrix:
+        # Labels only, and must be exactly 1..N in order (checked in the Test step).
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *linux-pull
+      - *linux-start
+      - *linux-version
+      - *linux-headers
+      # Unpacked inside the container and owned by its user, root, as a build there leaves .build: git refuses
+      # dependency checkouts that another user owns.
+      - name: Download the products (retried on transient failure)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ needs.linux-build.outputs.artifact }}
+        run: |
+          if [ -z "$ARTIFACT" ]; then
+            echo "::error::the build job named no products artifact"
+            exit 1
+          fi
+          for i in 1 2 3 4; do
+            rm -rf "$RUNNER_TEMP/products"
+            if gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT" --dir "$RUNNER_TEMP/products"; then
+              docker exec -i swift tar -xzf - --no-same-owner < "$RUNNER_TEMP/products/products.tgz" && exit 0
+            fi
+            [ "$i" -lt 4 ] && sleep $((i * 10))
+          done
+          echo "::error::could not download the products artifact '$ARTIFACT' of this run after 4 tries. If it expired (they are kept a day), re-run all jobs, not only the failed ones."
+          exit 1
+      - name: Check the products
+        run: |
+          if [ ! -x .build/aarch64-unknown-linux-gnu/debug/cerebrytePackageTests.xctest ]; then
+            echo "::error::the products artifact has no executable test bundle"
+            exit 1
+          fi
+      - name: Test
+        shell: bash
+        env:
+          SHARD_LABEL: ${{ matrix.shard }}
+          SHARD_INDEX: ${{ strategy.job-index }}
+          SHARD_TOTAL: ${{ strategy.job-total }}
+        run: |
+          shard=$((SHARD_INDEX + 1))
+          if [ "$SHARD_LABEL" != "$shard" ]; then
+            echo "::error::matrix.shard is '$SHARD_LABEL' but this is matrix job $shard of $SHARD_TOTAL; the shard list must be exactly 1..N in order"
+            exit 1
+          fi
+          list="$RUNNER_TEMP/tests.txt"
+          docker exec swift swift test list --skip-build -Xcc -O2 > "$list"
+          python3 scripts/test_shard.py --total "$SHARD_TOTAL" --check "$list"
+          filter=$(python3 scripts/test_shard.py --total "$SHARD_TOTAL" --index "$shard" "$list")
+          expected=$(python3 scripts/test_shard.py --total "$SHARD_TOTAL" --members "$shard" "$list" | wc -l | tr -d ' ')
+          SECONDS=0
+          docker exec swift swift test --skip-build -Xcc -O2 --filter "$filter" 2>&1 | tee "$RUNNER_TEMP/test.log"
+          echo "::notice::shard $shard/$SHARD_TOTAL: test process took ${SECONDS}s for $expected tests"
+          ran=$(sed -n 's/.*Test run with \([0-9][0-9]*\) tests.*/\1/p' "$RUNNER_TEMP/test.log" | tail -1)
+          if [ "$ran" != "$expected" ]; then
+            echo "::error::shard $shard ran ${ran:-no} tests, but the partition gives it $expected"
+            exit 1
+          fi
+
+  # The "linux (portable core)" check, required by the main ruleset. Its name is unchanged from the single job it
+  # replaces, and it judges the build and the shards as `macos` above does.
+  linux:
+    name: linux (portable core)
+    needs: [changes, linux-build, linux-shard]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: The build and every shard passed
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          SWIFT_CHANGED: ${{ needs.changes.outputs.swift }}
+          BUILD_RESULT: ${{ needs.linux-build.result }}
+          SHARDS_RESULT: ${{ needs.linux-shard.result }}
+        run: |
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "::error::The changes job finished as '$CHANGES_RESULT'."
+            exit 1
+          fi
+          if [ "$SWIFT_CHANGED" != "true" ]; then
+            echo "No Swift changes; the Linux build and shards were skipped."
+            exit 0
+          fi
+          if [ "$BUILD_RESULT" != "success" ]; then
+            echo "::error::The Linux build job finished as '$BUILD_RESULT'; see 'linux build' in this run."
+            exit 1
+          fi
+          if [ "$SHARDS_RESULT" != "success" ]; then
+            echo "::error::The Linux shards finished as '$SHARDS_RESULT'; see the 'linux shard i/N' jobs in this run."
+            exit 1
+          fi
+          echo "The Linux build and all shards passed."

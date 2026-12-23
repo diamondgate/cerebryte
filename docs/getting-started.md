@@ -66,6 +66,22 @@ swift test --skip-build --filter "$(scripts/test_shard.py --total 4 --index 2 /t
 
 CI runs Swift 6.3, which runs all targets in one test process; a local Xcode run uses one process per target and does not show the load CI sees. For the same process layout, run the shard with that toolchain: `scripts/ci-toolchains.sh macos-test --shard 2/4` does all of the above with it, and on the last shard also the format check and the partitioner's tests ([Contributing](../CONTRIBUTING.md#matching-cis-toolchains)). The partitioner's own tests run with `python3 -m unittest discover -s scripts -p '*_test.py'`.
 
+CI runs the Linux tests the same way, as four shards of the portable targets after one build; shard 4 holds the coordinator's tests. To reproduce shard 2 of 4, run this on Linux, in the `swift:6.2-noble` image that `.github/workflows/swift.yml` pins, with the SQLite development package installed. The image may lack Python, so the second block can run on the host, on the same `tests.txt`:
+
+```sh
+swift build --build-tests -Xcc -O2
+swift test list --skip-build -Xcc -O2 > tests.txt
+```
+
+```sh
+scripts/test_shard.py --total 4 --check tests.txt            # every test is in exactly one shard
+scripts/test_shard.py --total 4 --index 2 tests.txt          # prints the filter
+```
+
+```sh
+swift test --skip-build -Xcc -O2 --filter '<the printed filter>'
+```
+
 ## Run the coordinator
 
 The coordinator keeps its queue in a state directory you create, owned by you and closed to everyone else. It also needs the fleet's trust file there before it starts. Until the vault and its console exist, create an **insecure development fleet**, whose rosters are signed by a development key alone, with `cerebryte-dev` (macOS only, never part of a release):
