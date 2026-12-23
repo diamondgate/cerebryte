@@ -24,7 +24,7 @@ public enum ApprovalDecision: Equatable, Sendable {
 
 /// Asks the operator about a call.
 public protocol Approver: Sendable {
-  /// Must return when its task is cancelled; the answer is then ignored.
+  /// Must return when its task is canceled; the answer is then ignored.
   func approve(_ request: ApprovalRequest) async -> ApprovalDecision
 }
 

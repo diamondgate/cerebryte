@@ -7,8 +7,8 @@ import Foundation
 enum StopRequest: Equatable, Sendable {
   /// The coordinator fenced the attempt: no result.
   case fenced(StopReason)
-  /// Reported `cancelled`, with `reason`: nil for the submitter's own verified cancel.
-  case cancelled(reason: String?)
+  /// Reported `canceled`, with `reason`: nil for the submitter's own verified cancel.
+  case canceled(reason: String?)
   /// This node is suspended, revoked or expired in the roster it holds.
   case nodeNotActive
 }
@@ -68,10 +68,10 @@ extension WorkerEngine {
           ])
         return
       }
-      try stop(reference, .cancelled(reason: "job_expired"))
-    case .cancelled:
+      try stop(reference, .canceled(reason: "job_expired"))
+    case .canceled:
       guard let cancel else { return }
-      if try await obey(cancel, for: attempt) { try stop(reference, .cancelled(reason: nil)) }
+      if try await obey(cancel, for: attempt) { try stop(reference, .canceled(reason: nil)) }
     }
   }
 
@@ -115,7 +115,7 @@ extension WorkerEngine {
           }
           try connection.keepCancel(accepted.contentHash, for: attempt.reference)
           try connection.appendEvent(
-            at: now, .cancelObeyed, reference: attempt.reference, reason: "cancelled")
+            at: now, .cancelObeyed, reference: attempt.reference, reason: "canceled")
           if accepted.acceptedUnderDevelopmentKey {
             try connection.appendEvent(
               at: now, .developmentKeyAccepted, reference: attempt.reference,
@@ -215,8 +215,8 @@ extension WorkerEngine {
           "job_id": "\(reference.jobID)", "attempt": "\(reference.attempt)", "reason": "\(reason.rawValue)",
         ])
       try raiseRepeatedFencing()
-    case .cancelled(let reason):
-      try finish(reference, from: phase, .cancelled, exitCode: nil, reason: reason)
+    case .canceled(let reason):
+      try finish(reference, from: phase, .canceled, exitCode: nil, reason: reason)
     case .nodeNotActive:
       try finish(reference, from: phase, .infrastructureFailure, exitCode: nil, reason: "node_not_active")
     }
@@ -275,7 +275,7 @@ extension WorkerEngine {
         case .startRequested:
           try refuseUnstarted(reference, reason: "submitter_not_active")
         default:
-          try stop(reference, .cancelled(reason: "submitter_not_active"))
+          try stop(reference, .canceled(reason: "submitter_not_active"))
         }
       }
     }

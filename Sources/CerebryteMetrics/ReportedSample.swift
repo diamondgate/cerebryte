@@ -1,4 +1,4 @@
-/// One sample of a worker's report, taken only as the catalogue allows it: a family of the worker section, exactly
+/// One sample of a worker's report, taken only as the catalog allows it: a family of the worker section, exactly
 /// its labels, each value one of its compiled set, and a value that is not negative. A report is untrusted input,
 /// so no string it carries becomes a name or a label value unless it is already one.
 public struct ReportedSample: Equatable, Sendable {
@@ -7,10 +7,10 @@ public struct ReportedSample: Equatable, Sendable {
   public let labels: [String: String]
   public let value: Int64
 
-  /// Nil for anything the catalogue does not hold. A label whose values are node ids or family names is never
+  /// Nil for anything the catalog does not hold. A label whose values are node ids or family names is never
   /// taken from a report: the coordinator names the node itself.
   public init?(name: String, labels: [String: String], value: Int64) {
-    guard value >= 0, let family = MetricCatalogue.reported.first(where: { $0.name == name }),
+    guard value >= 0, let family = MetricCatalog.reported.first(where: { $0.name == name }),
       labels.count == family.labels.count
     else { return nil }
     for spec in family.labels {

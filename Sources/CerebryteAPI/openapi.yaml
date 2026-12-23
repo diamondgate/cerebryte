@@ -244,12 +244,12 @@ paths:
       summary: Cancel a job
       description: |
         Takes a `job-cancel` signed by the job's submitter. A queued or offered job
-        is cancelled at once; a running job moves to `cancel_requested` and the
+        is canceled at once; a running job moves to `cancel_requested` and the
         signed cancel is relayed to its worker, which verifies it and stops.
         A `cancel_requested` job keeps the newest cancel: one issued later than
         the cancel it holds replaces it and is relayed instead, so a cancel
         that expired before the worker heard of it cannot block a later one.
-        Cancelling a running side-effects job leaves it `outcome_unknown`. A
+        Canceling a running side-effects job leaves it `outcome_unknown`. A
         cancel checked under a roster replaced before it was applied is refused
         unrecorded with 409 `roster_changed`; send it again.
       x-cerebryte-authz:
@@ -419,7 +419,7 @@ paths:
         an active, unexpired `node`, so a node behind an epoch rise catches up,
         then signs again under the new epoch; a suspended, revoked or expired
         node is told the reason alone, and no other refusal carries them. A
-        heartbeat whose optional `clock` says its node is `behind` its mark is
+        heartbeat whose `clock` says its node is `behind` its mark is
         answered, with `clock_reset`, the newest valid reset
         (`publishClockReset`) held for that node that replaces exactly that
         mark, and a `stale_heartbeat` refusal carries the same. A heartbeat
@@ -447,7 +447,11 @@ paths:
 
         The response, and a refusal that carries rosters, has `clock`: when
         the coordinator received the heartbeat and when it replied, by its
-        raw clock, so the node can measure its clock's offset. A heartbeat
+        raw clock, so the node can measure its clock's offset. Every heartbeat
+        says in its `clock` when it was signed, `sent_at_milliseconds`; one
+        without `clock`, or without that member, is refused 400
+        `malformed_body`, so no node's clock is judged by its header's
+        `issued_at` alone (docs/spec/job-spec.md, "heartbeat"). A heartbeat
         whose `clock` echoes the times of the node's last answered heartbeat
         gives the coordinator its own measure of the node's clock
         (docs/spec/time.md, "Measurement"). Each heartbeat taken moves the
@@ -493,7 +497,7 @@ paths:
         `started_at` at most the header's `issued_at` + 120 s and a
         `collected_at` from `started_at` to that bound (400 `invalid_body`), and
         64 KiB (413 `body_too_large`). A sample whose name is not a worker
-        family of the catalogue, or whose labels are not exactly the family's
+        family of the catalog, or whose labels are not exactly the family's
         with each value in its set, is dropped and counted in
         `node_metrics_samples_dropped_total`, not refused. A report checked
         under a roster replaced before it was applied is refused with 409
@@ -631,7 +635,7 @@ paths:
         accepted by its place in the chain, not its age. The coordinator keeps
         every roster it adopts, exact bytes, and applies the new roster's
         scheduling bounds and suspensions at once: queued jobs of submitters it
-        no longer has active are cancelled (`submitter_not_active`). The same
+        no longer has active are canceled (`submitter_not_active`). The same
         bytes again answer the state as it is; any other copy is checked like a
         new object. A roster not based on the current roster is 409
         `not_based_on_current_roster`. Once its signatures verified, its
@@ -1526,12 +1530,12 @@ components:
         - cancel_requested
         - succeeded
         - failed
-        - cancelled
+        - canceled
         - expired
         - outcome_unknown
     AttemptState:
       type: string
-      enum: [offered, running, succeeded, failed, cancelled, abandoned, refused, lost]
+      enum: [offered, running, succeeded, failed, canceled, abandoned, refused, lost]
     RetrySafety:
       type: string
       enum: [idempotent, side_effects, checkpointed]
@@ -1702,12 +1706,12 @@ components:
       description: |
         `started`: run it (started by this heartbeat, or already running).
         `withdrawn`: never started, and no longer offered (the offer lapsed, was
-        superseded or was cancelled); do not run it. `stop`: stop it, for `reason`.
+        superseded or was canceled); do not run it. `stop`: stop it, for `reason`.
     StopReason:
       type: string
-      enum: [superseded, not_assigned_to_node, unknown_attempt, cancelled, job_expired]
+      enum: [superseded, not_assigned_to_node, unknown_attempt, canceled, job_expired]
       description: |
-        `cancelled` carries the submitter's signed cancel; `job_expired` is
+        `canceled` carries the submitter's signed cancel; `job_expired` is
         checked against the job spec's own expiry. A worker told to stop an
         attempt it never ran answers with a `refused` result.
     AttemptReply:
@@ -1726,7 +1730,7 @@ components:
         cancel_object:
           type: string
           contentEncoding: base64
-          description: For `stop` with `cancelled`, the submitter-signed cancel for the worker to verify.
+          description: For `stop` with `canceled`, the submitter-signed cancel for the worker to verify.
     HeartbeatResponse:
       type: object
       required: [attempts, maximum_claim_wait_seconds, rosters, roster_version]
@@ -1793,9 +1797,8 @@ components:
           enum: [unmeasured, ok, warning, refused]
           description: |
             `unmeasured` until a reading is within the refuse limit since the
-            coordinator started, for a node whose heartbeats carry
-            `clock.sent_at_milliseconds`; `warning` and `refused` past the warn
-            and refuse limits. While `unmeasured` or `refused`, the node is
+            coordinator started; `warning` and `refused` past the warn and
+            refuse limits. While `unmeasured` or `refused`, the node is
             offered no new work; while `refused`, its claims and starts are
             refused with 403 `clock_offset_exceeded`.
         offset_milliseconds:
@@ -1813,14 +1816,13 @@ components:
           format: int64
           description: |
             The warn limit this heartbeat was judged by, a vault node's
-            included; at least 2000 for a heartbeat without
-            `clock.sent_at_milliseconds`, judged by its header's second.
+            included.
         refuse_milliseconds:
           type: integer
           format: int64
           description: |
-            The refuse limit this heartbeat was judged by, held to 2000 as the
-            warn limit is.
+            The refuse limit this heartbeat was judged by, a vault node's
+            included.
     ExchangeTimes:
       type: object
       required: [received_at_milliseconds, replied_at_milliseconds]

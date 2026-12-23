@@ -79,6 +79,7 @@ extension CommandScene {
   /// Acts as `mac-1`'s worker on the oldest job it is offered, and reports it failed for `reason`.
   func failOldestJob(reason: String) async throws -> String {
     _ = try await queue.heartbeat(try fleet.heartbeat(by: Fleet.mac))
+    await queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
     guard case .offer(let offer) = try await queue.claim(try fleet.claim(by: Fleet.mac)) else {
       throw SceneError.noOffer
     }
@@ -165,17 +166,17 @@ struct TuiEndToEndTests {
       let id = try await submitted(scene, at: coordinator)
       let provider = scripted([
         [call("1", "cancelJob", ["job_id": .string(id)]), .stop(.toolUse)],
-        [.textDelta("Cancelled."), .stop(.endTurn)],
+        [.textDelta("Canceled."), .stop(.endTurn)],
       ])
       let tui = try await scene.tuiApp(provider: provider, device: device, at: coordinator)
       device.type("cancel my job\r")
       try #require(await tui.waitForCard("cancelJob"))
       #expect(try await state(of: id, in: scene) == .queued)
       device.type("y")
-      #expect(await device.waitForOutput(containing: "⏺ Cancelled.\n"))
+      #expect(await device.waitForOutput(containing: "⏺ Canceled.\n"))
       #expect(await tui.quit() == .done)
 
-      #expect(try await state(of: id, in: scene) == .cancelled)
+      #expect(try await state(of: id, in: scene) == .canceled)
       let journal = try tui.journal
       #expect(journal.map(\.outcome) == ["started", "ok"])
       for line in journal {
@@ -199,7 +200,7 @@ struct TuiEndToEndTests {
       let id = try await submitted(scene, at: coordinator)
       let provider = scripted([
         [call("1", "cancelJob", ["job_id": .string(id)]), .stop(.toolUse)],
-        [.textDelta("Cancelled."), .stop(.endTurn)],
+        [.textDelta("Canceled."), .stop(.endTurn)],
       ])
       let tui = try await scene.tuiApp(provider: provider, device: device, at: coordinator)
       device.type("cancel my job\r")
@@ -332,19 +333,19 @@ struct TuiEndToEndTests {
       let provider = scripted([
         [call("1", "cancelJob", ["job_id": .string(first)]), .stop(.toolUse)],
         [call("2", "cancelJob", ["job_id": .string(second)]), .stop(.toolUse)],
-        [.textDelta("Both cancelled."), .stop(.endTurn)],
+        [.textDelta("Both canceled."), .stop(.endTurn)],
       ])
       let tui = try await scene.tuiApp(provider: provider, device: device, at: coordinator)
       device.type("cancel both jobs\r")
       try #require(await tui.waitForCard("cancelJob"))
       // For this session, with any arguments.
       device.type("t")
-      #expect(await device.waitForOutput(containing: "⏺ Both cancelled.\n"))
+      #expect(await device.waitForOutput(containing: "⏺ Both canceled.\n"))
       #expect(await tui.quit() == .done)
 
       #expect(device.output.components(separatedBy: "Approve cancelJob?").count == 2)
-      #expect(try await state(of: first, in: scene) == .cancelled)
-      #expect(try await state(of: second, in: scene) == .cancelled)
+      #expect(try await state(of: first, in: scene) == .canceled)
+      #expect(try await state(of: second, in: scene) == .canceled)
       let journal = try tui.journal
       #expect(journal.map(\.jobID) == [first, first, second, second])
       #expect(
@@ -500,7 +501,7 @@ struct TuiEndToEndTests {
       device.type("/stats\r")
       #expect(await device.waitForOutput(containing: "! credential: environment\n"))
       #expect(await tui.quit() == .done)
-      #expect(try await state(of: earlier, in: scene) == .cancelled)
+      #expect(try await state(of: earlier, in: scene) == .canceled)
 
       let requests = provider.requests
       #expect(requests.count == 6)

@@ -116,7 +116,7 @@ import Testing
   }
   #expect(setup.transport.sent == sentBefore)
   #expect(try setup.attempt(offer.reference)?.phase == .executing)
-  #expect(restarted.metrics.series(MetricCatalogue.workerRestartRecoveriesTotal).isEmpty)
+  #expect(restarted.metrics.series(MetricCatalog.workerRestartRecoveriesTotal).isEmpty)
 }
 
 /// A socket of this process listening on a port of 127.0.0.1 the system picked, until closed.

@@ -54,30 +54,25 @@ import Testing
   #expect(ran.stdout.isEmpty)
 }
 
+/// Asserts on what the kill did, not on how long it took: a test task resumes late when the process is busy with
+/// the rest of the suite, so no elapsed-time bound holds across its suspensions.
 @Test(.timeLimit(.minutes(1))) func childTimeoutKills() async throws {
   let directory = try TemporaryDirectory()
   let noted = directory.file("pid")
-  // `/bin/sleep 30` itself, by `exec`, once it has noted its pid.
-  let sleeping = "/bin/echo $$ > '\(noted)'; exec /bin/sleep 30"
-  defer {
-    if let pid = (try? String(contentsOfFile: noted, encoding: .utf8)).flatMap({ pid_t($0.dropLast()) }),
-      isSleeping(pid)
-    {
-      _ = kill(pid, SIGKILL)
-    }
-  }
-  let started = ContinuousClock.now
+  let finished = directory.file("finished")
+  // The shell notes its pid, then would run to the end of its sleep and note that it finished.
+  let sleeping = "/bin/echo $$ > '\(noted)'; /bin/sleep 30 >/dev/null 2>&1; /bin/echo done > '\(finished)'"
+  defer { killLeftover(pidFile: noted) }
 
   // Long enough that the child has noted its pid before it is killed, even on a loaded machine.
   await #expect(throws: ChildProcessFailure.timedOut) {
     try await ChildProcess.run("/bin/sh", ["-c", sleeping], environment: [:], timeout: .seconds(2))
   }
 
-  // Well short of the 30 s the child sleeps, with room for a loaded machine.
-  #expect(ContinuousClock.now - started < .seconds(15))
   let pid = try #require(
     (try? String(contentsOfFile: noted, encoding: .utf8)).flatMap { pid_t($0.dropLast()) })
-  #expect(kill(pid, 0) == -1 && errno == ESRCH)
+  #expect(await isGone(pid, within: .seconds(30)))
+  #expect(await neverAppears(finished, for: .seconds(2)))
 }
 
 @Test(.timeLimit(.minutes(1))) func childStatusAndOutputAreReported() async throws {
@@ -119,12 +114,40 @@ import Testing
   }
 }
 
-/// Whether `pid` is a `/bin/sleep` that a test started and may kill: a pid is checked before it is killed, since
-/// once reaped it may be another process's.
-func isSleeping(_ pid: pid_t) -> Bool {
+/// Whether `pid` is gone, polled for at most `limit`.
+func isGone(_ pid: pid_t, within limit: Duration) async -> Bool {
+  let deadline = ContinuousClock.now + limit
+  while ContinuousClock.now < deadline {
+    if kill(pid, 0) == -1 && errno == ESRCH { return true }
+    try? await Task.sleep(for: .milliseconds(10))
+  }
+  return kill(pid, 0) == -1 && errno == ESRCH
+}
+
+/// Whether nothing creates `path` for `duration`: a child that was killed before it finished never writes it.
+func neverAppears(_ path: String, for duration: Duration) async -> Bool {
+  let deadline = ContinuousClock.now + duration
+  while ContinuousClock.now < deadline {
+    if FileManager.default.fileExists(atPath: path) { return false }
+    try? await Task.sleep(for: .milliseconds(10))
+  }
+  return !FileManager.default.fileExists(atPath: path)
+}
+
+/// Kills the shell whose pid `pidFile` holds if a test left it running, whatever became of the test.
+func killLeftover(pidFile: String) {
+  if let pid = (try? String(contentsOfFile: pidFile, encoding: .utf8)).flatMap({ pid_t($0.dropLast()) }),
+    isRunning(pid, as: "/bin/sh")
+  {
+    _ = kill(pid, SIGKILL)
+  }
+}
+
+/// Whether `pid` is a `program` that a test started and may kill: a pid is checked before it is killed, since once
+/// reaped it may be another process's.
+func isRunning(_ pid: pid_t, as program: String) -> Bool {
   var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
   let length = proc_pidpath(pid, &path, UInt32(path.count))
   guard length > 0 else { return false }
-  return String(decoding: path.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
-    == "/bin/sleep"
+  return String(decoding: path.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self) == program
 }

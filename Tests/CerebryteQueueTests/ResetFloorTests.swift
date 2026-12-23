@@ -36,7 +36,8 @@ private func ranAheadTogether(_ harness: Harness) async throws -> (heartbeat: Da
 private func heartbeat(_ harness: Harness, naming reset: Data?, issuedAt: Int64? = nil) throws -> Data {
   let now = harness.clock.unixSeconds
   return try harness.fleet.heartbeat(
-    issuedAt: issuedAt ?? now, clock: HeartbeatClock(state: .ok, highWater: now, appliedReset: reset))
+    issuedAt: issuedAt ?? now,
+    clock: harness.fleet.heartbeatClock(.ok, highWater: now, appliedReset: reset, at: issuedAt ?? now))
 }
 
 /// A reset of the Mac's own mark, held for its heartbeats, signed at `issuedAt`: its content hash.
@@ -147,7 +148,7 @@ func aHeartbeatBelowItsFloorIsLetThroughOnlyForItsResetSinceTheCoordinators(_ ca
   let reset = try harness.fleet.clockReset(for: Fleet.mac, replaces: Fleet.start + ahead)
   _ = try await harness.queue.holdClockReset(reset, for: Fleet.mac)
   let behind = try harness.fleet.heartbeat(
-    clock: HeartbeatClock(state: .behind, highWater: Fleet.start + ahead, appliedReset: nil))
+    clock: harness.fleet.heartbeatClock(.behind, highWater: Fleet.start + ahead))
   await expectRejection(.staleHeartbeat) { try await harness.queue.heartbeat(behind) }
   #expect(await harness.queue.clockReset(forRefused: behind, .staleHeartbeat) == reset)
 }
@@ -159,10 +160,10 @@ func aHeartbeatBelowItsFloorIsLetThroughOnlyForItsResetSinceTheCoordinators(_ ca
   _ = try await ranAheadTogether(harness)
   harness.clock.advance(by: 10)
   let behind = try harness.fleet.heartbeat(
-    clock: HeartbeatClock(state: .behind, highWater: Fleet.start + ahead, appliedReset: nil))
+    clock: harness.fleet.heartbeatClock(.behind, highWater: Fleet.start + ahead))
   await expectRejection(.staleHeartbeat) { try await harness.queue.heartbeat(behind) }
   #expect(
-    harness.queue.metrics.value(MetricCatalogue.nodeHeartbeatsCreditedTotal, ["node": Fleet.mac]) == nil)
+    harness.queue.metrics.value(MetricCatalog.nodeHeartbeatsCreditedTotal, ["node": Fleet.mac]) == nil)
   #expect(!harness.notices.all.contains { if case .heartbeatCredited = $0 { true } else { false } })
 }
 

@@ -93,7 +93,7 @@ struct EnrollmentCommand: ParsableCommand {
       for name in roles {
         guard let builtin = DevelopmentFleet.builtinRoles.first(where: { $0.name == name }) else { continue }
         let permissions = builtin.grants.compactMap { grant in
-          Permission.catalogue.first { $0.name == grant.permission }
+          Permission.catalog.first { $0.name == grant.permission }
         }
         guard kind == .node || !permissions.contains(where: \.nodeOnly) else {
           throw ValidationError("the \(name) role holds permissions only a node may hold.")

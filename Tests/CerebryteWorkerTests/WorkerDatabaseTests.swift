@@ -50,7 +50,7 @@ import Testing
   #expect(
     checksums == [
       "clock 1 c281e0973945c4c132ad095dc45e23220278443ce19998a150b526ae2e263757",
-      "worker 1 4946006b9d6ea418a3fbcf57d2dfc67ef9e9165e677b0ed9d4619aac661fba38",
+      "worker 1 9b9965ac962821c3dd40a57d70e3adaf6f951428fa70cadd1789b9140ba73e21",
       "worker 2 919828df80386ac68485be6c8cc0ed13be41d0449c7cb25cc4360daf91e5667a",
       "worker 3 7952ef63f6edb345cba5319ea5501a9eed0203c91a036d3fba3815259efd92d9",
     ])

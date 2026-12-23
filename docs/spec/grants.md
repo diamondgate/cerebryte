@@ -6,13 +6,13 @@ A verifier asks one question: may this subject do this, on this, with this evide
 
 ## Inputs
 
-- **Permission:** one of the catalogue below. A roster grant that names any other permission loads, but no operation asks for it, so it never matches.
+- **Permission:** one of the catalog below. A roster grant that names any other permission loads, but no operation asks for it, so it never matches.
 - **Subject:** the roster id of the signer, or of the session peer for a read.
 - **Attributes:** what the request acts on, per scope dimension: the job class, where the work lands (node labels), whether the object is the subject's own, and for a job spec the secret tiers and repositories its payload names ([job-spec.md](job-spec.md#payload)). A dimension the request does not supply is never covered by a grant that restricts it.
 - **Evidence:** whether the request carries a presence signature by the subject itself, verified with the object, and the content hash of the roster the object's signers were resolved in, so another roster of the same version never counts. A presence signature by any other identity never counts. A read over a session carries no evidence. A repeat of an object already recorded is checked again in full, replay aside, so it carries the same evidence as the first copy ([job-queue.md](job-queue.md#ownership)).
 - **Time:** the verifier's clock, in whole seconds.
 
-## Catalogue
+## Catalog
 
 | Permission | Scopes a grant may restrict | Floor | Bound to |
 |---|---|---|---|
@@ -43,7 +43,7 @@ A request needs the requirements of every tier it names, together with the grant
 
 For example, with tiers `routine` (`auto`), `guarded` (`touch`), `restricted` (`template`) and `release` (`deploy`): a job naming `routine` needs nothing; one naming `routine` and `guarded` needs a touch; one naming `guarded` and `restricted` is `template_required`, with or without a touch.
 
-The roster refuses a grant of a catalogued permission that restricts any other dimension (`scope_not_allowed`), a binding whose scope restricts a dimension none of its role's permissions has (`scope_not_allowed`; a permission outside the catalogue has no dimensions, so it never makes a narrowing allowed), a grant of a node-only permission with a condition other than `none` (`condition_not_allowed`), and a node-only permission bound to an identity that is not a node (`node_only_permission_bound_to_non_node`). The OpenAPI spec's permission registry lists exactly this catalogue, plus `public` (operations anyone may call: the health check, and the enrollment operations a device calls before it holds a key the fleet knows) and `roster-signers` (operations whose authority is the signed object's own signers: publishing a roster or a checkpoint, [job-queue.md](job-queue.md#rosters), and the enrollment authority's operations, [enrollment.md](enrollment.md#routing)), and each operation's declared scopes and condition match its permission's entry. A guard test checks both.
+The roster refuses a grant of a cataloged permission that restricts any other dimension (`scope_not_allowed`), a binding whose scope restricts a dimension none of its role's permissions has (`scope_not_allowed`; a permission outside the catalog has no dimensions, so it never makes a narrowing allowed), a grant of a node-only permission with a condition other than `none` (`condition_not_allowed`), and a node-only permission bound to an identity that is not a node (`node_only_permission_bound_to_non_node`). The OpenAPI spec's permission registry lists exactly this catalog, plus `public` (operations anyone may call: the health check, and the enrollment operations a device calls before it holds a key the fleet knows) and `roster-signers` (operations whose authority is the signed object's own signers: publishing a roster or a checkpoint, [job-queue.md](job-queue.md#rosters), and the enrollment authority's operations, [enrollment.md](enrollment.md#routing)), and each operation's declared scopes and condition match its permission's entry. A guard test checks both.
 
 ## Steps
 

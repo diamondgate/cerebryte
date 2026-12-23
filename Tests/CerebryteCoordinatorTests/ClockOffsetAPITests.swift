@@ -25,14 +25,14 @@ private struct Answered: Decodable {
   let clock: Times?
 }
 
-/// A heartbeat by the Mac whose clock reads `ahead` milliseconds past the coordinator's, echoing `echo`.
+/// A heartbeat by the Mac whose clock reads `ahead` milliseconds past the coordinator's, echoing `echo`; or, at
+/// `issuedAt`, signed at the start of that second.
 private func heartbeat(
   _ fleet: Fleet, ahead: Int64, echo: HeartbeatExchange? = nil, issuedAt: Int64? = nil
 ) throws -> (object: Data, sentAt: Int64) {
-  let sentAt = wholeMilliseconds(fleet.clock.now()) + ahead
-  let issued = issuedAt ?? wholeSeconds(milliseconds: sentAt)
-  let clock = HeartbeatClock(
-    state: .ok, highWater: issued, sentAtMilliseconds: issuedAt == nil ? sentAt : nil, lastExchange: echo)
+  let sentAt = issuedAt.map { $0 * 1_000 } ?? wholeMilliseconds(fleet.clock.now()) + ahead
+  let issued = wholeSeconds(milliseconds: sentAt)
+  let clock = HeartbeatClock(state: .ok, highWater: issued, sentAtMilliseconds: sentAt, lastExchange: echo)
   return (try fleet.heartbeat(issuedAt: issued, clock: clock), sentAt)
 }
 
@@ -71,8 +71,8 @@ private func heartbeat(
     #expect(estimate.sample.highest == 2_011)
     #expect(estimate.sample.lowest < 2_000)
     #expect(
-      metrics.value(MetricCatalogue.nodeClockSamplesTotal, ["node": Fleet.mac, "result": "taken"]) == 1)
-    #expect(metrics.value(MetricCatalogue.nodeClockOffsetSeconds, ["node": Fleet.mac]) != nil)
+      metrics.value(MetricCatalog.nodeClockSamplesTotal, ["node": Fleet.mac, "result": "taken"]) == 1)
+    #expect(metrics.value(MetricCatalog.nodeClockOffsetSeconds, ["node": Fleet.mac]) != nil)
   }
 }
 
@@ -101,9 +101,9 @@ private func heartbeat(
         sentAtMilliseconds: second.sentAt, receivedAtMilliseconds: again.replied_at_milliseconds + 2_034))
     #expect(try await client.post("/nodes/heartbeat", third.object).status == .ok)
   }
-  #expect(metrics.value(MetricCatalogue.nodeClockSamplesTotal, ["node": Fleet.mac, "result": "taken"]) == 2)
+  #expect(metrics.value(MetricCatalog.nodeClockSamplesTotal, ["node": Fleet.mac, "result": "taken"]) == 2)
   #expect(
-    metrics.value(MetricCatalogue.nodeClockSamplesTotal, ["node": Fleet.mac, "result": "reset"]) == nil)
+    metrics.value(MetricCatalog.nodeClockSamplesTotal, ["node": Fleet.mac, "result": "reset"]) == nil)
   let estimate = try #require(coordinator.queue.clockOffsets.estimate(of: Fleet.mac))
   #expect(estimate.sample.lowest == 2_023)
 }
@@ -121,7 +121,7 @@ private func heartbeat(
   #expect(coordinator.queue.clockOffsets.estimate(of: Fleet.mac) == nil)
   #expect(
     coordinator.queue.metrics.value(
-      MetricCatalogue.nodeClockSamplesTotal, ["node": Fleet.mac, "result": "unmatched"]) == 1)
+      MetricCatalog.nodeClockSamplesTotal, ["node": Fleet.mac, "result": "unmatched"]) == 1)
 }
 
 /// A refusal that carries rosters carries the times too, so a node whose clock was set back can still measure it;

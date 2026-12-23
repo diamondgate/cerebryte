@@ -87,7 +87,7 @@ import Testing
   let conversation = try conversation(ScriptedProvider(turns: []))
   let before = await conversation.rules
   let refused: [([String: JSONValue], ConversationControlError)] = [
-    (["jobid": .string(cancelledJob)], .unknownArgument(tool: "cancelJob", argument: "jobid")),
+    (["jobid": .string(canceledJob)], .unknownArgument(tool: "cancelJob", argument: "jobid")),
     (
       ["job_id": .string(String(repeating: "a", count: 65))],
       .unfitArgumentValue(
@@ -116,7 +116,7 @@ import Testing
 
   try await conversation.addSessionRule(
     PermissionRule(
-      effect: .deny, tool: "cancelJob", match: ["job_id": .string(cancelledJob)], source: .session))
+      effect: .deny, tool: "cancelJob", match: ["job_id": .string(canceledJob)], source: .session))
 }
 
 @Test(.timeLimit(.minutes(1))) func replaceFileRulesKeepsSessionRules() async throws {

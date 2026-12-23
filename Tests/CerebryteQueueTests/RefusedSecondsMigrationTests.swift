@@ -45,6 +45,7 @@ private func releaseBeforeDatabase(in directory: String, fleet: Fleet) async thr
     throw HarnessError.notCreated
   }
   _ = try await queue.heartbeat(try fleet.heartbeat())
+  await queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
   guard case .offer = try await queue.claim(try fleet.claim()) else { throw HarnessError.noOffer }
   return try await queue.start(try fleet.start(created.jobID, attempt: 1), jobID: created.jobID, attempt: 1)
 }

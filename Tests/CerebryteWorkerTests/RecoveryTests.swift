@@ -29,7 +29,7 @@ import Testing
   #expect(try setup.attempt(offer.reference)?.phase == .finished)
   #expect(executor.runs == 1)
   #expect(
-    restarted.metrics.series(MetricCatalogue.workerRestartRecoveriesTotal) == [["kind": "interrupted_run"]: 1]
+    restarted.metrics.series(MetricCatalog.workerRestartRecoveriesTotal) == [["kind": "interrupted_run"]: 1]
   )
   running.cancel()
   result.answer(.unreachable)
@@ -57,7 +57,7 @@ import Testing
   try await eventually { executor.runs == 1 }
   #expect(try setup.attempt(offer.reference)?.phase == .executing)
   #expect(
-    restarted.metrics.series(MetricCatalogue.workerRestartRecoveriesTotal) == [["kind": "confirmed_start"]: 1]
+    restarted.metrics.series(MetricCatalog.workerRestartRecoveriesTotal) == [["kind": "confirmed_start"]: 1]
   )
   running.cancel()
   _ = await running.value
@@ -79,12 +79,12 @@ import Testing
   try await eventually { try setup.attempt(offer.reference)?.phase == .fenced }
   #expect(executor.runs == 0)
   #expect(await restarted.awaitingConfirmation.isEmpty)
-  #expect(restarted.metrics.series(MetricCatalogue.workerRestartRecoveriesTotal).isEmpty)
+  #expect(restarted.metrics.series(MetricCatalog.workerRestartRecoveriesTotal).isEmpty)
   running.cancel()
   _ = await running.value
 }
 
-/// A cancel obeyed before the restart stays obeyed: the attempt reports `cancelled`, and is not run.
+/// A cancel obeyed before the restart stays obeyed: the attempt reports `canceled`, and is not run.
 @Test(.timeLimit(.minutes(1)), arguments: [AttemptPhase.toldStarted, .executing])
 func aCancelObeyedBeforeARestartIsReported(phase: AttemptPhase) async throws {
   let executor = CountingExecutor()
@@ -101,10 +101,10 @@ func aCancelObeyedBeforeARestartIsReported(phase: AttemptPhase) async throws {
   let running = Task { try? await restarted.run() }
   let result = try await setup.transport.next { if case .result = $0 { return true } else { return false } }
   let body = try StrictJSONBody.decode(ResultBody.self, from: try result.object.body)
-  #expect(body.outcome == .cancelled)
+  #expect(body.outcome == .canceled)
   #expect(executor.runs == 0)
   #expect(
-    restarted.metrics.series(MetricCatalogue.workerRestartRecoveriesTotal) == [["kind": "cancelled_run"]: 1])
+    restarted.metrics.series(MetricCatalog.workerRestartRecoveriesTotal) == [["kind": "canceled_run"]: 1])
   running.cancel()
   result.answer(.unreachable)
   _ = await running.value
@@ -131,7 +131,7 @@ func aCancelObeyedBeforeARestartIsReported(phase: AttemptPhase) async throws {
   try await eventually { try setup.attempt(asked.reference)?.phase == .executing }
   // The start sent before the restart is settled by the reply as any start is: no recovery of the worker's own.
   #expect(
-    restarted.metrics.series(MetricCatalogue.workerRestartRecoveriesTotal) == [["kind": "dropped_attempt"]: 1]
+    restarted.metrics.series(MetricCatalog.workerRestartRecoveriesTotal) == [["kind": "dropped_attempt"]: 1]
   )
   running.cancel()
   _ = await running.value
@@ -152,10 +152,10 @@ func aCancelObeyedBeforeARestartIsReported(phase: AttemptPhase) async throws {
   let running = Task { try? await restarted.run() }
   let result = try await setup.transport.next { if case .result = $0 { return true } else { return false } }
   #expect(result.request.object == lost.request.object)
-  #expect(restarted.metrics.series(MetricCatalogue.workerRestartRecoveriesTotal).isEmpty)
+  #expect(restarted.metrics.series(MetricCatalog.workerRestartRecoveriesTotal).isEmpty)
   result.answer(.accepted)
   try await eventually {
-    restarted.metrics.value(MetricCatalogue.workerRestartRecoveriesTotal, ["kind": "delivered_result"]) == 1
+    restarted.metrics.value(MetricCatalog.workerRestartRecoveriesTotal, ["kind": "delivered_result"]) == 1
   }
   running.cancel()
   _ = await running.value

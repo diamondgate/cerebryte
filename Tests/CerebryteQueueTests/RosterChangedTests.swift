@@ -88,7 +88,7 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   }
   #expect(try harness.requestRows() == rows)
   #expect(
-    harness.queue.metrics.series(MetricCatalogue.queueRosterChangedTotal) == [["object_type": "job-spec"]: 2])
+    harness.queue.metrics.series(MetricCatalog.queueRosterChangedTotal) == [["object_type": "job-spec"]: 2])
   guard case .existing(let existing) = try await harness.queue.submit(spec) else {
     Issue.record("the repeat sent again was not answered with its job")
     return
@@ -108,16 +108,16 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   try harness.landNextRoster()
   await expectRejection(.rosterChanged(checked: 1, current: 2)) { try await harness.queue.cancel(request) }
   #expect(try harness.requestRows() == before)
-  #expect(try await harness.queue.cancel(cancel, jobID: job.jobID).state == .cancelled)
+  #expect(try await harness.queue.cancel(cancel, jobID: job.jobID).state == .canceled)
   let repeated = try checked()
   #expect(repeated.isRepeat)
   let rows = try harness.requestRows()
   try harness.landNextRoster()
   await expectRejection(.rosterChanged(checked: 2, current: 3)) { try await harness.queue.cancel(repeated) }
   #expect(try harness.requestRows() == rows)
-  #expect(try await harness.queue.cancel(cancel, jobID: job.jobID).state == .cancelled)
+  #expect(try await harness.queue.cancel(cancel, jobID: job.jobID).state == .canceled)
   #expect(
-    harness.queue.metrics.series(MetricCatalogue.queueRosterChangedTotal) == [
+    harness.queue.metrics.series(MetricCatalog.queueRosterChangedTotal) == [
       ["object_type": "job-cancel"]: 2
     ])
 }
@@ -142,7 +142,7 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   #expect(try harness.requestRows() == rows)
   #expect(try await harness.queue.claim(claim) == .offer(offer))
   #expect(
-    harness.queue.metrics.series(MetricCatalogue.queueRosterChangedTotal) == [["object_type": "job-claim"]: 2]
+    harness.queue.metrics.series(MetricCatalog.queueRosterChangedTotal) == [["object_type": "job-claim"]: 2]
   )
 }
 
@@ -168,7 +168,7 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   guard case .offer(let offer) = try await value(of: waiting) else { throw HarnessError.noOffer }
   #expect(offer.jobID == job.jobID)
   #expect(
-    harness.queue.metrics.series(MetricCatalogue.queueRosterChangedTotal) == [["object_type": "job-claim"]: 1]
+    harness.queue.metrics.series(MetricCatalog.queueRosterChangedTotal) == [["object_type": "job-claim"]: 1]
   )
 }
 
@@ -192,7 +192,7 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   #expect(try harness.requestRows() == rows)
   #expect(try await harness.queue.start(start, jobID: offer.jobID, attempt: offer.attempt).state == .running)
   #expect(
-    harness.queue.metrics.series(MetricCatalogue.queueRosterChangedTotal) == [
+    harness.queue.metrics.series(MetricCatalog.queueRosterChangedTotal) == [
       ["object_type": "attempt-start"]: 2
     ])
 }
@@ -218,7 +218,7 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   #expect(
     try await harness.queue.report(result, jobID: offer.jobID, attempt: offer.attempt).state == .succeeded)
   #expect(
-    harness.queue.metrics.series(MetricCatalogue.queueRosterChangedTotal) == [
+    harness.queue.metrics.series(MetricCatalog.queueRosterChangedTotal) == [
       ["object_type": "attempt-result"]: 2
     ])
 }
@@ -248,7 +248,7 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   #expect(try harness.requestRows() == rows)
   await expectRejection(.object(.replayed)) { try await harness.queue.heartbeat(heartbeat) }
   #expect(
-    harness.queue.metrics.series(MetricCatalogue.queueRosterChangedTotal) == [["object_type": "heartbeat"]: 2]
+    harness.queue.metrics.series(MetricCatalog.queueRosterChangedTotal) == [["object_type": "heartbeat"]: 2]
   )
 }
 
@@ -344,5 +344,5 @@ private func submission(_ object: Data, in harness: Harness) throws -> CheckedRe
   harness.sleeper.advance(by: .seconds(25))
   #expect(try await value(of: waiting) == .noWork)
   #expect(try harness.scalar("SELECT count(*) FROM attempts") == 0)
-  #expect(harness.queue.metrics.series(MetricCatalogue.queueRosterChangedTotal).isEmpty)
+  #expect(harness.queue.metrics.series(MetricCatalog.queueRosterChangedTotal).isEmpty)
 }

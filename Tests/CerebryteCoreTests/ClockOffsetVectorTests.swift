@@ -69,13 +69,13 @@ import Testing
 }
 
 /// Standings that trip, that recover by each path, that a broken run holds, and judged at each bound's edge, with
-/// one-way readings and wide bounds, for a node that measures and one that does not.
+/// one-way readings and wide bounds, from `unmeasured` and from `ok`.
 @Test(.timeLimit(.minutes(1))) func clockStandingVectorsCoverEachRule() throws {
   let standings = try ClockOffsetVectorFile.load().standings
   for standing in ClockStanding.allCases {
     #expect(standings.contains { $0.standings.contains(standing.rawValue) })
   }
-  #expect(standings.contains { $0.measuring } && standings.contains { !$0.measuring })
+  #expect(standings.contains { $0.standings.first == "unmeasured" && $0.standings.count > 1 })
   #expect(standings.contains { $0.readings.contains { $0.highestMicroseconds == nil } })
   #expect(standings.contains { $0.samples != 3 } && standings.contains { $0.refuseMilliseconds != 5_000 })
   #expect(standings.contains { $0.standings.contains("refused") && $0.standings.last == "ok" })
@@ -617,22 +617,21 @@ struct ClockOffsetVectorFile: Codable {
     lowest and strictly less than highest, or with no highest for a heartbeat whose answer is not yet echoed, each \
     judged against the warn and refuse limits, in milliseconds either way. A reading is beyond a limit when its \
     lowest is at or past it, its highest at or past its negative, or its bounds further apart than twice it; within \
-    it when it has both bounds and both are within it, or, for a reading from a heartbeat that carries only its \
-    header's whole second, when it is not beyond it. The standing moves to warning after samples readings in a \
+    it when it has both bounds and both are within it. The standing moves to warning after samples readings in a \
     row beyond the warn limit, to refused after as many beyond the refuse limit, and back after as many within the \
-    limit crossed: from refused to ok when the run within the warn limit is as long, else to warning. A node that \
-    measures starts unmeasured, and leaves it at its first reading within the refuse limit; one that does not \
-    starts ok. See docs/spec/time.md, "Limits".
+    limit crossed: from refused to ok when the run within the warn limit is as long, else to warning. Every node \
+    starts unmeasured, and leaves it at its first reading within the refuse limit. See docs/spec/time.md, "Limits".
     """
 
   static let standingCases: [StandingCase] = [
     .init(
-      name: "clocks that agree, measured: ok at the first reading within", measuring: true, [.around(0, 20)],
+      name: "clocks that agree, measured: ok at the first reading within", fromUnmeasured: true,
+      [.around(0, 20)],
       [.ok]),
     .init(
       name:
         "unmeasured until a reading is within the refuse limit, then warning in its run beyond the warn limit",
-      measuring: true, [.ahead(-100), .around(4_990, 20), .around(4_970, 20), .around(4_970, 20)],
+      fromUnmeasured: true, [.ahead(-100), .around(4_990, 20), .around(4_970, 20), .around(4_970, 20)],
       [.unmeasured, .unmeasured, .ok, .warning]),
     .init(
       name: "warning after the run beyond the warn limit, ok after as many back inside",
@@ -680,16 +679,9 @@ struct ClockOffsetVectorFile: Codable {
       Array(repeating: .around(6_000, 50), count: 3) + Array(repeating: .ahead(0), count: 3),
       [.ok, .ok, .refused, .refused, .refused, .refused]),
     .init(
-      name: "header-only readings refuse when certainly ahead, and recover once no longer shown ahead",
-      Array(repeating: .header(6_000), count: 3) + [.header(4_000)] + Array(repeating: .header(0), count: 3),
-      [.ok, .ok, .refused, .refused, .refused, .warning, .ok]),
-    .init(
-      name: "header-only readings cannot show a node behind",
-      Array(repeating: .header(-30_000), count: 3), [.ok, .ok, .ok]),
-    .init(
       name: "a run of one", samples: 1, [.around(6_000, 50), .around(0, 20)], [.refused, .ok]),
     .init(
-      name: "an unmeasured node refused after the run beyond the refuse limit", measuring: true,
+      name: "an unmeasured node refused after the run beyond the refuse limit", fromUnmeasured: true,
       Array(repeating: .around(6_000, 50), count: 3), [.unmeasured, .unmeasured, .refused]),
     .init(
       name: "a tighter refuse limit", refuse: 2_000, Array(repeating: .around(2_500, 50), count: 3),
@@ -701,10 +693,10 @@ struct ClockOffsetVectorFile: Codable {
       name: "a lowest bound a microsecond short of the limit is not",
       Array(repeating: .init(lowest: 4_999_999, highest: 5_040_000), count: 3), [.ok, .ok, .warning]),
     .init(
-      name: "bounds at the limit are within it", measuring: true,
+      name: "bounds at the limit are within it", fromUnmeasured: true,
       [.init(lowest: -5_000_000, highest: 5_000_000)], [.ok]),
     .init(
-      name: "bounds a microsecond past the limit are not", measuring: true,
+      name: "bounds a microsecond past the limit are not", fromUnmeasured: true,
       [.init(lowest: -5_000_000, highest: 5_000_001)], [.unmeasured]),
   ]
 }
@@ -715,49 +707,42 @@ struct StandingCase: Codable {
   var warnMilliseconds: Int64
   var refuseMilliseconds: Int64
   var samples: Int64
-  var measuring: Bool
   var readings: [Reading]
   var standings: [String]
 
   enum CodingKeys: String, CodingKey {
-    case name, samples, measuring, readings, standings
+    case name, samples, readings, standings
     case warnMilliseconds = "warn_milliseconds"
     case refuseMilliseconds = "refuse_milliseconds"
   }
 
+  /// - Parameter fromUnmeasured: whether the readings are judged from the fresh standing, `unmeasured`; otherwise a
+  ///   reading of clocks that agree comes first, which moves it to `ok`.
   init(
-    name: String, warn: Int64 = 1_000, refuse: Int64 = 5_000, samples: Int64 = 3, measuring: Bool = false,
+    name: String, warn: Int64 = 1_000, refuse: Int64 = 5_000, samples: Int64 = 3,
+    fromUnmeasured: Bool = false,
     _ readings: [Reading], _ standings: [ClockStanding]
   ) {
     self.name = name
     warnMilliseconds = warn
     refuseMilliseconds = refuse
     self.samples = samples
-    self.measuring = measuring
-    self.readings = readings
-    self.standings = standings.map(\.rawValue)
+    self.readings = (fromUnmeasured ? [] : [.around(0, 20)]) + readings
+    self.standings = ((fromUnmeasured ? [] : [.ok]) + standings).map(\.rawValue)
   }
 
   struct Reading: Codable {
     var lowestMicroseconds: Int64
     var highestMicroseconds: Int64?
-    var headerOnly: Bool
 
     enum CodingKeys: String, CodingKey {
       case lowestMicroseconds = "lowest_microseconds"
       case highestMicroseconds = "highest_microseconds"
-      case headerOnly = "header_only"
     }
 
-    init(lowest: Int64, highest: Int64?, headerOnly: Bool = false) {
+    init(lowest: Int64, highest: Int64?) {
       lowestMicroseconds = lowest
       highestMicroseconds = highest
-      self.headerOnly = headerOnly
-    }
-
-    /// More than `offset` milliseconds, from a header's whole second.
-    static func header(_ offset: Int64) -> Reading {
-      Reading(lowest: offset * 1_000, highest: nil, headerOnly: true)
     }
 
     /// Within `bound` milliseconds of `offset`.
@@ -769,15 +754,13 @@ struct StandingCase: Codable {
     static func ahead(_ offset: Int64) -> Reading { Reading(lowest: offset * 1_000, highest: nil) }
 
     var reading: ClockOffsetReading {
-      ClockOffsetReading(
-        lowestMicroseconds: lowestMicroseconds, highestMicroseconds: highestMicroseconds,
-        headerOnly: headerOnly)
+      ClockOffsetReading(lowestMicroseconds: lowestMicroseconds, highestMicroseconds: highestMicroseconds)
     }
   }
 
   /// The standings the readings leave, judged by the code under test.
   var judged: [String] {
-    var judge = ClockStandingJudge(measuring: measuring)
+    var judge = ClockStandingJudge()
     let limits = ClockOffsetLimits(
       warnMilliseconds: warnMilliseconds, refuseMilliseconds: refuseMilliseconds, samples: samples)
     return readings.map { reading in

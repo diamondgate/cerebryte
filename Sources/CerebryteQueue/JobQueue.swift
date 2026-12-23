@@ -160,7 +160,7 @@ public actor JobQueue {
         floorMilliseconds: clockOffsetRestartFloor, driftPartsPerMillion: clockOffsetRestartDriftPPM),
       metrics: metrics)
     self.clockOffsetLimits = clockOffsetLimits.clamped
-    metrics.set(MetricCatalogue.nodeClockRefusedShareFiring, to: 0)
+    metrics.set(MetricCatalog.nodeClockRefusedShareFiring, to: 0)
     self.startedAt = wholeSeconds(clock.now())
     self.clockRefusals = clockRefusals
     self.clockRefusalsExclusionThreshold = clockRefusalsExclusionThreshold
@@ -296,14 +296,14 @@ public actor JobQueue {
     if request.isRepeat { return try repeatedCancel(request, of: job) }
     // A job stopped for its spec's expiry holds no cancel yet; this one is kept, and wins. A held cancel gives
     // way only to a newer one, so one that expired before its node heard of it cannot block a later one.
-    if job.state == .cancelled
+    if job.state == .canceled
       || (job.state == .cancelRequested && !Self.isNewer(request.object, than: job.cancelObject))
     {
       return try read { try record(job, in: $0) }
     }
     guard !job.state.isTerminal, job.state != .outcomeUnknown else { throw .alreadyTerminal }
     let now = self.now
-    let cancelled = try accept(request) { connection, _ in
+    let canceled = try accept(request) { connection, _ in
       var job = job
       // Only a `cancel_requested` job holds a cancel by now: its node is relayed the newer one instead.
       let replacing = job.cancelObject != nil
@@ -320,16 +320,16 @@ public actor JobQueue {
           // Its node may have it in hand: the cancel waits for the node.
           event = .cancelWhileHeld
         } else if live.state == .offered {
-          try end(&live, as: .cancelled, reason: .cancelledBySubmitter, at: now, in: connection)
+          try end(&live, as: .canceled, reason: .canceledBySubmitter, at: now, in: connection)
         }
       }
       try applyExpected(event, to: &job, attempt: attemptNumber, node: node, at: now, in: connection)
       return try record(job, in: connection)
     }
-    guard let cancelled else { return try repeatedCancel(request, of: job) }
-    // A cancelled offer frees its node's capacity and its submitter's live-attempt slot.
+    guard let canceled else { return try repeatedCancel(request, of: job) }
+    // A canceled offer frees its node's capacity and its submitter's live-attempt slot.
     wakeWaiters()
-    return cancelled
+    return canceled
   }
 
   /// Whether `cancel` was issued later than `held`; any cancel is newer than none.
@@ -344,7 +344,7 @@ public actor JobQueue {
   ) throws(QueueRejection) -> JobRecord {
     let sameObject =
       job.cancelObject.flatMap { try? SignedObject(parsing: $0).contentHash } == request.contentHash
-    guard sameObject || job.state == .cancelled || job.state == .cancelRequested else {
+    guard sameObject || job.state == .canceled || job.state == .cancelRequested else {
       throw .object(.replayed)
     }
     return try read { try record(job, in: $0) }
@@ -431,7 +431,7 @@ public actor JobQueue {
   /// roster lets the node run, within its capacity as capped by the roster.
   private func offer(to node: String, claimID: Data) throws(QueueRejection) -> Offer? {
     let now = self.now
-    // Only to a node heard since the coordinator started, and measured within the refuse limit if it measures.
+    // Only to a node heard since the coordinator started, and measured within the refuse limit.
     guard !clockOffsets.withholdsWork(from: node), let roster = gate.roster.current?.roster,
       let eligibility = NodeEligibility(node, under: roster, at: now)
     else { return nil }
@@ -565,12 +565,12 @@ public actor JobQueue {
       try write { connection in
         var job = job
         var attempt = attempt
-        let cancelled = job.cancelObject != nil
+        let canceled = job.cancelObject != nil
         try end(
-          &attempt, as: cancelled ? .cancelled : .abandoned,
-          reason: cancelled ? .cancelledBySubmitter : .specExpired, at: now, in: connection)
+          &attempt, as: canceled ? .canceled : .abandoned,
+          reason: canceled ? .canceledBySubmitter : .specExpired, at: now, in: connection)
         try applyExpected(
-          cancelled ? .neverRanCancelled : .neverRanExpired, to: &job, attempt: attempt.number,
+          canceled ? .neverRanCanceled : .neverRanExpired, to: &job, attempt: attempt.number,
           node: attempt.nodeID, at: now, in: connection)
       }
       wakeWaiters()
@@ -694,7 +694,7 @@ public actor JobQueue {
           if !refusedForTheClock { try refuse(job.id, by: attempt.nodeID, at: now, in: connection) }
           event =
             job.cancelObject != nil
-            ? .lateRefusalCancelled : now > job.expiresAt ? .lateRefusalExpired : .lateRefusal
+            ? .lateRefusalCanceled : now > job.expiresAt ? .lateRefusalExpired : .lateRefusal
         } else {
           event = .lateResult(outcome)
         }
@@ -707,7 +707,7 @@ public actor JobQueue {
         try end(
           &attempt, as: .refused, reason: .refusedByWorker, at: now, result: request.encoded, in: connection)
         try applyExpected(
-          job.cancelObject == nil ? .neverRanExpired : .neverRanCancelled, to: &job, attempt: attempt.number,
+          job.cancelObject == nil ? .neverRanExpired : .neverRanCanceled, to: &job, attempt: attempt.number,
           node: attempt.nodeID, at: now, in: connection)
       } else if refusedForTheClock {
         // Not taken while the node's clock refuses new work: offered again at once and, like a start not
@@ -730,7 +730,7 @@ public actor JobQueue {
           switch outcome {
           case .succeeded: (.succeeded, .succeeded)
           case .failed: (.failed, .jobFailed)
-          case .cancelled: (.cancelled, job.stateReason)
+          case .canceled: (.canceled, job.stateReason)
           case .infrastructureFailure, .refused: (.failed, .infrastructureFailure)
           }
         try end(&attempt, as: state, reason: reason, at: now, result: request.encoded, in: connection)
@@ -755,7 +755,7 @@ public actor JobQueue {
       // Whether a side-effects job ran is exactly what its node can still tell; nothing else would resolve it.
       // A late result moves the job on, so it is taken once; the schema refuses a second as well. `refused`
       // says it never ran, which only a node never told to start it can say.
-      [.succeeded, .failed, .cancelled].contains(outcome) || (outcome == .refused && !toldStarted)
+      [.succeeded, .failed, .canceled].contains(outcome) || (outcome == .refused && !toldStarted)
         ? nil : .outcomeNotAllowed
     default: .staleAttempt
     }
@@ -827,7 +827,7 @@ public actor JobQueue {
       throw .invalidBody("running lists at most \(QueuePolicy.maximumListedAttempts) attempts")
     }
     do {
-      try request.body.clock?.validated(issuedAt: request.object.header.issuedAt)
+      try request.body.clock.validated(issuedAt: request.object.header.issuedAt)
     } catch {
       throw QueueRejection(error)
     }
@@ -867,7 +867,7 @@ public actor JobQueue {
     try requireAboveItsNodesFloor(request, reporting: clock)
     let wasSuspect = known.map { $0.liveness != .alive } ?? false
     let now = self.now
-    clockOffsets.heard(node, reporting: clock)
+    clockOffsets.heard(node)
     let replies = try accept(request) { connection, _ in
       // Signed after every claim and heartbeat taken from the node before, the claim that drew each of its held
       // offers among them, which raised the latest: only such a heartbeat speaks for what the node holds now.
@@ -901,8 +901,7 @@ public actor JobQueue {
       )
     }
     return HeartbeatReply(
-      node: node, issuedAt: issuedAt, clock: clock,
-      clockLimits: clockOffsetLimits(for: node, under: request.trust.roster).judging(clock),
+      node: node, clock: clock, clockLimits: clockOffsetLimits(for: node, under: request.trust.roster),
       attempts: replies, maximumClaimWait: policy.maximumClaimWait,
       roster: try delivery(after: request.object.header.rosterVersion), prekeyID: prekey?.prekeyID,
       clockReset: reset)
@@ -922,8 +921,9 @@ public actor JobQueue {
   private func creditIfSetBack(_ request: CheckedRequest<HeartbeatBody>, known: NodeRow) {
     let node = request.signer.id
     let lastTaken = known.lastHeartbeatIssuedAt
+    let clock = request.body.clock
     do throws(QueueRejection) {
-      guard known.liveness != .lost, let clock = request.body.clock, Self.setBackStates.contains(clock.state),
+      guard known.liveness != .lost, Self.setBackStates.contains(clock.state),
         clock.highWater >= lastTaken, try isAboveItsNodesFloor(request, reporting: clock)
       else { return }
       let now = self.now
@@ -953,7 +953,7 @@ public actor JobQueue {
     guard var job = try connection.job(attempt.jobID) else { throw CorruptRow() }
     let (state, reason, event): (AttemptState, TransitionReason, QueueEvent) =
       if job.state == .cancelRequested {
-        (.cancelled, .cancelledBySubmitter, .neverRanCancelled)
+        (.canceled, .canceledBySubmitter, .neverRanCanceled)
       } else if now > job.expiresAt {
         (.abandoned, .specExpired, .specExpired)
       } else {
@@ -1043,7 +1043,7 @@ public actor JobQueue {
       && tally.refused * 100 > clockOffsetLimits.refusedSharePercent * tally.measured
     guard reached != refusedShareRaised else { return }
     refusedShareRaised = reached
-    metrics.set(MetricCatalogue.nodeClockRefusedShareFiring, to: reached ? 1 : 0)
+    metrics.set(MetricCatalog.nodeClockRefusedShareFiring, to: reached ? 1 : 0)
     if reached {
       alerts(
         .clockOffsetRefusedShare(
@@ -1161,11 +1161,11 @@ public actor JobQueue {
   ) throws -> QueueAlert? {
     guard
       try connection.recordNodeEvent(
-        node: node, job: attempt.jobID, attempt: attempt.number, reason: .startedWithoutAcknowledgement,
+        node: node, job: attempt.jobID, attempt: attempt.number, reason: .startedWithoutAcknowledgment,
         at: now)
     else { return nil }
-    uncommitted.append(.violation(node: node, reason: .startedWithoutAcknowledgement))
-    return .startedWithoutAcknowledgement(
+    uncommitted.append(.violation(node: node, reason: .startedWithoutAcknowledgment))
+    return .startedWithoutAcknowledgment(
       node: node, jobID: attempt.jobID.lowercaseHex, attempt: attempt.number)
   }
 
@@ -1247,7 +1247,7 @@ public actor JobQueue {
     if attempt.startedAt == nil { return reply(.withdrawn) }
     if attempt.state == .running, job.state == .cancelRequested {
       return reply(
-        job.cancelObject.map { .stop(.cancelled, cancelObject: $0) } ?? .stop(.jobExpired, cancelObject: nil))
+        job.cancelObject.map { .stop(.canceled, cancelObject: $0) } ?? .stop(.jobExpired, cancelObject: nil))
     }
     return reply(.started)
   }
@@ -1437,7 +1437,7 @@ public actor JobQueue {
   private nonisolated func count(_ objectType: ObjectType, _ source: RosterSource, _ reason: String) {
     metrics.increment(
       objectType == .roster
-        ? MetricCatalogue.rosterRejectionsTotal : MetricCatalogue.rosterCheckpointRejectionsTotal,
+        ? MetricCatalog.rosterRejectionsTotal : MetricCatalog.rosterCheckpointRejectionsTotal,
       labels: [LabelValue(RosterSourceLabel(source)), LabelValue(Reason(token: reason))])
   }
 
@@ -1915,7 +1915,7 @@ public actor JobQueue {
     _ objectType: ObjectType?, checked: VerifiedRoster, current: VerifiedRoster
   ) -> QueueRejection {
     metrics.increment(
-      MetricCatalogue.queueRosterChangedTotal, labels: [LabelValue(ObjectTypeLabel(objectType))])
+      MetricCatalog.queueRosterChangedTotal, labels: [LabelValue(ObjectTypeLabel(objectType))])
     return .rosterChanged(checked: checked.rosterVersion, current: current.rosterVersion)
   }
 
@@ -1957,7 +1957,7 @@ public actor JobQueue {
     if writing {
       uncommitted.append(.decision(labels: labels, denied: decision != .allowed))
     } else {
-      metrics.increment(MetricCatalogue.authzDecisionsTotal, labels: labels)
+      metrics.increment(MetricCatalog.authzDecisionsTotal, labels: labels)
     }
     return decision
   }

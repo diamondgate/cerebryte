@@ -46,7 +46,7 @@ Every roster must be replaceable: it must leave at least one active vault node i
 
 - **Tier:** `name` (a token without `*`), `ceremony` (`auto`, `touch`, `template` or `deploy`).
 - **Role:** `name` (a token without `*`), `builtin` (true only for `operator-admin`, `operator-submit`, `client`, `agent`, `worker` and `coordinator`), `grants`.
-- **Grant:** `permission` (a token without `*`), `scope`, `condition` (`none`, `device`, `vault` or `console`). There are no deny rules. A grant of a permission in the [catalogue](grants.md#catalogue) may restrict only that permission's scope dimensions (`scope_not_allowed`); a grant of any other permission loads but never matches. A grant of a node-only permission must have the condition `none` (`condition_not_allowed`): nodes act unattended, so no other condition could be met.
+- **Grant:** `permission` (a token without `*`), `scope`, `condition` (`none`, `device`, `vault` or `console`). There are no deny rules. A grant of a permission in the [catalog](grants.md#catalog) may restrict only that permission's scope dimensions (`scope_not_allowed`); a grant of any other permission loads but never matches. A grant of a node-only permission must have the condition `none` (`condition_not_allowed`): nodes act unattended, so no other condition could be met.
 - **Scope:** optional lists `job_classes`, `tiers`, `node_labels`, `repos`, `templates`, `endpoints`, and an optional boolean `own`. An absent list is unrestricted; an empty list is refused. Each entry is an exact value or a prefix pattern ending in a single `*`, never a regular expression. Exact entries in `tiers` must name a tier in the roster. Entries in `repos` must be [repository patterns](grants.md#repository-patterns): a repository name, `*`, or a host or host and owner followed by `/*` (`invalid_pattern`). A `*` that ends a host, owner or name part way is refused, since it also matches look-alike ones. The verifier cannot correct a signed roster, so roster-authoring tooling should suggest the form ending at a `/`, with a warning, before the roster is signed. `own`, when present, must be `true` (`invalid_scope`). How scopes match is specified in [grants.md](grants.md#scopes).
 
 ## Identities
@@ -60,7 +60,7 @@ Every roster must be replaceable: it must leave at least one active vault node i
 | `presence_key` | key record, optional | Touch ID-gated key |
 | `device_class` | token | |
 | `labels` | array of tokens without `*` | Matched by `node_labels` scopes |
-| `bindings` | array of `{role, scope?, expires?}` | `role` must exist; `scope` narrows the role, and may restrict only dimensions that at least one of the role's catalogued permissions has (`scope_not_allowed`). A permission outside the catalogue has none |
+| `bindings` | array of `{role, scope?, expires?}` | `role` must exist; `scope` narrows the role, and may restrict only dimensions that at least one of the role's cataloged permissions has (`scope_not_allowed`). A permission outside the catalog has none |
 | `status` | string | `active`, `suspended` or `revoked`; only `active` identities may sign |
 | `expires` | integer, optional | Valid through this second |
 | `capacity_caps` | caps | Required on `node` identities (`missing_capacity_caps`), refused on any other (`invalid_capacity_caps`). The most of each resource the coordinator assumes the node has, whatever it reports |
@@ -69,11 +69,11 @@ A **key record** is `{"public_key": base64, "protection": {"mldsa": "hardware" o
 
 **Caps** are `{"memory_bytes": integer, "cpu_millis": integer, "gpus"?: 0 or 1, "macos_vm_slots"?: 0 to 2}`: absolute values. `memory_bytes` and `cpu_millis` are required (`missing_capacity_caps`); an absent `gpus` or `macos_vm_slots` leaves that dimension uncapped. Caps beyond what any node can have are refused (`invalid_capacity_caps`).
 
-A role holding a console-only permission may only be bound to an identity of kind `console`. The verifier takes the set of console-only permission names as configuration; nodes and the coordinator configure it from the [catalogue](grants.md#catalogue): the permissions whose floor is the `console` condition, none yet. A role holding a node-only permission (`node.jobs.run`, `node.heartbeat`, `node.results.report`, `node.route`) may only be bound to an identity of kind `node` (`node_only_permission_bound_to_non_node`).
+A role holding a console-only permission may only be bound to an identity of kind `console`. The verifier takes the set of console-only permission names as configuration; nodes and the coordinator configure it from the [catalog](grants.md#catalog): the permissions whose floor is the `console` condition, none yet. A role holding a node-only permission (`node.jobs.run`, `node.heartbeat`, `node.results.report`, `node.route`) may only be bound to an identity of kind `node` (`node_only_permission_bound_to_non_node`).
 
 ## Scheduling bounds
 
-The optional top-level `scheduling` object sets, for each queue setting, the range within which an operator may tune it with a `scheduling-tuning` object ([job-spec.md](job-spec.md#scheduling-tuning), [job-queue.md](job-queue.md#tunable-values)). A setting with no bound is not tunable and runs at the engine's default; with no `scheduling` object, nothing is. `min` equal to `max` pins a setting. A bound need not contain the default, which is then clamped into it. The keys are fixed, so a misspelt setting is refused as `unknown_field`.
+The optional top-level `scheduling` object sets, for each queue setting, the range within which an operator may tune it with a `scheduling-tuning` object ([job-spec.md](job-spec.md#scheduling-tuning), [job-queue.md](job-queue.md#tunable-values)). A setting with no bound is not tunable and runs at the engine's default; with no `scheduling` object, nothing is. `min` equal to `max` pins a setting. A bound need not contain the default, which is then clamped into it. The keys are fixed, so a misspelled setting is refused as `unknown_field`.
 
 | Key | Bound |
 |---|---|

@@ -171,10 +171,10 @@ private actor SkewedNode {
   let raised = alerts.withLock { $0 }
   #expect(raised.filter { if case .clockOffsetRefused(Fleet.mac, _) = $0 { true } else { false } }.count == 1)
   #expect(
-    coordinator.queue.metrics.value(MetricCatalogue.nodeClockOffsetWithheldTotal, ["node": Fleet.mac]) == 3)
+    coordinator.queue.metrics.value(MetricCatalog.nodeClockOffsetWithheldTotal, ["node": Fleet.mac]) == 3)
   #expect(
     coordinator.queue.metrics.value(
-      MetricCatalogue.nodeClockStanding, ["node": Fleet.mac, "standing": "ok"]) == 1)
+      MetricCatalog.nodeClockStanding, ["node": Fleet.mac, "standing": "ok"]) == 1)
 }
 
 /// A vault node is refused at the vault's 2 s, where another node is only warned. The first heartbeat of each, its
@@ -200,25 +200,27 @@ private actor SkewedNode {
   }
 }
 
-/// A node whose heartbeats carry only their header's whole second, as an older worker's, stands `ok` from its first,
-/// and is refused only once certainly ahead, at 2 s or more: here 6 s, three heartbeats in a row. Its answers give the
-/// limits it is judged by, the warn limit held to 2 s.
-@Test(.timeLimit(.minutes(1))) func aNodeWithoutItsOwnTimeIsJudgedByItsHeaderSecond() async throws {
+/// A heartbeat without `clock`, or whose `clock` does not say when it was signed, is refused 400 `malformed_body`,
+/// and its node is not heard, so its claim is refused `heartbeat_required`: no reading of its clock is made from its
+/// header's second.
+@Test(.timeLimit(.minutes(1))) func aHeartbeatWithoutItsOwnTimeIsRefusedAndJudgesNothing() async throws {
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
+  let members =
+    #""capacity":{"memory_bytes":17179869184,"cpu_millis":8000,"gpus":1,"macos_vm_slots":2},"running":[]"#
   try await coordinator.application().test(.router) { client in
-    var seen: [String] = []
-    for ahead: Int64 in [0, 6, 6, 6] {
-      let heartbeat = try fleet.heartbeat(issuedAt: fleet.clock.unixSeconds + ahead)
-      let answer = try await client.post("/nodes/heartbeat", heartbeat).json(Answer.self)
-      seen.append(answer.clock_standing?.standing ?? "none")
-      #expect(answer.clock_standing?.warn_milliseconds == 2_000)
-      #expect(answer.clock_standing?.refuse_milliseconds == 5_000)
-      if seen.count == 1 {
-        #expect(try await client.post("/attempts/claim", try fleet.claim()).status == .noContent)
-      }
-      fleet.clock.advance(by: 15)
+    for body in ["{\(members)}", #"{\#(members),"clock":{"state":"ok","high_water":1800000000}}"#] {
+      let heartbeat = try fleet.sign(.heartbeat, body: Data(body.utf8), by: Fleet.mac)
+      let answer = try await client.post("/nodes/heartbeat", heartbeat)
+      #expect(answer.status == .badRequest)
+      #expect(answer.problem?.reason == "malformed_body")
+      let claimed = try await client.post("/attempts/claim", try fleet.claim())
+      #expect(claimed.status == .conflict)
+      #expect(claimed.problem?.reason == "heartbeat_required")
     }
-    #expect(seen == ["ok", "ok", "ok", "refused"])
   }
+  #expect(coordinator.queue.clockOffsets.standing(of: Fleet.mac) == nil)
+  #expect(
+    coordinator.queue.metrics.value(MetricCatalog.nodeClockStanding, ["node": Fleet.mac, "standing": "ok"])
+      == nil)
 }

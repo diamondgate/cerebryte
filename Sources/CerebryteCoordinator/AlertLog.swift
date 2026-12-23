@@ -19,9 +19,9 @@ public struct AlertSink: Sendable {
   }
 
   public func raise(_ alert: AlertLabel, _ details: Logger.Metadata = [:]) {
-    metrics.increment(MetricCatalogue.alertsTotal, labels: [LabelValue(alert)])
+    metrics.increment(MetricCatalog.alertsTotal, labels: [LabelValue(alert)])
     metrics.set(
-      MetricCatalogue.alertLastRaisedTimestampSeconds, to: clock.now().timeIntervalSince1970,
+      MetricCatalog.alertLastRaisedTimestampSeconds, to: clock.now().timeIntervalSince1970,
       labels: [LabelValue(alert)])
     var metadata = details
     metadata["alert"] = "true"
@@ -79,7 +79,7 @@ extension CoordinatorServer {
 extension QueueAlert {
   var token: AlertLabel {
     switch self {
-    case .startedWithoutAcknowledgement: .startedWithoutAcknowledgement
+    case .startedWithoutAcknowledgment: .startedWithoutAcknowledgment
     case .schedulingSettingChanged: .schedulingSettingChanged
     case .livenessThresholdsAtEngineDefaults: .livenessThresholdsAtEngineDefaults
     case .rosterCheckpointRefused: .rosterCheckpointRefused
@@ -99,7 +99,7 @@ extension QueueAlert {
 
   fileprivate var metadata: Logger.Metadata {
     switch self {
-    case .startedWithoutAcknowledgement(let node, let jobID, let attempt):
+    case .startedWithoutAcknowledgment(let node, let jobID, let attempt):
       ["node_id": "\(node)", "job_id": "\(jobID)", "attempt": "\(attempt)"]
     case .schedulingSettingChanged(let reason, let setting, let from, let to, let rosterVersion):
       [

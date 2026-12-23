@@ -3,7 +3,7 @@ import Testing
 
 @testable import cerebryte
 
-private let operations = ToolCatalogue.operations
+private let operations = ToolCatalog.operations
 
 /// The operations of every tool, each tool named once.
 private func toolOperations() -> [String: [String]] {
@@ -50,7 +50,7 @@ func noToolUsesAnExcludedOperation() {
 }
 
 @Test(.timeLimit(.minutes(1)))
-func touchPossibleFollowsTheCatalogue() async throws {
+func touchPossibleFollowsTheCatalog() async throws {
   let touching = Set(operations.filter { ["device", "by-tier"].contains($0.condition) }.map(\.operationID))
   for definition in try await definitions() {
     let used = try #require(toolOperations()[definition.name])

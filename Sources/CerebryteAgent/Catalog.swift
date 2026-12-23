@@ -1,5 +1,5 @@
 /// One operation of the control API, with the authorization facts its spec declares.
-public struct CatalogueOperation: Equatable, Sendable {
+public struct CatalogOperation: Equatable, Sendable {
   public let operationID: String
   /// The HTTP method, in lowercase.
   public let method: String
@@ -15,4 +15,4 @@ public struct CatalogueOperation: Equatable, Sendable {
 }
 
 /// Every operation in the control API's spec. `operations`, sorted by `operationID`, is generated at build time.
-public enum ToolCatalogue {}
+public enum ToolCatalog {}

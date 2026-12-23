@@ -159,7 +159,7 @@ final class ScrapeGate: Sendable {
 
   /// Counts `result`, the answer given, and logs it if it is a refusal not logged within the window.
   func record(_ result: ScrapeResult) {
-    metrics.increment(MetricCatalogue.metricsScrapesTotal, labels: [LabelValue(result)])
+    metrics.increment(MetricCatalog.metricsScrapesTotal, labels: [LabelValue(result)])
     guard result != .served else { return }
     let now = wholeSeconds(clock.now())
     guard let suppressed = refusals.withLock({ $0.admit(result.rawValue, at: now) }) else { return }

@@ -40,7 +40,7 @@ private func operationsEnforcingGrants() throws -> [EnforcedOperation] {
       let name = authz["permission"] as? String,
       !["public", "roster-signers", "prekey-signers", "handshake-signers", "session-peer"].contains(name)
     else { continue }
-    let permission = try #require(Permission.catalogue.first { $0.name == name }, "\(id): \(name)")
+    let permission = try #require(Permission.catalog.first { $0.name == name }, "\(id): \(name)")
     let scopes = authz["scopes"] as? [String] ?? []
     found.append(EnforcedOperation(id: id, permission: permission, hasScopes: !scopes.isEmpty))
   }
@@ -78,6 +78,7 @@ private struct Scene {
     return try await coordinator.application().test(.router) { client in
       let running = try await client.post("/jobs", try fleet.jobSpec()).json(JobBody.self).job_id
       _ = try await client.post("/nodes/heartbeat", try fleet.heartbeat())
+      await coordinator.queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
       _ = try await client.post("/attempts/claim", try fleet.claim())
       _ = try await client.post("/jobs/\(running)/attempts/1/start", try fleet.start(running, attempt: 1))
       let offered = try await client.post("/jobs", try fleet.jobSpec()).json(JobBody.self).job_id
@@ -170,9 +171,9 @@ private func grant(_ permission: Permission, _ scope: GrantScope = GrantScope())
   Grant(permission: permission.name, scope: scope, condition: .none)
 }
 
-/// Every catalogued permission the subject of `operation` may be bound to, each unrestricted.
+/// Every cataloged permission the subject of `operation` may be bound to, each unrestricted.
 private func everyGrant(for operation: String) -> [Grant] {
-  Permission.catalogue.filter { !$0.nodeOnly || Scene.subject(of: operation) == Fleet.mac }.map { grant($0) }
+  Permission.catalog.filter { !$0.nodeOnly || Scene.subject(of: operation) == Fleet.mac }.map { grant($0) }
 }
 
 @Test(.timeLimit(.minutes(1))) func everyOperationEnforcingGrantsRefusesAnIdentityWithoutThePermission()

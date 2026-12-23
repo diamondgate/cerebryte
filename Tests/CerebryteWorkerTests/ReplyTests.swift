@@ -27,7 +27,7 @@ import Testing
 }
 
 /// Any stop for an attempt never told started is answered `refused`, whatever its cancel says.
-@Test(.timeLimit(.minutes(1)), arguments: [StopReason.cancelled, .jobExpired, .superseded])
+@Test(.timeLimit(.minutes(1)), arguments: [StopReason.canceled, .jobExpired, .superseded])
 func aStopForAnAttemptNeverStartedIsRefused(reason: StopReason) async throws {
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
@@ -43,7 +43,7 @@ func aStopForAnAttemptNeverStartedIsRefused(reason: StopReason) async throws {
   #expect(results.map(\.reason) == [reason.rawValue])
 }
 
-/// A verified cancel from the job's own submitter stops the run, which reports `cancelled`; its content hash is
+/// A verified cancel from the job's own submitter stops the run, which reports `canceled`; its content hash is
 /// kept with that attempt only.
 @Test(.timeLimit(.minutes(1))) func aVerifiedCancelStopsTheRun() async throws {
   let setup = try EngineSetup()
@@ -53,11 +53,11 @@ func aStopForAnAttemptNeverStartedIsRefused(reason: StopReason) async throws {
   try await setup.heartbeatRound(
     engine,
     reply: try setup.reply(attempts: [
-      AttemptAnswer(reference: offer.reference, status: .stop(.cancelled, cancel: cancel))
+      AttemptAnswer(reference: offer.reference, status: .stop(.canceled, cancel: cancel))
     ]))
   let result = try await setup.transport.next()
   let body = try StrictJSONBody.decode(ResultBody.self, from: try result.object.body)
-  #expect(body.outcome == .cancelled)
+  #expect(body.outcome == .canceled)
   #expect(try setup.attempt(offer.reference)?.cancelHash == SignedObject(parsing: cancel).contentHash)
   #expect(try setup.attempt(offer.reference)?.phase == .finished)
 }
@@ -73,7 +73,7 @@ func aStopForAnAttemptNeverStartedIsRefused(reason: StopReason) async throws {
     try await setup.heartbeatRound(
       engine,
       reply: try setup.reply(attempts: [
-        AttemptAnswer(reference: offer.reference, status: .stop(.cancelled, cancel: foreign))
+        AttemptAnswer(reference: offer.reference, status: .stop(.canceled, cancel: foreign))
       ]))
   }
   #expect(try setup.attempt(offer.reference)?.phase == .executing)
@@ -93,7 +93,7 @@ func aStopForAnAttemptNeverStartedIsRefused(reason: StopReason) async throws {
   try await setup.heartbeatRound(
     engine,
     reply: try setup.reply(attempts: [
-      AttemptAnswer(reference: first.reference, status: .stop(.cancelled, cancel: cancel))
+      AttemptAnswer(reference: first.reference, status: .stop(.canceled, cancel: cancel))
     ]))
   try await setup.transport.next().answer(.accepted)
   try await eventually { try setup.attempt(first.reference)?.phase == .reported }
@@ -103,7 +103,7 @@ func aStopForAnAttemptNeverStartedIsRefused(reason: StopReason) async throws {
   try await setup.heartbeatRound(
     engine,
     reply: try setup.reply(attempts: [
-      AttemptAnswer(reference: second.reference, status: .stop(.cancelled, cancel: cancel))
+      AttemptAnswer(reference: second.reference, status: .stop(.canceled, cancel: cancel))
     ]))
   #expect(try setup.attempt(second.reference)?.phase == .executing)
   #expect(try setup.attempt(second.reference)?.cancelHash == nil)
@@ -121,7 +121,7 @@ func aStopForAnAttemptNeverStartedIsRefused(reason: StopReason) async throws {
   try await setup.heartbeatRound(
     engine,
     reply: try setup.reply(attempts: [
-      AttemptAnswer(reference: offer.reference, status: .stop(.cancelled, cancel: cancel))
+      AttemptAnswer(reference: offer.reference, status: .stop(.canceled, cancel: cancel))
     ]))
   // The other exchange read the attempt before the cancel was kept.
   #expect(try await engine.obey(cancel, for: before))
@@ -141,7 +141,7 @@ func refusedCancelsAreRaisedOncePerAttemptPerInterval(thresholds: WorkerAlertThr
     try await setup.heartbeatRound(
       engine,
       reply: try setup.reply(attempts: [
-        AttemptAnswer(reference: offer.reference, status: .stop(.cancelled, cancel: cancel))
+        AttemptAnswer(reference: offer.reference, status: .stop(.canceled, cancel: cancel))
       ]))
   }
   for byte in UInt8(1)...3 { try await relay(Data([byte])) }
@@ -200,7 +200,7 @@ func aFencingStopEndsTheRunWithoutAResult(reason: StopReason) async throws {
   let body = try StrictJSONBody.decode(ResultBody.self, from: try result.object.body)
   #expect(
     ResultBody.Expected(outcome: body.outcome, exitCode: body.exitCode, reason: body.reason)
-      == .init(outcome: .cancelled, exitCode: nil, reason: "job_expired"))
+      == .init(outcome: .canceled, exitCode: nil, reason: "job_expired"))
 }
 
 /// Answers for attempts the heartbeat did not list are ignored and logged.
@@ -215,7 +215,7 @@ func aFencingStopEndsTheRunWithoutAResult(reason: StopReason) async throws {
   #expect(setup.log.entries("unexpected_attempt_reply").count == 1)
 }
 
-/// A newer roster that suspends the job's submitter stops its run, reported `cancelled` with reason
+/// A newer roster that suspends the job's submitter stops its run, reported `canceled` with reason
 /// `submitter_not_active`, and refuses its offers never started.
 @Test(.timeLimit(.minutes(1))) func aSuspendedSubmitterStopsItsWork() async throws {
   let setup = try EngineSetup()
@@ -239,7 +239,7 @@ func aFencingStopEndsTheRunWithoutAResult(reason: StopReason) async throws {
   let results = try setup.database.withConnection { try $0.pendingResults() }
   #expect(
     Set(results.map { "\($0.reference.jobID) \($0.outcome.rawValue) \($0.reason ?? "none")" }) == [
-      "\(running.jobID) cancelled submitter_not_active", "\(asked.jobID) refused submitter_not_active",
+      "\(running.jobID) canceled submitter_not_active", "\(asked.jobID) refused submitter_not_active",
     ])
 }
 

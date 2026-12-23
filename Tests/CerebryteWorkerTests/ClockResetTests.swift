@@ -29,11 +29,11 @@ private func behindWorker(_ setup: EngineSetup) async throws -> (engine: WorkerE
 
 /// One heartbeat round whose answer carries `reset`; returns the clock the heartbeat reported.
 private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset: Data) async throws
-  -> HeartbeatClock?
+  -> GuardReport
 {
   let round = Task { try await engine.heartbeat() }
   let request = try await setup.transport.nextHeartbeat()
-  let reported = try request.body(HeartbeatBody.self).clock?.guardReport
+  let reported = try request.body(HeartbeatBody.self).clock.guardReport
   request.answer(
     .heartbeat(
       HeartbeatReply(
@@ -50,8 +50,8 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
   let round = Task { try await engine.heartbeat() }
   let request = try await setup.transport.nextHeartbeat()
   #expect(
-    try request.body(HeartbeatBody.self).clock?.guardReport
-      == HeartbeatClock(state: .ok, highWater: Fleet.start))
+    try request.body(HeartbeatBody.self).clock.guardReport
+      == GuardReport(state: .ok, highWater: Fleet.start))
   request.answer(.heartbeat(try setup.reply(rosters: try setup.chain())))
   try await value(of: round)
 }
@@ -62,7 +62,7 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
   let setup = try EngineSetup()
   let (engine, mark) = try await behindWorker(setup)
   let reset = try setup.fleet.clockReset(for: Fleet.mac, replaces: mark)
-  #expect(try await round(setup, engine, carrying: reset) == HeartbeatClock(state: .behind, highWater: mark))
+  #expect(try await round(setup, engine, carrying: reset) == GuardReport(state: .behind, highWater: mark))
   // Its quarantine is carried out at once.
   let status = await engine.environment.clockGuard.status
   #expect(status.highWater == Fleet.start)
@@ -72,17 +72,17 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
       == .clockResetApplied(
         replacedHighWater: mark, highWater: Fleet.start,
         resetHash: try SignedObject(parsing: reset).contentHash.lowercaseHex))
-  #expect(engine.metrics.value(MetricCatalogue.clockResetAppliedTotal) == 1)
-  #expect(engine.metrics.value(MetricCatalogue.clockEventsTotal, ["event": "reset_applied"]) == 1)
-  #expect(engine.metrics.value(MetricCatalogue.clockHighWaterTimestampSeconds) == Double(Fleet.start))
-  #expect(engine.metrics.value(MetricCatalogue.clockEventsTotal, ["event": "quarantine_completed"]) == 1)
-  #expect(engine.metrics.value(MetricCatalogue.clockState, ["state": "ok"]) == 1)
+  #expect(engine.metrics.value(MetricCatalog.clockResetAppliedTotal) == 1)
+  #expect(engine.metrics.value(MetricCatalog.clockEventsTotal, ["event": "reset_applied"]) == 1)
+  #expect(engine.metrics.value(MetricCatalog.clockHighWaterTimestampSeconds) == Double(Fleet.start))
+  #expect(engine.metrics.value(MetricCatalog.clockEventsTotal, ["event": "quarantine_completed"]) == 1)
+  #expect(engine.metrics.value(MetricCatalog.clockState, ["state": "ok"]) == 1)
   #expect(setup.log.entries("development_key_accepted").map { $0.metadata["object_type"] } == ["clock-reset"])
   // The next heartbeat names it, so the coordinator takes it though it is older than the last one taken.
   let next = try await round(setup, engine, carrying: reset)
   #expect(
     next
-      == HeartbeatClock(
+      == GuardReport(
         state: .ok, highWater: Fleet.start, appliedReset: try SignedObject(parsing: reset).contentHash))
 }
 
@@ -103,8 +103,8 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
         rosters: DeliveredRosters(rosters: [], rosterVersion: 1, checkpoint: nil), clockReset: reset)))
   let again = try await setup.transport.nextHeartbeat()
   #expect(
-    try again.body(HeartbeatBody.self).clock?.guardReport
-      == HeartbeatClock(
+    try again.body(HeartbeatBody.self).clock.guardReport
+      == GuardReport(
         state: .ok, highWater: Fleet.start, appliedReset: try SignedObject(parsing: reset).contentHash))
   again.answer(.heartbeat(try setup.reply()))
   try await value(of: round)
@@ -134,7 +134,7 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
   }
   #expect(
     setup.log.entries("clock_reset_refused").map { $0.metadata["reason"] } == refusals.map { .string($0.1) })
-  #expect(engine.metrics.series(MetricCatalogue.clockResetRefusedTotal).values.reduce(0, +) == 6)
+  #expect(engine.metrics.series(MetricCatalog.clockResetRefusedTotal).values.reduce(0, +) == 6)
   #expect(await engine.environment.clockGuard.status.highWater == mark)
   #expect(!setup.alerts.all.contains { if case .clockResetApplied = $0 { true } else { false } })
 }
@@ -161,7 +161,7 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
   _ = try await round(setup, engine, carrying: reset)
   #expect(
     setup.log.entries("clock_reset_refused").map { $0.metadata["reason"] } == ["not_behind", "mark_mismatch"])
-  #expect(engine.metrics.value(MetricCatalogue.clockResetAppliedTotal) == 1)
+  #expect(engine.metrics.value(MetricCatalog.clockResetAppliedTotal) == 1)
 }
 
 /// Under production trust a reset needs a vault node's identity key with a console's presence key, as a roster does.
@@ -195,7 +195,7 @@ private func round(_ setup: EngineSetup, _ engine: WorkerEngine, carrying reset:
   await engine.watch()
   #expect(!handoff.isWaiting)
   #expect(await engine.environment.clockGuard.status.highWater == Fleet.start)
-  #expect(engine.metrics.value(MetricCatalogue.clockResetAppliedTotal) == 1)
+  #expect(engine.metrics.value(MetricCatalog.clockResetAppliedTotal) == 1)
 }
 
 /// What the worker refuses of a reset handed over is logged with its source; a file larger than any reset is

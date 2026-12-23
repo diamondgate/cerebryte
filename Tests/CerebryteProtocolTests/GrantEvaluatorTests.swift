@@ -45,8 +45,8 @@ import Testing
 
 @Test(.timeLimit(.minutes(1))) func anIdentityWithoutTheGrantIsRefused() {
   let roster = GrantRoster(
-    roles: [role("reader", read()), role("canceller", grant(.jobsCancel))],
-    identities: [identity("alice", roles: ["canceller"]), identity("bob")])
+    roles: [role("reader", read()), role("canceler", grant(.jobsCancel))],
+    identities: [identity("alice", roles: ["canceler"]), identity("bob")])
   #expect(roster.read("alice") == .denied(.permissionNotGranted))
   #expect(roster.read("bob") == .denied(.permissionNotGranted))
 }
@@ -255,7 +255,7 @@ func aDimensionTheRequestDoesNotSupplyNeverMatches(scope: GrantScope) {
         "coordinator-1", kind: .node, bindings: [RoleBinding(role: "coordinator", scope: nil, expires: nil)])
     ])
   let evaluator = roster.evaluator
-  for permission in Permission.catalogue {
+  for permission in Permission.catalog {
     let held = evaluator.holds(permission, by: "coordinator-1", evidence: .none, at: now) == .allowed
     #expect(held == [Permission.nodeRoute, .rosterRead].contains(permission), "\(permission.name)")
   }
@@ -1005,7 +1005,7 @@ struct RandomRequest: CustomStringConvertible {
 enum ReferenceModel {
   static func decide(_ document: RosterDocument, _ request: RandomRequest) -> AuthorizationDecision {
     let permission = request.permission
-    // The catalogue: jobs.submit by tier (auto none, touch device, higher only through a template); every other
+    // The catalog: jobs.submit by tier (auto none, touch device, higher only through a template); every other
     // permission has a fixed floor.
     var floor: [GrantCondition] = []
     var templateOnly = false

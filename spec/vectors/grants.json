@@ -1197,7 +1197,7 @@
     {
       "bindings" : [
         {
-          "role" : "canceller"
+          "role" : "canceler"
         }
       ],
       "id" : "grace",
@@ -1536,7 +1536,7 @@
           }
         }
       ],
-      "name" : "canceller"
+      "name" : "canceler"
     },
     {
       "builtin" : false,

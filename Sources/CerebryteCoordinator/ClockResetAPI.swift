@@ -40,7 +40,7 @@ extension CoordinatorAPI {
         }
         return reset
       }
-      queue.metrics.increment(MetricCatalogue.clockResetPublishedTotal)
+      queue.metrics.increment(MetricCatalog.clockResetPublishedTotal)
       await clock.carryOutQuarantine(queue: queue, sessions: sessions?.store)
       return published(nodeID: nodeID, replacing: reset.replacesHighWater, outcome: .applied)
     }
@@ -69,7 +69,7 @@ extension CoordinatorAPI {
       return try await body()
     } catch {
       queue.metrics.increment(
-        MetricCatalogue.clockResetRefusedTotal, labels: [LabelValue(Reason(token: error.reason))])
+        MetricCatalog.clockResetRefusedTotal, labels: [LabelValue(Reason(token: error.reason))])
       if let suppressed = clock.resetRefusalToLog(error.reason) {
         // The path is the requester's: logged only when it could be a roster id.
         logger.info(

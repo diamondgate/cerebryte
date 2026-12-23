@@ -18,6 +18,7 @@ public enum WorkerDatabase {
     .flatMap { $0 })
 
   static let workerMigrations = [
+    // Edited once, in place, before any deployment: see docs/operations.md#going-back-to-an-older-engine.
     Migration(
       component: "worker", version: 1,
       sql: """
@@ -68,7 +69,7 @@ public enum WorkerDatabase {
         CREATE TABLE outbox (
           job_id      TEXT    NOT NULL,
           attempt     INTEGER NOT NULL CHECK (attempt > 0),
-          outcome     TEXT    NOT NULL CHECK (outcome IN ('succeeded', 'failed', 'cancelled', 'refused',
+          outcome     TEXT    NOT NULL CHECK (outcome IN ('succeeded', 'failed', 'canceled', 'refused',
                         'infrastructure_failure')),
           exit_code   INTEGER,
           reason      TEXT,

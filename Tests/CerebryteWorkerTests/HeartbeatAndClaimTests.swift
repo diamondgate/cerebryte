@@ -186,7 +186,7 @@ func aHeartbeatRefusedForStandingPausesClaimsUntilOneIsAccepted(reason: String) 
   again.answer(.heartbeat(try setup.reply()))
   try await value(of: round)
   #expect(
-    engine.metrics.series(MetricCatalogue.workerRequestsResentTotal)
+    engine.metrics.series(MetricCatalog.workerRequestsResentTotal)
       == [["object_type": "heartbeat", "reason": "roster_changed"]: 1])
   #expect(
     setup.log.entries("request_resent_roster_changed").map { $0.metadata["object_type"] } == ["heartbeat"])
@@ -282,7 +282,7 @@ func aHeartbeatRefusedForStandingPausesClaimsUntilOneIsAccepted(reason: String) 
   third.answer(.refused(CoordinatorProblem(status: 403, reason: "permission_not_granted")))
   #expect(try await value(of: claim) == .refused("permission_not_granted"))
   #expect(
-    engine.metrics.series(MetricCatalogue.workerRequestsResentTotal)
+    engine.metrics.series(MetricCatalog.workerRequestsResentTotal)
       == [["object_type": "job-claim", "reason": "roster_changed"]: 1])
 }
 

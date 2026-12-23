@@ -13,9 +13,9 @@ public final class AgentMetrics: Sendable {
   public func modelRequest(route: String, provider: String, outcome: ModelOutcomeLabel, seconds: Double) {
     let routeLabel = LabelValue(RouteLabel(route: route))
     registry.increment(
-      MetricCatalogue.tuiModelRequestsTotal,
+      MetricCatalog.tuiModelRequestsTotal,
       labels: [routeLabel, LabelValue(ProviderLabel(provider: provider)), LabelValue(outcome)])
-    registry.observe(MetricCatalogue.tuiModelRequestSeconds, seconds: seconds, labels: [routeLabel])
+    registry.observe(MetricCatalog.tuiModelRequestSeconds, seconds: seconds, labels: [routeLabel])
   }
 
   /// Adds the counts of one report of `usage` by the provider of `route`.
@@ -26,7 +26,7 @@ public final class AgentMetrics: Sendable {
     ]
     for (kind, count) in counts {
       registry.increment(
-        MetricCatalogue.tuiTokensTotal, by: UInt64(clamping: count),
+        MetricCatalog.tuiTokensTotal, by: UInt64(clamping: count),
         labels: [LabelValue(RouteLabel(route: route)), LabelValue(kind)])
     }
   }
@@ -34,42 +34,42 @@ public final class AgentMetrics: Sendable {
   /// `seconds` is how long the tool ran, nil for a call that did not run one.
   public func toolCall(tool: String, outcome: ToolOutcomeLabel, seconds: Double?) {
     let toolLabel = LabelValue(ToolLabel(tool: tool))
-    registry.increment(MetricCatalogue.tuiToolCallsTotal, labels: [toolLabel, LabelValue(outcome)])
+    registry.increment(MetricCatalog.tuiToolCallsTotal, labels: [toolLabel, LabelValue(outcome)])
     if let seconds {
-      registry.observe(MetricCatalogue.tuiToolCallSeconds, seconds: seconds, labels: [toolLabel])
+      registry.observe(MetricCatalog.tuiToolCallSeconds, seconds: seconds, labels: [toolLabel])
     }
   }
 
   public func approval(tool: String, decision: ApprovalDecisionLabel) {
     registry.increment(
-      MetricCatalogue.tuiApprovalsTotal, labels: [LabelValue(ToolLabel(tool: tool)), LabelValue(decision)])
+      MetricCatalog.tuiApprovalsTotal, labels: [LabelValue(ToolLabel(tool: tool)), LabelValue(decision)])
   }
 
   public func turn(_ outcome: TurnOutcome) {
-    registry.increment(MetricCatalogue.tuiTurnsTotal, labels: [LabelValue(TurnOutcomeLabel(outcome))])
+    registry.increment(MetricCatalog.tuiTurnsTotal, labels: [LabelValue(TurnOutcomeLabel(outcome))])
   }
 
   public func providerError(provider: String, reason: ProviderErrorLabel) {
     registry.increment(
-      MetricCatalogue.tuiProviderErrorsTotal,
+      MetricCatalog.tuiProviderErrorsTotal,
       labels: [LabelValue(ProviderLabel(provider: provider)), LabelValue(reason)])
   }
 
   public func auditWriteFailure(line: AuditLineLabel) {
-    registry.increment(MetricCatalogue.tuiAuditWriteFailuresTotal, labels: [LabelValue(line)])
+    registry.increment(MetricCatalog.tuiAuditWriteFailuresTotal, labels: [LabelValue(line)])
   }
 
   /// Counts an alert as the coordinator's sink does; whoever raises it logs it.
   public func alert(_ alert: AlertLabel) {
-    registry.increment(MetricCatalogue.alertsTotal, labels: [LabelValue(alert)])
+    registry.increment(MetricCatalog.alertsTotal, labels: [LabelValue(alert)])
     registry.set(
-      MetricCatalogue.alertLastRaisedTimestampSeconds, to: Date().timeIntervalSince1970,
+      MetricCatalog.alertLastRaisedTimestampSeconds, to: Date().timeIntervalSince1970,
       labels: [LabelValue(alert)])
   }
 
   /// One line for each of the client's series and of its alerts', for the operator to read.
   public func summary() -> [String] {
-    let alerts = [MetricCatalogue.alertsTotal, MetricCatalogue.alertLastRaisedTimestampSeconds].map(
+    let alerts = [MetricCatalog.alertsTotal, MetricCatalog.alertLastRaisedTimestampSeconds].map(
       \.exportedName)
     let families = registry.snapshot(collectedAt: 0).families.filter {
       $0.name.hasPrefix(MetricFamily.namespace + "tui_") || alerts.contains($0.name)

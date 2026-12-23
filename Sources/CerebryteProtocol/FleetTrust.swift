@@ -11,7 +11,7 @@ public struct FleetTrust: Sendable {
     self.rosters = rosters
   }
 
-  /// Rosters for this fleet, addressed to `fleet`, with the catalogue's console-only permissions.
+  /// Rosters for this fleet, addressed to `fleet`, with the catalog's console-only permissions.
   public func rosterVerifier(clock: any VerifyingClock, replayStore: any ReplayStore) -> RosterVerifier {
     RosterVerifier(
       fleetID: fleetID, audiences: [RosterVerifier.audience], trust: rosters,

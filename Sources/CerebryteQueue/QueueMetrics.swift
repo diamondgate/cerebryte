@@ -17,7 +17,7 @@ extension JobStateLabel {
     case .cancelRequested: self = .cancelRequested
     case .succeeded: self = .succeeded
     case .failed: self = .failed
-    case .cancelled: self = .cancelled
+    case .canceled: self = .canceled
     case .expired: self = .expired
     case .outcomeUnknown: self = .outcomeUnknown
     }
@@ -131,17 +131,17 @@ extension JobQueue {
       switch item {
       case .transition(let state, let reason):
         metrics.increment(
-          MetricCatalogue.queueTransitionsTotal,
+          MetricCatalog.queueTransitionsTotal,
           labels: [LabelValue(JobStateLabel(state)), LabelValue(TransitionReasonLabel(reason))])
-      case .lapsedOffer(let node): increment(MetricCatalogue.nodeOffersLapsedTotal, node: node)
-      case .overCapacity(let node): increment(MetricCatalogue.nodeOverCapacityTotal, node: node)
-      case .clockRefused(let node): increment(MetricCatalogue.nodeClockRefusalsTotal, node: node)
+      case .lapsedOffer(let node): increment(MetricCatalog.nodeOffersLapsedTotal, node: node)
+      case .overCapacity(let node): increment(MetricCatalog.nodeOverCapacityTotal, node: node)
+      case .clockRefused(let node): increment(MetricCatalog.nodeClockRefusalsTotal, node: node)
       case .clockOffsetWithheld(let node): countWithheld(from: node)
       case .exclusionCandidate: break
-      case .decision(let labels, _): metrics.increment(MetricCatalogue.authzDecisionsTotal, labels: labels)
+      case .decision(let labels, _): metrics.increment(MetricCatalog.authzDecisionsTotal, labels: labels)
       case .violation(let node, let reason):
         increment(
-          MetricCatalogue.nodeProtocolViolationsTotal, node: node,
+          MetricCatalog.nodeProtocolViolationsTotal, node: node,
           then: [LabelValue(Reason(token: reason.rawValue))])
       }
     }
@@ -150,7 +150,7 @@ extension JobQueue {
   /// Counts the denials among what a transaction that did not commit decided, and forgets the rest.
   func countDenials() {
     for case .decision(let labels, true) in uncommitted {
-      metrics.increment(MetricCatalogue.authzDecisionsTotal, labels: labels)
+      metrics.increment(MetricCatalog.authzDecisionsTotal, labels: labels)
     }
     uncommitted.removeAll()
   }
@@ -214,7 +214,7 @@ extension JobQueue {
         refused: now.refused && !refused.contains(pair), abandoned: now.abandoned - these.abandoned,
         clockRefused: now.clockRefused - these.clockRefused)
       guard now.excludes(thresholds), !before.excludes(thresholds) else { continue }
-      increment(MetricCatalogue.nodeExclusionsTotal, node: pair.node)
+      increment(MetricCatalog.nodeExclusionsTotal, node: pair.node)
       if now.clockRefused >= thresholds.clock {
         alerts(
           .clockRefusalsRepeated(node: pair.node, jobID: pair.job.lowercaseHex, refusals: now.clockRefused))
@@ -224,17 +224,17 @@ extension JobQueue {
 
   /// Counts a claim, start or offer withheld from `node` for its clock standing.
   nonisolated func countWithheld(from node: String) {
-    increment(MetricCatalogue.nodeClockOffsetWithheldTotal, node: node)
+    increment(MetricCatalog.nodeClockOffsetWithheldTotal, node: node)
   }
 
   /// Counts a heartbeat from `node` refused as stale but counted toward its liveness.
   nonisolated func countCredited(from node: String) {
-    increment(MetricCatalogue.nodeHeartbeatsCreditedTotal, node: node)
+    increment(MetricCatalog.nodeHeartbeatsCreditedTotal, node: node)
   }
 
   /// Counts a heartbeat from `node` that would have counted toward its liveness, but could not be recorded.
   nonisolated func countCreditFailed(from node: String) {
-    increment(MetricCatalogue.nodeHeartbeatCreditFailuresTotal, node: node)
+    increment(MetricCatalog.nodeHeartbeatCreditFailuresTotal, node: node)
   }
 
   private nonisolated func increment(
@@ -266,16 +266,16 @@ extension JobQueue {
     defer { checkRefusedShare(alive: Self.alive(reading.nodes)) }
     for state in OpenJobState.allCases {
       metrics.set(
-        MetricCatalogue.queueJobs, to: Double(reading.jobs[state.rawValue] ?? 0), labels: [LabelValue(state)])
+        MetricCatalog.queueJobs, to: Double(reading.jobs[state.rawValue] ?? 0), labels: [LabelValue(state)])
     }
     for band in BandLabel.allCases {
       let since = reading.oldestQueued[band.rawValue]
       metrics.set(
-        MetricCatalogue.queueOldestWaitSeconds, to: since.map { Double(max(0, now - $0)) } ?? 0,
+        MetricCatalog.queueOldestWaitSeconds, to: since.map { Double(max(0, now - $0)) } ?? 0,
         labels: [LabelValue(band)])
     }
-    metrics.set(MetricCatalogue.queueJobsWithoutRecipient, to: Double(jobsWithoutRecipient.count))
-    metrics.set(MetricCatalogue.enrollmentPending, to: Double(reading.pendingEnrollment))
+    metrics.set(MetricCatalog.queueJobsWithoutRecipient, to: Double(jobsWithoutRecipient.count))
+    metrics.set(MetricCatalog.enrollmentPending, to: Double(reading.pendingEnrollment))
     guard let roster = gate.roster.current?.roster else { return }
     refreshRosterMetrics(of: roster, at: now)
     refreshNodeMetrics(reading.nodes, under: roster, at: now)
@@ -290,11 +290,11 @@ extension JobQueue {
 
   private func refreshRosterMetrics(of roster: VerifiedRoster, at now: Int64) {
     let verifier = [LabelValue(VerifierLabel.coordinator)]
-    metrics.set(MetricCatalogue.authzRosterVersion, to: Double(roster.rosterVersion), labels: verifier)
+    metrics.set(MetricCatalog.authzRosterVersion, to: Double(roster.rosterVersion), labels: verifier)
     if let age = RosterStaleness(roster: roster, checkpoint: checkpoint).age(at: now) {
-      metrics.set(MetricCatalogue.authzRosterAgeSeconds, to: Double(age), labels: verifier)
+      metrics.set(MetricCatalog.authzRosterAgeSeconds, to: Double(age), labels: verifier)
     } else {
-      metrics.clear(MetricCatalogue.authzRosterAgeSeconds)
+      metrics.clear(MetricCatalog.authzRosterAgeSeconds)
     }
   }
 
@@ -309,12 +309,12 @@ extension JobQueue {
     }
     // Cleared first, so a report dropped since the last sweep leaves no age behind. Ages are measured on the
     // monotonic clock, so they grow while guarded time stands at the mark.
-    metrics.clear(MetricCatalogue.nodeMetricsReportAgeSeconds)
+    metrics.clear(MetricCatalog.nodeMetricsReportAgeSeconds)
     let elapsed = elapsedSeconds
     for report in reports {
       guard let id = MetricNodeID(report.node) else { continue }
       metrics.set(
-        MetricCatalogue.nodeMetricsReportAgeSeconds, to: Double(max(0, elapsed - report.receivedElapsed)),
+        MetricCatalog.nodeMetricsReportAgeSeconds, to: Double(max(0, elapsed - report.receivedElapsed)),
         labels: [LabelValue(node: id)])
     }
     var counts: [Liveness: Int] = [:]
@@ -323,15 +323,15 @@ extension JobQueue {
       guard let id = MetricNodeID(node.nodeID) else { continue }
       let label = [LabelValue(node: id)]
       metrics.set(
-        MetricCatalogue.nodeHeartbeatAgeSeconds, to: Double(max(0, now - node.lastHeartbeatReceivedAt)),
+        MetricCatalog.nodeHeartbeatAgeSeconds, to: Double(max(0, now - node.lastHeartbeatReceivedAt)),
         labels: label)
       metrics.set(
-        MetricCatalogue.nodeCapacityMemoryBytes, to: Double(node.capacity.memoryBytes), labels: label)
-      metrics.set(MetricCatalogue.nodeCapacityCpuMillis, to: Double(node.capacity.cpuMillis), labels: label)
+        MetricCatalog.nodeCapacityMemoryBytes, to: Double(node.capacity.memoryBytes), labels: label)
+      metrics.set(MetricCatalog.nodeCapacityCpuMillis, to: Double(node.capacity.cpuMillis), labels: label)
     }
     for liveness in [Liveness.alive, .suspect, .lost] {
       metrics.set(
-        MetricCatalogue.nodes, to: Double(counts[liveness] ?? 0),
+        MetricCatalog.nodes, to: Double(counts[liveness] ?? 0),
         labels: [LabelValue(LivenessLabel(liveness))])
     }
   }

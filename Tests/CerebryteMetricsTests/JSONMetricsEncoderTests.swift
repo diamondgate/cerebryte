@@ -7,12 +7,12 @@ struct JSONMetricsEncoderTests {
   private func populated() throws -> MetricRegistry {
     let registry = MetricRegistry(role: .coordinator, nodeID: MetricNodeID("coordinator-1"), startedAt: 100)
     registry.increment(
-      MetricCatalogue.queueTransitionsTotal, by: 3,
+      MetricCatalog.queueTransitionsTotal, by: 3,
       labels: [LabelValue(JobStateLabel.queued), LabelValue(TransitionReasonLabel.submitted)])
     registry.set(
-      MetricCatalogue.nodeHeartbeatAgeSeconds, to: 2.5,
+      MetricCatalog.nodeHeartbeatAgeSeconds, to: 2.5,
       labels: [LabelValue(node: try #require(MetricNodeID("worker-1")))])
-    registry.observe(MetricCatalogue.handshakeSeconds, seconds: 0.5)
+    registry.observe(MetricCatalog.handshakeSeconds, seconds: 0.5)
     return registry
   }
 

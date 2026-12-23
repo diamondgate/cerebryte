@@ -157,7 +157,7 @@ public enum Reason: String, MetricLabelEnum {
   case suiteMismatch = "suite_mismatch"
   case transcriptMismatch = "transcript_mismatch"
   case sessionUnknown = "session_unknown"
-  case startedWithoutAcknowledgement = "started_without_acknowledgement"
+  case startedWithoutAcknowledgment = "started_without_acknowledgment"
   case fencedNotAssignedToNode = "fenced_not_assigned_to_node"
   // The worker's own refusals of an offer or a cancel (CerebryteJobs' `WorkerRefusal` and `CancelRefusal`, and the
   // worker's checks 7 and 8).
@@ -194,9 +194,9 @@ public enum TransitionReasonLabel: String, MetricLabelEnum {
   case offered, started
   case startedByHeartbeat = "started_by_heartbeat"
   case specExpired = "spec_expired"
-  case cancelledBySubmitter = "cancelled_by_submitter"
+  case canceledBySubmitter = "canceled_by_submitter"
   case cancelRequested = "cancel_requested"
-  case cancelledByWorker = "cancelled_by_worker"
+  case canceledByWorker = "canceled_by_worker"
   case submitterNotActive = "submitter_not_active"
   case offerTimedOut = "offer_timed_out"
   case nodeSuspect = "node_suspect"
@@ -212,7 +212,7 @@ public enum TransitionReasonLabel: String, MetricLabelEnum {
   case retriesExhausted = "retries_exhausted"
   case expiredBeforeRetry = "expired_before_retry"
   case runtimeExceeded = "runtime_exceeded"
-  case startedWithoutAcknowledgement = "started_without_acknowledgement"
+  case startedWithoutAcknowledgment = "started_without_acknowledgment"
   case lateResult = "late_result"
   case lateRefusal = "late_refusal"
   case fencedSuperseded = "fenced_superseded"
@@ -224,7 +224,7 @@ public enum TransitionReasonLabel: String, MetricLabelEnum {
 public enum JobStateLabel: String, MetricLabelEnum {
   case queued, assigned, running
   case cancelRequested = "cancel_requested"
-  case succeeded, failed, cancelled, expired
+  case succeeded, failed, canceled, expired
   case outcomeUnknown = "outcome_unknown"
 }
 
@@ -301,7 +301,7 @@ public enum SealingCheckLabel: String, MetricLabelEnum {
   case jobsWithoutRecipient = "jobs_without_recipient"
 }
 
-/// A permission of the compiled catalogue.
+/// A permission of the compiled catalog.
 public enum PermissionLabel: String, MetricLabelEnum {
   case jobsSubmit = "jobs.submit"
   case jobsStatusRead = "jobs.status.read"
@@ -365,8 +365,6 @@ public enum ClockSampleResult: String, MetricLabelEnum {
   case taken, discarded, unmatched
   /// Taken, after the estimate started again (docs/spec/time.md, "Measurement").
   case reset
-  /// A heartbeat without the time it was signed at, which measures nothing.
-  case unmeasured
   /// On the worker, an answer to a heartbeat signed before a step its clock guard saw, which measures nothing.
   case stale
 
@@ -400,8 +398,8 @@ public enum RecoveryKind: String, MetricLabelEnum {
   case confirmedStart = "confirmed_start"
   /// A run the previous process left executing, which may have run in part: reported `infrastructure_failure`.
   case interruptedRun = "interrupted_run"
-  /// A run whose cancel was obeyed before the restart: reported `cancelled`.
-  case cancelledRun = "cancelled_run"
+  /// A run whose cancel was obeyed before the restart: reported `canceled`.
+  case canceledRun = "canceled_run"
 }
 
 /// The alerts the engine raises, by their log token.
@@ -428,7 +426,7 @@ public enum AlertLabel: String, MetricLabelEnum {
   case sessionSuiteBelowFloor = "session_suite_below_floor"
   case enrollmentResponseRefused = "enrollment_response_refused"
   case enrollmentWithoutToken = "enrollment_without_token"
-  case startedWithoutAcknowledgement = "started_without_acknowledgement"
+  case startedWithoutAcknowledgment = "started_without_acknowledgment"
   case schedulingSettingChanged = "scheduling_setting_changed"
   case livenessThresholdsAtEngineDefaults = "liveness_thresholds_at_engine_defaults"
   case clockBehind = "clock_behind"

@@ -53,7 +53,7 @@
         // The error is dropped, not passed on: what the session reports is its own business. A session that
         // cancels its own task, which the caller did not, could not reach the API.
         if Task.isCancelled { throw CancellationError() }
-        // A cancelled challenge ends the request, and would end it again.
+        // A canceled challenge ends the request, and would end it again.
         if let refused = challenges.refused {
           throw refused.status == 401
             ? FinalProviderError(.unauthorized, status: 401) : FinalProviderError(.unreachable)
@@ -76,7 +76,7 @@
           maxLineBytes: isSuccess ? ServerSentEventParser.maxBytes : HTTPStreamResponse.maxErrorBodyBytes))
     }
 
-    /// The body's lines, read in a task of their own. Ending the stream, by finishing or cancelling the read,
+    /// The body's lines, read in a task of their own. Ending the stream, by finishing or canceling the read,
     /// cancels the request.
     private static func lines(
       of bytes: URLSession.AsyncBytes, maxLineBytes: Int
@@ -132,7 +132,7 @@
 
   /// Refuses every redirect, so that the request and its credential are only ever sent where they were meant
   /// to go. The redirect's own response is then the answer. Of the challenges, only the server's certificate
-  /// is checked, the system's way. Every other one is cancelled, the one answer under which the system sends
+  /// is checked, the system's way. Every other one is canceled, the one answer under which the system sends
   /// no credential at all, whether stored, proposed or its own, such as Kerberos, NTLM or a client
   /// certificate. That ends the request, so the status of the response that asked is recorded for it.
   final class RequestGuard: NSObject, URLSessionTaskDelegate, Sendable {

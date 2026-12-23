@@ -101,7 +101,7 @@ extension Fleet {
 }
 
 /// A coordinator a test answers by hand: each request waits until the test answers it. A request whose sender is
-/// cancelled is answered as unreachable.
+/// canceled is answered as unreachable.
 final class ScriptedTransport: CoordinatorTransport {
   private struct Pending {
     let id: UUID
@@ -121,19 +121,19 @@ final class ScriptedTransport: CoordinatorTransport {
     return await withTaskCancellationHandler {
       await withCheckedContinuation { continuation in
         // Checked under the lock, so a cancellation that found nothing to resume is seen here.
-        let cancelled = pending.withLock { pending in
+        let canceled = pending.withLock { pending in
           if Task.isCancelled { return true }
           pending.append(Pending(id: id, request: request, continuation: continuation))
           return false
         }
-        if cancelled { continuation.resume(returning: .unreachable) }
+        if canceled { continuation.resume(returning: .unreachable) }
       }
     } onCancel: {
-      let cancelled = pending.withLock { pending -> Pending? in
+      let canceled = pending.withLock { pending -> Pending? in
         guard let index = pending.firstIndex(where: { $0.id == id }) else { return nil }
         return pending.remove(at: index)
       }
-      cancelled?.continuation.resume(returning: .unreachable)
+      canceled?.continuation.resume(returning: .unreachable)
     }
   }
 
@@ -214,9 +214,13 @@ extension Fleet {
   }
 }
 
+/// What a heartbeat's `clock` says of the node's clock guard, without the times of an exchange.
+struct GuardReport: Equatable {
+  var state: HeartbeatClockState
+  var highWater: Int64
+  var appliedReset: Data? = nil
+}
+
 extension HeartbeatClock {
-  /// What the clock guard reports, without the times of an exchange.
-  var guardReport: HeartbeatClock {
-    HeartbeatClock(state: state, highWater: highWater, appliedReset: appliedReset)
-  }
+  var guardReport: GuardReport { GuardReport(state: state, highWater: highWater, appliedReset: appliedReset) }
 }
