@@ -495,6 +495,8 @@ extension DevelopmentFleet {
   /// descriptor to close, which releases it. It is a record lock, which belongs to this process: a process forked
   /// from it has no part in it, where a `flock` lock lasts as long as any copy of its descriptor, such as one held
   /// by a child that has forked and not yet executed.
+  /// Being the process's own, it does not keep two callers in one process apart, and closing any other descriptor
+  /// for this file releases it: each command takes it once and opens the file nowhere else.
   private static func lockExclusively(_ path: String) throws -> Int32 {
     let descriptor = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
     guard descriptor >= 0 else { throw DevelopmentFleetError.unreadable(path, errno: errno) }
