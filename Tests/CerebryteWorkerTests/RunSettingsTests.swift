@@ -83,6 +83,7 @@ private func expectRunHandsOver(_ settings: [(name: String, value: String)]) asy
 {
   let (arguments, changed) = options([
     ("metrics-scrape-cache-seconds", "2"), ("metrics-scrape-refusal-log-window-seconds", "61"),
+    ("metrics-scrape-connections-max", "9"),
   ])
   let (process, _) = try await launchListening(on: "127.0.0.1") { port in
     try launchRun(["--metrics-listen", "127.0.0.1:\(port)"] + arguments)

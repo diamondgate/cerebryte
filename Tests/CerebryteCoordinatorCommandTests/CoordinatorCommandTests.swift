@@ -307,6 +307,48 @@ func aSessionSettingOutOfRangeIsRefused(setting: SessionSettings.Setting) {
   }
 }
 
+// MARK: - connections
+
+@Test(.timeLimit(.minutes(1))) func withoutTheOptionsTheConnectionSettingsAreTheDefaults() throws {
+  #expect(try Serve.parse(stateDir).connectionSettings == ConnectionSettings())
+  let defaults = ConnectionSettings()
+  #expect([defaults.maximum, defaults.descriptorsReserved] == [128, 64])
+  #expect(ScrapeSettings().connectionsMaximum == 8)
+}
+
+/// Each connection setting is an option of its name in dashes, taken at each end of its range.
+@Test(.timeLimit(.minutes(1)), arguments: ConnectionSettings.settings)
+func aConnectionSettingInRangeIsTaken(setting: ConnectionSettings.Setting) throws {
+  let option = "--\(setting.name.replacingOccurrences(of: "_", with: "-"))"
+  #expect(Serve.helpMessage(columns: 400).contains(option))
+  for value in [setting.range.lowerBound, setting.range.upperBound] {
+    let serve = try Serve.parse(stateDir + [option, "\(value)"])
+    #expect(serve.connectionSettings[keyPath: setting.keyPath] == value)
+  }
+}
+
+/// A connection setting outside its range refuses the command before anything is opened, naming the setting and its
+/// range.
+@Test(.timeLimit(.minutes(1)), arguments: ConnectionSettings.settings)
+func aConnectionSettingOutOfRangeIsRefused(setting: ConnectionSettings.Setting) {
+  let option = "--\(setting.name.replacingOccurrences(of: "_", with: "-"))"
+  for value in [setting.range.lowerBound - 1, setting.range.upperBound + 1] {
+    #expect {
+      try Serve.parse(stateDir + ["\(option)=\(value)"])
+    } throws: { error in
+      Serve.message(for: error)
+        == "\(setting.name) is \(value); it must be from \(setting.range.lowerBound) to \(setting.range.upperBound)"
+    }
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func theConnectionSettingsHaveTheirDecidedRanges() {
+  #expect(ConnectionSettings.settings.map(\.name) == ["connections_max", "descriptors_reserved"])
+  #expect(ConnectionSettings.settings.map(\.range) == [16...4_096, 32...1_024])
+  #expect(ScrapeSettings.connectionsLimit.name == "metrics_scrape_connections_max")
+  #expect(ScrapeSettings.connectionsLimit.range == 2...64)
+}
+
 /// Without the options the clock guard runs on its defaults; each of its settings is an option of its name in
 /// dashes, taken at each end of its range and refused, naming it and its range, just outside it.
 @Test(.timeLimit(.minutes(1))) func withoutTheOptionsTheClockSettingsAreTheDefaults() throws {

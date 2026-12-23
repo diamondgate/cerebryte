@@ -18,10 +18,12 @@ public final class LaunchedExecutable {
   private let kept: AnyObject?
 
   /// Starts `name`, from the products directory the tests were built into, with `arguments`; its output goes to a
-  /// file in `outputDirectory`. `keeping` is held until the process has stopped.
+  /// file in `outputDirectory`. `keeping` is held until the process has stopped. With a `descriptorLimit`, the
+  /// process may open no more descriptors than that: a shell sets the limit and becomes the process, so its PID is
+  /// the process's own.
   public init(
     _ name: String, arguments: [String], outputIn outputDirectory: TemporaryDirectory,
-    keeping: AnyObject? = nil
+    keeping: AnyObject? = nil, descriptorLimit: Int64? = nil
   ) throws {
     let executable = try Self.path(of: name)
     self.arguments = arguments
@@ -31,8 +33,14 @@ public final class LaunchedExecutable {
     else { throw LaunchFailed(reason: "could not make \(outputPath)") }
     defer { try? output.close() }
     process = Process()
-    process.executableURL = URL(fileURLWithPath: executable)
-    process.arguments = arguments
+    if let descriptorLimit {
+      process.executableURL = URL(fileURLWithPath: "/bin/sh")
+      process.arguments =
+        ["-c", "ulimit -n \(descriptorLimit) && exec \"$0\" \"$@\"", executable] + arguments
+    } else {
+      process.executableURL = URL(fileURLWithPath: executable)
+      process.arguments = arguments
+    }
     process.standardInput = FileHandle.nullDevice
     process.standardOutput = output
     process.standardError = output
@@ -54,6 +62,8 @@ public final class LaunchedExecutable {
   }
 
   public var isRunning: Bool { process.isRunning }
+
+  public var processIdentifier: Int32 { process.processIdentifier }
 
   /// Everything the process has written so far.
   public var output: String {

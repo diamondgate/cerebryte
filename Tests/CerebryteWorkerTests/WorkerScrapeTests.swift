@@ -78,6 +78,25 @@ import Testing
   try await holding.value
 }
 
+/// The worker holds back a fixed 64 descriptors beside its scrape listener's connections and their burst of 3: under
+/// a descriptor limit they could outgrow, the listener does not start, and so neither does the worker.
+@Test(.timeLimit(.minutes(1))) func aScrapeListenerThatCouldOutgrowTheDescriptorLimitStopsTheWorker()
+  async throws
+{
+  let setup = try EngineSetup()
+  let (token, _) = try scrapeToken(in: setup.stateDirectory.path)
+  let engine = try setup.engine()
+  await #expect {
+    try await engine.run(
+      scrape: .init(address: try ScrapeAddress(host: "127.0.0.1", port: 0), token: token), descriptorLimit: 74
+    )
+  } throws: { error in
+    guard case .scrapeListenerFailed(let cause) = error as? WorkerStartError else { return false }
+    return (cause as? DescriptorBudget.Exceeded)?.needed == 8 + 3 + 64
+  }
+  #expect(setup.transport.sent == 0)
+}
+
 /// The listener binds before the worker settles what the last process left or says anything to the coordinator: a
 /// port another listener holds stops the worker with nothing sent and nothing recovered.
 @Test(.timeLimit(.minutes(1))) func aScrapePortAnotherListenerHoldsStopsTheWorkerBeforeItSendsAnything()
