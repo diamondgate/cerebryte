@@ -81,7 +81,7 @@ private func serving(
     try await body(try #require(port.withLock { $0 }))
   } catch {
     running.cancel()
-    _ = await running.result
+    _ = try? await value(of: running)
     throw error
   }
   running.cancel()

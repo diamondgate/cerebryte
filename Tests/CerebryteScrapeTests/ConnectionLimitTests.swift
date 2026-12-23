@@ -142,4 +142,6 @@ private func heldConnection(to port: Int, headers: HTTPFields) async throws -> T
     scene.log.lines("listener_connection_limit") == [
       ["listener": "scrape", "connections_max": "2", "suppressed": "0"]
     ])
+  running.cancel()
+  try await value(of: running)
 }
