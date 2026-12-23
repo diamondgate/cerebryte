@@ -129,9 +129,10 @@ import Testing
 }
 
 /// A sleeper whose parent exited is no longer the child's descendant, but it is still in the child's process group,
-/// so killing the child's group kills it too.
+/// so killing the child's group kills it too. It sleeps long enough that a test resumed late on a stalled runner
+/// still finds it running until the kill.
 @Test(.timeLimit(.minutes(1))) func childCanceledKillsALeftProcessInItsGroup() async throws {
-  let tree = try ForkingChild(leavingTheSleeper: true)
+  let tree = try ForkingChild(leavingTheSleeper: true, sleeping: 120)
   defer { tree.killLeftovers() }
   let arguments = tree.arguments
   let running = Task {
@@ -212,9 +213,10 @@ import Testing
 }
 
 /// A walk cut short by its cap kills what it found, and only that. The sleeper is in a group of its own, so only the
-/// walk could reach it. The root, which `Process` starts in a group of its own, leads its group as a child does.
+/// walk could reach it. The root, which `Process` starts in a group of its own, leads its group as a child does. The
+/// sleeper sleeps long enough that a test resumed late on a stalled runner still finds it running.
 @Test(.timeLimit(.minutes(1))) func killTreeAtItsCapKillsWhatItFound() async throws {
-  let tree = try ForkingChild(sleeperInAGroupOfItsOwn: true)
+  let tree = try ForkingChild(sleeperInAGroupOfItsOwn: true, sleeping: 120)
   defer { tree.killLeftovers() }
   let root = Process()
   root.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -404,10 +406,11 @@ import Testing
 
 /// What ends the client kills the group of each child running: here in a set of groups of the test's own, so that
 /// no other test's child is killed. Its sleeper, which left the child's tree but not its group, goes with it, and the run
-/// ends with the child killed. Without that kill the run would end only with the sleeper's 40 s sleep.
+/// ends with the child killed. Without that kill the run would time out, as the sleeper sleeps for 120 s: long
+/// enough that a test resumed late on a stalled runner still finds it running until the kill.
 @Test(.timeLimit(.minutes(1))) func endingKillsARunningChildsGroup() async throws {
   let groups = ChildGroups()
-  let tree = try ForkingChild(leavingTheSleeper: true)
+  let tree = try ForkingChild(leavingTheSleeper: true, sleeping: 120)
   defer { tree.killLeftovers() }
   let arguments = tree.arguments
   let running = Task {
