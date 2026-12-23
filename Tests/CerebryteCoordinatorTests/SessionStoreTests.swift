@@ -735,6 +735,37 @@ private final class ForgetfulReplayStore: ReplayStore {
   #expect(replayed.allSatisfy { $0["peer"] == nil && $0["suppressed"] == nil })
 }
 
+/// Sends `hello` to `sessions` `count` times, each refused.
+private func resend(
+  _ hello: Data, to sessions: SessionStore, as identity: SessionIdentity, times count: Int = 1
+) {
+  for _ in 0..<count {
+    #expect(throws: SessionRefusal.self) { try sessions.open(hello, as: identity) }
+  }
+}
+
+/// A captured hello verifies every time it is sent again, so anyone who saw it can make the coordinator refuse it
+/// after its signatures as often as they like: the copies of one hello are logged once per window, each counted.
+@Test(.timeLimit(.minutes(1))) func copiesOfOneHelloAreLoggedOncePerWindow() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let replay = InMemoryReplayStore()
+  let handshake = try scene.initiator()
+  _ = try store(scene, log: log, replayStore: replay).open(handshake.hello, as: scene.identity)
+  // A store that holds no session of this hello, as after its session ended.
+  let sessions = store(scene, log: log, replayStore: replay)
+  resend(handshake.hello, to: sessions, as: scene.identity, times: 100)
+  #expect(log.lines("session_refused").map { $0["suppressed"]?.description } == ["0"])
+  #expect(log.lines("session_refused").first?["peer"]?.description == Fleet.laptop)
+  #expect(sessions.metrics.value(MetricCatalog.replayRejectsTotal) == 100)
+  #expect(sessions.metrics.value(MetricCatalog.envelopeRejectsTotal, ["reason": "replayed"]) == 100)
+  #expect(sessions.metrics.value(MetricCatalog.handshakesTotal, ["result": "refused"]) == 100)
+
+  scene.clock.advance(by: 60)
+  resend(handshake.hello, to: sessions, as: scene.identity)
+  #expect(log.lines("session_refused").map { $0["suppressed"]?.description } == ["0", "99"])
+}
+
 /// A finish that does not open is a frame anyone holding the session id can send: logged once per window.
 @Test(.timeLimit(.minutes(1))) func refusedFinishesAreLoggedOncePerWindow() throws {
   let scene = try SessionScene()
