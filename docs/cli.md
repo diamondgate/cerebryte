@@ -76,13 +76,13 @@ Without `--coordinator`, `enroll` sends to the address the bundle names, which t
 cerebryte: the bundle's coordinator address, <address>, is refused: <why>; nothing was sent: give the coordinator's address with --coordinator
 ```
 
-`--coordinator` wins over the bundle's address, which is then not checked. Just before it saves its request, `enroll` saves the coordinator address it sends the request to, beside it in the state directory (`enrollment-coordinator.json`, mode 0600). A resumed enrollment, run without `--bundle`, sends there again, so it needs no `--coordinator`. The saved address is checked again by the same rules, and one they refuse, or a file that is not the one `enroll` wrote, stops `enroll` with exit code 2 before anything is sent; the enrollment stays under way, to resume with `--coordinator`:
+`--coordinator` wins over the bundle's address, which is then not checked. Just before it saves its request, `enroll` saves the coordinator address it sends the request to, with the request's id, beside it in the state directory (`enrollment-coordinator.json`, mode 0600). A resumed enrollment, run without `--bundle`, sends there again, so it needs no `--coordinator`. An address saved for another request is not used: the resumed enrollment sends to the default, as below. The saved address is checked again by the same rules, and one they refuse, or a file that is not the one `enroll` wrote, stops `enroll` with exit code 2 before anything is sent; the enrollment stays under way, to resume with `--coordinator`:
 
 ```text
 cerebryte: the coordinator address saved with the request, <address>, is refused: <why>; nothing was sent: give the coordinator's address with --coordinator
 ```
 
-`--coordinator` wins over the saved address too, which is then not read. An enrollment saved by an earlier `enroll`, which saved no address, sends to the default, `http://127.0.0.1:23732`, unless given `--coordinator`. Before it sends anything, `enroll` says on standard error where it sends, and why there:
+`--coordinator` wins over the saved address too, which is then not read. Once the coordinator at a given `--coordinator` holds the request or answers it, its address replaces the saved one, in one rename of a new owner-only file over the old, so the next resume sends there without `--coordinator`. A coordinator there that cannot be reached, or fails (a 5xx answer), replaces nothing; one that does not hold the request ends the enrollment (`request_not_held`, below), and the saved address with it. An enrollment saved by an earlier `enroll`, which saved no address, sends to the default, `http://127.0.0.1:23732`, unless given `--coordinator`. Before it sends anything, `enroll` says on standard error where it sends, and why there:
 
 ```text
 cerebryte: coordinator: sending to <url>, the address the bundle names
