@@ -270,8 +270,6 @@ func unreadableLineIsDamaged(line: String) async throws {
       .damaged(line: 2)
     ),
     ([asked, ModelMessage(role: .operator_, parts: [])], .damaged(line: 2)),
-    ([asked, calls], .unfinished),
-    ([asked, reply, asked, calls], .unfinished),
     // A call id is the conversation's once: not again in a later message.
     ([asked, calls, answered, calls, answered], .damaged(line: 4)),
   ])
@@ -281,6 +279,35 @@ func historyThatCannotResumeIsRefused(history: [ModelMessage], refusal: Transcri
   let id = try await kept(history, in: store, of: state)
 
   #expect(throws: refusal) { try store.load(id) }
+}
+
+/// A conversation that stopped as its tools ran, as when a signal ends the client, loads without the request for
+/// them and without whatever was written after it, as a release would have cut it.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    ([asked], calls), ([asked, reply, asked], calls),
+    ([asked, calls, answered], ModelMessage(role: .assistant, parts: [.toolCall(otherCall)])),
+  ])
+func callsWithoutResultsAreLeftOut(before: [ModelMessage], unanswered: ModelMessage) async throws {
+  let state = try TemporaryDirectory()
+  let store = keeping(in: state)
+  let id = try await kept(before + [unanswered], in: store, of: state)
+  let path = transcriptPath(id, in: state)
+  let file = try #require(FileHandle(forWritingAtPath: path))
+  try file.seekToEnd()
+  for line in [
+    #"{"id":"1","input":{},"kind":"tool_call","name":"getJob","time":1}"#,
+    #"{"kind":"route","route":"quick","time":1}"#,
+  ] { try file.write(contentsOf: Data((line + "\n").utf8)) }
+  try file.close()
+
+  let loaded = try store.load(id)
+
+  #expect(loaded.history == before)
+  #expect(loaded.routes.isEmpty)
+  #expect(loaded.endsUnanswered == (before.last == asked))
+  #expect(loaded.cutAt == (try lineEnd(before.count, of: path)))
 }
 
 /// What the provider is sent back of a message is its own content, so that content must say what the parts say: the
@@ -767,6 +794,28 @@ func withdrawnLineThatFitsNothingIsDamaged(history: [ModelMessage], count: Int) 
   #expect(throws: TranscriptError.damaged(line: history.count + 1)) { try store.load(id) }
 }
 
+/// When the cut back cannot be flushed, nothing more of the conversation is kept.
+@Test(.timeLimit(.minutes(1))) func failedCutStopsTheWriter() async throws {
+  let state = try TemporaryDirectory()
+  let log = CapturedLog()
+  let store = keeping(in: state, logger: log.logger)
+  let id = try await kept([asked, calls], in: store, of: state)
+  let path = transcriptPath(id, in: state)
+
+  // The cut's flush is the first.
+  let writer = try keeping(in: state, logger: log.logger, flush: FailingFlush(failing: 1).flush).writer(
+    for: id)
+  writer.cutBack(to: try lineEnd(1, of: path))
+  writer.append(reply)
+  await writer.flush()
+
+  #expect(
+    log.lines("tui_transcript_write_failed") == [
+      ["conversation": "\(id)", "reason": "transcripts/\(id).jsonl cannot be written"]
+    ])
+  #expect(try store.load(id).history == [asked])
+}
+
 /// A released writer keeps nothing given after it, and lets the transcript go.
 @Test(.timeLimit(.minutes(1))) func releasedWriterKeepsNothingMore() async throws {
   let state = try TemporaryDirectory()
@@ -1033,6 +1082,12 @@ private func kept(
 
 private func transcriptPath(_ id: String, in state: TemporaryDirectory) -> String {
   state.file("transcripts/\(id).jsonl")
+}
+
+/// The offset at which the first `count` lines of the file at `path` end.
+private func lineEnd(_ count: Int, of path: String) throws -> Int {
+  try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n").prefix(count)
+    .reduce(0) { $0 + $1.utf8.count + 1 }
 }
 
 /// The kind of each line of the transcript at `path`.

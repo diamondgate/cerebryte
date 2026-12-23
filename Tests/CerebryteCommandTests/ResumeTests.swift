@@ -443,6 +443,50 @@ struct ResumeTests {
     #expect(try store(of: scene).load(id).history == history)
   }
 
+  /// A transcript a signal left with calls that have no results resumes without them, and is cut back to match, so
+  /// that what is said next can be resumed in turn.
+  @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+  func callsWithoutResultsAreLeftOutOfAResume(afterResults: Bool) async throws {
+    let scene = try await CommandScene()
+    let asking = { (id: String) in
+      ModelMessage(
+        role: .assistant, parts: [.toolCall(ToolCall(id: id, name: "listNodes", input: .object([:])))])
+    }
+    let result = { (id: String) in
+      ModelMessage(role: .operator_, parts: [.toolResult(id: id, content: "{}", isError: false)])
+    }
+    let answeredCalls = afterResults ? [asking("1"), result("1")] : []
+    let id = try await kept(
+      [said("what runs?")] + answeredCalls + [asking("2"), result("2")], route: "default", in: scene)
+    // The last line, the results of the second call, never written.
+    let path = transcriptPath(id, in: scene)
+    let written = try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n").dropLast()
+    let file = try #require(FileHandle(forWritingAtPath: path))
+    try file.truncate(atOffset: 0)
+    try file.write(contentsOf: Data(written.map { $0 + "\n" }.joined().utf8))
+    try file.close()
+
+    let provider = model([[.textDelta("Five nodes."), .stop(.endTurn)]])
+    let device = ScriptedTerminal(columns: 200)
+    try await serving(scene) { coordinator in
+      let tui = try await scene.tuiApp(
+        provider: provider, device: device, at: coordinator, arguments: ["--continue"])
+      #expect(
+        await device.waitForOutput(
+          containing:
+            "! its last tool calls had no results kept, so they are left out; "
+            + "tui-audit.jsonl records any change they made\n"))
+      // The unanswered message is back in the input.
+      device.type(afterResults ? "and now?\r" : "\r")
+      #expect(await device.waitForOutput(containing: "⏺ Five nodes.\n"))
+      #expect(await tui.quit() == .done)
+    }
+
+    let sent = [said("what runs?")] + answeredCalls + (afterResults ? [said("and now?")] : [])
+    #expect(provider.requests.first?.messages == sent)
+    #expect(try store(of: scene).load(id).history == sent + [answered("Five nodes.")])
+  }
+
   /// `/clear` and `/resume <n>` let go of the transcript of the conversation they leave before the next goes on, so
   /// that another tui can take it up at once, and each conversation's messages go to its own transcript.
   @Test(.timeLimit(.minutes(1)), arguments: ["/clear", "/resume 1"])

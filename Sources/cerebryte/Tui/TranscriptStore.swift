@@ -15,8 +15,6 @@ enum TranscriptError: Error, Equatable {
   /// This line, counting from 1, is not one a writer writes, or its message cannot follow the ones before it. A last
   /// line cut short is damaged too.
   case damaged(line: Int)
-  /// The last message asks for tools whose results were never written: the conversation stopped as they ran.
-  case unfinished
   /// Another writer, in this process or another, holds the transcript.
   case inUse
 }
@@ -43,6 +41,10 @@ struct LoadedTranscript: Equatable, Sendable {
   /// Whether the history ends in text of the operator's that nothing answered, which `Conversation` does not
   /// resume.
   var endsUnanswered: Bool
+  /// Set when the file ends in calls whose results were never written, as when a signal ended the client while
+  /// their tools ran. The rest is loaded without the message that asks for them or anything written after it, and
+  /// the file is to be cut to this many bytes before anything is added to it.
+  var cutAt: Int?
 }
 
 /// The conversations kept in the state directory's `transcripts` directory, one file of JSON lines each, named by
@@ -219,13 +221,13 @@ final class TranscriptStore: Sendable {
     let pieces = contents.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
     guard pieces.count > 1, pieces.last?.isEmpty == true else { throw .damaged(line: pieces.count) }
     var loaded = LoadedTranscript(id: id, history: [], routes: [], title: nil, endsUnanswered: false)
-    var messageLines: [Int] = []
+    var messageLines: [(number: Int, offset: Int)] = []
     for (index, piece) in pieces.dropLast().enumerated() {
       guard let line = TranscriptLine.decoded(Data(piece)) else { throw .damaged(line: index + 1) }
       switch line.event {
       case .message(let message):
         loaded.history.append(message)
-        messageLines.append(index + 1)
+        messageLines.append((index + 1, piece.startIndex - contents.startIndex))
       case .route(let name): loaded.routes.append(name)
       case .title(let title): loaded.title = title
       case .withdrawn(let count):
@@ -237,18 +239,25 @@ final class TranscriptStore: Sendable {
       case .toolCall, .approval: break
       }
     }
-    loaded.endsUnanswered = try endsUnanswered(loaded.history, lines: messageLines)
+    if let unanswered = try endsUnanswered(loaded.history, lines: messageLines.map(\.number)) {
+      loaded.endsUnanswered = unanswered
+    } else if let asking = messageLines.last {
+      // As a writer's release cuts it: every message before the one that asks has its results.
+      loaded = try transcript(id, from: contents.prefix(asking.offset))
+      loaded.cutAt = asking.offset
+    }
     return loaded
   }
 
-  /// Whether `history`, whose messages are on `lines`, ends in operator text that nothing answered; refused unless
-  /// it is one a conversation could have had. As `Conversation` requires of a history it resumes: it starts with
-  /// the operator; tool calls are only in the model's messages; each result is the operator's and answers a call of
-  /// the message just before it, once; and every call is answered by the next message. Unlike it, this refuses two
+  /// Whether `history`, whose messages are on `lines`, ends in operator text that nothing answered, or nil when its
+  /// last message's calls have no results; refused unless it is one a conversation could have had. As
+  /// `Conversation` requires of a history it resumes: it starts with the operator; tool calls are only in the
+  /// model's messages; each result is the operator's and answers a call of the message just before it, once; and
+  /// every call but the last message's is answered by the next message. Unlike it, this refuses two
   /// results for one call, and an id that two calls have, in one message or two; and since what a provider is sent
   /// back of a message is its own content, refused too is content that says otherwise than the parts: see
   /// `agrees(_:)`.
-  private static func endsUnanswered(_ history: [ModelMessage], lines: [Int]) throws(TranscriptError) -> Bool
+  private static func endsUnanswered(_ history: [ModelMessage], lines: [Int]) throws(TranscriptError) -> Bool?
   {
     var unanswered: Set<[Unicode.Scalar]> = []
     var called: Set<[Unicode.Scalar]> = []
@@ -277,7 +286,7 @@ final class TranscriptStore: Sendable {
       guard unanswered.isSubset(of: results) else { throw .damaged(line: line) }
       unanswered = calls
     }
-    guard unanswered.isEmpty else { throw .unfinished }
+    guard unanswered.isEmpty else { return nil }
     guard let last = history.last, last.role == .operator_ else { return false }
     return last.parts.contains { part in
       if case .text = part { true } else { false }
@@ -395,6 +404,22 @@ final class TranscriptWriter: Sendable {
   /// was resumed without them.
   func withdraw(_ count: Int) { write(.withdrawn(count)) }
 
+  /// Cuts the transcript there already is to its first `end` bytes, before any line given after: see
+  /// ``LoadedTranscript/cutAt``.
+  func cutBack(to end: Int) {
+    guard let destination else { return }
+    writing.async {
+      self.state.withLock { state in
+        guard var held = state.held else { return }
+        held.answeredEnd = off_t(end)
+        state.held = held
+        if ftruncate(held.descriptor, held.answeredEnd) != 0 || !destination.flush(held.descriptor) {
+          Self.stop(&state, destination, "transcripts/\(destination.fileName) cannot be written")
+        }
+      }
+    }
+  }
+
   /// Returns once every line given before is on disk or refused.
   func flush() async {
     await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -455,16 +480,21 @@ final class TranscriptWriter: Sendable {
         if !held.awaitingResults { held.answeredEnd = end }
         state.held = held
       } catch {
-        if let held = state.held {
-          destination.directory.release(held, afterFailureOf: destination.fileName, flush: destination.flush)
-        }
-        state.held = nil
-        state.stopped = true
-        destination.logger.warning(
-          "tui_transcript_write_failed",
-          metadata: ["conversation": "\(destination.conversationID)", "reason": "\(error.reason)"])
+        Self.stop(&state, destination, error.reason)
       }
     }
+  }
+
+  /// Gives the transcript up after a failure: nothing more of the conversation is kept.
+  private static func stop(_ state: inout State, _ destination: Destination, _ reason: String) {
+    if let held = state.held {
+      destination.directory.release(held, afterFailureOf: destination.fileName, flush: destination.flush)
+    }
+    state.held = nil
+    state.stopped = true
+    destination.logger.warning(
+      "tui_transcript_write_failed",
+      metadata: ["conversation": "\(destination.conversationID)", "reason": "\(reason)"])
   }
 }
 

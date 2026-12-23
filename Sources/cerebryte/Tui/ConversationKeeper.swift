@@ -104,6 +104,12 @@ final class ConversationKeeper: Sendable {
       await held.writer.release()
       return try await start(saying: "not resumed: its history cannot be resumed")
     }
+    if let end = held.transcript.cutAt {
+      held.writer.cutBack(to: end)
+      notices.append(
+        "its last tool calls had no results kept, so they are left out; \(TuiConversation.journalFileName) records "
+          + "any change they made")
+    }
     transcript.switched(to: route)
     current.withLock { $0 = (id, transcript) }
     if !unanswered.isEmpty {
@@ -197,7 +203,6 @@ extension TranscriptError {
     case .notFound: "it is no longer kept"
     case .unsafeFile(let reason): reason
     case .damaged(let line): "line \(line) of it is damaged"
-    case .unfinished: "it ends in tool calls whose results were never kept"
     case .inUse: "it is open in another cerebryte tui"
     }
   }
