@@ -117,6 +117,20 @@ package enum OwnerOnlyPath {
   /// there. The contents go to a new file beside it first, which is then hard-linked into place: unlike a
   /// rename, a link never replaces what is there.
   package static func writeNew(_ path: String, contents: Data) throws(StorageError) {
+    try place(path, contents: contents) { link($0, $1) }
+  }
+
+  /// Places a new file with mode 0600 at `path`, whole or not at all, and durably, in place of any file there:
+  /// the contents go to a new file beside it first, which is then renamed over it, so a reader finds the old file
+  /// or the new one, never part of either. A symbolic link at `path` is refused, not replaced.
+  package static func replace(_ path: String, contents: Data) throws(StorageError) {
+    try place(path, contents: contents) { rename($0, $1) }
+  }
+
+  /// Writes `contents` to a new file beside `path`, puts it at `path` with `move`, and makes that durable.
+  private static func place(
+    _ path: String, contents: Data, with move: (String, String) -> Int32
+  ) throws(StorageError) {
     try refuseSymbolicLinks(in: path)
     let slash = path.lastIndex(of: "/")
     let directory = slash.map { $0 == path.startIndex ? "/" : String(path[..<$0]) } ?? "."
@@ -124,7 +138,7 @@ package enum OwnerOnlyPath {
     let aside = "\(directory)/.\(name).\(UUID().uuidString).tmp"
     try writeExclusive(aside, contents: contents)
     defer { unlink(aside) }
-    guard link(aside, path) == 0 else { throw .io(path: path, errno: errno) }
+    guard move(aside, path) == 0 else { throw .io(path: path, errno: errno) }
     let directoryDescriptor = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
     guard directoryDescriptor >= 0 else { throw .io(path: directory, errno: errno) }
     defer { close(directoryDescriptor) }
