@@ -22,6 +22,7 @@ import Testing
       "index replay_entries_by_retain_until", "index submitted_jobs_by_recorded_at", "table identity",
       "table replay_entries",
       "table roster_checkpoint", "table rosters", "table schema_migrations", "table submitted_jobs",
+      "table submitted_jobs_unfilled",
       "trigger identity_no_delete",
       "trigger identity_no_replace", "trigger identity_no_update", "trigger rosters_chain",
       "trigger rosters_no_delete", "trigger rosters_no_replace", "trigger rosters_no_update",
@@ -38,7 +39,7 @@ import Testing
   }
   #expect(
     checksums == [
-      "1 \(pinnedClientChecksum)", "2 \(pinnedSubmittedJobsChecksum)", "3 \(pinnedRecordedAtIndexChecksum)",
+      "1 \(pinnedClientChecksum)", "2 \(pinnedSubmittedJobsChecksum)", "3 \(pinnedRunnableUntilChecksum)",
     ])
   #expect(
     ClientDatabase.kind.migrations.map { "\($0.component) \($0.version)" } == [
@@ -49,7 +50,7 @@ import Testing
 /// Recorded when each migration shipped.
 private let pinnedClientChecksum = "c04528a09fe1e9dec2ca7a4a2acaf6cc6f5fc6196b7bdaa5f131f85d30b0bcc6"
 private let pinnedSubmittedJobsChecksum = "f494d54e3ca28de0dc39ee970682d9cef096934da063dc49af2b0dca4cc37182"
-private let pinnedRecordedAtIndexChecksum = "8cab1ecf5432bfe82f5ec33260096792f2f6ede44b64a625f86f5886009e5f72"
+private let pinnedRunnableUntilChecksum = "69022a0036c72a3dc64792fcf9ed43835a00457471041eb91e13de66bd0d20f2"
 
 @Test(.timeLimit(.minutes(1))) func theClientDatabaseIsStampedOwnerOnlyAndReopeningAppliesNothing() throws {
   let directory = try TemporaryDirectory()
@@ -159,10 +160,11 @@ private let pinnedRecordedAtIndexChecksum = "8cab1ecf5432bfe82f5ec33260096792f2f
   #expect(try ledgerRows(in: again) == 6)
 }
 
-/// Client migration 3 only adds the index pruning reads the oldest records by: every record is kept. An older client
-/// refuses the migrated database as written by a newer engine, and going back is by the snapshot taken before the
-/// migration, which holds the same records without the index; migrating again from it adds the index again.
-@Test(.timeLimit(.minutes(1))) func theRecordedAtIndexMigrationIsUndoneByItsSnapshot() throws {
+/// Client migration 3 adds each record's last running second, with no value until pruning fills it in from the spec,
+/// the list of the records it is still to be filled in for, and the index pruning reads: every record is kept. An
+/// older client refuses the migrated database as written by a newer engine, and going back is by the snapshot taken
+/// before the migration, which holds the same records without them; migrating again from it adds them again.
+@Test(.timeLimit(.minutes(1))) func theRunnableUntilMigrationIsUndoneByItsSnapshot() throws {
   let directory = try TemporaryDirectory()
   let earlier = DatabaseKind(
     name: ClientDatabase.kind.name, applicationID: ClientDatabase.applicationID,
@@ -178,13 +180,17 @@ private let pinnedRecordedAtIndexChecksum = "8cab1ecf5432bfe82f5ec33260096792f2f
       try connection.run(
         "INSERT INTO submitted_jobs (job_id, job_spec, recorded_at) VALUES (?1, x'01', 7)", .text(jobID))
     }
-    #expect(try indexCount("submitted_jobs_by_recorded_at", in: database) == 0)
+    #expect(try added(in: database) == Added(column: false, unfilled: nil, index: false))
     kept = try clientRows(of: database)
   }
   do {
     let migrated = try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start + 1)
-    #expect(try indexCount("submitted_jobs_by_recorded_at", in: migrated) == 1)
+    #expect(try added(in: migrated) == Added(column: true, unfilled: [jobID], index: true))
     #expect(try clientRows(of: migrated) == kept)
+    #expect(
+      try migrated.withConnection { connection in
+        try connection.row("SELECT runnable_until IS NULL FROM submitted_jobs") { try $0.integer(0) }
+      } == 1)
   }
   #expect(throws: StorageError.self) {
     try StateDatabase.open(earlier, in: directory.path, at: Fleet.start + 2)
@@ -194,13 +200,40 @@ private let pinnedRecordedAtIndexChecksum = "8cab1ecf5432bfe82f5ec33260096792f2f
   _ = try Snapshots.restore(earlier, in: directory.path, snapshot: snapshots.first, at: Fleet.start + 3)
   do {
     let restored = try StateDatabase.open(earlier, in: directory.path, at: Fleet.start + 4)
-    #expect(try indexCount("submitted_jobs_by_recorded_at", in: restored) == 0)
+    #expect(try added(in: restored) == Added(column: false, unfilled: nil, index: false))
     #expect(try clientRows(of: restored) == kept)
   }
   let again = try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start + 5)
-  #expect(try indexCount("submitted_jobs_by_recorded_at", in: again) == 1)
+  #expect(try added(in: again) == Added(column: true, unfilled: [jobID], index: true))
   #expect(try clientRows(of: again) == kept)
   #expect(try ledgerRows(in: again) == 6)
+}
+
+/// What client migration 3 adds, as `database` holds it: nil `unfilled` for no such table.
+private struct Added: Equatable {
+  let column: Bool
+  let unfilled: [String]?
+  let index: Bool
+}
+
+private func added(in database: Database) throws -> Added {
+  try database.withConnection { connection in
+    let column = try connection.row(
+      "SELECT count(*) FROM pragma_table_info('submitted_jobs') WHERE name = 'runnable_until'"
+    ) { try $0.integer(0) }
+    let hasUnfilled =
+      try connection.row(
+        "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'submitted_jobs_unfilled'"
+      ) { try $0.integer(0) } == 1
+    let unfilled =
+      hasUnfilled
+      ? try connection.rows("SELECT job_id FROM submitted_jobs_unfilled ORDER BY job_id") { try $0.text(0) }
+      : nil
+    let index = try connection.row(
+      "SELECT count(*) FROM sqlite_schema WHERE type = 'index' AND name = 'submitted_jobs_by_recorded_at'"
+    ) { try $0.integer(0) }
+    return Added(column: column == 1, unfilled: unfilled, index: index == 1)
+  }
 }
 
 @Test(.timeLimit(.minutes(1))) func thePinnedIdentityIsFixed() throws {
@@ -350,14 +383,6 @@ func inMemoryClientDatabase() throws -> Database {
 private func ledgerRows(in database: Database) throws -> Int64 {
   try database.withConnection {
     try $0.row("SELECT count(*) FROM schema_migrations") { try $0.integer(0) } ?? 0
-  }
-}
-
-private func indexCount(_ name: String, in database: Database) throws -> Int64 {
-  try database.withConnection {
-    try $0.row("SELECT count(*) FROM sqlite_schema WHERE type = 'index' AND name = ?1", [.text(name)]) {
-      try $0.integer(0)
-    } ?? 0
   }
 }
 

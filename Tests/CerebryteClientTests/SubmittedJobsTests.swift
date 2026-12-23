@@ -97,6 +97,8 @@ func aRecordWhoseTimesOverflowIsNeverPruned() throws {
     in: scene.fleet, expiringAt: Int64.max - (1 << 53), maxRuntimeSeconds: (1 << 53) - 1)
   try jobs.record(late, at: 0)
   try jobs.record(longest, at: 0)
+  #expect(try runnableUntil(of: late.jobID, in: scene.database) == .some(nil))
+  #expect(try runnableUntil(of: longest.jobID, in: scene.database) == .some(nil))
   #expect(try jobs.prune(at: Int64.max, retainingFor: day) == 0)
   #expect(try jobs.spec(of: late.jobID) == late.signed)
   #expect(try jobs.spec(of: longest.jobID) == longest.signed)
@@ -107,42 +109,154 @@ func aRecordWhoseTimesOverflowIsNeverPruned() throws {
   #expect(try jobs.spec(of: old.jobID) == old.signed)
 }
 
-/// A record whose spec does not parse cannot show that its job can no longer run, so it stays.
+/// A record whose spec does not parse cannot show that its job can no longer run: it is recorded with no last
+/// running second, and stays.
 @Test(.timeLimit(.minutes(1)))
 func anUnreadableRecordIsNeverPruned() throws {
   let scene = try ClientFleet()
   let jobID = String(repeating: "ab", count: 32)
-  try scene.database.withConnection {
-    try $0.run(
-      "INSERT INTO submitted_jobs (job_id, job_spec, recorded_at) VALUES (?1, x'01', 0)", .text(jobID))
-  }
   let jobs = SubmittedJobs(database: scene.database)
+  try jobs.record(
+    SealedJob(signed: Data([1]), jobID: jobID, recipients: [], leftOut: [], refused: []), at: 0)
+  #expect(try runnableUntil(of: jobID, in: scene.database) == .some(nil))
   #expect(try jobs.prune(at: Fleet.start + 3_650 * day, retainingFor: day) == 0)
   #expect(try jobs.spec(of: jobID) == Data([1]))
 }
 
-/// One prune looks at the oldest records only, at most ``SubmittedJobs/pruneBatch`` of them, so a submit is never
-/// held up by a long backlog.
+/// A record with no last running second, however it came to have none, is never pruned.
+@Test(.timeLimit(.minutes(1)))
+func aRecordWithNoLastRunningSecondIsNeverPruned() throws {
+  let scene = try ClientFleet()
+  let spec = try recordedSpec(in: scene.fleet, expiringAt: Fleet.start)
+  try scene.database.withConnection {
+    try $0.run(
+      "INSERT INTO submitted_jobs (job_id, job_spec, recorded_at, runnable_until) VALUES (?1, ?2, 0, NULL)",
+      .text(spec.jobID), .blob(spec.signed))
+  }
+  let jobs = SubmittedJobs(database: scene.database)
+  #expect(try jobs.prune(at: Fleet.start + 3_650 * day, retainingFor: day) == 0)
+  #expect(try jobs.spec(of: spec.jobID) == spec.signed)
+}
+
+/// One prune removes at most ``SubmittedJobs/pruneBatch`` records, the oldest first, so a submit is never held up by
+/// a long backlog.
 @Test(.timeLimit(.minutes(1)))
 func pruningTakesABoundedBatchOfTheOldestRecords() throws {
   let scene = try ClientFleet()
   let spec = try recordedSpec(in: scene.fleet, expiringAt: Fleet.start).signed
   let count = SubmittedJobs.pruneBatch + 1
-  try scene.database.withConnection { connection in
-    for index in 0..<count {
-      try connection.run(
-        "INSERT INTO submitted_jobs (job_id, job_spec, recorded_at) VALUES (?1, ?2, ?3)",
-        .text(String(format: "%064x", count - index)), .blob(spec), .integer(Fleet.start + Int64(index)))
-    }
-  }
+  try insert(
+    (0..<count).map { (String(format: "%064x", count - $0), spec, Fleet.start + Int64($0)) },
+    lastRunning: lastRunnableSecond(expiringAt: Fleet.start, maxRuntimeSeconds: 30), in: scene.database)
   let jobs = SubmittedJobs(database: scene.database)
   let now = Fleet.start + 90 * day
   #expect(try jobs.prune(at: now, retainingFor: day) == SubmittedJobs.pruneBatch)
-  let left = try scene.database.withConnection { connection in
-    try connection.rows("SELECT job_id FROM submitted_jobs", []) { try $0.text(0) }
-  }
-  #expect(left == [String(format: "%064x", 1)])
+  #expect(try jobIDs(in: scene.database) == [String(format: "%064x", 1)])
   #expect(try jobs.prune(at: now, retainingFor: day) == 1)
+}
+
+/// Records of jobs that could still run, however many and however old, never hold up a newer record that may go.
+@Test(.timeLimit(.minutes(1)))
+func recordsThatMayNotGoNeverHoldUpANewerOneThatMay() throws {
+  let scene = try ClientFleet()
+  let running = try recordedSpec(in: scene.fleet, expiringAt: Fleet.start, maxRuntimeSeconds: 3_650 * day)
+  let longRunning = lastRunnableSecond(expiringAt: Fleet.start, maxRuntimeSeconds: 3_650 * day)
+  try insert(
+    (0..<SubmittedJobs.pruneBatch).map { (String(format: "%064x", $0 + 1), running.signed, Int64($0)) },
+    lastRunning: longRunning, in: scene.database)
+  let ended = try recordedSpec(in: scene.fleet, expiringAt: Fleet.start)
+  let jobs = SubmittedJobs(database: scene.database)
+  try jobs.record(ended, at: Fleet.start)
+  #expect(try jobs.prune(at: Fleet.start + 90 * day, retainingFor: day) == 1)
+  #expect(try jobs.spec(of: ended.jobID) == nil)
+  #expect(try jobIDs(in: scene.database).count == SubmittedJobs.pruneBatch)
+}
+
+/// Records made before the client kept each one's last running second get it from their specs, a bounded batch at
+/// each prune, the oldest first; until then they have none, and are never pruned.
+@Test(.timeLimit(.minutes(1)))
+func recordsMadeBeforeTheirLastRunningSecondWasKeptAreFilledInWhenPruning() throws {
+  let directory = try TemporaryDirectory()
+  let fleet = try Fleet()
+  let earlier = DatabaseKind(
+    name: ClientDatabase.kind.name, applicationID: ClientDatabase.applicationID,
+    migrations: SQLiteReplayStore.migrations + RosterStore.migrations
+      + Array(ClientDatabase.clientMigrations.prefix(2)))
+  let ended = try fleet.unsealedJobSpec(expiringAt: Fleet.start)
+  let running = try fleet.unsealedJobSpec(expiringAt: Fleet.start, maxRuntimeSeconds: 3_650 * day)
+  let endedID = try SignedObject(parsing: ended).contentHash.lowercaseHex
+  let runningID = try SignedObject(parsing: running).contentHash.lowercaseHex
+  let unreadableID = String(repeating: "ab", count: 32)
+  let backlog = (0..<SubmittedJobs.pruneBatch).map { String(format: "%064x", $0 + 1) }
+  do {
+    let database = try StateDatabase.open(earlier, in: directory.path, at: Fleet.start)
+    try database.withConnection { connection throws in
+      let recent: Int64 = Fleet.start + 89 * day + 1
+      var rows: [(String, Data, Int64)] = [
+        (endedID, ended, 2), (runningID, running, 3), (unreadableID, Data([1]), 4),
+      ]
+      rows += backlog.map { id -> (String, Data, Int64) in (id, ended, recent) }
+      for (id, spec, recordedAt) in rows {
+        try connection.run(
+          "INSERT INTO submitted_jobs (job_id, job_spec, recorded_at) VALUES (?1, ?2, ?3)", .text(id),
+          .blob(spec),
+          .integer(recordedAt))
+      }
+    }
+  }
+  let database = try StateDatabase.open(ClientDatabase.kind, in: directory.path, at: Fleet.start + 1)
+  #expect(try unfilled(in: database).count == SubmittedJobs.pruneBatch + 3)
+  #expect(try runnableUntil(of: endedID, in: database) == .some(nil))
+
+  let jobs = SubmittedJobs(database: database)
+  let now = Fleet.start + 90 * day
+  // The oldest are filled in first: the ended one goes at once; the rest stay, the backlog within the retention.
+  #expect(try jobs.prune(at: now, retainingFor: day) == 1)
+  #expect(try jobs.spec(of: endedID) == nil)
+  #expect(
+    try runnableUntil(of: runningID, in: database)
+      == lastRunnableSecond(expiringAt: Fleet.start, maxRuntimeSeconds: 3_650 * day))
+  #expect(try runnableUntil(of: unreadableID, in: database) == .some(nil))
+  #expect(
+    try unfilled(in: database)
+      == [backlog[backlog.count - 1], backlog[backlog.count - 2], backlog[backlog.count - 3]].sorted())
+  #expect(try jobs.prune(at: now, retainingFor: day) == 0)
+  #expect(try unfilled(in: database).isEmpty)
+  #expect(try jobIDs(in: database) == ([runningID, unreadableID] + backlog).sorted())
+}
+
+/// Each row as it would have been recorded, with `lastRunning` as its last running second.
+private func insert(
+  _ rows: [(String, Data, Int64)], lastRunning: Int64, in database: Database
+) throws {
+  try database.withConnection { connection in
+    for (id, spec, recordedAt) in rows {
+      try connection.run(
+        "INSERT INTO submitted_jobs (job_id, job_spec, recorded_at, runnable_until) VALUES (?1, ?2, ?3, ?4)",
+        .text(id), .blob(spec), .integer(recordedAt), .integer(lastRunning))
+    }
+  }
+}
+
+private func jobIDs(in database: Database) throws -> [String] {
+  try database.withConnection { connection in
+    try connection.rows("SELECT job_id FROM submitted_jobs ORDER BY job_id") { try $0.text(0) }
+  }
+}
+
+private func unfilled(in database: Database) throws -> [String] {
+  try database.withConnection { connection in
+    try connection.rows("SELECT job_id FROM submitted_jobs_unfilled ORDER BY job_id") { try $0.text(0) }
+  }
+}
+
+/// The record's last running second: nil for no record, `.some(nil)` for a record with none.
+private func runnableUntil(of jobID: String, in database: Database) throws -> Int64?? {
+  try database.withConnection { connection in
+    try connection.row("SELECT runnable_until FROM submitted_jobs WHERE job_id = ?1", [.text(jobID)]) {
+      try $0.optionalInteger(0)
+    }
+  }
 }
 
 /// A pruned job reads as one this client never recorded: its result is not called verified.

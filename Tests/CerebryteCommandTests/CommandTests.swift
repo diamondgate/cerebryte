@@ -402,14 +402,18 @@ func aPruneThatFailsIsLoggedAndTheJobIsSubmittedAllTheSame() async throws {
   }
 }
 
-/// Records each spec in the client's database as if it had been submitted at its time.
+/// Records each spec in the client's database as if it had been submitted at its time by a client from before it
+/// kept each record's last running second, which pruning then fills in.
 private func recordSpecs(_ specs: [(spec: Data, at: Int64)], in scene: CommandScene) throws {
   try StateDatabase.open(ClientDatabase.kind, in: scene.state.path, at: Fleet.start).withConnection {
     connection in
     for (spec, at) in specs {
+      let id = try SignedObject(parsing: spec).contentHash.lowercaseHex
       try connection.run(
-        "INSERT INTO submitted_jobs (job_id, job_spec, recorded_at) VALUES (?1, ?2, ?3)",
-        .text(try SignedObject(parsing: spec).contentHash.lowercaseHex), .blob(spec), .integer(at))
+        "INSERT INTO submitted_jobs (job_id, job_spec, recorded_at) VALUES (?1, ?2, ?3)", .text(id),
+        .blob(spec),
+        .integer(at))
+      try connection.run("INSERT INTO submitted_jobs_unfilled (job_id) VALUES (?1)", .text(id))
     }
   }
 }

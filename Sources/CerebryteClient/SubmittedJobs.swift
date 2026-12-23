@@ -6,10 +6,12 @@ import Foundation
 /// The job specs this client signed and submitted, each by its job id, the spec's content hash. A result is judged
 /// against the spec the client signed (``ResultCheck``): who its payload was sealed to and what it asked for, which
 /// the coordinator's record of the job only claims. The spec is recorded before it is sent, so one whose submission
-/// went unanswered is recorded too. A record is pruned once its job can no longer run and the retention has passed
-/// since it was recorded; a job without one reads `job_spec_not_held`, as one submitted elsewhere does.
+/// went unanswered is recorded too, with the last second its job could still run. A record is pruned once that second
+/// and the retention since it was recorded have both passed; a job without one reads `job_spec_not_held`, as one
+/// submitted elsewhere does.
 public struct SubmittedJobs: Sendable {
-  /// Records looked at per prune, the oldest first, so pruning never makes one submit slow.
+  /// Records removed per prune, the oldest first, and records filled in per prune, so pruning never makes one submit
+  /// slow.
   public static let pruneBatch = 256
 
   /// How long past its spec's expiry, by this client's clock as it prunes, a worker may still begin a job: the 120 s
@@ -27,14 +29,16 @@ public struct SubmittedJobs: Sendable {
 
   public init(database: Database) { self.database = database }
 
-  /// Records `job`'s spec; recording it again keeps the first, which holds the same bytes.
+  /// Records `job`'s spec with its last running second; recording it again keeps the first, which holds the same
+  /// bytes.
   public func record(_ job: SealedJob, at now: Int64) throws(SubmittedJobsUnavailable) {
+    let lastRunning = Self.lastRunningSecond(of: job.signed).map(SQLiteValue.integer) ?? .null
     try stored { connection in
       try connection.run(
         """
-        INSERT INTO submitted_jobs (job_id, job_spec, recorded_at) VALUES (?1, ?2, ?3)
+        INSERT INTO submitted_jobs (job_id, job_spec, recorded_at, runnable_until) VALUES (?1, ?2, ?3, ?4)
         ON CONFLICT (job_id) DO NOTHING
-        """, .text(job.jobID), .blob(job.signed), .integer(now))
+        """, .text(job.jobID), .blob(job.signed), .integer(now), lastRunning)
     }
   }
 
@@ -47,45 +51,62 @@ public struct SubmittedJobs: Sendable {
     }
   }
 
-  /// Removes, in one transaction, the records among the oldest ``pruneBatch`` recorded more than `retention` seconds
-  /// before `now` whose jobs can no longer run at `now`; answers how many it removed. A record whose spec does not
-  /// parse is kept, since nothing shows that its job has ended. `now` must be read while a session the coordinator
-  /// accepted is open, which bounds this client's clock (``latestStartPastExpiry``).
+  /// Removes, in one transaction, the oldest ``pruneBatch`` records whose jobs can no longer run at `now` and that
+  /// were recorded more than `retention` seconds before it; answers how many it removed. Records that may not go yet,
+  /// however many, hold none of the others up. First, in the same transaction, it fills in the last running second
+  /// of the oldest ``pruneBatch`` records made before the client kept it. A record with none, as one whose spec does
+  /// not parse, is never removed. `now` must be read while a session the coordinator accepted is open, which bounds
+  /// this client's clock (``latestStartPastExpiry``).
   public func prune(at now: Int64, retainingFor retention: Int64) throws(SubmittedJobsUnavailable) -> Int {
-    let (recordedBefore, overflow) = now.subtractingReportingOverflow(retention)
-    guard !overflow else { return 0 }
-    return try stored { connection in
+    try stored { connection in
       try connection.transaction {
-        let candidates = try connection.rows(
+        try Self.fillIn(in: connection)
+        let (recordedBefore, overflow) = now.subtractingReportingOverflow(retention)
+        guard !overflow else { return 0 }
+        try connection.run(
           """
-          SELECT job_id, job_spec FROM submitted_jobs WHERE recorded_at < ?1
-          ORDER BY recorded_at, job_id LIMIT ?2
-          """, [.integer(recordedBefore), .integer(Int64(Self.pruneBatch))]
-        ) { (id: try $0.text(0), spec: try $0.blob(1)) }
-        var pruned = 0
-        for candidate in candidates where Self.canNoLongerRun(candidate.spec, at: now) {
-          try connection.run("DELETE FROM submitted_jobs WHERE job_id = ?1", .text(candidate.id))
-          pruned += 1
-        }
-        return pruned
+          DELETE FROM submitted_jobs WHERE job_id IN (
+            SELECT job_id FROM submitted_jobs WHERE recorded_at < ?1 AND runnable_until < ?2
+            ORDER BY recorded_at, job_id LIMIT ?3)
+          """, .integer(recordedBefore), .integer(now), .integer(Int64(Self.pruneBatch)))
+        return connection.changes
       }
     }
   }
 
-  /// Whether the job of `spec` can no longer run at `now`: no worker begins it later than
-  /// ``latestStartPastExpiry`` past its expiry, nor runs it longer than its maximum runtime, plus the
-  /// ``runtimeGrace``. A time past the end of the integers is never reached.
-  static func canNoLongerRun(_ spec: Data, at now: Int64) -> Bool {
+  /// Fills in the last running second of the oldest ``pruneBatch`` records still to be filled in, from their specs.
+  private static func fillIn(in connection: Connection) throws {
+    let unfilled = try connection.rows(
+      """
+      SELECT u.job_id, s.job_spec FROM submitted_jobs_unfilled AS u
+      LEFT JOIN submitted_jobs AS s ON s.job_id = u.job_id
+      ORDER BY s.recorded_at, u.job_id LIMIT ?1
+      """, [.integer(Int64(pruneBatch))]
+    ) { (id: try $0.text(0), spec: try $0.optionalBlob(1)) }
+    for record in unfilled {
+      if let lastRunning = record.spec.flatMap(lastRunningSecond(of:)) {
+        try connection.run(
+          "UPDATE submitted_jobs SET runnable_until = ?2 WHERE job_id = ?1", .text(record.id),
+          .integer(lastRunning))
+      }
+      try connection.run("DELETE FROM submitted_jobs_unfilled WHERE job_id = ?1", .text(record.id))
+    }
+  }
+
+  /// The last second the job of `spec` could still run: no worker begins it later than ``latestStartPastExpiry``
+  /// past its expiry, nor runs it longer than its maximum runtime, plus the ``runtimeGrace``. Nil, for never, when
+  /// the spec does not parse or the sum is past the end of the integers.
+  static func lastRunningSecond(of spec: Data) -> Int64? {
     guard let object = try? SignedObject(parsing: spec),
       let body = try? StrictJSONBody.decode(JobSpecBody.self, from: object.body)
-    else { return false }
+    else { return nil }
     var lastRunning = object.header.expiresAt
     for addend in [latestStartPastExpiry, body.schedule.maxRuntimeSeconds, runtimeGrace] {
       let (sum, overflow) = lastRunning.addingReportingOverflow(addend)
-      guard !overflow else { return false }
+      guard !overflow else { return nil }
       lastRunning = sum
     }
-    return now > lastRunning
+    return lastRunning
   }
 
   private func stored<T: Sendable>(
