@@ -5,7 +5,7 @@ the macOS SDK they build against, and the targets Package.swift declares on Linu
 Usage:
   scripts/ci_toolchains.py macos-swift WORKFLOW     # the Swift of the macOS shard job's runner, e.g. 6.3.3
   scripts/ci_toolchains.py sdk-major WORKFLOW       # the macOS major version of that runner, e.g. 26
-  scripts/ci_toolchains.py linux-swift WORKFLOW     # the Swift of the Linux job's image tag, e.g. 6.2
+  scripts/ci_toolchains.py linux-swift WORKFLOW     # the Swift of the Linux jobs' image tag, e.g. 6.2
   scripts/ci_toolchains.py installed WANTED < LIST  # the newest Swift in `swiftly list` output matching WANTED
   scripts/ci_toolchains.py sdk MAJOR DIR...         # the newest MacOSX<MAJOR>.x SDK in the directories
   scripts/ci_toolchains.py portable-targets PACKAGE # the targets declared before `#if os(macOS)`, one per line
@@ -26,7 +26,6 @@ MACOS_RUNNER_SWIFT = {"macos-26": "6.3.3"}
 
 MACOS_BUILD_JOB = "macos-build"
 MACOS_JOB = "macos-shard"
-LINUX_JOB = "linux"
 
 
 class Missing(Exception):
@@ -56,6 +55,14 @@ def job_value(workflow, job, key):
     raise Missing(f"swift.yml's job '{job}' has no '{key}'")
 
 
+def workflow_env(workflow, key):
+    """The value of `key` in the workflow-level `env:`, which all jobs share."""
+    found = re.search(rf"^env:\n(?:(?:  .*)?\n)*?  {re.escape(key)}:[ \t]*(\S+)", workflow, re.MULTILINE)
+    if not found:
+        raise Missing(f"swift.yml has no workflow-level '{key}'")
+    return found.group(1).strip("'\"")
+
+
 def macos_runner(workflow):
     return job_value(workflow, MACOS_JOB, "runs-on")
 
@@ -79,7 +86,7 @@ def sdk_major(workflow):
 
 
 def linux_swift(workflow):
-    image = job_value(workflow, LINUX_JOB, "SWIFT_IMAGE")
+    image = workflow_env(workflow, "SWIFT_IMAGE")
     found = re.match(r"^swift:(\d+\.\d+(?:\.\d+)?)\b", image)
     if not found:
         raise Missing(f"swift.yml's Linux image '{image}' names no Swift version")

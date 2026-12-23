@@ -1,6 +1,6 @@
 # The `cerebryte` command-line client
 
-Status: implemented at M0 for an enrolled operator device on a Mac, reaching a coordinator on the same Mac over loopback. The commands below are all it has: `logs`, `drain`, `seal` and `unseal` do not exist yet.
+Status: implemented at M0 for an enrolled operator device on a Mac. It names its coordinator by an IP address, on the same Mac or another, but the coordinator listens on loopback only for now, so it is reached on the same Mac. The commands below are all it has: `logs`, `drain`, `seal` and `unseal` do not exist yet.
 
 `cerebryte` is how an operator works with a fleet from their own Mac. It enrolls the Mac as an `operator-device` identity, then submits, lists, reads and cancels that identity's jobs and reads the scheduling policy and the coordinator's metrics. It holds no authority of its own: every job and cancel it sends is signed by the device's key and checked by the workers that act on it ([architecture.md](architecture.md#principle-the-coordinator-holds-no-authority)), and every read is answered under the grants the roster gives the device ([permissions.md](permissions.md)).
 
@@ -26,7 +26,7 @@ Every command takes `--help`. `cerebryte help <command>` shows the same.
 | Option | Default | Meaning |
 |---|---|---|
 | `--state-directory <path>` | `$CEREBRYTE_STATE_DIRECTORY`, else `~/Library/Application Support/cerebryte` | The client's state directory ([below](#state-directory)). An absolute path. |
-| `--coordinator <url>` | `http://127.0.0.1:23732` | The coordinator: plain HTTP to a loopback address literal on this Mac, such as `http://127.0.0.1:<port>` or `http://[::1]:<port>`. Names, including `localhost`, other addresses and `https` are refused before anything is sent. |
+| `--coordinator <url>` | `http://127.0.0.1:23732` | The coordinator: plain HTTP to an IP address and its port, such as `http://127.0.0.1:<port>` on this Mac, or `http://192.0.2.10:<port>` or `http://[2001:db8::10]:<port>` on another. An IPv4 address is written out in full, in plain decimal. Names, including `localhost`, are refused, and so are `https`, credentials, a path, a query, a zone id, and an unspecified, multicast, broadcast or IPv4-mapped address, all before anything is sent. `enroll` sends to it too. The address carries no authority: every other command travels in an encrypted session, and enrollment is checked against the bundle ([Sessions](#sessions), [Enrollment](#enrollment)). |
 | `--json` | off | Print the API's JSON answer, unchanged, instead of text ([Output](#output)). |
 | `--verbose` | off | Log the client's session and roster events to standard error ([Logging](#logging)). |
 | `--clock-offset-warning-seconds <n>` | 5 | Warn on standard error when a session shows the coordinator's clock further than this from this one ([Sessions](#sessions)). 2 to 120. `enroll`, which opens no session, checks it but has its own limit, `--clock-offset-limit-seconds` ([Enrollment](#enrollment)). |

@@ -5,13 +5,14 @@
 # toolchains".
 #
 # macos_test mirrors the steps of the macos-build and macos-shard jobs in .github/workflows/swift.yml: change them
-# together.
-# scripts/ci_toolchains_test.py fails when the commands this relies on leave that job.
+# together. linux_build mirrors the compile of the linux-build job. The Linux shards have no mirror: their tests run
+# only on Linux.
+# scripts/ci_toolchains_test.py fails when the commands this relies on leave those jobs.
 #
 # Usage:
 #   scripts/ci-toolchains.sh check                     # are swiftly, CI's two toolchains and their SDK installed?
 #   scripts/ci-toolchains.sh macos-test [--shard N/M]  # the macOS shard job: build and test, or test shard N of M
-#   scripts/ci-toolchains.sh linux-build               # build each target the Linux job has, one at a time
+#   scripts/ci-toolchains.sh linux-build               # build each target the Linux build job has, one at a time
 set -euo pipefail
 
 repo_root="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
@@ -170,7 +171,7 @@ macos_test() {
 }
 
 # Package.swift declares only these targets on Linux. Built one at a time, as `swift build` here would build the
-# macOS targets too; with the C flags of the Linux job, so the build matches it.
+# macOS targets too; with the C flags of the Linux build job, so the build matches it.
 linux_build() {
   local target targets=()
   [[ $# -eq 0 ]] || usage

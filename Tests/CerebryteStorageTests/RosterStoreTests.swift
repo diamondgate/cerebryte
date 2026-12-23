@@ -1,6 +1,7 @@
 import CerebryteProtocol
 import CerebryteTestSupport
 import Foundation
+import Synchronization
 import Testing
 
 @testable import CerebryteStorage
@@ -258,6 +259,21 @@ private let storedRosters: StaticString = """
   try node.database.withConnection { try $0.execute("DROP TRIGGER temp.fail_roster") }
   #expect(try node.store.adopt(node.fleet.roster.encoded, onto: nil).adopted)
   #expect(try node.scalar("SELECT count(*) FROM replay_entries") == 1)
+}
+
+// The store tells its owner the error behind `store_unavailable`, which the thrown error does not carry.
+@Test(.timeLimit(.minutes(1))) func aStoreFailureIsToldToTheOwnerWithItsError() throws {
+  let node = try Node()
+  try node.database.withConnection { connection in
+    try connection.execute(
+      "CREATE TEMP TRIGGER fail_roster BEFORE INSERT ON rosters BEGIN SELECT RAISE(ABORT, 'injected'); END")
+  }
+  let told = Mutex<[SQLiteError]>([])
+  let store = RosterStore(
+    database: node.database, trust: node.fleet.fleetTrust, clock: node.fleet.clock,
+    storeFailed: { error in told.withLock { $0 += [error as? SQLiteError].compactMap { $0 } } })
+  #expect(throws: RosterStoreError.storeUnavailable) { try store.adopt(node.fleet.roster.encoded, onto: nil) }
+  #expect(told.withLock { $0.map(\.kind) } == [.constraint])
 }
 
 @Test(.timeLimit(.minutes(1))) func aSequenceStopsAtItsFirstRefusalAndKeepsWhatCameBefore() throws {

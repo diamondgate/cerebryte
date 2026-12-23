@@ -344,6 +344,19 @@ public enum ScrapeResult: String, MetricLabelEnum {
   case failed
 }
 
+/// The kind of a storage error, as SQLite's own kinds are named (`SQLiteError.Kind`), or `other` for an error that is
+/// not SQLite's.
+public enum StoreErrorKind: String, MetricLabelEnum {
+  case busy, constraint, corrupt, full
+  case readOnly = "read_only"
+  case notADatabase = "not_a_database"
+  case cannotOpen = "cannot_open"
+  case typeMismatch = "type_mismatch"
+  case unsupportedVersion = "unsupported_version"
+  case rolledBack = "rolled_back"
+  case misuse, other
+}
+
 /// A listener of the process: the control API's, or the scrape listener.
 public enum ListenerLabel: String, MetricLabelEnum {
   case api, scrape

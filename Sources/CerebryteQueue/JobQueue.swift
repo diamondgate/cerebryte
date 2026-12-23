@@ -31,6 +31,7 @@ public actor JobQueue {
   private let sleeper: any Clock<Duration>
   let alerts: @Sendable (QueueAlert) -> Void
   let notices: @Sendable (QueueNotice) -> Void
+  private let storeErrors: StoreErrorReporter
   /// How long an alive node that may run jobs goes without a valid prekey before `node_without_prekey` is raised.
   public nonisolated let nodeWithoutPrekeyAfter: Int64
   /// How many of a job's offers a node may refuse because its clock refuses new work before it is excluded from the
@@ -142,7 +143,11 @@ public actor JobQueue {
   ) {
     self.database = database
     self.gate = RequestGate(roster: roster, clock: clock, replayStore: SQLiteReplayStore(database: database))
-    self.rosters = RosterStore(database: database, trust: roster.fleet, clock: clock)
+    let storeErrors = StoreErrorReporter(
+      metrics: metrics, notices: notices, now: { wholeSeconds(clock.now()) })
+    self.storeErrors = storeErrors
+    self.rosters = RosterStore(
+      database: database, trust: roster.fleet, clock: clock, storeFailed: { storeErrors.report($0) })
     self.clock = clock
     self.sleeper = sleeper
     self.alerts = alerts
@@ -2114,6 +2119,7 @@ public actor JobQueue {
     } catch let rejection as QueueRejection {
       throw rejection
     } catch {
+      storeErrors.report(error)
       throw .storeUnavailable
     }
   }
