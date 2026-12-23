@@ -703,12 +703,16 @@ func aStateDirectoryAnotherCommandHoldsIsBusy() async throws {
 private final class LosingCarrier: SessionCarrier, EnrollmentTransport {
   private let inner: APICarrier<Client>
   private let losing: Set<Int>
+  private let refusing: Set<Int>
   private let exchanges = Mutex(0)
 
-  /// - Parameter losing: the exchanges whose answers are lost, counted from 1.
-  init(_ address: CoordinatorAddress, losingExchange losing: Int...) {
+  /// - Parameters:
+  ///   - losing: the exchanges whose answers are lost, counted from 1.
+  ///   - refusing: the exchanges whose connection is refused, so nothing of them is sent, counted from 1.
+  init(_ address: CoordinatorAddress, losingExchange losing: Int..., refusingExchange refusing: [Int] = []) {
     inner = APICarrier(address: address, logger: Logger(label: "test"))
     self.losing = Set(losing)
+    self.refusing = Set(refusing)
   }
 
   func directory(_ request: Data) async throws -> CarrierAnswer<DeliveredRosters> {
@@ -719,11 +723,12 @@ private final class LosingCarrier: SessionCarrier, EnrollmentTransport {
   func open(_ hello: Data) async throws -> CarrierAnswer<Data> { try await inner.open(hello) }
 
   func exchange(_ frame: Data) async throws -> CarrierAnswer<Data?> {
-    let answer = try await inner.exchange(frame)
     let number = exchanges.withLock { count in
       count += 1
       return count
     }
+    if refusing.contains(number) { throw RequestNotSent() }
+    let answer = try await inner.exchange(frame)
     if losing.contains(number) { throw URLError(.networkConnectionLost) }
     return answer
   }
@@ -749,6 +754,24 @@ func aLostAnswerIsAnUnknownOutcome() async throws {
       ran.error
         == "cerebryte: outcome_unknown (coordinator_unreachable): no answer came back, so the request may have "
         + "run; job \(id) may have been submitted: check with `cerebryte status \(id)`\n")
+  }
+}
+
+/// A submission whose connection was refused never left: the command says it was not submitted, apart from a lost
+/// answer, and a later submission may be tried again.
+@Test(.timeLimit(.minutes(1)))
+func aRefusedConnectionMeansTheJobWasNotSubmitted() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    // The finish, the directory request, then the submission.
+    let ran = await scene.run(
+      ["submit"], at: coordinator, carrier: { address, _ in LosingCarrier(address, refusingExchange: [3]) })
+    #expect(ran.status == 3)
+    #expect(ran.output.isEmpty)
+    #expect(ran.error.hasPrefix("cerebryte: coordinator_unreachable: no answer from "), "\(ran.error)")
+    #expect(ran.error.contains("; job "), "\(ran.error)")
+    #expect(ran.error.hasSuffix(" was not submitted\n"), "\(ran.error)")
+    #expect(await scene.run(["jobs"], at: coordinator).output == "no jobs\n")
   }
 }
 
