@@ -100,7 +100,11 @@ class WorkflowTests(unittest.TestCase):
 
     def test_the_shell_script_still_matches_the_shard_jobs_commands(self):
         with open(os.path.join(HERE, "..", ".github", "workflows", "swift.yml")) as file:
-            job = "\n".join(ci_toolchains.job_lines(file.read(), ci_toolchains.MACOS_JOB))
+            workflow = file.read()
+        job = "\n".join(
+            ci_toolchains.job_lines(workflow, ci_toolchains.MACOS_BUILD_JOB)
+            + ci_toolchains.job_lines(workflow, ci_toolchains.MACOS_JOB)
+        )
         for command in (
             "swift format lint --strict --recursive Sources Tests Package.swift Plugins",
             "python3 -m unittest discover -s scripts -p '*_test.py'",
@@ -114,7 +118,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn(
                 command,
                 job,
-                msg=f"the macos-shard job in swift.yml no longer runs `{command}`: update macos_test in "
+                msg=f"the macos-build and macos-shard jobs in swift.yml no longer run `{command}`: update macos_test in "
                 "scripts/ci-toolchains.sh, which mirrors it, and this list",
             )
 
