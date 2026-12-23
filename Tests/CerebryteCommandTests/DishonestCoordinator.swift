@@ -50,16 +50,24 @@ final class RecordedRequests: Sendable {
     /// The operation's path template, such as `/jobs/{jobId}/cancel`.
     let path: String
     let body: Data
-    /// The answer's body.
-    let response: Data
+    /// The answer's body; empty while there is none, as for a request whose handler threw or has not returned.
+    fileprivate(set) var response = Data()
   }
 
   private let recorded = Mutex<[Request]>([])
 
   var all: [Request] { recorded.withLock { $0 } }
 
-  fileprivate func record(_ request: Request) {
-    recorded.withLock { $0.append(request) }
+  /// Records `request` as it is received; the number to give its answer.
+  fileprivate func record(_ request: Request) -> Int {
+    recorded.withLock { recorded in
+      recorded.append(request)
+      return recorded.count - 1
+    }
+  }
+
+  fileprivate func answered(_ number: Int, with response: Data) {
+    recorded.withLock { $0[number].response = response }
   }
 }
 
@@ -158,9 +166,10 @@ private struct SubstitutingTransport: ServerTransport {
   ) -> Handler {
     { request, body, metadata in
       let bytes = try await collected(body)
+      let number = recording.record(.init(method: method, path: path, body: bytes ?? Data()))
       let (response, answer) = try await handler(request, bytes.map { HTTPBody($0) }, metadata)
       let answered = try await collected(answer)
-      recording.record(.init(method: method, path: path, body: bytes ?? Data(), response: answered ?? Data()))
+      recording.answered(number, with: answered ?? Data())
       return (response, answered.map { HTTPBody($0) })
     }
   }
