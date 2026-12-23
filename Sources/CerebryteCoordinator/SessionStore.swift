@@ -403,8 +403,14 @@ final class SessionStore: Sendable {
     } catch {
       switch error {
       case .rejected(let rejection):
-        if rejection.followsOpening { end(id, open, .frameRejected) }
-        frameRejected(rejection, in: id, of: open.peer.id)
+        // The channel's own end decides, not a second reading of the reason. A close sealed meanwhile ends it as
+        // `closed`, so a frame that did not open never ends the session here.
+        if open.session.end == .frameRejected {
+          end(id, open, .frameRejected)
+          frameRejectedAfterOpening(rejection, in: id, of: open.peer.id)
+        } else {
+          frameRejectedBeforeOpening(rejection, in: id, of: open.peer.id)
+        }
         throw .frame(rejection)
       case .ended(let reason):
         end(id, open, SessionCloseReason(reason))
@@ -622,9 +628,18 @@ final class SessionStore: Sendable {
     }
   }
 
-  /// Counts a refused frame of an open session, and raises `session_frame_rejected` at most once per window whatever
-  /// session it names: anyone who has seen a session id can send one as often as they like.
-  private func frameRejected(_ rejection: FrameRejection, in id: SessionID, of peer: String) {
+  /// Counts a frame of an open session that opened and broke the rules, and raises `session_frame_rejected` every
+  /// time: only the peer can seal a frame that opens, and each ends its session, so the hello and session limits bound
+  /// them, and a flood of frames that do not open cannot hide one.
+  private func frameRejectedAfterOpening(_ rejection: FrameRejection, in id: SessionID, of peer: String) {
+    countEnvelopeReject(rejection.rawValue)
+    alerts.raise(
+      .sessionFrameRejected, ["session_id": "\(id)", "peer": "\(peer)", "reason": "\(rejection.rawValue)"])
+  }
+
+  /// Counts a refused frame of an open session that did not open, and raises `session_frame_rejected` at most once per
+  /// window whatever session it names: anyone who has seen a session id can send one as often as they like.
+  private func frameRejectedBeforeOpening(_ rejection: FrameRejection, in id: SessionID, of peer: String) {
     countEnvelopeReject(rejection.rawValue)
     let now = self.now
     guard let suppressed = alarms.withLock({ $0.frameRejected(at: now) }) else { return }

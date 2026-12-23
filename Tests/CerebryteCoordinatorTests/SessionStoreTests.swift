@@ -364,6 +364,63 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   }
 }
 
+/// A request frame sealed in `session`'s context whose padding breaks its rules: it opens, then is refused.
+private func brokenPadding(_ session: InitiatorSession) throws -> Data {
+  let payload = try #require(SessionRequest(method: "GET", path: "/jobs").encoded)
+  var plaintext = try #require(SealedBox.padded(payload))
+  plaintext[plaintext.count - 1] = 1
+  return try session.channel.withLock { channel in
+    let header = FrameHeader(type: .request, sessionID: channel.sessionID, counter: UInt32(channel.sent))
+    var writer = ByteWriter()
+    writer.append(header.encoded)
+    writer.appendLong(try channel.sender.seal(plaintext, authenticating: header.encoded))
+    channel.sent += 1
+    return writer.bytes
+  }
+}
+
+/// A frame that opens and then breaks the rules of its padding ends its session as the channel did, at once.
+@Test(.timeLimit(.minutes(1))) func aFrameThatOpensWithBrokenPaddingEndsItsSession() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  let session = try openSession(sessions, scene)
+  #expect(throws: SessionRefusal.frame(.invalidPadding)) { try sessions.receive(try brokenPadding(session)) }
+  #expect(log.closeReasons == ["frame_rejected"])
+  #expect(sessions.activeCount == 0)
+}
+
+/// A frame that opens and breaks the rules can come only from the session's peer, and ends its session, so each is
+/// raised: a flood of frames that do not open, which anyone can send, does not hide it in their window, nor do they
+/// count it among those suppressed.
+@Test(.timeLimit(.minutes(1))) func aFrameThatOpensAndBreaksTheRulesIsRaisedEveryTime() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  var settings = SessionSettings()
+  settings.refusalAlertWindowSeconds = 60
+  let sessions = store(scene, settings, log: log)
+  let session = try openSession(sessions, scene)
+  let other = try openSession(sessions, scene, as: Fleet.agent)
+  let third = try openSession(sessions, scene)
+  var altered = try third.seal(SessionRequest(method: "GET", path: "/jobs"))
+  altered[altered.count - 1] ^= 1
+  for _ in 0..<10 {
+    #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(altered) }
+  }
+  let notARequest = try other.channel.withLock { channel in try channel.seal(.request, Data([0xFF])) }
+  #expect(throws: SessionRefusal.frame(.invalidMessage)) { try sessions.receive(notARequest) }
+  #expect(throws: SessionRefusal.frame(.invalidPadding)) { try sessions.receive(try brokenPadding(session)) }
+  let raised = log.alerts("session_frame_rejected")
+  #expect(
+    raised.map { $0["reason"]?.description } == ["frame_unseal_failed", "invalid_message", "invalid_padding"])
+  #expect(raised.map { $0["peer"]?.description } == [Fleet.laptop, Fleet.agent, Fleet.laptop])
+  #expect(raised.map { $0["suppressed"]?.description } == ["0", nil, nil])
+
+  scene.clock.advance(by: 60)
+  #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(altered) }
+  #expect(log.alerts("session_frame_rejected").last?["suppressed"]?.description == "9")
+}
+
 /// A response too large for a frame is answered with the fallback instead, and the session goes on.
 @Test(.timeLimit(.minutes(1))) func aResponseTooLargeForAFrameIsAnsweredWithTheFallback() throws {
   let scene = try SessionScene()
