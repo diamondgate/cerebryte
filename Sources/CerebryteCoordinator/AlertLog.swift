@@ -67,8 +67,10 @@ extension CoordinatorServer {
           ])
       case .heartbeatCreditFailed(let node, let reason):
         logger.warning("heartbeat_credit_failed", metadata: ["node_id": "\(node)", "reason": "\(reason)"])
-      case .storeError(let kind, let code, let message):
-        var metadata: Logger.Metadata = ["kind": "\(kind)", "message": "\(message)"]
+      case .storeError(let kind, let code, let message, let suppressed):
+        var metadata: Logger.Metadata = [
+          "kind": "\(kind)", "message": "\(message)", "suppressed": "\(suppressed)",
+        ]
         metadata["code"] = code.map { "\($0)" }
         logger.warning("store_error", metadata: metadata)
       case .clockOffsetRefusedShareCleared(let refused, let measured):

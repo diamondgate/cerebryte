@@ -1,4 +1,5 @@
 import CerebryteJobs
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteStorage
 import CerebryteTestSupport
@@ -732,9 +733,13 @@ func aHeartbeatInFlightAsTheOfferLapsesNeitherRunsTheJobTwiceNorRaisesAnAlert(sa
 
 // MARK: The error behind store_unavailable
 
-func storeErrors(_ harness: Harness) -> [(kind: String, code: Int32?, message: String)] {
+func storeErrors(_ harness: Harness) -> [(kind: String, code: Int32?, message: String, suppressed: Int)] {
   harness.notices.all.compactMap {
-    if case .storeError(let kind, let code, let message) = $0 { (kind, code, message) } else { nil }
+    if case .storeError(let kind, let code, let message, let suppressed) = $0 {
+      (kind, code, message, suppressed)
+    } else {
+      nil
+    }
   }
 }
 
@@ -755,8 +760,8 @@ func storeErrors(_ harness: Harness) -> [(kind: String, code: Int32?, message: S
 
 @Test(.timeLimit(.minutes(1))) func aStoreErrorNoticeBoundsTheMessage() {
   let notice = QueueNotice.storeError(
-    SQLiteError(kind: .full, code: 13, message: String(repeating: "x", count: 5_000)))
-  guard case .storeError(let kind, let code, let message) = notice else {
+    SQLiteError(kind: .full, code: 13, message: String(repeating: "x", count: 5_000)), suppressed: 0)
+  guard case .storeError(let kind, let code, let message, _) = notice else {
     Issue.record("not a store error")
     return
   }
@@ -767,5 +772,37 @@ func storeErrors(_ harness: Harness) -> [(kind: String, code: Int32?, message: S
 
 @Test(.timeLimit(.minutes(1))) func aStoreErrorOfNoSQLiteKindIsNoticedAsOther() {
   struct Odd: Error, CustomStringConvertible { let description = "odd" }
-  #expect(QueueNotice.storeError(Odd()) == .storeError(kind: "other", code: nil, message: "odd"))
+  #expect(
+    QueueNotice.storeError(Odd(), suppressed: 2)
+      == .storeError(kind: "other", code: nil, message: "odd", suppressed: 2))
+}
+
+@Test(.timeLimit(.minutes(1))) func everyKindOfSQLiteErrorIsAMetricLabel() {
+  for kind in SQLiteError.Kind.allCases {
+    #expect(StoreErrorKind(rawValue: kind.rawValue) != nil, "\(kind.rawValue)")
+  }
+}
+
+// A full disk fails every request: each failure is counted, and one of its kind is noticed per window, with the
+// number not noticed since the last.
+@Test(.timeLimit(.minutes(1))) func aHundredStoreFailuresOfOneKindAreCountedAndNoticedOnce() async throws {
+  let harness = try Harness()
+  try harness.database.withConnection { connection in
+    try connection.run(
+      "CREATE TEMP TRIGGER crash BEFORE INSERT ON jobs BEGIN SELECT RAISE(ABORT, 'crash'); END")
+  }
+  for index in 1...100 {
+    await expectRejection(.storeUnavailable) {
+      try await harness.queue.submit(try harness.fleet.jobSpec())
+    }
+    if index == 1 { #expect(storeErrors(harness).map(\.suppressed) == [0]) }
+  }
+  #expect(storeErrors(harness).count == 1)
+  #expect(harness.queue.metrics.series(MetricCatalog.storeErrorsTotal) == [["kind": "constraint"]: 100])
+  harness.clock.advance(by: TimeInterval(StoreErrorReporter.logWindowSeconds))
+  await expectRejection(.storeUnavailable) {
+    try await harness.queue.submit(try harness.fleet.jobSpec())
+  }
+  #expect(storeErrors(harness).map(\.suppressed) == [0, 99])
+  #expect(harness.queue.metrics.series(MetricCatalog.storeErrorsTotal) == [["kind": "constraint"]: 101])
 }

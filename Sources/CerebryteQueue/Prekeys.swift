@@ -75,8 +75,9 @@ public enum QueueNotice: Equatable, Sendable {
   case heartbeatCreditFailed(node: String, reason: String)
   /// A storage error the queue answered as `store_unavailable`: the SQLite kind and extended result code, nil for
   /// an error that is not SQLite's, and its message cut to ``storeErrorMessageLimit``. SQLite's message may quote
-  /// statement text but never a bound value, so nothing of the request is in it.
-  case storeError(kind: String, code: Int32?, message: String)
+  /// statement text but never a bound value, so nothing of the request is in it. Of each kind one is noticed per
+  /// window; `suppressed` is the number of its kind not noticed since the last.
+  case storeError(kind: String, code: Int32?, message: String, suppressed: Int)
   /// The share of measured nodes standing `refused` is no longer past its threshold after it was raised.
   case clockOffsetRefusedShareCleared(refused: Int64, measured: Int64)
 }
@@ -86,11 +87,12 @@ extension QueueNotice {
   public static let storeErrorMessageLimit = 200
 
   /// The notice for `error`, the failure the queue answers as `store_unavailable`.
-  public static func storeError(_ error: any Error) -> QueueNotice {
+  public static func storeError(_ error: any Error, suppressed: Int) -> QueueNotice {
     let sqlite = error as? SQLiteError
     return .storeError(
       kind: sqlite?.kind.rawValue ?? "other", code: sqlite?.code,
-      message: String("\(sqlite?.message ?? "\(error)")".prefix(storeErrorMessageLimit)))
+      message: String("\(sqlite?.message ?? "\(error)")".prefix(storeErrorMessageLimit)),
+      suppressed: suppressed)
   }
 }
 
