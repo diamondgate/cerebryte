@@ -144,7 +144,7 @@ Each direction counts its own frames from 0. The initiator's finish is its frame
 
 ### Opening a frame
 
-A party checks each frame in this order and stops at the first failure. Every refusal ends the session.
+A party checks each frame of an open session in this order and stops at the first failure.
 
 | Check | Reason |
 |---|---|
@@ -156,7 +156,9 @@ A party checks each frame in this order and stops at the first failure. Every re
 | The length and padding are right | `invalid_padding` |
 | The payload is a message of the frame's type: a request, a response, or nothing for a close ([Messages](#messages)) | `invalid_message` |
 
-A reordered, replayed, dropped or reflected frame is therefore refused, as is one from another session. A lost frame leaves the two ends out of step, which ends the session at the next exchange. The initiator then opens a new session and sends again: reads are safe to repeat, and signed requests are idempotent by (signer, unique id).
+A frame refused at any of the first five checks did not open. It is refused, counted and changes nothing: the session goes on as if it had not come, so the next frame in order still opens. HPKE's sequence number moves only when a frame opens, so it stays in step with the counter after any number of refused frames. Anyone who has seen a session id can send such a frame, so none of them ends a session. A frame that opens was sealed in its direction's context, so only the peer can have sealed it: one refused after it opened, as `invalid_padding` or `invalid_message`, ends the session, since both counters have moved past it. A pending session's finish is checked as in [The finish](#the-finish) instead: the first frame it takes ends it, opened or refused.
+
+A reordered, replayed or reflected frame is therefore refused, as is one from another session, and the session goes on. A lost frame leaves the two ends out of step: every later frame of the side that sealed it is refused as `counter_out_of_order`. The initiator then abandons the session, opens a new one and sends again: reads are safe to repeat, and signed requests are idempotent by (signer, unique id). The responder holds the abandoned session until it is idle too long, too old or evicted ([Ending](#ending)).
 
 ### Turns
 
@@ -198,10 +200,10 @@ A session ends for one of these reasons, and stays ended: every later frame, sea
 |---|---|
 | `peer_closed` | A `close` frame opened. A close is sealed in its direction's context, so only a party to the session can end it, and its payload is empty |
 | `closed` | This side sealed a close, or its cryptographic library failed while sealing |
-| `frame_rejected` | A frame was refused ([Opening a frame](#opening-a-frame)) |
+| `frame_rejected` | A frame opened and broke the rules of its padding or its message ([Opening a frame](#opening-a-frame)) |
 | `frame_limit` | 2^32 frames were sealed or opened in one direction, far under the cipher's limits |
 
-Session state lives in memory only. A responder that restarts has ended all its sessions, and there is no resumption.
+A frame that does not open ends nothing. Session state lives in memory only. A responder that restarts has ended all its sessions, and there is no resumption.
 
 ### Roster changes
 
@@ -243,11 +245,13 @@ The session a frame belongs to is read from its header. Refusals carry a `Proble
 | a hello's or finish's reason ([Handshake](#handshake)) | 400, 403, 409 as for a signed request; 401 for `pending_ended` | the hello or finish was refused. A refused finish ends its pending session |
 | `session_capacity` | 503, with `Retry-After` | the coordinator holds as many sessions, or pending sessions, as its settings allow |
 | `session_unknown` | 401 | the frame names no session the coordinator holds: never opened, ended, or held before a restart. Open a new session |
-| a frame's reason ([Opening a frame](#opening-a-frame)) | 400 | the frame was refused, and its session has ended. Open a new session |
+| a frame's reason ([Opening a frame](#opening-a-frame)) | 400 | the frame was refused. Its session goes on, unless the frame opened and broke the rules (`invalid_padding`, `invalid_message`), which ended it. A client whose own frame is refused opens a new session ([The client](#the-client)) |
 
-Inside a session, a request carries its method, its path with any query, its content type and its body; a response carries its status, content type and body. No other header travels either way, `Retry-After` included. The coordinator answers each request with the handler that answers it outside a session, with the session's peer as the reader, so every check the operation makes runs unchanged: a read is evaluated against the peer's grants under the current roster, and a signed request is checked on its own signature, whoever's session carries it. A session adds no authority. A request for an operation that never travels in a session is answered `session_not_allowed` (400), a path the API does not have `not_found` (404), and a response too large for a frame `response_too_large` (500); the session goes on after each. A second request sent before the first is answered ends the session (`unexpected_frame_type`). A session that ends while one of its requests runs gets no response to that request: what the request did stands, but its answer is withheld, and the frame is answered `session_unknown`, which fails closed. That holds whatever ended the session: a roster the request itself publishes that changes the peer's own entry or the epoch, which ends the session as it is adopted, before the response is sealed; and equally the sweep finding the session past its maximum age, or a roster adopted on another connection changing the peer's entry, while the request runs. The client then opens a new session and sends the request once more ([The client](#the-client)), and the coordinator answers an exact repeat of a signed request it accepted as it answered the first, so nothing is carried out twice. Publish a roster that changes the peer's own entry or the epoch outside a session, or read the roster state afterwards in a new one.
+Inside a session, a request carries its method, its path with any query, its content type and its body; a response carries its status, content type and body. No other header travels either way, `Retry-After` included. The coordinator answers each request with the handler that answers it outside a session, with the session's peer as the reader, so every check the operation makes runs unchanged: a read is evaluated against the peer's grants under the current roster, and a signed request is checked on its own signature, whoever's session carries it. A session adds no authority. A request for an operation that never travels in a session is answered `session_not_allowed` (400), a path the API does not have `not_found` (404), and a response too large for a frame `response_too_large` (500); the session goes on after each. A second request sent before the first is answered is refused (`unexpected_frame_type`) and changes nothing: the first is still answered. A session that ends while one of its requests runs gets no response to that request: what the request did stands, but its answer is withheld, and the frame is answered `session_unknown`, which fails closed. That holds whatever ended the session: a roster the request itself publishes that changes the peer's own entry or the epoch, which ends the session as it is adopted, before the response is sealed; and equally the sweep finding the session past its maximum age, or a roster adopted on another connection changing the peer's entry, while the request runs. The client then opens a new session and sends the request once more ([The client](#the-client)), and the coordinator answers an exact repeat of a signed request it accepted as it answered the first, so nothing is carried out twice. Publish a roster that changes the peer's own entry or the epoch outside a session, or read the roster state afterwards in a new one.
 
 Reads outside a session are answered `session_required` (401). The coordinator's limits on sessions and its log lines are in [operations.md](../operations.md#sessions).
+
+A frame that names a session the coordinator holds but does not open is refused and counted, and does not count as the session's activity: it holds no idle session open and is not among the session's `frames_in`. Anyone who has seen a session id can send one as often as they like, so the coordinator raises `session_frame_rejected` at most once per window, whatever session the frame names.
 
 A copy of a hello is checked in full each time it is sent: its signatures verify, and it is refused before its signer's standing is checked, as `replayed` while it is fresh, `expired` after, or `stale_epoch` once the roster's epoch has moved on. Anyone who saw a hello can therefore make the coordinator refuse it after its signatures as often as they like. The coordinator counts every such refusal, and logs it once per window per signer and reason; the copies of a hello whose session it holds, it logs once while it holds that session.
 
@@ -302,7 +306,7 @@ Each case has a `side`, which says what its steps are given to:
 | `requests` | Frames, given to the responder's session once the handshake's finish opened it; each request opened is answered before the next step |
 | `responses` | Frames, given to the initiator's session once it checked the handshake's accept, with a request in flight before each step |
 
-Each step expects `accepted`, `opened` (with the message's encoding in hex and its fields), `closed`, `ended` when the session had already ended, or a reason above. Signing and encapsulation are randomized, so an implementation is checked by verifying and opening these, never by comparing what it makes; the `info` strings, hashes and message encodings are deterministic. The cases cover each refusal of the hello, the accept and the finish, the finish frame's counter, encapsulation and padding included; frames replayed, skipped, truncated, altered in the header or the tag, of another session or reflected; plaintexts of 1023 and 2047 bytes, nonzero padding and a payload that is no message; a forged close; and a close each way. A second decoder written from this page alone checks the handshake and every frame the vectors expect opened or closed.
+Each step expects `accepted`, `opened` (with the message's encoding in hex and its fields), `closed`, `ended` when the session had already ended, or a reason above. Signing and encapsulation are randomized, so an implementation is checked by verifying and opening these, never by comparing what it makes; the `info` strings, hashes and message encodings are deterministic. The cases cover each refusal of the hello, the accept and the finish, the finish frame's counter, encapsulation and padding included; frames replayed, skipped, truncated, altered in the header or the tag, of another session or reflected, each followed by the frame that is next in order, which still opens; plaintexts of 1023 and 2047 bytes; nonzero padding, a payload that is no message and a close that holds a payload, each of which opens and so ends the session; a forged close; and a close each way. A second decoder written from this page alone checks the handshake and every frame the vectors expect opened or closed.
 
 ## Properties
 
@@ -313,5 +317,5 @@ The properties a formal model of the handshake and frames must show:
 3. **Secrecy.** Request and response payloads are known only to the two parties, as long as Ki and Kr stay with them. A party learns nothing from a frame it cannot open.
 4. **Forward secrecy.** A later compromise of either identity key reveals nothing of an ended session's frames, since Ki and Kr are dropped.
 5. **One use.** A hello opens at most one session at the responder, and a finish opens at most the pending session of its own hello.
-6. **Order.** Each side opens exactly the other's frames, each once, in the order sealed. Any frame dropped, repeated, reordered, reflected, altered or from another session ends the session before it is opened.
-7. **Ending.** Only a party to the session can end it with a close; once ended, a session opens and seals nothing more.
+6. **Order.** Each side opens exactly the other's frames, each once, in the order sealed. A frame repeated, reordered, reflected, altered or from another session is never opened, and refusing it changes nothing: the next frame in order still opens.
+7. **Ending.** Only a party to the session can end it with a frame: a close, or a frame that opens and breaks the rules. A frame that does not open ends nothing. Once ended, a session opens and seals nothing more.
