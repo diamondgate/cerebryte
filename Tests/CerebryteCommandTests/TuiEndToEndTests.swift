@@ -63,11 +63,12 @@ extension CommandScene {
   /// `cerebryte tui` itself, with `arguments`, on the scene's state directory and the coordinator at
   /// `coordinator`, through the command's provider seam: `provider` answers in place of the model provider, except
   /// for titles, which `titles` answers, and the `ANTHROPIC_API_KEY` `apiKey` is the credential its chain gives.
-  /// Everything else is the command's own wiring.
+  /// `closeJournal` closes the audit journal's file. Everything else is the command's own wiring.
   func tuiApp(
     provider: any ModelProvider, device: ScriptedTerminal, at coordinator: String,
     apiKey: String = "sk-test-\(UUID().uuidString)", arguments: [String] = [],
-    titles: any ModelProvider = ScriptedProvider(id: "anthropic", turns: [])
+    titles: any ModelProvider = ScriptedProvider(id: "anthropic", turns: []),
+    closeJournal: @escaping AuditJournal.Close = AuditJournal.closeFile
   ) async throws -> RunningTui {
     let command = try TuiConversation.parse(
       ["--state-directory", state.path, "--coordinator", coordinator] + arguments)
@@ -76,7 +77,8 @@ extension CommandScene {
     let given = Mutex<CredentialChain?>(nil)
     let app = Task { () -> cerebryte.ExitStatus in
       do throws(Failure) {
-        try await command.converse(in: environment) { (credentials) throws(Failure) -> any ModelProvider in
+        try await command.converse(in: environment, closeJournal: closeJournal) {
+          (credentials) throws(Failure) -> any ModelProvider in
           given.withLock { $0 = credentials }
           return TitlesApart(conversation: provider, titles: titles)
         }
@@ -494,6 +496,36 @@ struct TuiEndToEndTests {
 
     #expect(session.requests.count == 7)
     session.expectNothingSecret(in: try session.sent() + [("journal", session.journal)])
+  }
+
+  /// swift-log's default handler writes to the process's own standard error, so the tui runs in a process of its
+  /// own, whose output is read.
+  @Test(.timeLimit(.minutes(1))) func aJournalThatCannotCloseIsANoticeAndNothingElse() async throws {
+    let result = await #expect(
+      processExitsWith: .success, observing: [\.standardOutputContent, \.standardErrorContent]
+    ) {
+      let scene = try await CommandScene()
+      let device = ScriptedTerminal(columns: 200)
+      let provider = scripted([
+        [call("1", "submitDiagnostic"), .stop(.toolUse)], [.textDelta("Left alone."), .stop(.endTurn)],
+      ])
+      try await serving(scene) { coordinator in
+        let tui = try await scene.tuiApp(
+          provider: provider, device: device, at: coordinator,
+          closeJournal: { _ in throw CocoaError(.fileWriteUnknown) })
+        device.type("submit one\r")
+        try #require(await tui.waitForCard("submitDiagnostic"))
+        device.type("n")
+        #expect(await device.waitForOutput(containing: "! warning tui_audit_close_failed\n"))
+        #expect(await device.waitForOutput(containing: "⏺ Left alone.\n"))
+        #expect(await tui.quit() == .done)
+        #expect(try tui.journal.map(\.outcome) == ["declined"])
+      }
+    }
+
+    for written in [result?.standardOutputContent, result?.standardErrorContent] {
+      #expect(!String(decoding: try #require(written), as: UTF8.self).contains("tui_audit_close_failed"))
+    }
   }
 
   @Test(.timeLimit(.minutes(1))) func clockWarningShowsInTheStatusLine() async throws {

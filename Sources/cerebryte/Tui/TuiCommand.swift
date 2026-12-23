@@ -65,9 +65,9 @@ struct TuiConversation: Command {
   }
 
   /// The conversation, answered by the provider `makeProvider` gives for the credential chain, until the operator
-  /// quits. Tests give it a scripted provider.
+  /// quits. Tests give it a scripted provider, and may stand in for how the audit journal closes its file.
   func converse(
-    in environment: Environment,
+    in environment: Environment, closeJournal: @escaping AuditJournal.Close = AuditJournal.closeFile,
     provider makeProvider: (CredentialChain) throws(Failure) -> any ModelProvider
   ) async throws(Failure) {
     // Checked first, and taken over last: until then Ctrl-C ends the process as it does any command's.
@@ -83,7 +83,8 @@ struct TuiConversation: Command {
     let signer = try await Self.signer(invocations)
     let credentials = Self.credentials(in: environment, logger: logger)
     let provider = try makeProvider(credentials)
-    let files = try await Self.files(in: directory, providers: [provider.id])
+    let files = try await Self.files(
+      in: directory, providers: [provider.id], logger: logger, closeJournal: closeJournal)
     let router: Router
     do throws(RoutingConfigError) {
       router = try Router(config: files.routes, providers: [provider.id: provider])
@@ -175,7 +176,9 @@ struct TuiConversation: Command {
   }
 
   /// - Parameter providers: the names of the providers there are.
-  private static func files(in directory: String, providers: Set<String>) async throws(Failure) -> Files {
+  private static func files(
+    in directory: String, providers: Set<String>, logger: Logger, closeJournal: @escaping AuditJournal.Close
+  ) async throws(Failure) -> Files {
     try await Blocking.run { () throws(Failure) -> Files in
       let routes: RoutingConfig
       do throws(RoutingConfigError) {
@@ -195,7 +198,8 @@ struct TuiConversation: Command {
       }
       let journal: AuditJournal
       do throws(AuditJournalError) {
-        journal = try AuditJournal(path: "\(directory)/\(journalFileName)")
+        journal = try AuditJournal(
+          path: "\(directory)/\(journalFileName)", logger: logger, close: closeJournal)
       } catch {
         throw .local("tui_audit_unusable: \(directory)/\(journalFileName): \(error.rawValue)")
       }

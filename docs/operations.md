@@ -733,7 +733,7 @@ The provider contacts only `https://api.anthropic.com`, with the credential in t
 | `tui_transcripts_not_pruned` | warning | `reason` | old transcripts could not be deleted |
 | `tui_transcripts_pruned` | info | `count` | old transcripts were deleted at start |
 
-One token is an exception: `tui_audit_close_failed`, a warning that the journal file could not be closed after its line was written, is not shown in the conversation. It goes to standard error in swift-log's own format, over the screen ([issue #156](https://github.com/diamondgate/cerebryte/issues/156)).
+`tui_audit_close_failed`, a warning that the journal file could not be closed after its line was written, is shown as a notice like the others.
 
 The `tui_..._unusable` reasons it stops with are listed in [tui.md](tui.md#files-in-the-state-directory).
 
