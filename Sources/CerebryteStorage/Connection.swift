@@ -22,10 +22,32 @@ public final class Connection {
   let handle: OpaquePointer
   private var statements: [String: Statement] = [:]
   private var inTransaction = false
+  private let commitRefusal = CommitRefusal()
 
-  private init(handle: OpaquePointer) { self.handle = handle }
+  /// Installs the commit and rollback hooks with an unretained pointer to ``commitRefusal``, which lives as long as the
+  /// connection; `deinit` removes both before anything is released.
+  private init(handle: OpaquePointer) {
+    self.handle = handle
+    let context = Unmanaged.passUnretained(commitRefusal).toOpaque()
+    sqlite3_commit_hook(
+      handle,
+      { context in
+        guard let context else { return 0 }
+        return Unmanaged<CommitRefusal>.fromOpaque(context).takeUnretainedValue().isArmed ? 1 : 0
+      },
+      context)
+    sqlite3_rollback_hook(
+      handle,
+      { context in
+        guard let context else { return }
+        Unmanaged<CommitRefusal>.fromOpaque(context).takeUnretainedValue().noteRollback()
+      },
+      context)
+  }
 
   deinit {
+    sqlite3_commit_hook(handle, nil, nil)
+    sqlite3_rollback_hook(handle, nil, nil)
     statements.removeAll()
     sqlite3_close_v2(handle)
   }
@@ -103,9 +125,7 @@ public final class Connection {
     defer { sqlite3_free(errorMessage) }
     guard result == SQLITE_OK else {
       let message = errorMessage.map { String(cString: $0) } ?? String(cString: sqlite3_errstr(result))
-      throw SQLiteError(
-        kind: SQLiteError(code: result, database: nil).kind, code: sqlite3_extended_errcode(handle),
-        message: message)
+      throw SQLiteError(kindOf: result, code: sqlite3_extended_errcode(handle), sqliteMessage: message)
     }
   }
 
@@ -167,13 +187,28 @@ public final class Connection {
 
   /// Runs `body` in a `BEGIN IMMEDIATE` transaction: committed if it returns, rolled back if it or the
   /// commit throws. Transactions do not nest.
+  ///
+  /// After some errors SQLite rolls the whole transaction back by itself (https://sqlite.org/lang_transaction.html).
+  /// A body that went on past one would run its later statements outside any transaction, each stored on its own, so
+  /// while it runs the connection refuses every commit but its own `COMMIT`: such a statement fails as `rolledBack`.
+  /// If the body returns anyway, the transaction fails as `rolledBack` too, even when the body has opened another
+  /// one, which is rolled back. Nothing of it is stored.
   public func transaction<T>(_ body: () throws -> T) throws -> T {
     guard !inTransaction else { throw SQLiteError.misuse("transactions do not nest") }
     try execute("BEGIN IMMEDIATE")
     inTransaction = true
-    defer { inTransaction = false }
+    commitRefusal.arm()
+    defer {
+      inTransaction = false
+      commitRefusal.isArmed = false
+    }
     do {
       let result = try body()
+      // Being in a transaction is not enough: the body may have opened one of its own after SQLite's rollback.
+      guard !commitRefusal.sawRollback && sqlite3_get_autocommit(handle) == 0 else {
+        throw SQLiteError.transactionRolledBack
+      }
+      commitRefusal.isArmed = false
       try execute("COMMIT")
       return result
     } catch {
@@ -186,6 +221,25 @@ public final class Connection {
 
   func check(_ result: Int32) throws(SQLiteError) {
     guard result == SQLITE_OK else { throw SQLiteError(code: result, database: handle) }
+  }
+}
+
+/// Whether the connection's commit hook refuses commits, which it does only while a transaction body runs, and whether
+/// SQLite has rolled the transaction back since then. Read and set by the hooks, on the thread that runs the statement
+/// committing or rolling back.
+private final class CommitRefusal {
+  var isArmed = false
+  private(set) var sawRollback = false
+
+  func arm() {
+    isArmed = true
+    sawRollback = false
+  }
+
+  /// SQLite calls the rollback hook for a rollback of the whole transaction alone, never for a statement's own or a
+  /// rollback to a savepoint.
+  func noteRollback() {
+    if isArmed { sawRollback = true }
   }
 }
 
