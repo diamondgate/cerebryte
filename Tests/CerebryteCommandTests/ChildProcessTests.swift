@@ -316,8 +316,11 @@ import Testing
 
   #expect(watcher.finish().isEmpty)
   #expect(await isGone(sleeper, within: .seconds(20)))
+  // Nothing in this group is stopped and the root is killed last, so the shell may end on its own once its sleeper
+  // is killed. It must not end any other way, such as hung up.
   var status: Int32 = 0
-  #expect(waitpid(root, &status, 0) == root && status & 0x7F == SIGKILL)
+  #expect(waitpid(root, &status, 0) == root)
+  #expect(status & 0x7F == SIGKILL || status & 0x7F == 0, "root ended by signal \(status & 0x7F)")
   #expect(isRunning(bystander, as: "/bin/sleep") && !isStopped(bystander))
 }
 
