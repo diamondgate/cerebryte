@@ -108,6 +108,14 @@ func anAttemptToldStartedIsNotRunAfterARestartOnceItsSpecHasExpired(pastExpiry: 
     #expect(executor.runs == 0)
     #expect(try setup.attempt(offer.reference)?.phase == .refusing)
     #expect(try setup.events().contains { $0.event == .refused && $0.reason == "job_expired" })
+    try await eventually { !setup.log.entries("attempt_refused").isEmpty }
+    #expect(
+      setup.log.entries("attempt_refused").map(\.metadata) == [
+        [
+          "job_id": "\(offer.jobID)", "attempt": "\(offer.attempt)", "reason": "job_expired",
+        ]
+      ])
+    #expect(setup.log.entries("attempt_refused").map(\.level) == [.info])
     result.answer(.accepted)
     try await eventually { try setup.attempt(offer.reference)?.phase == .reported }
   } else {

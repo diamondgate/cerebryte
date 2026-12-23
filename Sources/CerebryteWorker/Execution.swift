@@ -44,7 +44,14 @@ extension WorkerEngine {
       // Never begun once the spec has expired, beyond clock tolerance, whatever the coordinator said: a recovered
       // attempt is told `started` for as long as its job is `outcome_unknown`. The refusal says it never ran.
       if currentTime > SignedObjectHeader.lastFreshSecond(expiringAt: attempt.specExpiresAt) {
-        try refuseUnstarted(reference, from: .toldStarted, reason: StopReason.jobExpired.rawValue)
+        let reason = ResultBody.jobExpiredReason
+        if try refuseUnstarted(reference, from: .toldStarted, reason: reason) {
+          environment.logger.info(
+            "attempt_refused",
+            metadata: [
+              "job_id": "\(reference.jobID)", "attempt": "\(reference.attempt)", "reason": "\(reason)",
+            ])
+        }
         return
       }
       guard try transition(reference, from: .toldStarted, to: .executing, (.executing, "told_started")) else {
