@@ -115,6 +115,12 @@ import Testing
     ])
   }
 
+  @Test(.timeLimit(.minutes(1))) func serveHandsItsRateLimitSettingsToTheLimits() async throws {
+    try await expectServeHandsOver([
+      ("rate-limit-requests-per-minute", "601"), ("rate-limit-handshakes-per-minute", "13"),
+    ])
+  }
+
   @Test(.timeLimit(.minutes(1))) func serveHandsItsClockResetRefusalLogWindowToTheClockAPI() async throws {
     try await expectServeHandsOver([("clock-reset-refusal-log-window-seconds", "61")])
   }
