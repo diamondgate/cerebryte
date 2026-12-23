@@ -74,19 +74,29 @@ public protocol CredentialSource: Sendable {
   func invalidate(for provider: String) async
 }
 
-/// Credential sources in order of preference.
-public struct CredentialChain: Sendable {
+/// Credential sources in order of preference. A mirror shows only the sources' names, since a source may keep its
+/// value where a mirror would show it.
+public struct CredentialChain: Sendable, CustomReflectable {
   private let sources: [any CredentialSource]
   private let logger: Logger
   private let answered = LastAnswer()
+  /// The values refused so far, passed over from whichever source gives them; nil in a chain that keeps none.
+  private let refused: RefusedValues?
 
   /// The name of the source of the last credential given, by this chain or any copy of it; nil before the first,
   /// and once a refresh finds none to give.
   public var lastSource: String? { answered.source }
 
+  /// A plain chain keeps no refusals: a refused value is not sent again only if its source forgets it.
+  /// ``RejectedCredentials`` makes the chain that does keep them.
   public init(_ sources: [any CredentialSource], logger: Logger = Logger(label: "cerebryte.agent")) {
+    self.init(sources, logger: logger, refused: nil)
+  }
+
+  init(_ sources: [any CredentialSource], logger: Logger, refused: RefusedValues?) {
     self.sources = sources
     self.logger = logger
+    self.refused = refused
   }
 
   /// The credential of the first source that answers; `.noCredential` when none does.
@@ -95,14 +105,29 @@ public struct CredentialChain: Sendable {
     return credential
   }
 
-  /// Another credential after the provider refused `rejected`: its source forgets it and the sources are asked
-  /// again, once. `nil` when none answers, or when the answer is the refused credential again.
-  public func refresh(after rejected: Credential, for provider: String) async throws(ProviderError)
-    -> Credential?
-  {
+  /// Tells the chain that the provider refused `rejected`, and asks no source for another: its source forgets it,
+  /// and a chain that keeps refused values passes the value over from then on, from whichever source gives it.
+  public func reject(_ rejected: Credential, for provider: String) async {
+    // Kept first, so that a request asking meanwhile already passes it over.
+    refused?.insert(rejected)
     for source in sources where source.name == rejected.source {
       await source.invalidate(for: provider)
     }
+  }
+
+  /// Whether the provider has refused `credential`'s value; never, in a chain that keeps no refusals.
+  func hasRefused(_ credential: Credential) -> Bool { refused?.contains(credential) == true }
+
+  /// Names no source as the last to answer, after the provider refused the credential it gave.
+  func forgetLastSource() { answered.note(nil) }
+
+  /// Another credential after the provider refused `rejected`: the refusal is told as by ``reject(_:for:)``, and
+  /// the sources are asked again, once. `nil` when none answers, or when the answer is the refused credential
+  /// again.
+  public func refresh(after rejected: Credential, for provider: String) async throws(ProviderError)
+    -> Credential?
+  {
+    await reject(rejected, for: provider)
     guard let fresh = try await firstAnswer(for: provider),
       fresh.source != rejected.source || fresh.kind.value != rejected.kind.value
     else {
@@ -117,10 +142,11 @@ public struct CredentialChain: Sendable {
   private func firstAnswer(for provider: String) async throws(ProviderError) -> Credential? {
     for source in sources {
       do {
-        if let credential = try await source.credential(for: provider) {
-          answered.note(credential.source)
-          return credential
-        }
+        guard let credential = try await source.credential(for: provider) else { continue }
+        // A refused value answers as none would, so the search moves on.
+        guard !hasRefused(credential) else { continue }
+        answered.note(credential.source)
+        return credential
       } catch is CancellationError {
         // The request was interrupted while the source answered: not a failure of the source.
         throw .noCredential
@@ -133,6 +159,8 @@ public struct CredentialChain: Sendable {
     }
     return nil
   }
+
+  public var customMirror: Mirror { Mirror(self, children: ["sources": sources.map(\.name)]) }
 }
 
 /// The source of the last credential a chain gave.

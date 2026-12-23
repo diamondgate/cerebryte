@@ -77,6 +77,7 @@ func refreshReturningSameValueIsNotResent(fromAnotherSource: Bool) async throws 
   #expect(transport.sent.count == 1)
 }
 
+/// The replacement's refusal is reported too, so its source forgets it, but nothing more is asked of the sources.
 @Test(.timeLimit(.minutes(1))) func secondUnauthorizedThrows() async throws {
   let source = ScriptedSource(name: "store", before: fakeValue(), after: fakeValue())
   let transport = RecordingTransport(
@@ -86,7 +87,170 @@ func refreshReturningSameValueIsNotResent(fromAnotherSource: Bool) async throws 
 
   #expect(result.error as? ProviderError == .unauthorized)
   #expect(transport.sent.count == 2)
-  #expect(source.invalidations == 1)
+  #expect(source.invalidations == 2)
+}
+
+/// Both credentials of one request refused: the turn fails on its own route, and the next request sends neither,
+/// though their sources still give them.
+@Test(.timeLimit(.minutes(1))) func secondRefusedCredentialIsNeverSentAgain() async throws {
+  let (keychain, signIn, environment) = (fakeValue(), fakeValue(), fakeValue())
+  let transport = RecordingTransport(
+    .answer(status: 401, text: ""), .answer(status: 401, text: ""), .answer(status: 200, text: textStream))
+  let chain = RejectedCredentials([
+    ScriptedSource(name: "keychain", value: keychain), ScriptedSource(name: "ant", value: signIn),
+    ScriptedSource(name: "environment", value: environment),
+  ]).chain
+  let anthropic = AnthropicProvider(credentials: chain, transport: transport)
+  let router = try Router(config: .defaults, providers: ["anthropic": anthropic])
+
+  let refused = await read(router.stream(quickRequest, use: "conversation"))
+  // The refused replacement's source is not named as the one answering.
+  #expect(chain.lastSource == nil)
+  let next = await read(router.stream(quickRequest, use: "conversation"))
+
+  #expect(refused.error as? ProviderError == .unauthorized)
+  #expect(next.error == nil)
+  #expect(chain.lastSource == "environment")
+  #expect(
+    transport.sent.map { $0.headers["authorization"] }
+      == ["Bearer \(keychain)", "Bearer \(signIn)", "Bearer \(environment)"])
+  #expect(try transport.sent.allSatisfy { try body(of: $0)["model"] == .string("claude-opus-5-6") })
+}
+
+/// A source that gives another value after a refusal, then the refused one again, never has it sent again.
+@Test(.timeLimit(.minutes(1))) func refusedValueGivenAgainLaterIsNeverResent() async throws {
+  let (refused, other, environment) = (fakeValue(), fakeValue(), fakeValue())
+  let transport = RecordingTransport(
+    .answer(status: 401, text: ""), .answer(status: 200, text: textStream),
+    .answer(status: 200, text: textStream))
+  let chain = RejectedCredentials([
+    RepeatingSource(name: "keychain", values: [refused, other, refused]),
+    RepeatingSource(name: "environment", value: environment),
+  ]).chain
+  let anthropic = AnthropicProvider(credentials: chain, transport: transport)
+
+  let refreshed = await read(anthropic.stream(quickRequest))
+  let next = await read(anthropic.stream(quickRequest))
+
+  #expect(refreshed.error == nil && next.error == nil)
+  #expect(
+    transport.sent.map { $0.headers["authorization"] }
+      == ["Bearer \(refused)", "Bearer \(other)", "Bearer \(environment)"])
+}
+
+enum ResendFailure: CaseIterable, Sendable {
+  case serverError, unreachable, finalError, forbidden, canceled
+
+  /// What the resend is answered with, every attempt the retry policy makes included.
+  fileprivate var replies: [Reply] {
+    switch self {
+    case .serverError: [.answer(status: 500, text: ""), .answer(status: 500, text: "")]
+    case .unreachable: [.thrown(ProviderError.unreachable), .thrown(ProviderError.unreachable)]
+    case .finalError: [.thrown(FinalProviderError(.unreachable))]
+    case .forbidden: [.answer(status: 403, text: "")]
+    case .canceled: [.canceling(status: 200)]
+    }
+  }
+}
+
+/// Only a 401 refuses the replacement: after any other failure of the resend it is sent with the next request.
+@Test(.timeLimit(.minutes(1)), arguments: ResendFailure.allCases)
+func replacementFailingOtherwiseIsNotRefused(failure: ResendFailure) async throws {
+  let (rejected, replacement) = (fakeValue(), fakeValue())
+  let signIn = ScriptedSource(name: "ant", value: replacement)
+  let transport = RecordingTransport(
+    replies: [.answer(status: 401, text: "")] + failure.replies + [.answer(status: 200, text: textStream)])
+  var twice = RetryPolicy()
+  twice.attempts = 2
+  twice.baseDelay = .zero
+  let chain = RejectedCredentials([ScriptedSource(name: "keychain", value: rejected), signIn]).chain
+  let anthropic = AnthropicProvider(credentials: chain, transport: transport, retry: twice)
+
+  let failed = await read(anthropic.stream(quickRequest))
+  let next = await read(anthropic.stream(quickRequest))
+
+  if failure == .canceled {
+    #expect(failed.error is CancellationError)
+  } else {
+    #expect(failed.error as? ProviderError == .unauthorized)
+  }
+  #expect(next.error == nil)
+  #expect(signIn.invalidations == 0)
+  #expect(transport.sent.map { $0.headers["authorization"] }.last == "Bearer \(replacement)")
+  #expect(!transport.sent.dropFirst().contains { $0.headers["authorization"] == "Bearer \(rejected)" })
+}
+
+/// A 401 that arrives as the request is canceled is told to the chain all the same, and nothing more is sent:
+/// the refused value is not sent with the next request.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func refusalAsTheRequestIsCanceledIsRemembered(onResend: Bool) async throws {
+  let (keychain, signIn, environment) = (fakeValue(), fakeValue(), fakeValue())
+  let transport = RecordingTransport(
+    replies: (onResend ? [.answer(status: 401, text: "")] : [])
+      + [.canceling(status: 401), .answer(status: 200, text: textStream)])
+  let chain = RejectedCredentials(
+    [ScriptedSource(name: "keychain", value: keychain)]
+      + (onResend ? [ScriptedSource(name: "ant", value: signIn)] : [])
+      + [ScriptedSource(name: "environment", value: environment)]
+  ).chain
+  let anthropic = AnthropicProvider(credentials: chain, transport: transport)
+
+  let canceled = await read(anthropic.stream(quickRequest))
+  let next = await read(anthropic.stream(quickRequest))
+
+  #expect(canceled.error is CancellationError)
+  #expect(next.error == nil)
+  #expect(
+    transport.sent.map { $0.headers["authorization"] }
+      == (onResend
+        ? ["Bearer \(keychain)", "Bearer \(signIn)", "Bearer \(environment)"]
+        : ["Bearer \(keychain)", "Bearer \(environment)"]))
+}
+
+/// A request waiting to send again whose credential another request has had refused meanwhile never sends it: on
+/// its first credential it asks for another, as after a 401; on its replacement it fails.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func retryNeverSendsAValueRefusedMeanwhile(onResend: Bool) async throws {
+  let (keychain, signIn, environment) = (fakeValue(), fakeValue(), fakeValue())
+  // The waiting request's sends, then the other request's: refused, then answered under the next credential.
+  let replies: [Reply] =
+    onResend
+    ? [
+      .answer(status: 401, text: ""), .answer(status: 529, text: ""), .answer(status: 401, text: ""),
+      .answer(status: 200, text: textStream),
+    ]
+    : [
+      .answer(status: 529, text: ""), .answer(status: 401, text: ""), .answer(status: 200, text: textStream),
+      .answer(status: 200, text: textStream),
+    ]
+  let transport = RecordingTransport(replies: replies)
+  let chain = RejectedCredentials(
+    [ScriptedSource(name: "keychain", value: keychain)]
+      + (onResend ? [ScriptedSource(name: "ant", value: signIn)] : [])
+      + [ScriptedSource(name: "environment", value: environment)]
+  ).chain
+  var twice = RetryPolicy()
+  twice.attempts = 2
+  let clock = GatedClock()
+  let anthropic = AnthropicProvider(credentials: chain, transport: transport, retry: twice, sleeper: clock)
+
+  let waiting = Task { await read(anthropic.stream(quickRequest)) }
+  await clock.entered()
+  let other = await read(anthropic.stream(quickRequest))
+  clock.open()
+  let waited = await waiting.value
+
+  #expect(other.error == nil)
+  let sent = transport.sent.map { $0.headers["authorization"] }
+  if onResend {
+    #expect(waited.error as? ProviderError == .unauthorized)
+    #expect(
+      sent == ["Bearer \(keychain)", "Bearer \(signIn)", "Bearer \(signIn)", "Bearer \(environment)"])
+  } else {
+    #expect(waited.error == nil)
+    #expect(
+      sent == ["Bearer \(keychain)", "Bearer \(keychain)", "Bearer \(environment)", "Bearer \(environment)"])
+  }
 }
 
 /// A challenge the transport refuses, such as a proxy's 407, is not sent again and reads as a plain
@@ -266,7 +430,8 @@ func failureAfterARefreshDoesNotFallBack(after: AfterRefresh) async throws {
   let result = await read(router.stream(quickRequest, use: "conversation"))
 
   #expect(result.error as? ProviderError == .unauthorized)
-  #expect(source.invalidations == 1)
+  // A refused replacement is reported as refused too.
+  #expect(source.invalidations == (after == .unauthorizedAgain ? 2 : 1))
   #expect(transport.sent.filter { $0.headers["authorization"] == "Bearer \(rejected)" }.count == 1)
   #expect(try transport.sent.allSatisfy { try body(of: $0)["model"] == .string("claude-opus-5-6") })
 }
@@ -382,13 +547,19 @@ private enum Reply: Sendable {
   /// A successful response whose body sends `text` and then nothing, until its reader gives it up, which
   /// finishes `released`.
   case stalled(text: String, released: AsyncStream<Void>.Continuation)
+  /// Cancels the task that sends, as the operator interrupting does, then answers with `status` and no body.
+  case canceling(status: Int)
 }
 
 /// Gives each send the next canned reply, and keeps every request it was sent.
 private final class RecordingTransport: ModelTransport {
   private let state: Mutex<(replies: [Reply], sent: [HTTPRequestParts])>
 
-  init(_ replies: Reply...) {
+  convenience init(_ replies: Reply...) {
+    self.init(replies: replies)
+  }
+
+  init(replies: [Reply]) {
     state = Mutex((replies, []))
   }
 
@@ -409,6 +580,9 @@ private final class RecordingTransport: ModelTransport {
         })
     case .thrown(let error):
       throw error
+    case .canceling(let status):
+      withUnsafeCurrentTask { $0?.cancel() }
+      return HTTPStreamResponse(status: status, headers: [:], lines: AsyncThrowingStream { $0.finish() })
     case .stalled(let text, let released):
       return HTTPStreamResponse(
         status: 200, headers: [:],
@@ -458,6 +632,28 @@ private final class ScriptedSource: CredentialSource {
 
   func invalidate(for provider: String) async {
     forgotten.withLock { $0 += 1 }
+  }
+}
+
+/// A clock whose one sleep says that it began, then lasts until the clock is opened.
+private final class GatedClock: Clock {
+  typealias Instant = ContinuousClock.Instant
+
+  private let began = AsyncStream<Void>.makeStream()
+  private let gate = AsyncStream<Void>.makeStream()
+
+  var now: Instant { ContinuousClock.now }
+  var minimumResolution: Duration { .zero }
+
+  func entered() async {
+    for await _ in began.stream { return }
+  }
+
+  func open() { gate.continuation.finish() }
+
+  func sleep(until deadline: Instant, tolerance: Duration?) async throws {
+    began.continuation.yield()
+    for await _ in gate.stream {}
   }
 }
 

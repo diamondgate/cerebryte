@@ -19,12 +19,12 @@ import Testing
 
   let next = try await chain.credential(for: "anthropic")
   #expect(next.source == "environment")
-  // The first answer, the check after the refusal, and the two asks it was passed over.
-  #expect(stale.asks == 4)
+  // The first answer, and the two asks it was passed over.
+  #expect(stale.asks == 3)
   #expect(stale.invalidations == 1)
 }
 
-/// Still given after the refusal, the value is remembered, and the source is passed over from then on.
+/// Still given after the refusal, the value is passed over from then on.
 @Test(.timeLimit(.minutes(1))) func refusedValueStillGivenIsRemembered() async throws {
   let source = RepeatingSource(name: "keychain", value: fakeValue())
   let chain = RejectedCredentials([source]).chain
@@ -36,22 +36,50 @@ import Testing
   await #expect(throws: ProviderError.noCredential) { try await chain.credential(for: "anthropic") }
 }
 
-/// The operator replaced the key between the read and the refusal: the refusal may have been of the old one, so
-/// nothing is remembered. The new key is used, and so is the old one if it is put back.
-@Test(.timeLimit(.minutes(1))) func valueChangedBeforeTheRefusalIsServed() async throws {
-  let old = fakeValue()
-  let replaced = fakeValue()
-  // The first answer, the check after the refusal, the refreshed answer, then the old key put back.
-  let source = RepeatingSource(name: "keychain", values: [old, replaced, replaced, old])
+/// A source that gives another value after the refusal, and then the refused one again, has the refused one
+/// passed over.
+@Test(.timeLimit(.minutes(1))) func refusedValueGivenAgainAfterAnotherIsPassedOver() async throws {
+  let refused = fakeValue()
+  let other = fakeValue()
+  let source = RepeatingSource(name: "keychain", values: [refused, other, refused])
   let chain = RejectedCredentials([source]).chain
 
   let first = try await chain.credential(for: "anthropic")
-  #expect(key(of: first) == old)
+  #expect(key(of: first) == refused)
   let fresh = try #require(try await chain.refresh(after: first, for: "anthropic"))
-  #expect(key(of: fresh) == replaced)
+  #expect(key(of: fresh) == other)
 
-  #expect(key(of: try await chain.credential(for: "anthropic")) == old)
-  #expect(source.asks == 4)
+  await #expect(throws: ProviderError.noCredential) { try await chain.credential(for: "anthropic") }
+  #expect(source.asks == 3)
+}
+
+/// Another request read a newer value before the older one was refused: the older one is what is passed over.
+@Test(.timeLimit(.minutes(1))) func refusalRemembersTheRefusedValueNotTheLastGiven() async throws {
+  let older = fakeValue()
+  let newer = fakeValue()
+  let source = RepeatingSource(name: "keychain", values: [older, newer, newer, older])
+  let chain = RejectedCredentials([source]).chain
+
+  let first = try await chain.credential(for: "anthropic")
+  #expect(key(of: try await chain.credential(for: "anthropic")) == newer)
+  let fresh = try #require(try await chain.refresh(after: first, for: "anthropic"))
+  #expect(key(of: fresh) == newer)
+
+  await #expect(throws: ProviderError.noCredential) { try await chain.credential(for: "anthropic") }
+}
+
+/// A rejection reported without a refresh asks no source for another, and the value is passed over from then on.
+@Test(.timeLimit(.minutes(1))) func rejectedWithoutARefreshIsPassedOver() async throws {
+  let stale = RepeatingSource(name: "ant", value: fakeValue())
+  let later = RepeatingSource(name: "environment", value: fakeValue())
+  let chain = RejectedCredentials([stale, later]).chain
+
+  let first = try await chain.credential(for: "anthropic")
+  await chain.reject(first, for: "anthropic")
+  #expect(stale.asks == 1 && later.asks == 0)
+  #expect(stale.invalidations == 1 && later.invalidations == 0)
+
+  #expect(try await chain.credential(for: "anthropic").source == "environment")
 }
 
 @Test(.timeLimit(.minutes(1))) func rejectedValueIsSkippedFromAnotherSource() async throws {
@@ -109,7 +137,7 @@ private func key(of credential: Credential) -> String {
 }
 
 /// Gives its values as API keys, one per ask, then the last every time, as a store that still holds it does.
-private final class RepeatingSource: CredentialSource {
+final class RepeatingSource: CredentialSource {
   let name: String
   private let values: [String]
   private let counts = Mutex((asks: 0, invalidations: 0))

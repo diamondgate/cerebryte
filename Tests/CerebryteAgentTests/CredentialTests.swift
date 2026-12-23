@@ -109,6 +109,20 @@ func descriptionNeverContainsValue(bearer: Bool) throws {
   #expect(silent.asks == 2 && signIn.asks == 2 && later.asks == 0)
 }
 
+@Test(.timeLimit(.minutes(1))) func rejectInvalidatesTheSourceAndAsksNone() async throws {
+  let silent = FakeSource(name: "silent", answers: [.none])
+  let signIn = FakeSource(name: "sign-in", answers: [.value(fakeValue())])
+  let later = FakeSource(name: "later", answers: [.value(fakeValue())])
+  let chain = CredentialChain([silent, signIn, later])
+  let rejected = try await chain.credential(for: "anthropic")
+
+  await chain.reject(rejected, for: "anthropic")
+
+  #expect(signIn.invalidated == ["anthropic"])
+  #expect(silent.invalidated.isEmpty && later.invalidated.isEmpty)
+  #expect(silent.asks == 1 && signIn.asks == 1 && later.asks == 0)
+}
+
 @Test(.timeLimit(.minutes(1))) func refreshNeverResendsTheRejectedCredential() async throws {
   let stuck = FakeSource(name: "stuck", answers: [.value(fakeValue())])
   let stuckChain = CredentialChain([stuck, FakeSource(name: "later", answers: [.value(fakeValue())])])

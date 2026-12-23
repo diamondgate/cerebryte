@@ -170,7 +170,7 @@ The client takes the provider's credential from the first of these that has one:
 2. Your `ant` sign-in: the output of `ant auth print-credentials --access-token`.
 3. `ANTHROPIC_API_KEY` in the environment.
 
-A source that holds a credential but cannot give it ends the search, so a less preferred one is never used in its place. When the provider rejects a key or token, the client asks its sources once for another and resends the request. A rejected value that its source still gives is then passed over for the rest of the run. If the replacement is rejected too, the turn fails, and the replacement is tried once more on your next message before it is passed over ([issue #155](https://github.com/diamondgate/cerebryte/issues/155)).
+A source that holds a credential but cannot give it ends the search, so a less preferred one is never used in its place. When the provider rejects a key or token, the client asks its sources once for another and resends the request. If the replacement is rejected too, the turn fails. A rejected value is never sent again while the client runs, whichever source gives it.
 
 ### The keychain
 

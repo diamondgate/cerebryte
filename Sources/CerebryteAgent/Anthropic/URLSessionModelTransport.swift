@@ -50,15 +50,8 @@
       do {
         (bytes, response) = try await session.urlSession.bytes(for: urlRequest, delegate: challenges)
       } catch {
-        // The error is dropped, not passed on: what the session reports is its own business. A session that
-        // cancels its own task, which the caller did not, could not reach the API.
-        if Task.isCancelled { throw CancellationError() }
-        // A canceled challenge ends the request, and would end it again.
-        if let refused = challenges.refused {
-          throw refused.status == 401
-            ? FinalProviderError(.unauthorized, status: 401) : FinalProviderError(.unreachable)
-        }
-        throw ProviderError.unreachable
+        // The error is dropped, not passed on: what the session reports is its own business.
+        throw Self.loadFailure(refused: challenges.refused, isCanceled: Task.isCancelled)
       }
       guard let http = response as? HTTPURLResponse else {
         bytes.task.cancel()
@@ -74,6 +67,17 @@
         lines: Self.lines(
           of: bytes,
           maxLineBytes: isSuccess ? ServerSentEventParser.maxBytes : HTTPStreamResponse.maxErrorBodyBytes))
+    }
+
+    /// What a load that failed ends the request with. A refused 401 challenge comes first, though the caller
+    /// canceled meanwhile: the API refused the credential, and that must be reported.
+    static func loadFailure(refused: ChallengeRecord.Refusal?, isCanceled: Bool) -> any Error {
+      if refused?.status == 401 { return FinalProviderError(.unauthorized, status: 401) }
+      if isCanceled { return CancellationError() }
+      // A canceled challenge ends the request, and would end it again.
+      if refused != nil { return FinalProviderError(.unreachable) }
+      // A session that cancels its own task, which the caller did not, could not reach the API.
+      return ProviderError.unreachable
     }
 
     /// The body's lines, read in a task of their own. Ending the stream, by finishing or canceling the read,

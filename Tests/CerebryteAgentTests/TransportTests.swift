@@ -165,6 +165,37 @@ func retriesOnlyWhatTheDocsCallRetryable(
   #expect(challenged.error is CredentialRefused)
 }
 
+/// A 401 that arrives as the request is canceled is still reported, so its credential can be recorded as
+/// refused; any other answer to a canceled request ends it as canceled.
+@Test(.timeLimit(.minutes(1)), arguments: [(401, true), (529, false), (200, false)])
+func refusalIsReportedToACanceledRequest(status: Int, isRefusal: Bool) async {
+  let transport = FakeTransport(
+    .answer(status: status, lines: []), onSend: { withUnsafeCurrentTask { $0?.cancel() } })
+
+  let result = await Task {
+    try await steady.response(to: request, over: transport, sleeper: RecordingClock())
+  }
+  .result
+
+  let error = #expect(throws: (any Error).self) { try result.get() }
+  #expect(isRefusal ? error is CredentialRefused : error is CancellationError)
+  #expect(transport.sendCount == 1)
+}
+
+/// A credential refused meanwhile, as when another request had it refused, is not sent again however the
+/// failure it waited after may be retried.
+@Test(.timeLimit(.minutes(1))) func credentialRefusedMeanwhileIsNotSentAgain() async {
+  let transport = FakeTransport(
+    .answer(status: 529, lines: []), .answer(status: 200, lines: lines(of: textStream)))
+  let clock = RecordingClock()
+
+  await #expect(throws: CredentialRefused.self) {
+    try await steady.response(to: request, over: transport, sleeper: clock) { transport.sendCount > 0 }
+  }
+  #expect(transport.sendCount == 1)
+  #expect(clock.slept.count == 1)
+}
+
 @Test(.timeLimit(.minutes(1))) func endWithoutMessageStopThrowsStreamEnded() async throws {
   let cut = textStream.components(separatedBy: "event: message_stop")[0]
   let transport = FakeTransport(
@@ -510,6 +541,32 @@ func splitterRefusesInvalidUTF8(bytes: [UInt8]) {
     // answers, a credential included, and failed the load. It cannot show what the system's own HTTP loader
     // would have sent.
     #expect(RecordingSender.answers(to: host).isEmpty)
+  }
+
+  /// A refused 401 challenge is a refused credential, whether or not the caller canceled meanwhile; any other
+  /// failure of a canceled caller is its cancel.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      (401, false, "refused"), (401, true, "refused"), (407, false, "final"), (407, true, "canceled"),
+      (nil, false, "final"), (nil, true, "canceled"),
+    ] as [(Int?, Bool, String)])
+  func failedLoadEndsWith(challenge status: Int?, canceled: Bool, expected: String) {
+    let withChallenge = URLSessionModelTransport.loadFailure(
+      refused: ChallengeRecord.Refusal(status: status), isCanceled: canceled)
+    let without = URLSessionModelTransport.loadFailure(refused: nil, isCanceled: canceled)
+
+    switch expected {
+    case "refused":
+      #expect(withChallenge as? FinalProviderError == FinalProviderError(.unauthorized, status: 401))
+    case "final": #expect(withChallenge as? FinalProviderError == FinalProviderError(.unreachable))
+    default: #expect(withChallenge is CancellationError)
+    }
+    if canceled {
+      #expect(without is CancellationError)
+    } else {
+      #expect(without as? ProviderError == .unreachable)
+    }
   }
 
   @Test(.timeLimit(.minutes(1))) func sessionCancelOfAnUncanceledCallerIsUnreachable() async throws {
