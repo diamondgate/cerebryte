@@ -22,6 +22,8 @@ enum SessionCloseReason: String, Sendable, CaseIterable {
   case shutdown
   /// A clock reset applied to the coordinator's mark: every session ends in its quarantine.
   case clockReset = "clock_reset"
+  /// The connection of a claim in flight closed, which withdrew the claim: its request has no response.
+  case exchangeAbandoned = "exchange_abandoned"
 
   init(_ end: SessionEnd) {
     switch end {
@@ -68,7 +70,33 @@ struct SessionExchange: Sendable {
   let sessionID: SessionID
   /// The roster id of the session's peer: who the request is from.
   let peer: String
+  /// Called by whatever ends the session while the request is in flight.
+  let withdrawal: Withdrawal
   fileprivate let session: ResponderSession
+}
+
+/// The withdrawal of a session's request in flight, which the session's end calls, whatever ends it: a request whose
+/// session has ended can have no response, so one that can be withdrawn, as a claim can, should not run on.
+final class Withdrawal: Sendable {
+  private let state = Mutex<(withdrawn: Bool, action: (@Sendable () -> Void)?)>((false, nil))
+
+  /// Runs `action` once the request is withdrawn: at once if it already is.
+  func onWithdrawal(_ action: @escaping @Sendable () -> Void) {
+    let withdrawn = state.withLock { state -> Bool in
+      if !state.withdrawn { state.action = action }
+      return state.withdrawn
+    }
+    if withdrawn { action() }
+  }
+
+  /// Withdraws the request; only the first call runs the action.
+  func withdraw() {
+    let action = state.withLock { state -> (@Sendable () -> Void)? in
+      defer { state = (true, nil) }
+      return state.withdrawn ? nil : state.action
+    }
+    action?()
+  }
 }
 
 /// The coordinator's pending and open sessions, held in memory only, so a restart ends them all
@@ -103,6 +131,8 @@ final class SessionStore: Sendable {
     var afterHelloChecked: @Sendable () -> Void = {}
     /// After a finish opened its session in the library, before the store holds it as open.
     var afterFinishOpened: @Sendable () -> Void = {}
+    /// After a frame of an open session opened as a request, before the store holds the request as in flight.
+    var beforeRequestHeld: @Sendable () -> Void = {}
   }
 
   init(
@@ -154,6 +184,9 @@ final class SessionStore: Sendable {
     var framesIn = 0
     var framesOut = 0
     var refusalLogged = false
+    /// The request in flight, from its frame until its response is sealed: while there is one, the session is not
+    /// idle, and its end withdraws it.
+    var inFlight: Withdrawal?
   }
 
   private struct State {
@@ -174,6 +207,8 @@ final class SessionStore: Sendable {
     let framesIn: Int
     let framesOut: Int
     let since: Int64
+    /// The request the session had in flight as it ended.
+    let inFlight: Withdrawal?
 
     init(_ id: SessionID, _ pending: Pending, _ reason: SessionCloseReason) {
       self.id = id
@@ -182,6 +217,7 @@ final class SessionStore: Sendable {
       framesIn = 0
       framesOut = 0
       since = pending.acceptedAt
+      inFlight = nil
     }
 
     init(_ id: SessionID, _ open: Open, _ reason: SessionCloseReason, closeSent: Bool = false) {
@@ -191,6 +227,7 @@ final class SessionStore: Sendable {
       framesIn = open.framesIn
       framesOut = open.framesOut + (closeSent ? 1 : 0)
       since = open.openedAt
+      inFlight = open.inFlight
     }
   }
 
@@ -419,16 +456,25 @@ final class SessionStore: Sendable {
   ) throws(SessionRefusal) -> FrameOutcome {
     do {
       let event = try open.session.open(frame)
-      state.withLock { state in
+      if case .request = event { interleaving.beforeRequestHeld() }
+      let withdrawal = Withdrawal()
+      let held = state.withLock { state -> Bool in
+        guard state.open[id] != nil else { return false }
         state.open[id]?.lastFrameAt = now
         state.open[id]?.framesIn += 1
+        if case .request = event { state.open[id]?.inFlight = withdrawal }
+        return true
       }
       switch event {
       case .closed:
         end(id, open, .peerClosed)
         return .closed
       case .request(let request):
-        return .request(request, SessionExchange(sessionID: id, peer: open.peer.id, session: open.session))
+        // A session ended since its frame was found has nothing in flight to withdraw later: withdrawn now.
+        if !held { withdrawal.withdraw() }
+        return .request(
+          request,
+          SessionExchange(sessionID: id, peer: open.peer.id, withdrawal: withdrawal, session: open.session))
       }
     } catch {
       switch error {
@@ -451,6 +497,13 @@ final class SessionStore: Sendable {
       }
       throw .unknown
     }
+  }
+
+  /// Ends the session of a request withdrawn as its connection closed, which is left with no response: the peer
+  /// opens a new session.
+  func abandon(_ exchange: SessionExchange) {
+    let held = state.withLock { state -> Open? in state.open.removeValue(forKey: exchange.sessionID) }
+    log(held.map { [Ended(exchange.sessionID, $0, .exchangeAbandoned)] } ?? [])
   }
 
   /// Seals `response` to the request in flight; `fallback` instead when `response` does not fit a frame or breaks
@@ -477,6 +530,7 @@ final class SessionStore: Sendable {
       guard state.open[exchange.sessionID] != nil else { return false }
       state.open[exchange.sessionID]?.lastFrameAt = now
       state.open[exchange.sessionID]?.framesOut += 1
+      state.open[exchange.sessionID]?.inFlight = nil
       return true
     }
     guard held else {
@@ -556,7 +610,7 @@ final class SessionStore: Sendable {
 
   private func closure(of open: Open, at now: Int64, under trust: RosterHolder.Trust?) -> SessionCloseReason?
   {
-    if now - open.lastFrameAt > settings.idleSeconds { return .idle }
+    if open.inFlight == nil, now - open.lastFrameAt > settings.idleSeconds { return .idle }
     if now - open.openedAt > settings.maximumAgeSeconds { return .maximumAge }
     return closure(of: open.peer, under: trust)
   }
@@ -723,7 +777,9 @@ final class SessionStore: Sendable {
     state.withLock { metrics.set(MetricCatalog.sessionsActive, to: Double($0.open.count)) }
   }
 
+  /// Logs each session ended, withdrawing first the request it had in flight: every end of a session comes here.
   private func log(_ ended: [Ended]) {
+    for session in ended { session.inFlight?.withdraw() }
     if !ended.isEmpty { publishActive() }
     let now = self.now
     for session in ended {

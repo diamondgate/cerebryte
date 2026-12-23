@@ -34,6 +34,8 @@ public struct CoordinatorAPI: APIProtocol {
   /// Each identity's budgets and the cap on verifications, held here rather than through ``sessions``, so a signed
   /// request outside a session is bounded whether or not anything serves sessions.
   let limits: SignedRequestLimits
+  /// Whether the operations a session may carry are refused outside one.
+  let sessionRequirement: SessionRequirement
   let logger: Logger
 
   public init(
@@ -53,14 +55,19 @@ public struct CoordinatorAPI: APIProtocol {
       logger: logger)
   }
 
+  /// - Parameter requiresSessions: whether the operations a session may carry are refused outside one, but for those
+  ///   answered outside a session whatever the setting (``SessionRequirement``).
   init(
     queue: JobQueue, clock: CoordinatorClock, sessions: SessionService?, limits: SignedRequestLimits,
-    logger: Logger
+    requiresSessions: Bool = false, logger: Logger
   ) {
     self.queue = queue
     self.clock = clock
     self.sessions = sessions
     self.limits = limits
+    let clockGuard = clock.clockGuard
+    sessionRequirement = SessionRequirement(
+      isRequired: requiresSessions, elapsed: { clockGuard.elapsed }, metrics: queue.metrics, logger: logger)
     self.logger = logger
   }
 
@@ -339,6 +346,10 @@ extension CoordinatorAPI {
 }
 
 extension CoordinatorAPI {
+  /// What a signed request is admitted by: the limits outside a session; nil inside one, whose request was charged
+  /// and whose peer authenticated.
+  var admission: SignedRequestLimits? { RequestPrincipal.current == nil ? limits : nil }
+
   public func publishRoster(_ input: Operations.publishRoster.Input) async throws
     -> Operations.publishRoster.Output
   {
@@ -346,7 +357,7 @@ extension CoordinatorAPI {
       () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.rosterBodyLimit)
       let publication = try await logged("roster_publication_refused") { () async throws(APIProblem) in
-        try await queued { try await queue.publishRoster(object) }
+        try await queued { try await queue.publishRoster(object, outsideASession: admission) }
       }
       if let roster = publication.adopted {
         logger.info(
@@ -370,7 +381,7 @@ extension CoordinatorAPI {
       () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
       let state = try await logged("roster_checkpoint_publication_refused") { () async throws(APIProblem) in
-        try await queued { try await queue.publishCheckpoint(object) }
+        try await queued { try await queue.publishCheckpoint(object, outsideASession: admission) }
       }
       return .ok(.init(body: .json(Components.Schemas.RosterState(state))))
     }
@@ -413,8 +424,6 @@ extension CoordinatorAPI {
       () async throws(APIProblem) in
       let directory = try await logged("directory_request_refused") { () async throws(APIProblem) in
         let object = try await collect(input.body, upTo: Self.requestBodyLimit)
-        // Inside a session, the session's request was charged, and its peer authenticated.
-        let admission = RequestPrincipal.current == nil ? limits : nil
         return try await loggingRosterChange(of: Operations.readDirectory.id, objectType: .directoryRequest) {
           () async throws(APIProblem) in
           try await carryingRosters(object) { () async throws(QueueRejection) in
@@ -693,6 +702,10 @@ extension CoordinatorAPI {
     _ operation: OperationLabel, or problem: (Int, Components.Responses.Problem) -> Output,
     gatedByClock: Bool = true, _ body: () async throws(APIProblem) -> Output
   ) async -> Output {
+    // From the operation alone, before anything of the request is read.
+    if let refusal = sessionRequirement.refusal(of: operation) {
+      return problem(refusal.status, refusal.response)
+    }
     // Nothing is judged, recorded or answered against a clock the guard does not trust (docs/spec/time.md,
     // "States"): the client waits, as for an unavailable store.
     if gatedByClock, let refusal = clockRefusal(of: operation) {

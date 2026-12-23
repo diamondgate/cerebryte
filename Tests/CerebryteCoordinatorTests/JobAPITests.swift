@@ -487,9 +487,35 @@ enum CoordinatorTestError: Error {
   try await waiting.0.shutdown()
 }
 
-/// A claim whose connection has closed is withdrawn at once and is never given an offer. The sleeper never
-/// moves, so only the disconnect can end the wait.
-@Test(.timeLimit(.minutes(1))) func aClaimWhoseConnectionClosedIsWithdrawnAndNeverOffered() async throws {
+/// A claim's answer says the connection closes with it, since watching the connection for the claim reads it on past
+/// the request: a client sends its next request on a new one. Other answers keep their connection.
+@Test(.timeLimit(.minutes(1))) func aClaimsAnswerClosesItsConnection() async throws {
+  let coordinator = try Coordinator()
+  let fleet = coordinator.fleet
+  try await coordinator.application(.init(port: 0)).test(.live) { client in
+    let heartbeat = try await client.post("/nodes/heartbeat", try fleet.heartbeat())
+    #expect(heartbeat.status == .ok)
+    #expect(heartbeat.headers[.connection] == nil)
+    await coordinator.queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
+    _ = try await coordinator.queue.submit(try fleet.jobSpec())
+    let claimant = TestClient(
+      host: "localhost", port: try #require(client.port), configuration: .init(timeout: .seconds(50)))
+    claimant.connect()
+    let claimed = try await claimant.post(
+      "/attempts/claim", headers: [.contentType: signedObjectMediaType],
+      body: ByteBuffer(bytes: try fleet.claim()))
+    #expect(claimed.status == .ok)
+    #expect(claimed.headers[.connection] == "close")
+    try await claimant.shutdown()
+  }
+}
+
+/// A claim whose connection has closed is withdrawn at once and is never given an offer, at any path the router takes
+/// for the claim's. The sleeper never moves, so only the disconnect can end the wait.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: ["/attempts/claim", "/attempts/claim/", "//attempts/claim", "/attempts//claim"])
+func aClaimWhoseConnectionClosedIsWithdrawnAndNeverOffered(path: String) async throws {
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
   try await coordinator.application(.init(port: 0)).test(.live) { client in
@@ -499,7 +525,7 @@ enum CoordinatorTestError: Error {
     claimant.connect()
     let answer = Task {
       try await claimant.post(
-        "/attempts/claim", headers: [.contentType: signedObjectMediaType],
+        path, headers: [.contentType: signedObjectMediaType],
         body: ByteBuffer(bytes: try fleet.claim(waitSeconds: 20)))
     }
     try await eventually { await coordinator.queue.waitingClaims == 1 }

@@ -51,19 +51,21 @@ extension JobQueue {
   /// Verifies a `clock-reset` against the current roster, as its node will: its signers, its body, and every check
   /// a signed object gets except its times and replay, which its node judges against its raw clock. The path's node
   /// must be the one it names. Anyone who can reach the API can ask for it, so it runs off the queue, as a roster's
-  /// verification does.
-  public nonisolated func verifyClockReset(_ encoded: Data, for nodeID: String) throws(QueueRejection)
-    -> VerifiedClockReset
-  {
+  /// verification does; outside a session, `admission` bounds the check of its signatures.
+  public nonisolated func verifyClockReset(
+    _ encoded: Data, for nodeID: String, outsideASession admission: (any OutsideSessionAdmission)? = nil
+  ) throws(QueueRejection) -> VerifiedClockReset {
     guard let held = gate.roster.current else { throw .rosterUnavailable }
-    let verified: VerifiedClockReset
-    do {
-      verified = try ClockResetVerifier(
-        fleetID: gate.roster.fleet.fleetID, trust: gate.roster.fleet.rosters, clock: gate.clock
-      ).verify(encoded, current: held.roster, highestEpochSeen: held.highestEpochSeen)
-    } catch {
-      throw .clockReset(error)
+    let check = { [gate] () throws(QueueRejection) -> VerifiedClockReset in
+      do throws(ClockResetRejection) {
+        return try ClockResetVerifier(
+          fleetID: gate.roster.fleet.fleetID, trust: gate.roster.fleet.rosters, clock: gate.clock
+        ).verify(encoded, current: held.roster, highestEpochSeen: held.highestEpochSeen)
+      } catch {
+        throw .clockReset(error)
+      }
     }
+    let verified = try verifying(.publishClockReset, by: admission, check)
     guard verified.body.nodeID == nodeID else { throw .pathBodyMismatch }
     return verified
   }
@@ -72,16 +74,20 @@ extension JobQueue {
   /// valid by the coordinator's clock and names an active `node` identity of the current roster, and, while that
   /// node's floor is ahead of the coordinator's time, unless it was signed since the coordinator's latest reset was
   /// applied, as its heartbeats below the floor must name (docs/spec/time.md, "Claims and heartbeats signed before
-  /// a reset"). A copy already held changes nothing. It is verified off the queue.
-  public nonisolated func holdClockReset(_ encoded: Data, for nodeID: String) async throws(QueueRejection)
-    -> ClockResetHolding
-  {
-    try await hold(try verifyClockReset(encoded, for: nodeID), for: nodeID)
+  /// a reset"). A copy already held changes nothing. It is verified off the queue. Outside a session, `admission`
+  /// bounds the check of its signatures, and its authority is charged as it is held, which charges no identity's
+  /// budget.
+  public nonisolated func holdClockReset(
+    _ encoded: Data, for nodeID: String, outsideASession admission: (any OutsideSessionAdmission)? = nil
+  ) async throws(QueueRejection) -> ClockResetHolding {
+    try await hold(
+      try verifyClockReset(encoded, for: nodeID, outsideASession: admission), for: nodeID,
+      admission: admission)
   }
 
-  private func hold(_ verified: VerifiedClockReset, for nodeID: String) throws(QueueRejection)
-    -> ClockResetHolding
-  {
+  private func hold(
+    _ verified: VerifiedClockReset, for nodeID: String, admission: (any OutsideSessionAdmission)?
+  ) throws(QueueRejection) -> ClockResetHolding {
     let now = self.now
     if let late = verified.object.header.validityRejection(at: now) { throw .object(late) }
     guard let roster = gate.roster.current?.roster,
@@ -96,6 +102,8 @@ extension JobQueue {
     let reset = HeldClockReset(verified)
     let isNew = try write { connection in
       guard try connection.clockReset(withHash: reset.contentHash) == nil else { return false }
+      // Its signers are the reset's authority, whatever identity names them.
+      try admission?.charge(.authority)
       try connection.holdClockReset(reset, at: now)
       return true
     }

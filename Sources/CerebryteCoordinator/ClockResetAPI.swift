@@ -22,13 +22,18 @@ extension CoordinatorAPI {
         // Holding a reset for another node judges it by the coordinator's clock, so waits for a clock it trusts.
         if let refusal = clockRefusal(of: .publishClockReset) { throw refusal }
         let holding = try await refusedClockReset(for: nodeID) { () async throws(APIProblem) in
-          try await queued { try await queue.holdClockReset(object, for: nodeID) }
+          try await queued { try await queue.holdClockReset(object, for: nodeID, outsideASession: admission) }
         }
         return published(nodeID: nodeID, replacing: holding.replacesHighWater, outcome: .held)
       }
       let reset = try await refusedClockReset(for: nodeID) { () async throws(APIProblem) in
-        let verified = try await queued { try queue.verifyClockReset(object, for: nodeID) }
+        let admission = admission
+        let verified = try await queued {
+          try queue.verifyClockReset(object, for: nodeID, outsideASession: admission)
+        }
         let reset = ClockReset(verified)
+        // Before it has any effect. Its signers are the reset's authority, whatever identity names them.
+        try await queued { try admission?.charge(.authority) }
         do throws(ClockResetRefusal) {
           try clock.apply(reset, as: nodeID)
         } catch {

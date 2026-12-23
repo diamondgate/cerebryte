@@ -244,6 +244,15 @@ struct Serve: AsyncParsableCommand {
       """)
   var metricsExportNodeReports = Switch.on
 
+  @Option(
+    help: """
+      on or off: whether the operations a session may carry are refused session_required outside one. The signed \
+      directory read and the roster, roster checkpoint and clock reset publications are answered outside a session \
+      either way. Workers send their requests outside a session, so turn it on only for a coordinator no worker \
+      uses.
+      """)
+  var requireSessions = Switch.off
+
   @Option(help: "Seconds a pending session waits for its finish.")
   var sessionPendingSeconds = SessionSettings().pendingSeconds
 
@@ -253,7 +262,11 @@ struct Serve: AsyncParsableCommand {
   @Option(help: "Seconds a session stays open at most; at most the default.")
   var sessionMaxAgeSeconds = SessionSettings().maximumAgeSeconds
 
-  @Option(help: "Sessions one identity holds at most; at the limit its longest-idle one is ended.")
+  @Option(
+    help: """
+      Sessions one identity holds at most; at the limit its longest-idle one is ended. From 2 to 16: a worker may \
+      hold a session for its claim beside one for its other requests.
+      """)
   var sessionsPerIdentity = SessionSettings().perIdentity
 
   @Option(help: "Sessions held at most, pending ones included.")
@@ -315,9 +328,9 @@ struct Serve: AsyncParsableCommand {
 
   @Option(
     help: """
-      Checks of signatures nothing has authenticated yet, a hello's or a directory read's outside a session, run \
-      at once at most; past it, each is refused verification_busy. Twice the active cores by default. From 1 to \
-      256.
+      Checks of signatures nothing has authenticated yet run at once at most: a hello's, and outside a session a \
+      directory read's or a roster's, roster checkpoint's or clock reset's; past it, each is refused \
+      verification_busy. Twice the active cores by default. From 1 to 256.
       """)
   var verificationsMax = RateLimitSettings().verificationsMaximum
 
@@ -514,7 +527,8 @@ struct Serve: AsyncParsableCommand {
       queue: queue, clockGuard: opened.clockGuard, alerts: alerts,
       configuration: .init(host: host, port: port),
       sessionSettings: sessionSettings, connectionSettings: connectionSettings,
-      rateLimitSettings: rateLimitSettings, responderKey: { _ in try NodeKey.load(in: stateDirectory) },
+      rateLimitSettings: rateLimitSettings, requireSessions: requireSessions == .on,
+      responderKey: { _ in try NodeKey.load(in: stateDirectory) },
       scrape: scrape,
       clockResetRefusalLogWindow: clockResetRefusalLogWindowSeconds, logger: logger,
       services: [enrollment]

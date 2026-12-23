@@ -29,11 +29,17 @@ info:
     answered by the same handler, with every check it makes outside a session.
     The session says who asks a read, and adds no authority to anything else.
     Each operation's `session` says how it travels: `required` for reads;
-    `optional` for signed requests, which authenticate themselves either way
-    while the coordinator listens on loopback only; `never` for the session
-    operations, enrollment, the health check and the claim long-poll, which
-    a session refuses with 400 `session_not_allowed`. A response too large
-    for a frame is answered 500 `response_too_large`. Only a request's method,
+    `optional` for signed requests and the claim long-poll, which
+    authenticate themselves either way while the coordinator listens on
+    loopback only; `never` for the session operations, enrollment and the
+    health check, which a session refuses with 400 `session_not_allowed`.
+    While the coordinator requires sessions (`require_sessions`,
+    docs/operations.md, "Coordinator settings"), every `optional` operation
+    outside a session is 401 `session_required`, before its body is read,
+    except `readDirectory`, `publishRoster`, `publishRosterCheckpoint` and
+    `publishClockReset`, answered either way. A claim in a session whose
+    connection closes is withdrawn, and its session ended. A response too
+    large for a frame is answered 500 `response_too_large`. Only a request's method,
     path with query, content type and body travel, and a response's status,
     content type and body: no other header.
 
@@ -50,7 +56,7 @@ info:
     Errors carry a `Problem` with a stable `reason`. Status codes: 400 malformed
     or out-of-policy requests (including `expired` and `not_yet_valid`); 401
     signatures and signers the roster cannot resolve, reads without a
-    session, and frames of a session the coordinator does not hold
+    session, signed requests without one while sessions are required, and frames of a session the coordinator does not hold
     (`session_unknown`); 403 signers or requests outside what the coordinator accepts from
     them, including requests the requester's grants do not allow, whose
     `reason` is the evaluator's denial reason; 404 unknown jobs, including jobs
@@ -297,7 +303,15 @@ paths:
         node's clock standing is `refused`, a claim is refused with 403
         `clock_offset_exceeded`, carrying the coordinator's reading, and a
         claim waiting when it turns `refused` ends with no work; while it is
-        `unmeasured`, a claim waits (docs/spec/time.md, "Limits").
+        `unmeasured`, a claim waits (docs/spec/time.md, "Limits"). A claim whose
+        connection closes while it waits is withdrawn and never offered a job,
+        inside a session or outside one; inside one, the session then ends
+        (`exchange_abandoned`), as its claim has no response: open a new one,
+        and re-send the same claim for an offer made meanwhile. A session that
+        ends for any other reason while its claim waits withdraws the claim
+        too, and its frame is answered 401 `session_unknown`. The answer to a
+        claim carries `Connection: close`, inside a session or outside one:
+        send the next request on a new connection.
       x-cerebryte-authz:
         permission: node.jobs.run
         scopes: [job_classes, node_labels]
@@ -306,7 +320,7 @@ paths:
         transport: any
         audit: log
         enforced: full
-        session: never
+        session: optional
       requestBody:
         $ref: "#/components/requestBodies/SignedObject"
       responses:
@@ -665,6 +679,12 @@ paths:
         Only the coordinator verifies a roster through this operation; workers
         verify each roster themselves when it reaches them in a heartbeat
         reply.
+        Outside a session its check takes one of the coordinator's
+        verifications: with none free it is refused 503 `verification_busy`,
+        with `Retry-After` 1, unchecked and unrecorded, so the same bytes may
+        be sent again. Its signers are the roster's authority, so it is
+        charged to no identity's request budget (docs/operations.md, "Rate
+        limits").
       x-cerebryte-authz:
         permission: roster-signers
         scopes: []
@@ -700,6 +720,12 @@ paths:
         heartbeat reply; how current a node's roster is, is measured from it.
         Only the coordinator verifies a checkpoint through this operation;
         workers verify it themselves when it reaches them in a heartbeat reply.
+        Outside a session its check takes one of the coordinator's
+        verifications: with none free it is refused 503 `verification_busy`,
+        with `Retry-After` 1, unchecked and unrecorded, so the same bytes may
+        be sent again. Its signers are the roster's authority, so it is
+        charged to no identity's request budget (docs/operations.md, "Rate
+        limits").
       x-cerebryte-authz:
         permission: roster-signers
         scopes: []
@@ -1233,6 +1259,12 @@ paths:
         (`reportHeartbeat`). The same bytes again change nothing. The
         coordinator verifies a reset only to hold or apply it; the node it
         names verifies it again against its own roster.
+        Outside a session its check takes one of the coordinator's
+        verifications: with none free it is refused 503 `verification_busy`,
+        with `Retry-After` 1, unchecked and unrecorded, so the same bytes may
+        be sent again. Its signers are the fleet authority, so it is
+        charged to no identity's request budget (docs/operations.md, "Rate
+        limits").
       x-cerebryte-authz:
         permission: roster-signers
         scopes: []

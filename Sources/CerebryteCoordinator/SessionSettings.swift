@@ -15,7 +15,8 @@ public struct SessionSettings: Equatable, Sendable {
   public var idleSeconds: Int64 = 3_600
   /// Seconds a session stays open at most.
   public var maximumAgeSeconds: Int64 = 43_200
-  /// Open and pending sessions one identity holds at most; at the limit its longest-idle one is ended.
+  /// Open and pending sessions one identity holds at most; at the limit its longest-idle one is ended. At least 2, so
+  /// a worker may hold a session for its claim beside one for its other requests.
   public var perIdentity: Int64 = 4
   /// Open and pending sessions held at most.
   public var total: Int64 = 256
@@ -31,7 +32,7 @@ public struct SessionSettings: Equatable, Sendable {
     Setting(name: "session_pending_seconds", range: 5...120, keyPath: \.pendingSeconds),
     Setting(name: "session_idle_seconds", range: 60...3_600, keyPath: \.idleSeconds),
     Setting(name: "session_max_age_seconds", range: 300...43_200, keyPath: \.maximumAgeSeconds),
-    Setting(name: "sessions_per_identity", range: 1...16, keyPath: \.perIdentity),
+    Setting(name: "sessions_per_identity", range: 2...16, keyPath: \.perIdentity),
     totalLimit,
     pendingLimit,
     Setting(name: "session_refusal_alert_threshold", range: 5...1_000, keyPath: \.refusalAlertThreshold),

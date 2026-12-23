@@ -363,15 +363,13 @@ private func decision(_ permission: String, _ result: String, _ reason: String) 
   }
 }
 
-/// Inside a session, the operations that never travel in one are refused, the claim long-poll among them, at once,
-/// without waiting for work; a path the API does not have is not found. The session goes on.
+/// Inside a session, the operations that never travel in one are refused at once; a path the API does not have is not
+/// found. The session goes on.
 @Test(.timeLimit(.minutes(1))) func operationsThatNeverTravelInASessionAreRefusedInsideOne() async throws {
   let scene = try await ServedScene()
-  let fleet = scene.fleet
   try await scene.application().test(.router) { client in
     let session = try await client.openSession(try scene.initiator())
     let refused = [
-      signed("POST", "/attempts/claim", try fleet.claim(waitSeconds: 25)),
       SessionRequest(method: "GET", path: "/health"),
       SessionRequest(method: "GET", path: "/enrollment/authority"),
       SessionRequest(method: "GET", path: "/sessions/responder"),

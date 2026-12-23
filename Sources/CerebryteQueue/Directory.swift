@@ -33,12 +33,7 @@ extension JobQueue {
           encoded, as: .directoryRequest, from: Self.directoryReaders, body: DirectoryRequestBody.self,
           maximumLifetimes: [.directoryRequest: Self.directoryRequestLifetime])
       }
-      let request: CheckedRequest<DirectoryRequestBody>
-      if let admission {
-        request = try admission.verifying(.readDirectory, check)
-      } else {
-        request = try check()
-      }
+      let request = try verifying(.readDirectory, by: admission, check)
       let directory = try await readDirectory(request, admission: admission)
       metrics.increment(MetricCatalog.directoryRequestsTotal, labels: [LabelValue(HandlingResult.accepted)])
       return directory

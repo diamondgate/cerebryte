@@ -26,3 +26,15 @@ public protocol OutsideSessionAdmission: Sendable {
   /// budget.
   func charge(_ signer: AdmittedSigner) throws(QueueRejection)
 }
+
+extension JobQueue {
+  /// Runs `check`, which verifies the signatures of a request for `operation`, through `admission` when it came
+  /// outside a session; inside one, `admission` is nil and nothing bounds it.
+  nonisolated func verifying<T>(
+    _ operation: OperationLabel, by admission: (any OutsideSessionAdmission)?,
+    _ check: () throws(QueueRejection) -> T
+  ) throws(QueueRejection) -> T {
+    guard let admission else { return try check() }
+    return try admission.verifying(operation, check)
+  }
+}
