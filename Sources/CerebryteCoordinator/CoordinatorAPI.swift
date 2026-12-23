@@ -669,10 +669,18 @@ extension CoordinatorAPI {
     do {
       return try await body()
     } catch {
-      logger.info(message, metadata: ["reason": "\(error.reason)"])
+      if !Self.loggedWhereRefused.contains(error.reason) {
+        logger.info(message, metadata: ["reason": "\(error.reason)"])
+      }
       throw error
     }
   }
+
+  /// Refusals logged once a minute where they are made (docs/operations.md, "Rate limits"): a line for each here
+  /// would be one for every request of the flood they refuse.
+  private static let loggedWhereRefused: Set<String> = [
+    QueueRejection.rateLimited(retryAfterSeconds: 0).reason, QueueRejection.verificationBusy.reason,
+  ]
 }
 
 extension CoordinatorAPI {

@@ -111,6 +111,44 @@ private func reason(of response: SessionResponse?) -> String? {
   }
 }
 
+/// A read refused `rate_limited` or `verification_busy` is logged once a minute where it is refused, never once per
+/// read as `directory_request_refused`: the flood these refuse would otherwise write a line per request. Every other
+/// refusal, such as a copy's, still is.
+@Test(.timeLimit(.minutes(1))) func aReadRefusedForTheLimitsIsNotLoggedAsEveryRefusal() async throws {
+  let scene = try await ServedScene()
+  let log = CapturedLog()
+  var settings = RateLimitSettings()
+  settings.requestsPerMinute = 60
+  settings.verificationsMaximum = 1
+  let logger = Logger(label: "test") { _ in log }
+  let limits = scene.coordinator.limits(settings, logger: logger)
+  let key = scene.fleet.key(SessionScene.coordinatorID)
+  try await scene.coordinator.application(
+    log: log, rateLimitSettings: settings, limits: limits, responderKey: { _ in key }
+  ).test(.router) { client in
+    let first = try scene.fleet.directoryRequest(rosterVersion: 2)
+    #expect(try await client.post("/directory", first).status == .ok)
+    #expect(try await client.post("/directory", first).status == .conflict)
+    for _ in 1..<60 {
+      #expect(
+        try await client.post("/directory", try scene.fleet.directoryRequest(rosterVersion: 2)).status == .ok)
+    }
+    for _ in 0..<10 {
+      let refused = try await client.post("/directory", try scene.fleet.directoryRequest(rosterVersion: 2))
+      #expect(refused.status == .tooManyRequests)
+    }
+    #expect(limits.verifications.take(.openSession))
+    for _ in 0..<10 {
+      let refused = try await client.post("/directory", try scene.fleet.directoryRequest(rosterVersion: 2))
+      #expect(refused.status == .serviceUnavailable)
+    }
+    limits.verifications.give()
+  }
+  #expect(log.lines("directory_request_refused").map { $0["reason"]?.description } == ["replayed"])
+  #expect(log.lines("rate_limited").count == 1)
+  #expect(log.lines("verification_busy").count == 1)
+}
+
 /// While the coordinator runs as many checks of unauthenticated signatures as it allows, a hello and a directory read
 /// outside a session are refused 503 `verification_busy`, unchecked, so nothing of them is recorded: once a check is
 /// free, the same bytes are taken. Each refusal is counted by operation, and logged. A request inside a session, its
