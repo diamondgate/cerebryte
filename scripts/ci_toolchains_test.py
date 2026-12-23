@@ -11,6 +11,10 @@ import ci_toolchains
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 WORKFLOW = """name: swift
+env:
+  # the pinned image
+  SWIFT_IMAGE: swift:6.2-noble@sha256:0c3cb5ee
+  SWIFT_LOCAL_IMAGE: cerebryte-ci/swift:6.2-noble
 jobs:
   changes:
     runs-on: ubuntu-latest
@@ -22,10 +26,7 @@ jobs:
   macos:
     runs-on: ubuntu-latest
   linux:
-    runs-on: ubuntu-24.04-arm
-    env:
-      SWIFT_IMAGE: swift:6.2-noble@sha256:0c3cb5ee
-      SWIFT_LOCAL_IMAGE: cerebryte-ci/swift:6.2-noble
+    runs-on: ubuntu-latest
 """
 
 SWIFTLY_LIST = """Installed release toolchains
@@ -76,10 +77,17 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(ci_toolchains.linux_swift(WORKFLOW.replace("swift:6.2-noble@", "swift:6.3.1-noble@")), "6.3.1")
 
     def test_a_missing_job_or_key_is_named(self):
-        with self.assertRaisesRegex(ci_toolchains.Missing, "no job 'linux'"):
-            ci_toolchains.linux_swift(WORKFLOW.replace("  linux:", "  ubuntu:"))
-        with self.assertRaisesRegex(ci_toolchains.Missing, "no 'SWIFT_IMAGE'"):
+        with self.assertRaisesRegex(ci_toolchains.Missing, "no job 'macos-shard'"):
+            ci_toolchains.macos_swift(WORKFLOW.replace("  macos-shard:", "  apple:"))
+        with self.assertRaisesRegex(ci_toolchains.Missing, "no workflow-level 'SWIFT_IMAGE'"):
             ci_toolchains.linux_swift(WORKFLOW.replace("SWIFT_IMAGE:", "IMAGE:"))
+
+    def test_the_image_of_a_jobs_env_is_not_the_workflows(self):
+        workflow = WORKFLOW.replace("  SWIFT_IMAGE:", "  IMAGE:").replace(
+            "  linux:\n", "  linux:\n    env:\n      SWIFT_IMAGE: swift:6.2-noble\n"
+        )
+        with self.assertRaises(ci_toolchains.Missing):
+            ci_toolchains.linux_swift(workflow)
 
     def test_the_repositorys_workflow_is_read(self):
         with open(os.path.join(HERE, "..", ".github", "workflows", "swift.yml")) as file:
@@ -121,6 +129,35 @@ class WorkflowTests(unittest.TestCase):
                 msg=f"the macos-build and macos-shard jobs in swift.yml no longer run `{command}`: update macos_test in "
                 "scripts/ci-toolchains.sh, which mirrors it, and this list",
             )
+
+    def test_the_linux_jobs_run_the_commands_the_mirror_and_the_docs_rely_on(self):
+        with open(os.path.join(HERE, "..", ".github", "workflows", "swift.yml")) as file:
+            workflow = file.read()
+        build = "\n".join(ci_toolchains.job_lines(workflow, "linux-build"))
+        shard = "\n".join(ci_toolchains.job_lines(workflow, "linux-shard"))
+        for job, command in (
+            (build, "swift build --build-tests -Xcc -O2"),
+            (shard, "swift test list --skip-build -Xcc -O2"),
+            (shard, "test_shard.py --total \"$SHARD_TOTAL\" --check"),
+            (shard, "test_shard.py --total \"$SHARD_TOTAL\" --index"),
+            (shard, "test_shard.py --total \"$SHARD_TOTAL\" --members"),
+            (shard, "swift test --skip-build -Xcc -O2 --filter"),
+        ):
+            self.assertIn(
+                command,
+                job,
+                msg=f"the linux-build and linux-shard jobs in swift.yml no longer run `{command}`: update linux_build in "
+                "scripts/ci-toolchains.sh, docs/getting-started.md and this list",
+            )
+        with open(SCRIPT) as file:
+            self.assertIn("ci_swift build -Xcc -O2", file.read())
+
+    def test_the_required_linux_check_gathers_the_build_and_the_shards(self):
+        with open(os.path.join(HERE, "..", ".github", "workflows", "swift.yml")) as file:
+            workflow = file.read()
+        self.assertEqual(ci_toolchains.job_value(workflow, "linux", "name"), "linux (portable core)")
+        self.assertEqual(ci_toolchains.job_value(workflow, "linux", "needs"), "[changes, linux-build, linux-shard]")
+        self.assertEqual(ci_toolchains.job_value(workflow, "linux", "if"), "always()")
 
 
 class SwiftDriftTests(unittest.TestCase):
