@@ -57,6 +57,8 @@ public enum CoordinatorServer {
   ///   - connectionSettings: the API listener's connection limit, idle bound and request read deadline, and the
   ///     descriptors held back, refused and logged as the session settings are. `serve` checks them against the
   ///     process's descriptors before it opens anything (``ConnectionSettings/checkDescriptors(scrape:limit:)``).
+  ///   - rateLimitSettings: each identity's request and handshake budgets, refused and logged as the session
+  ///     settings are.
   ///   - alerts: where the sessions' alerts go: the sink the queue's go to as well.
   ///   - responderKey: loads the coordinator's key, to answer sessions as its pinned identity once it is enrolled;
   ///     with none, the session operations answer `session_unavailable`.
@@ -68,6 +70,7 @@ public enum CoordinatorServer {
     configuration: Configuration = Configuration(),
     sessionSettings: SessionSettings = SessionSettings(),
     connectionSettings: ConnectionSettings = ConnectionSettings(),
+    rateLimitSettings: RateLimitSettings = RateLimitSettings(),
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil,
     scrape: ScrapeListener.Configuration? = nil,
     clockResetRefusalLogWindow: Int64 = CoordinatorServer.defaultClockResetRefusalLogWindow,
@@ -78,8 +81,10 @@ public enum CoordinatorServer {
     guard isLoopback(configuration.host) else { throw NonLoopbackHost(host: configuration.host) }
     try sessionSettings.validate()
     try connectionSettings.validate()
+    try rateLimitSettings.validate()
     warnOfChangedSettings(sessionSettings.values, logger: logger)
     warnOfChangedSettings(connectionSettings.values, logger: logger)
+    warnOfChangedSettings(rateLimitSettings.values, logger: logger)
     warnOfChangedSettings(
       [
         (
@@ -99,7 +104,10 @@ public enum CoordinatorServer {
     let store = SessionStore(
       settings: sessionSettings, clock: clock, signingClock: clockGuard.rawClock,
       roster: { queue.heldRoster }, replayStore: queue.replayStore,
-      metrics: queue.metrics, alerts: alerts, logger: logger)
+      metrics: queue.metrics, alerts: alerts, logger: logger,
+      rateLimits: RateLimits(
+        settings: rateLimitSettings, elapsed: { clockGuard.elapsed }, metrics: queue.metrics, alerts: alerts,
+        logger: logger))
     let sessions = SessionService(
       store: store, responder: ResponderIdentity(queue: queue, loadKey: responderKey, clock: clock),
       handlers: handlers,

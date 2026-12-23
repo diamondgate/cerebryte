@@ -51,8 +51,8 @@ private func reason(of response: SessionResponse?) -> String? {
     #expect(reason(of: refused) == "rate_limited")
     scene.fleet.clock.advance(by: 1)
     #expect(try await client.send(SessionRequest(method: "GET", path: "/jobs"), in: session)?.status == 200)
+    #expect(log.closeReasons.isEmpty)
   }
-  #expect(log.closeReasons.isEmpty)
   #expect(scene.coordinator.queue.metrics.value(MetricCatalog.rateLimitRefusalsTotal, ["scope": "request"]) == 1)
 }
 

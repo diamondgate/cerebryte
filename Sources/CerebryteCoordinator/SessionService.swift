@@ -68,8 +68,14 @@ final class SessionService: Sendable {
     case .ending(let close):
       return close
     case .request(let request, let exchange):
-      // Answered within this request: nothing of it runs on once the frame is answered.
-      let response = await dispatcher.answer(request, in: exchange)
+      // Answered within this request: nothing of it runs on once the frame is answered. One over the peer's budget
+      // is answered in the session, which stays open.
+      let response: SessionResponse
+      if let wait = store.rateLimits?.charge(.request, to: exchange.peer) {
+        response = SessionDispatcher.problem(.rateLimited(retryAfterSeconds: wait))
+      } else {
+        response = await dispatcher.answer(request, in: exchange)
+      }
       do {
         return try store.respond(
           response, to: exchange, fallback: SessionDispatcher.problem(.responseTooLarge))

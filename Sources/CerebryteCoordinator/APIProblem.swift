@@ -25,6 +25,8 @@ enum APIProblem: Error {
   case sessionCapacity
   /// An operation that never travels in a session, asked inside one.
   case sessionNotAllowed
+  /// A request or hello over its identity's budget, to be sent again after the seconds given.
+  case rateLimited(retryAfterSeconds: Int64)
   /// A hello or a finish refused, for the reason of the check it failed.
   case handshake(SessionRejection)
   /// A frame refused; its session has ended.
@@ -52,6 +54,7 @@ enum APIProblem: Error {
     case .sessionUnknown: "session_unknown"
     case .sessionCapacity: "session_capacity"
     case .sessionNotAllowed: "session_not_allowed"
+    case .rateLimited: "rate_limited"
     case .handshake(let rejection): rejection.reason
     case .frame(let rejection): rejection.rawValue
     case .responseTooLarge: "response_too_large"
@@ -96,7 +99,7 @@ enum APIProblem: Error {
       409
     case .bodyTooLarge: 413
     case .unsupportedMediaType: 415
-    case .queue(.quotaExceeded): 429
+    case .queue(.quotaExceeded), .rateLimited: 429
     case .queue(.rosterUnavailable), .queue(.storeUnavailable), .sessionUnavailable, .sessionCapacity,
       .clockRefused:
       503
@@ -193,7 +196,14 @@ enum APIProblem: Error {
     case .handshake(let rejection): self = .handshake(rejection)
     case .unknown: self = .sessionUnknown
     case .frame(let rejection): self = .frame(rejection)
+    case .rateLimited(let seconds): self = .rateLimited(retryAfterSeconds: seconds)
     }
+  }
+
+  /// Seconds the client waits before sending again: for a 503, and for a request over its identity's budget.
+  private var retryAfterSeconds: Int64? {
+    if case .rateLimited(let seconds) = self { return seconds }
+    return status == 503 ? Self.retryAfter : nil
   }
 
   var response: Components.Responses.Problem {
@@ -216,6 +226,6 @@ enum APIProblem: Error {
       break
     }
     return Components.Responses.Problem(
-      headers: .init(Retry_hyphen_After: status == 503 ? Self.retryAfter : nil), body: .json(body))
+      headers: .init(Retry_hyphen_After: retryAfterSeconds), body: .json(body))
   }
 }

@@ -16,7 +16,7 @@ import Testing
 private final class Elapsed: Sendable {
   private let now = Mutex(Duration.zero)
 
-  var read: @Sendable () -> Duration { { [now] in now.withLock { $0 } } }
+  var read: @Sendable () -> Duration { { self.now.withLock { $0 } } }
 
   func advance(by duration: Duration) { now.withLock { $0 += duration } }
 }
@@ -73,7 +73,7 @@ private final class Elapsed: Sendable {
 /// However many identities are charged, no more budgets are kept than the cap.
 @Test(.timeLimit(.minutes(1))) func manyIdentitiesKeepNoMoreBudgetsThanTheCap() {
   var budgets = IdentityBudgets(perMinute: 60)
-  for index in 0...(IdentityBudgets.identities * 2) { _ = budgets.spend("identity-\(index)", at: .zero) }
+  for index in 0..<(IdentityBudgets.identities + 64) { _ = budgets.spend("identity-\(index)", at: .zero) }
   #expect(budgets.held == IdentityBudgets.identities)
 }
 

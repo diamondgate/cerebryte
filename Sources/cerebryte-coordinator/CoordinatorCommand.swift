@@ -301,6 +301,16 @@ struct Serve: AsyncParsableCommand {
       """)
   var connectionIdleSeconds = ConnectionSettings().idleSeconds
 
+  @Option(
+    help: """
+      Requests one identity has answered a minute at most, inside a session or a directory read outside one; past \
+      it, each is refused rate_limited. From 60 to 6000.
+      """)
+  var rateLimitRequestsPerMinute = RateLimitSettings().requestsPerMinute
+
+  @Option(help: "Hellos one identity has taken a minute at most; past it, each is refused rate_limited. From 2 to 120.")
+  var rateLimitHandshakesPerMinute = RateLimitSettings().handshakesPerMinute
+
   /// The scrape listener's address, parsed as the option is read: one it cannot take refuses the command.
   @Option(
     help: ArgumentHelp(
@@ -384,6 +394,14 @@ struct Serve: AsyncParsableCommand {
     return settings
   }
 
+  /// The rate limit settings as given.
+  var rateLimitSettings: RateLimitSettings {
+    var settings = RateLimitSettings()
+    settings.requestsPerMinute = rateLimitRequestsPerMinute
+    settings.handshakesPerMinute = rateLimitHandshakesPerMinute
+    return settings
+  }
+
   func validate() throws {
     guard CoordinatorServer.isLoopback(host) else {
       throw ValidationError(CoordinatorServer.NonLoopbackHost(host: host).description)
@@ -417,6 +435,7 @@ struct Serve: AsyncParsableCommand {
     do {
       try sessionSettings.validate()
       try connectionSettings.validate()
+      try rateLimitSettings.validate()
       try scrapeSettings.validate()
     } catch let error as CustomStringConvertible & Error {
       throw ValidationError(error.description)
@@ -484,7 +503,7 @@ struct Serve: AsyncParsableCommand {
       queue: queue, clockGuard: opened.clockGuard, alerts: alerts,
       configuration: .init(host: host, port: port),
       sessionSettings: sessionSettings, connectionSettings: connectionSettings,
-      responderKey: { _ in try NodeKey.load(in: stateDirectory) }, scrape: scrape,
+      rateLimitSettings: rateLimitSettings, responderKey: { _ in try NodeKey.load(in: stateDirectory) }, scrape: scrape,
       clockResetRefusalLogWindow: clockResetRefusalLogWindowSeconds, logger: logger,
       services: [enrollment]
     ).runService()

@@ -399,15 +399,19 @@ extension CoordinatorAPI {
   {
     await respond(.readDirectory, or: Operations.readDirectory.Output.default) {
       () async throws(APIProblem) in
-      let directory = try await logged("directory_request_refused") { () async throws(APIProblem) in
+      let (directory, object) = try await logged("directory_request_refused") { () async throws(APIProblem) in
         let object = try await collect(input.body, upTo: Self.requestBodyLimit)
-        return try await loggingRosterChange(of: Operations.readDirectory.id, objectType: .directoryRequest) {
-          () async throws(APIProblem) in
+        let directory = try await loggingRosterChange(
+          of: Operations.readDirectory.id, objectType: .directoryRequest
+        ) { () async throws(APIProblem) in
           try await carryingRosters(object) { () async throws(QueueRejection) in
             try await queue.readDirectory(object)
           }
         }
+        return (directory, object)
       }
+      // Its refusal is logged, windowed, as `rate_limited`.
+      try chargeOutsideASession(object)
       return .ok(
         .init(
           body: .json(
@@ -417,6 +421,16 @@ extension CoordinatorAPI {
               roster_checkpoint: directory.roster.checkpoint.map(Base64EncodedData.init),
               prekeys: directory.prekeys.map { Base64EncodedData($0.encoded) }))))
     }
+  }
+
+  /// Charges a directory read answered outside a session to its signer's request budget; inside one, the session's
+  /// request was charged. Only an answered read is charged: it verified, and it was recorded against replay, so a copy
+  /// of it, which anyone who saw it can send, is refused and never charged. Over the budget, the answer is withheld.
+  fileprivate func chargeOutsideASession(_ object: Data) throws(APIProblem) {
+    guard RequestPrincipal.current == nil, let limits = sessions?.store.rateLimits,
+      case .rosterKey(let signer)? = try? SignedObject(parsing: object).header.signer
+    else { return }
+    if let wait = limits.charge(.request, to: signer) { throw .rateLimited(retryAfterSeconds: wait) }
   }
 
   /// Runs `body` for the signed `object`; a refusal after its signatures verified carries the rosters the reply

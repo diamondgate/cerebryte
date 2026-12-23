@@ -45,6 +45,8 @@ enum SessionRefusal: Error, Equatable {
   case unknown
   /// The frame was refused, and its session ended.
   case frame(FrameRejection)
+  /// The hello's signer is over its handshake budget, for the seconds given.
+  case rateLimited(retryAfterSeconds: Int64)
 }
 
 /// What a frame came to.
@@ -85,6 +87,8 @@ final class SessionStore: Sendable {
   private let alerts: AlertSink
   private let state = Mutex(State())
   private let alarms: Mutex<SessionAlarms>
+  /// Each identity's budgets; nil when nothing limits them.
+  let rateLimits: RateLimits?
   private let interleaving: Interleaving
 
   /// Points where a test runs something of its own, to fix the order of what would otherwise race. Each runs outside
@@ -100,7 +104,7 @@ final class SessionStore: Sendable {
     settings: SessionSettings, clock: any VerifyingClock, signingClock: any SigningClock,
     roster: @escaping @Sendable () -> RosterHolder.Trust?,
     replayStore: any ReplayStore, metrics: MetricRegistry, alerts: AlertSink, logger: Logger,
-    interleaving: Interleaving = Interleaving()
+    rateLimits: RateLimits? = nil, interleaving: Interleaving = Interleaving()
   ) {
     self.settings = settings
     self.clock = clock
@@ -110,6 +114,7 @@ final class SessionStore: Sendable {
     self.logger = logger
     self.metrics = metrics
     self.alerts = alerts
+    self.rateLimits = rateLimits
     self.interleaving = interleaving
     alarms = Mutex(SessionAlarms(settings))
   }
@@ -188,7 +193,9 @@ final class SessionStore: Sendable {
 
   /// Checks `hello` as `identity` under the current roster and holds the session pending, answering the accept. At
   /// the hello's signer's own limit, its longest-idle session is ended to make room, but only for a hello that is then
-  /// held: one refused at the total or pending limit ends nothing.
+  /// held: one refused at the total or pending limit ends nothing. The hello is charged to its signer's handshake
+  /// budget once it verified and was recorded against replay, so a copy is never charged; over the budget it is
+  /// refused, and nothing is held or ended for it.
   func open(_ hello: Data, as identity: SessionIdentity) throws(SessionRefusal) -> Data {
     let started = ContinuousClock.now
     guard let trust = roster() else {
@@ -205,6 +212,10 @@ final class SessionStore: Sendable {
     } catch {
       refusedHello(error, hello)
       throw .handshake(error)
+    }
+    if let wait = rateLimits?.charge(.handshake, to: pending.initiator) {
+      countHandshake(.refused)
+      throw .rateLimited(retryAfterSeconds: wait)
     }
     let document = trust.roster.document
     let peer = Peer(
