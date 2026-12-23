@@ -231,7 +231,7 @@ If your last messages got no answer, as after an interrupt, they are put back in
 
 A transcript is refused when it is damaged, belongs to another user, has the wrong mode, is a link or has a second name (a hard link), is in use, or is longer than 64 MiB. The client says why and starts a new conversation, also when `/resume` was asked from another one.
 
-A signal that ends the client (closing the terminal window, `SIGTERM`) while a tool call runs or waits for approval can leave a transcript whose calls have no results. A resume leaves out the message that asked for them and everything written after it, cuts the file to match, and says so. A change among those calls may have been carried out: the [audit journal](#the-audit-journal) records it.
+A signal that ends the client (closing the terminal window, `SIGTERM`) while a tool call runs or waits for approval can leave a transcript whose calls have no results. A resume leaves out the message that asked for them and everything written after it, cuts the file to match, and says so. For each tool among them that changes state, it says that the result is unknown: check with `cerebryte jobs` or `cerebryte status <job id>` before asking again. A change among those calls may have been carried out: the [audit journal](#the-audit-journal) records it.
 
 ### Retention
 

@@ -2,6 +2,7 @@ import CerebryteAgent
 import CerebryteMetrics
 import CerebryteTerminal
 import Foundation
+import Logging
 import Synchronization
 
 /// A conversation for the app to go on with, and what to tell the operator of it.
@@ -104,11 +105,9 @@ final class ConversationKeeper: Sendable {
       await held.writer.release()
       return try await start(saying: "not resumed: its history cannot be resumed")
     }
-    if let end = held.transcript.cutAt {
-      held.writer.cutBack(to: end)
-      notices.append(
-        "its last tool calls had no results kept, so they are left out; \(TuiConversation.journalFileName) records "
-          + "any change they made")
+    if let cut = held.transcript.cut {
+      held.writer.cutBack(to: cut.end)
+      notices += leftOut(cut)
     }
     transcript.switched(to: route)
     current.withLock { $0 = (id, transcript) }
@@ -119,6 +118,28 @@ final class ConversationKeeper: Sendable {
           : "your last \(unanswered.count) messages had no answer, so they are back in the input")
     }
     return OpenedConversation(conversation: conversation, notices: notices, input: input)
+  }
+
+  /// Logs that a resumed transcript was cut, and says so to the operator: of each tool that may have changed
+  /// something, that what became of its call is not known.
+  private func leftOut(_ cut: LoadedTranscript.Cut) -> [String] {
+    let called = cut.messages.flatMap(\.parts).compactMap { part in
+      if case .toolCall(let call) = part { call.name } else { nil }
+    }
+    let changing = maker.tools.map(\.definition)
+      .filter { $0.effect == .signedChange && called.contains($0.name) }.map(\.name)
+    maker.logger.notice(
+      "tui_transcript_cut",
+      metadata: ["messages": "\(cut.messages.count)", "changes_state": "\(!changing.isEmpty)"])
+    let notice =
+      "its last tool calls had no results kept, so they are left out; \(TuiConversation.journalFileName) records "
+      + "any change they made"
+    guard !changing.isEmpty else { return [notice] }
+    return [
+      notice,
+      "the result of \(changing.joined(separator: " and ")) is unknown: check with cerebryte jobs or "
+        + "cerebryte status <job id> before asking again",
+    ]
   }
 
   /// The conversation kept last, resumed; a new one when none is kept.

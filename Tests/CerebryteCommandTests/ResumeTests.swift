@@ -476,6 +476,10 @@ struct ResumeTests {
           containing:
             "! its last tool calls had no results kept, so they are left out; "
             + "tui-audit.jsonl records any change they made\n"))
+      #expect(
+        await device.waitForOutput(
+          containing: "! notice tui_transcript_cut changes_state=false messages=1\n"))
+      #expect(!device.output.contains("is unknown"))
       // The unanswered message is back in the input.
       device.type(afterResults ? "and now?\r" : "\r")
       #expect(await device.waitForOutput(containing: "⏺ Five nodes.\n"))
@@ -533,6 +537,45 @@ struct ResumeTests {
     // At startup it is above the first input area drawn.
     if flag == "--continue" {
       #expect(try #require(positions.last) < #require(output.range(of: "❯ ")).lowerBound)
+    }
+  }
+
+  /// A call that may have changed something is named when it is left out, so that the operator looks before asking
+  /// for it again; each such tool once.
+  @Test(.timeLimit(.minutes(1))) func changeWithoutAResultIsSaidToBeUnknown() async throws {
+    let scene = try await CommandScene()
+    let calls = ModelMessage(
+      role: .assistant,
+      parts: ["listNodes", "submitDiagnostic", "submitDiagnostic"].enumerated().map { index, name in
+        .toolCall(ToolCall(id: "\(index)", name: name, input: .object([:])))
+      })
+    // A release cuts such a call off, so it is written after one, as a signal would have left it.
+    let id = try await kept([said("submit one")], route: "default", in: scene)
+    let asked = try String(contentsOfFile: transcriptPath(id, in: scene), encoding: .utf8)
+    let writer = try store(of: scene).writer(for: id)
+    writer.append(calls)
+    await writer.flush()
+    let unfinished = try String(contentsOfFile: transcriptPath(id, in: scene), encoding: .utf8)
+    await writer.release()
+    #expect(try String(contentsOfFile: transcriptPath(id, in: scene), encoding: .utf8) == asked)
+    try Data(unfinished.utf8).write(to: URL(fileURLWithPath: transcriptPath(id, in: scene)))
+    try #require(chmod(transcriptPath(id, in: scene), 0o600) == 0)
+
+    let device = ScriptedTerminal(columns: 200)
+    try await serving(scene) { coordinator in
+      let tui = try await scene.tuiApp(
+        provider: model([]), device: device, at: coordinator, arguments: ["--continue"])
+      #expect(
+        await device.waitForOutput(
+          containing:
+            "! the result of submitDiagnostic is unknown: check with cerebryte jobs or cerebryte status <job id> "
+            + "before asking again\n"))
+      #expect(
+        await device.waitForOutput(
+          containing: "! notice tui_transcript_cut changes_state=true messages=1\n"))
+      // Ctrl-C clears the input, so that `/quit` is typed into an empty one.
+      device.type("\u{03}")
+      #expect(await tui.quit() == .done)
     }
   }
 

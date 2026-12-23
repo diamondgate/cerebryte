@@ -307,7 +307,8 @@ func callsWithoutResultsAreLeftOut(before: [ModelMessage], unanswered: ModelMess
   #expect(loaded.history == before)
   #expect(loaded.routes.isEmpty)
   #expect(loaded.endsUnanswered == (before.last == asked))
-  #expect(loaded.cutAt == (try lineEnd(before.count, of: path)))
+  let end = try lineEnd(before.count, of: path)
+  #expect(loaded.cut == .init(end: end, messages: [unanswered]))
 }
 
 /// What the provider is sent back of a message is its own content, so that content must say what the parts say: the

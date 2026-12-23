@@ -42,9 +42,15 @@ struct LoadedTranscript: Equatable, Sendable {
   /// resume.
   var endsUnanswered: Bool
   /// Set when the file ends in calls whose results were never written, as when a signal ended the client while
-  /// their tools ran. The rest is loaded without the message that asks for them or anything written after it, and
-  /// the file is to be cut to this many bytes before anything is added to it.
-  var cutAt: Int?
+  /// their tools ran. The rest is loaded without the message that asks for them or anything written after it.
+  var cut: Cut?
+
+  struct Cut: Equatable, Sendable {
+    /// The bytes the file is to be cut to before anything is added to it.
+    var end: Int
+    /// The messages the history was loaded without.
+    var messages: [ModelMessage]
+  }
 }
 
 /// The conversations kept in the state directory's `transcripts` directory, one file of JSON lines each, named by
@@ -243,8 +249,9 @@ final class TranscriptStore: Sendable {
       loaded.endsUnanswered = unanswered
     } else if let asking = messageLines.last {
       // As a writer's release cuts it: every message before the one that asks has its results.
+      let whole = loaded.history
       loaded = try transcript(id, from: contents.prefix(asking.offset))
-      loaded.cutAt = asking.offset
+      loaded.cut = .init(end: asking.offset, messages: Array(whole.dropFirst(loaded.history.count)))
     }
     return loaded
   }
@@ -405,7 +412,7 @@ final class TranscriptWriter: Sendable {
   func withdraw(_ count: Int) { write(.withdrawn(count)) }
 
   /// Cuts the transcript there already is to its first `end` bytes, before any line given after: see
-  /// ``LoadedTranscript/cutAt``.
+  /// ``LoadedTranscript/cut``.
   func cutBack(to end: Int) {
     guard let destination else { return }
     writing.async {
