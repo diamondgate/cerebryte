@@ -81,6 +81,59 @@ private func values(in connection: Connection) throws -> [Int64] {
   #expect(try values(in: connection) == [3, 4])
 }
 
+/// A transaction the body opens again after SQLite's rollback is not the one `transaction` began, though SQLite is in
+/// a transaction again when the body returns: it is refused at commit, and what the body wrote in it is rolled back.
+@Test(.timeLimit(.minutes(1)), arguments: ["SAVEPOINT s", "BEGIN"] as [StaticString])
+func aTransactionTheBodyOpensAgainAfterTheRollbackIsRefused(_ open: StaticString) throws {
+  let connection = try scratch()
+  var rolledBack = false
+  let error = #expect(throws: SQLiteError.self) {
+    try connection.transaction {
+      try connection.run("INSERT INTO t (v) VALUES (-1)")
+      rolledBack = swallowedInterruptedInsert(on: connection)
+      try connection.execute(open)
+      try connection.run("INSERT INTO t (v) VALUES (-2)")
+    }
+  }
+  #expect(rolledBack)
+  #expect(error?.kind == .rolledBack)
+  #expect(error?.code == cerebryte_sqlite_abort_rollback)
+  #expect(sqlite3_get_autocommit(connection.handle) != 0, "the transaction the body opened is rolled back")
+  #expect(try values(in: connection) == [])
+  try connection.transaction { try connection.run("INSERT INTO t (v) VALUES (3)") }
+  #expect(try values(in: connection) == [3])
+}
+
+/// SQLite reopens the transaction when it refuses the RELEASE of a savepoint that began one, so a body that swallows
+/// that refusal returns in a transaction holding nothing. That transaction is refused too, rather than committed as
+/// if the body's writes were stored.
+@Test(.timeLimit(.minutes(1))) func aSwallowedRefusedReleaseAfterTheRollbackIsRefused() throws {
+  let connection = try scratch()
+  var rolledBack = false
+  var release: SQLiteError?
+  var reopened = false
+  let error = #expect(throws: SQLiteError.self) {
+    try connection.transaction {
+      try connection.run("INSERT INTO t (v) VALUES (-1)")
+      rolledBack = swallowedInterruptedInsert(on: connection)
+      try connection.execute("SAVEPOINT s")
+      try connection.run("INSERT INTO t (v) VALUES (-2)")
+      do throws(SQLiteError) {
+        try connection.execute("RELEASE s")
+      } catch {
+        release = error
+      }
+      reopened = sqlite3_get_autocommit(connection.handle) == 0
+    }
+  }
+  #expect(rolledBack)
+  #expect(release?.kind == .rolledBack)
+  #expect(reopened, "SQLite is in a transaction again after refusing the RELEASE")
+  #expect(error?.kind == .rolledBack)
+  #expect(error?.code == cerebryte_sqlite_abort_rollback)
+  #expect(try values(in: connection) == [])
+}
+
 @Test(.timeLimit(.minutes(1))) func aWriteAfterTheDatabaseFillsIsRefusedAndNothingIsStored() throws {
   let connection = try scratch()
   try connection.execute("CREATE TABLE big (b BLOB NOT NULL) STRICT; PRAGMA max_page_count = 16")
@@ -123,14 +176,15 @@ private func values(in connection: Connection) throws -> [Int64] {
   #expect(try values(in: connection) == [])
 }
 
-/// Errors SQLite rolls back only their own statement for leave the transaction open: the body may carry on, and
-/// everything it then writes commits together.
+/// Errors SQLite rolls back only their own statement for, and a rollback to a savepoint, leave the transaction open:
+/// the body may carry on, and everything it then writes commits together.
 @Test(.timeLimit(.minutes(1))) func aStatementRolledBackAloneLeavesTheTransactionToCommit() throws {
   let connection = try scratch()
   try connection.transaction {
     try connection.run("INSERT INTO t (v) VALUES (1)")
     interrupting(connection) { _ = try? connection.rows(slowSelect) { try $0.integer(0) } }
     _ = try? connection.run("INSERT INTO t (v) VALUES (NULL)")
+    try connection.execute("SAVEPOINT s; INSERT INTO t (v) VALUES (-1); ROLLBACK TO s; RELEASE s")
     try connection.run("INSERT INTO t (v) VALUES (2)")
   }
   #expect(try values(in: connection) == [1, 2])
@@ -219,16 +273,23 @@ private func values(in connection: Connection) throws -> [Int64] {
   #expect(try values(in: connection) == [1])
 }
 
-/// SQLite lets a statement outlive its connection's close. The connection removes its commit hook when it is released,
-/// so a commit such a statement makes never reads the hook state released with it; run under the address sanitizer,
-/// this catches the hook left in place.
-@Test(.timeLimit(.minutes(1))) func aStatementHeldPastItsConnectionCommitsWithoutTheReleasedHook() throws {
+/// SQLite lets a statement outlive its connection's close. The connection removes its commit and rollback hooks when it
+/// is released, so a commit or rollback such a statement makes never reads the hook state released with it; run under
+/// the address sanitizer, this catches either hook left in place.
+@Test(.timeLimit(.minutes(1))) func aStatementHeldPastItsConnectionRunsWithoutTheReleasedHooks() throws {
   var connection: Connection? = try scratch()
   let insert = try #require(connection).prepare("INSERT INTO t (v) VALUES (?1)")
+  let begin = try #require(connection).prepare("BEGIN")
+  let rollback = try #require(connection).prepare("ROLLBACK")
   connection = nil
-  try insert.bind([.integer(1)])
-  let stepped = try insert.step()
-  #expect(!stepped)
+  let steps: [(Statement, [SQLiteValue])] = [
+    (insert, [.integer(1)]), (begin, []), (insert, [.integer(2)]), (rollback, []),
+  ]
+  for (statement, values) in steps {
+    try statement.bind(values)
+    let stepped = try statement.step()
+    #expect(!stepped)
+  }
 }
 
 @Test(.timeLimit(.minutes(1))) func theRefusalNamesItsKindWhereverTheErrorIsLogged() {

@@ -24,21 +24,30 @@ public final class Connection {
   private var inTransaction = false
   private let commitRefusal = CommitRefusal()
 
-  /// Installs the commit hook with an unretained pointer to ``commitRefusal``, which lives as long as the connection;
-  /// `deinit` removes the hook before anything is released.
+  /// Installs the commit and rollback hooks with an unretained pointer to ``commitRefusal``, which lives as long as the
+  /// connection; `deinit` removes both before anything is released.
   private init(handle: OpaquePointer) {
     self.handle = handle
+    let context = Unmanaged.passUnretained(commitRefusal).toOpaque()
     sqlite3_commit_hook(
       handle,
       { context in
         guard let context else { return 0 }
         return Unmanaged<CommitRefusal>.fromOpaque(context).takeUnretainedValue().isArmed ? 1 : 0
       },
-      Unmanaged.passUnretained(commitRefusal).toOpaque())
+      context)
+    sqlite3_rollback_hook(
+      handle,
+      { context in
+        guard let context else { return }
+        Unmanaged<CommitRefusal>.fromOpaque(context).takeUnretainedValue().noteRollback()
+      },
+      context)
   }
 
   deinit {
     sqlite3_commit_hook(handle, nil, nil)
+    sqlite3_rollback_hook(handle, nil, nil)
     statements.removeAll()
     sqlite3_close_v2(handle)
   }
@@ -181,20 +190,24 @@ public final class Connection {
   ///
   /// After some errors SQLite rolls the whole transaction back by itself (https://sqlite.org/lang_transaction.html).
   /// A body that went on past one would run its later statements outside any transaction, each stored on its own, so
-  /// while it runs the connection refuses every commit but its own `COMMIT`: such a statement fails as `rolledBack`,
-  /// and so does the transaction if the body returns anyway. Nothing of it is stored.
+  /// while it runs the connection refuses every commit but its own `COMMIT`: such a statement fails as `rolledBack`.
+  /// If the body returns anyway, the transaction fails as `rolledBack` too, even when the body has opened another
+  /// one, which is rolled back. Nothing of it is stored.
   public func transaction<T>(_ body: () throws -> T) throws -> T {
     guard !inTransaction else { throw SQLiteError.misuse("transactions do not nest") }
     try execute("BEGIN IMMEDIATE")
     inTransaction = true
-    commitRefusal.isArmed = true
+    commitRefusal.arm()
     defer {
       inTransaction = false
       commitRefusal.isArmed = false
     }
     do {
       let result = try body()
-      guard sqlite3_get_autocommit(handle) == 0 else { throw SQLiteError.transactionRolledBack }
+      // Being in a transaction is not enough: the body may have opened one of its own after SQLite's rollback.
+      guard !commitRefusal.sawRollback && sqlite3_get_autocommit(handle) == 0 else {
+        throw SQLiteError.transactionRolledBack
+      }
       commitRefusal.isArmed = false
       try execute("COMMIT")
       return result
@@ -211,10 +224,23 @@ public final class Connection {
   }
 }
 
-/// Whether the connection's commit hook refuses commits: only while a transaction body runs. Read by the hook, on the
-/// thread that runs the statement committing.
+/// Whether the connection's commit hook refuses commits, which it does only while a transaction body runs, and whether
+/// SQLite has rolled the transaction back since then. Read and set by the hooks, on the thread that runs the statement
+/// committing or rolling back.
 private final class CommitRefusal {
   var isArmed = false
+  private(set) var sawRollback = false
+
+  func arm() {
+    isArmed = true
+    sawRollback = false
+  }
+
+  /// SQLite calls the rollback hook for a rollback of the whole transaction alone, never for a statement's own or a
+  /// rollback to a savepoint.
+  func noteRollback() {
+    if isArmed { sawRollback = true }
+  }
 }
 
 /// A prepared statement, finalized when released.
