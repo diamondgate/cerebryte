@@ -26,7 +26,7 @@ Every command takes `--help`. `cerebryte help <command>` shows the same.
 | Option | Default | Meaning |
 |---|---|---|
 | `--state-directory <path>` | `$CEREBRYTE_STATE_DIRECTORY`, else `~/Library/Application Support/cerebryte` | The client's state directory ([below](#state-directory)). An absolute path. |
-| `--coordinator <url>` | `http://127.0.0.1:23732` | The coordinator: plain HTTP to an IP address and its port, such as `http://127.0.0.1:<port>` on this Mac, or `http://192.0.2.10:<port>` or `http://[2001:db8::10]:<port>` on another. An IPv4 address is written out in full, in plain decimal. Names, including `localhost`, are refused, and so are `https`, credentials, a path, a query, a zone id, and an unspecified, multicast, broadcast or IPv4-mapped address, all before anything is sent. `enroll` sends to it too. The address carries no authority: every other command travels in an encrypted session, and enrollment is checked against the bundle ([Sessions](#sessions), [Enrollment](#enrollment)). |
+| `--coordinator <url>` | `http://127.0.0.1:23732`; for `enroll` with `--bundle`, the address the bundle names | The coordinator: plain HTTP to an IP address and its port, such as `http://127.0.0.1:<port>` on this Mac, or `http://192.0.2.10:<port>` or `http://[2001:db8::10]:<port>` on another. An IPv4 address is written out in full, in plain decimal. Names, including `localhost`, are refused, and so are `https`, credentials, a path, a query, a zone id, and an unspecified, multicast, broadcast or IPv4-mapped address, all before anything is sent. `enroll` sends to it too, given; otherwise to the address its bundle names, checked by the same rules ([Enrollment](#enrollment)). The address carries no authority: every other command travels in an encrypted session, and enrollment is checked against the bundle ([Sessions](#sessions), [Enrollment](#enrollment)). |
 | `--json` | off | Print the API's JSON answer, unchanged, instead of text ([Output](#output)). |
 | `--verbose` | off | Log the client's session and roster events to standard error ([Logging](#logging)). |
 | `--clock-offset-warning-seconds <n>` | 5 | Warn on standard error when a session shows the coordinator's clock further than this from this one ([Sessions](#sessions)). 2 to 120. `enroll`, which opens no session, checks it but has its own limit, `--clock-offset-limit-seconds` ([Enrollment](#enrollment)). |
@@ -66,6 +66,22 @@ The device enrolls through the same ceremony as a node ([enrollment.md](spec/enr
 ```sh
 cerebryte enroll --bundle - --id <id> < bundle-from-the-authority   # or --bundle <owner-only file>
 ```
+
+Without `--coordinator`, `enroll` sends to the address the bundle names, which the authority wrote into it when it issued the token. An address with no scheme, such as `192.0.2.10:23732`, is taken as `http://192.0.2.10:23732`. It must pass the same rules as `--coordinator` ([Options](#options-every-command-takes)): a bundle address that is a name, such as `localhost`, or any other form `--coordinator` refuses, stops `enroll` with exit code 2 before anything is sent or created:
+
+```text
+cerebryte: the bundle's coordinator address, <address>, is refused: <why>; nothing was sent: give the coordinator's address with --coordinator
+```
+
+`--coordinator` wins over the bundle's address, which is then not checked. A resumed enrollment, run without `--bundle`, has no bundle to name an address, so give it the same `--coordinator` as before, or it sends to the default, `http://127.0.0.1:23732`. Before it sends anything, `enroll` says on standard error where it sends, and why there:
+
+```text
+cerebryte: coordinator: sending to <url>, the address the bundle names
+cerebryte: coordinator: sending to <url>, as --coordinator gives
+cerebryte: coordinator: sending to <url>, the default
+```
+
+With `--json` that line is `{"coordinator":"<url>","coordinator_source":"bundle"}`, still on standard error, with `option` or `default` in place of `bundle`.
 
 `--id` is the id the token grants. `enroll` makes the identity key in this Mac's Secure Enclave, with no access condition, unless given `--software-key`. It reports the words as compared remotely unless given `--confirmed-at-console`. Either a software key or a remote confirmation keeps the approval under the [ceiling](spec/enrollment.md#ceiling), so in a development fleet issue the token with `--tier routine`. Once the coordinator holds the request, `enroll` prints:
 
@@ -231,7 +247,7 @@ cerebryte: clock_offset: the coordinator's clock is <n> s from this one (bound <
 
 | Command | Does |
 |---|---|
-| `cerebryte-dev clock reset --dir <fleet> --node <id> --replaces <mark> --reason <why> --output <file>` | Development fleets only. Signs a reset with the development key, under the newest signed roster in the fleet directory, for a node it lists, a worker or the coordinator, valid for 300 s; an identity of any other kind keeps no mark and is refused. Never replaces `--output`. `--send` also publishes it with `PUT /nodes/<id>/clock-reset` to the loopback coordinator at `--coordinator` and prints the answer, exiting 1 if it is refused. A reason is 1 to 256 printable ASCII characters, and the mark is the node's exactly |
+| `cerebryte-dev clock reset --dir <fleet> --node <id> --replaces <mark> --reason <why> --output <file>` | Development fleets only. Signs a reset with the development key, under the newest signed roster in the fleet directory, for a node it lists, a worker or the coordinator, valid for 300 s; an identity of any other kind keeps no mark and is refused. Never replaces `--output`. `--send` also publishes it with `PUT /nodes/<id>/clock-reset` to the coordinator on this Mac at `--coordinator` and prints the answer, exiting 1 if it is refused. A reason is 1 to 256 printable ASCII characters, and the mark is the node's exactly |
 | `cerebryte-worker clock-reset --state-dir <dir> --object <file or ->` | Hands a signed reset to the worker service on that state directory, for a worker no coordinator can relay it to. Checks only that it is a `clock-reset` object, at most 64 KiB (exit code 64 otherwise), leaves it as `clock-reset.object`, and waits up to `--wait-seconds` (60 by default) for the worker to take it up, removing the file once it has applied it or refused it for good: exit code 0 once it has, 1 if it has not, the reset still waiting, or if another handed over is still waiting. A reset still waits when no worker runs on the directory, when the worker cannot read the file (`clock_reset_handoff_unreadable`), or when it refused it for a reason that passes by itself, such as no roster held yet, which it tries again at each check until the reset expires. The worker's log says which, and whether it applied it |
 
 ## Logging
