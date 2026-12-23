@@ -7,7 +7,7 @@ Every signed object is judged against the verifier's clock, within a 120 s toler
 ## Two clocks
 
 - **Guarded time** is the system clock, never earlier than the node's **mark**: the latest second this node's clock has shown. Every verifier, the replay store and all time-driven work (expiries, offer timeouts, liveness, pruning) read guarded time. No expiry, signer expiry, prekey validity, checkpoint age or replay record is judged against a time earlier than one already seen.
-- **Raw time** is the system clock itself. Signing uses it, on the coordinator as on a worker (a worker's requests, the coordinator's session accepts, either's directory requests while enrolling), and so does measuring: an object says what the signer's clock reads.
+- **Raw time** is the system clock itself. Signing uses it, on the coordinator as on a worker (a worker's requests and session handshakes, the coordinator's session accepts, either's directory requests while enrolling), and so does measuring: an object says what the signer's clock reads.
 
 The two are kept apart by type: every verifier takes a `VerifyingClock` and every signer a `SigningClock`. On the coordinator and a worker the only clocks of either kind that read the present are the guard's guarded clock, which is no `SigningClock`, and its raw clock, which is no `VerifyingClock`, so handing a verifier the raw clock, or a signer the guarded one, does not compile. The only other verifying clocks are stopped at one second, for checks that are not about the present: the fixed time a restore re-verifies stored rosters at, with the node stopped, and the time a saved enrollment's authority prekey was issued at, re-read only to check its signature. Tests read every source in the package to hold these lists closed, and the package builds no library another package could link. A process without a guard, such as a client, judges and signs by one clock of both kinds.
 
@@ -260,7 +260,7 @@ A restart of the coordinator loses what it held for every node, and it measures 
 
 The coordinator reports each node's estimate as `node_clock_offset_seconds`, the node's clock less its own, and counts in `node_clock_samples_total` what each heartbeat it took did. An echo counts what it did to the estimate: `taken`, `discarded`, `reset` (the estimate started again from it), or `unmatched` (an echo of no answer held). A heartbeat that echoes nothing counts `reset` if it dropped an estimate, and nothing otherwise, as a node's first heartbeat does. Every heartbeat says when it was signed: one without `clock`, or whose `clock` has no `sent_at_milliseconds`, is refused `malformed_body` ([job-spec.md](job-spec.md#heartbeat)), so no node is measured, or judged, by its header's `issued_at` alone. The worker reports its own estimate as `clock_offset_seconds`, the coordinator's clock less its own, as a client's `clock_offset_seconds` is, and counts `taken`, `discarded` (an answer no offset fits), `reset` and `stale` (an answer to a heartbeat signed before a step its guard saw) ([operations.md](../operations.md#worker-metrics)). Each side's gauges are absent while it holds no estimate: the coordinator's after a heartbeat that echoes nothing, the worker's after a step its guard saw, and both until an exchange is taken.
 
-The received and replied times reach the node in the coordinator's answer, which is not signed: a worker's traffic is plain HTTP on loopback. The sent and answered times reach the coordinator inside the node's signed heartbeat, but the signature vouches only that the node read them: the answered time is when an answer arrived, and an answer forged on the way arrives when the forger chooses. What that lets a party on the loopback channel do to the checks is under [Limits](#limits).
+The received and replied times reach the node in the coordinator's answer, sealed in the worker's session with the coordinator ([worker.md](worker.md#sessions)), and the worker measures only from an answer that opens there. The sent and answered times reach the coordinator inside the node's signed heartbeat, and the signature vouches that the node read them: the answered time is when the coordinator's own answer arrived. What a party on the path can still do to the checks is under [What a party on the path can do](#what-a-party-on-the-path-can-do).
 
 ## Limits
 
@@ -343,15 +343,14 @@ The worker judges its own estimate by its own refuse limit, never by limits the 
 
 The coordinator never feeds its own guard a measure: it has nothing to measure against, so it adopts a settled step, and follows its clock, as it always has.
 
-### What the loopback channel can do
+### What a party on the path can do
 
-Until a worker's traffic moves into sessions (#50), both estimates rest on the loopback channel, unauthenticated. A party on it can make a worker's estimate whatever its forged times say, or start it again. It can also hold a heartbeat for some time before passing it on, and answer the worker itself at once: the coordinator receives the heartbeat that much late and, from the echo of the forged answer, takes a narrow sample shifted by that much toward the node's clock reading behind its own. So, against the checks above:
+A worker's heartbeats and their answers travel in its session with the coordinator ([worker.md](worker.md#sessions)). Each answer is sealed in the session's direction from the coordinator, and the session's strict turn order binds it to the heartbeat it answers, so the worker measures only from the coordinator's own answer to that heartbeat. An answer forged on the way, plain or not sealed under the session's keys, measures nothing: it is no answer, and it ends the session. A party on the path can therefore delay or drop a heartbeat or its answer, but neither forge the coordinator's times nor give the worker an answered time of its own choosing.
 
-- a node whose clock is ahead can be made to read within the coordinator's limits, and be offered work it should not get, and a worker whose clock is out of step can be made to agree with it: its start gate opens, its forward step is adopted, and a reset it should refuse is applied;
-- an honest node can be made to read behind, or beyond either limit, and be refused work, and an honest worker can be kept from claiming after a start, from adopting a correct forward step, or made to hold its guarded time to the monotonic pace: a denial of service;
-- either estimate can be made to start again.
+Delay only widens. A heartbeat held before it reaches the coordinator, or an answer held before it reaches the worker, widens that exchange's bounds by the time held, on both sides, and the bounds still hold the true offset ([Measurement](#measurement)). Each side's estimate is the narrowest of its recent samples, so a narrow estimate cannot be shifted, and no exchange that only arrived late lies far enough from the estimate to start it again. So, against the checks above:
 
-It can do as much to the requests themselves, which also travel on that channel. The times are authenticated with the rest of the answer once a worker's traffic moves into sessions (#50).
+- no node can be made to read within the coordinator's limits when it is not, and no worker can be made to agree with a clock out of step: its start gate, its forward-step veto and its reset agreement hold;
+- held long or often enough, a node's bound grows until it is too uncertain to show within a limit, and is judged beyond it ([Readings](#readings)): an honest node is then refused work, and an honest worker kept from claiming after a start, from adopting a correct forward step, or made to hold its guarded time to the monotonic pace. That is a denial of service, as dropping its traffic is.
 
 ## Enrollment
 
