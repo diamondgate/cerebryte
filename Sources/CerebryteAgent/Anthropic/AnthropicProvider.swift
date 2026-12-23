@@ -3,8 +3,10 @@
 /// A request is sent under the credential chain's credential, and sent again as ``RetryPolicy`` allows. When the
 /// API answers 401, the chain is asked for another credential once, and the request is sent once more under it,
 /// never under the refused value again. A 401 to that one too is told to the chain, which asks no source for
-/// another, and the request fails. Ending the stream, or canceling the task that reads it, cancels the request,
-/// and nothing more is sent.
+/// another, and the request fails. A request waiting to send again whose credential was refused meanwhile, by a
+/// 401 to another request, ends as a 401 would have ended it. Ending the stream, or canceling the task that
+/// reads it, cancels the request, and nothing more is sent; a 401 that arrives as it is canceled is still told
+/// to the chain.
 public struct AnthropicProvider: ModelProvider {
   public let id = AnthropicRequest.providerID
   private let credentials: CredentialChain
@@ -42,6 +44,10 @@ public struct AnthropicProvider: ModelProvider {
     do {
       response = try await send(request, with: credential)
     } catch is CredentialRefused {
+      guard !Task.isCancelled else {
+        await credentials.reject(credential, for: id)
+        throw CancellationError()
+      }
       try await respond(to: request, replacing: credential, yield: yield)
       return
     }
@@ -66,6 +72,9 @@ public struct AnthropicProvider: ModelProvider {
         response = try await send(request, with: fresh)
       } catch is CredentialRefused {
         await credentials.reject(fresh, for: id)
+        // Not in `reject`, where a late 401 to another request would forget a source that answers since.
+        credentials.forgetLastSource()
+        try Task.checkCancellation()
         throw ProviderError.unauthorized
       }
       try await response.readEvents { event in
@@ -80,6 +89,7 @@ public struct AnthropicProvider: ModelProvider {
 
   private func send(_ request: ModelRequest, with credential: Credential) async throws -> HTTPStreamResponse {
     try await retry.response(
-      to: AnthropicRequest.make(request, credential: credential), over: transport, sleeper: sleeper)
+      to: AnthropicRequest.make(request, credential: credential), over: transport, sleeper: sleeper,
+      isRefused: { credentials.hasRefused(credential) })
   }
 }

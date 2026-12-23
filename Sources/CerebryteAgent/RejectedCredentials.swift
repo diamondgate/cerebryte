@@ -9,8 +9,8 @@ import Synchronization
 ///
 /// A value is remembered when the chain is told it was refused, every refusal of a request included, whatever its
 /// source gives afterward: a source that gives another value and then the refused one again still has it passed
-/// over. Each value is remembered as its SHA-256, and only in memory: a hash is never logged, shown or written,
-/// since even a key's hash would tie records together.
+/// over. The record of refusals keeps only a SHA-256 of each value, and only in memory: a hash is never logged,
+/// shown or written, since even a key's hash would tie records together.
 public struct RejectedCredentials: Sendable {
   /// The sources, in order, passing over refused values.
   public let chain: CredentialChain

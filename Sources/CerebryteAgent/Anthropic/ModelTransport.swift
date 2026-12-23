@@ -42,8 +42,9 @@ public struct FinalProviderError: Error, Equatable {
   }
 }
 
-/// The API answered 401: it refused the request's credential. Only a provider sees this, and it reports
-/// ``ProviderError/unauthorized`` unless another credential answers.
+/// The API answered 401, to this request or, before it was sent again, to another: it refused the request's
+/// credential. Only a provider sees this, and it reports ``ProviderError/unauthorized`` unless another credential
+/// answers.
 struct CredentialRefused: Error, Equatable {}
 
 /// How often, and after how long, a failed request is sent again. The rules are those the API documents in
@@ -119,22 +120,26 @@ private struct APIErrorBody {
 extension RetryPolicy {
   /// The successful response to `request`, sent again while it fails in a way the API says may pass. Retries
   /// end here: once this returns, nothing of the response's body has been read, and nothing is sent again.
-  /// Throws ``CredentialRefused`` for a 401, which is never sent again.
+  /// Throws ``CredentialRefused`` for a 401, which is never sent again, even when the request was canceled
+  /// meanwhile, and before any send once `isRefused` says that the credential was refused meanwhile.
   func response(
-    to request: HTTPRequestParts, over transport: any ModelTransport, sleeper: any Clock<Duration>
+    to request: HTTPRequestParts, over transport: any ModelTransport, sleeper: any Clock<Duration>,
+    isRefused: () -> Bool = { false }
   ) async throws -> HTTPStreamResponse {
     var attempt = 1
     while true {
       try Task.checkCancellation()
+      guard !isRefused() else { throw CredentialRefused() }
       let failure: ProviderError
       let retryAfter: String?
       let isRetryable: Bool
       do {
         let response = try await transport.send(request)
         let body = (200..<300).contains(response.status) ? "" : await response.errorBody()
+        // Before the check for a cancel, so that a refusal is reported to a canceled request too.
+        if response.status == 401 { throw CredentialRefused() }
         try Task.checkCancellation()
         guard let error = classify(status: response.status, body: body) else { return response }
-        if response.status == 401 { throw CredentialRefused() }
         failure = error
         retryAfter = response.headers["retry-after"]
         // A refused credential fails again however often it is sent, whatever `x-should-retry` says.

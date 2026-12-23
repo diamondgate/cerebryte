@@ -87,6 +87,8 @@ public struct CredentialChain: Sendable, CustomReflectable {
   /// and once a refresh finds none to give.
   public var lastSource: String? { answered.source }
 
+  /// A plain chain keeps no refusals: a refused value is not sent again only if its source forgets it.
+  /// ``RejectedCredentials`` makes the chain that does keep them.
   public init(_ sources: [any CredentialSource], logger: Logger = Logger(label: "cerebryte.agent")) {
     self.init(sources, logger: logger, refused: nil)
   }
@@ -113,6 +115,12 @@ public struct CredentialChain: Sendable, CustomReflectable {
     }
   }
 
+  /// Whether the provider has refused `credential`'s value; never, in a chain that keeps no refusals.
+  func hasRefused(_ credential: Credential) -> Bool { refused?.contains(credential) == true }
+
+  /// Names no source as the last to answer, after the provider refused the credential it gave.
+  func forgetLastSource() { answered.note(nil) }
+
   /// Another credential after the provider refused `rejected`: the refusal is told as by ``reject(_:for:)``, and
   /// the sources are asked again, once. `nil` when none answers, or when the answer is the refused credential
   /// again.
@@ -136,7 +144,7 @@ public struct CredentialChain: Sendable, CustomReflectable {
       do {
         guard let credential = try await source.credential(for: provider) else { continue }
         // A refused value answers as none would, so the search moves on.
-        guard refused?.contains(credential) != true else { continue }
+        guard !hasRefused(credential) else { continue }
         answered.note(credential.source)
         return credential
       } catch is CancellationError {
