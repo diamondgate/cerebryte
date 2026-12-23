@@ -93,6 +93,7 @@ The coordinator keeps every tuning it applied and a policy event for every chang
 | `connection_idle_seconds` | 30 | 1 to 60 | Seconds the control API's listener keeps a connection on which it reads no part of a request and writes no answer, while no request waits for its answer: from when it opens, and between requests. A claim waiting for work is not idle ([Connection limits](#connection-limits)). Keep it well above the workers' 15 s heartbeat interval, or the listener may close a worker's connection just as the worker sends its next heartbeat on it. |
 | `rate_limit_requests_per_minute` | 600 | 60 to 6 000 | Requests one identity has answered a minute at most: each request inside a session, and a directory read outside one. Past it, each is refused `rate_limited` ([Rate limits](#rate-limits)). |
 | `rate_limit_handshakes_per_minute` | 12 | 2 to 120 | Hellos one identity has taken a minute at most. Past it, each is refused `rate_limited`. |
+| `verifications_max` | twice the active cores, at most 256 | 1 to 256 | Checks of signatures nothing has authenticated yet that run at once at most: a hello's, and a directory read's outside a session. Past it, each is refused `verification_busy` ([Rate limits](#rate-limits)). |
 | `clock_backwards_limit_seconds` | 5 | 1 to 60 | How far the system clock may be behind the latest time the node has trusted before it refuses new work; a forward step this large or larger waits to settle ([Time sync](#time-sync)). Also how far ahead of the node's clock a reset it applies may have been signed ([time.md](spec/time.md#reset)). |
 | `clock_step_settle_seconds` | 120 | 30 to 3 600 | How long a forward step must hold before its time is adopted; the node refuses new work meanwhile. |
 | `clock_drift_drain_ppm` | 500 | 100 to 1 000 | Parts per million of elapsed time by which the clock may gain without counting toward a step. The default is the kernel's limit on a time service's frequency correction. |
@@ -170,8 +171,8 @@ Each identity has two budgets, held in memory only, so a restart makes them whol
 A budget is charged only once its identity is authenticated, so neither a stranger nor someone resending what they saw on the network can spend another identity's budget:
 
 - Every request inside a session is charged to the session's peer, whatever its operation.
-- A directory read outside a session is charged to its signer once it is answered. A read that is refused, a copy of one already answered (`replayed`) included, charges nothing. One over the budget is refused, and its answer withheld.
-- A hello is charged to its signer once its signatures verified and it was recorded against replay. A hello that fails a check, a copy of one already taken included, charges nothing. One over the budget is refused, and nothing is held or ended for it: no session is made, and none of its signer's sessions is ended to make room.
+- A directory read outside a session is charged to its signer once its signatures verified, its signer may read the directory and it is no copy of one already answered, but before it is recorded against replay or anything is read for it. A read refused for any other reason, a copy (`replayed`) included, charges nothing. One over the budget is refused and counted as refused in `directory_requests_total`, and nothing of it is recorded: the same bytes are answered once `Retry-After` has passed, within the request's lifetime.
+- A hello is charged to its signer once its signatures verified, it was recorded against replay and it would be held. A hello that fails a check, a copy of one already taken included, or that is refused `session_capacity`, charges nothing, so a client backing off from a full coordinator is not then refused for its budget. One over the budget is refused, and nothing is held or ended for it: no session is made, and none of its signer's sessions is ended to make room.
 
 Other signed requests outside a session, such as a worker's heartbeats, are not charged.
 
@@ -193,7 +194,19 @@ And raised, as a warning:
 
 At most 1 024 identities, and as many (identity, scope) pairs, are windowed at once. One more ends the one logged longest ago, which loses only its count of lines not logged. An identity refused again and again is a client sending too fast, or a key someone else holds: a stolen device key is held to these rates until its identity is suspended.
 
-The budgets do not bound what a hello costs before it verifies. Measured on one core of an Apple silicon Mac, with a release build, the coordinator refused about 8 000 hellos a second whose signature did not verify, and took about 700 valid hellos a second whole: verified, recorded against replay in memory, and answered with a signed accept. The Mac was busy with other work as it was measured, so these are a floor.
+#### The cap on verifications
+
+No budget bounds what a request costs before its signatures verify, since no identity is known until they do. So the coordinator caps the checks of signatures nothing has authenticated yet that run at once, `verifications_max`, twice the active cores by default ([Coordinator settings](#coordinator-settings)). One cap covers every such check: a hello's, and a directory read's outside a session. A request inside a session takes none: its peer is authenticated, and its request charged. A check over the cap is refused at once, never queued, with 503 `verification_busy` and `Retry-After: 1`. It was never run, so nothing of it is recorded and nothing is charged: the same bytes may be sent again.
+
+Every refusal is counted in `verification_busy_total{operation}`, `operation` `openSession` or `readDirectory` ([Coordinator metrics](#coordinator-metrics)), and logged at most once a minute per operation:
+
+| Token | Level | Metadata |
+|---|---|---|
+| `verification_busy` | notice | `operation`, `verifications_max`, `suppressed` (the refusals of that operation not logged since its last line) |
+
+Refusals that keep coming point at a flood of hellos or reads, signed or not, or at a cap too low for the clients.
+
+The budgets do not bound what a hello costs before it verifies; the cap bounds the cores it can take. Measured on one core of an Apple silicon Mac, with a release build, the coordinator refused about 8 000 hellos a second whose signature did not verify, and took about 700 valid hellos a second whole: verified, recorded against replay in memory, and answered with a signed accept. The Mac was busy with other work as it was measured, so these are a floor.
 
 ### Snapshots
 
@@ -543,6 +556,7 @@ The coordinator keeps its metrics in one registry, made at start and shared by t
 | `listener_accept_paused_total` | `listener` | times the listener reached its connection limit and stopped accepting, once per pause however long it lasts |
 | `listener_read_deadline_closed_total` | `listener` | connections the listener closed because a request had not arrived whole within `request_read_seconds` of its first byte ([Connection limits](#connection-limits)) |
 | `rate_limit_refusals_total` | `scope` | requests and hellos refused over their identity's budget, `request` or `handshake` ([Rate limits](#rate-limits)) |
+| `verification_busy_total` | `operation` | hellos and directory reads outside a session refused `verification_busy`, as more checks of unauthenticated signatures ran than `verifications_max` allows, by operation ([Rate limits](#rate-limits)) |
 
 Per-node families keep at most 64 nodes ([metrics](spec/metrics.md)); the coordinator keeps the series of the nodes its roster lists, so the per-node counters of a node that leaves the roster are dropped, and start again from zero if it returns.
 

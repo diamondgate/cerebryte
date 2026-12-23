@@ -242,7 +242,8 @@ The session a frame belongs to is read from its header. Refusals carry a `Proble
 |---|---|---|
 | a hello's or finish's reason ([Handshake](#handshake)) | 400, 403, 409 as for a signed request; 401 for `pending_ended` | the hello or finish was refused. A refused finish ends its pending session |
 | `session_capacity` | 503, with `Retry-After` | the coordinator holds as many sessions, or pending sessions, as its settings allow |
-| `rate_limited` | 429, with `Retry-After` | the hello's signer is over its handshake budget ([operations.md](../operations.md#rate-limits)). Nothing is held for the hello |
+| `rate_limited` | 429, with `Retry-After` | the hello's signer is over its handshake budget ([operations.md](../operations.md#rate-limits)), charged only once the hello would be held. Nothing is held for the hello |
+| `verification_busy` | 503, with `Retry-After` 1 | the coordinator runs as many checks of signatures nothing has authenticated yet as it allows ([operations.md](../operations.md#the-cap-on-verifications)). The hello was not checked or recorded: send the same bytes again |
 | `session_unknown` | 401 | the frame names no session the coordinator holds: never opened, ended, or held before a restart. Open a new session |
 | a frame's reason ([Opening a frame](#opening-a-frame)) | 400 | the frame was refused, and its session has ended. Open a new session |
 

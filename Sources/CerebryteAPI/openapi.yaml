@@ -62,8 +62,10 @@ info:
     handshake budget (docs/operations.md, "Rate limits"); 503 with
     `Retry-After` when the coordinator has no roster, a stale roster or an
     unavailable store, has no identity to answer sessions as
-    (`session_unavailable`), or holds as many sessions as it allows
-    (`session_capacity`). While its clock guard refuses new work, every
+    (`session_unavailable`), holds as many sessions as it allows
+    (`session_capacity`), or runs as many checks of signatures nothing has
+    authenticated yet as it allows (`verification_busy`, with `Retry-After`
+    1, and nothing recorded). While its clock guard refuses new work, every
     operation but `getHealth` is 503 `clock_behind`, `clock_unconfirmed` or
     `clock_quarantined` with `Retry-After`, before the request is checked
     (docs/spec/time.md); `publishClockReset` still takes a reset naming the
@@ -602,8 +604,13 @@ paths:
         catches up and asks again. A
         request checked under a roster replaced before it was answered is
         refused unrecorded with 409 `roster_changed`; send it again. Outside
-        a session, an answered read is charged to its signer's request budget,
-        and one over it is refused 429 `rate_limited` with `Retry-After`
+        a session, a read is charged to its signer's request budget once it
+        verified, is authorized and is no copy, before it is recorded against
+        replay; one over the budget is refused 429 `rate_limited` with
+        `Retry-After`, unrecorded, so the same bytes may be sent again once it
+        passes. Outside a session its check also takes one of the
+        coordinator's verifications: with none free it is refused 503
+        `verification_busy`, with `Retry-After` 1, unchecked and unrecorded
         (docs/operations.md, "Rate limits").
       x-cerebryte-authz:
         permission: roster.read
@@ -1044,9 +1051,14 @@ paths:
         allows, or as many pending; at an identity's own limit its longest-idle
         session is ended instead (docs/operations.md, "Coordinator settings").
         429 `rate_limited`, with `Retry-After`, once its signer is over its
-        handshake budget: checked after the hello verified and was recorded,
-        and nothing is held or ended for it (docs/operations.md, "Rate
-        limits"). 503 `session_unavailable` as for `getSessionResponder`.
+        handshake budget: charged only once the hello verified, was recorded
+        and would be held, so a hello refused `session_capacity` spends
+        nothing, and nothing is held or ended for one over it
+        (docs/operations.md, "Rate limits"). 503 `verification_busy`, with
+        `Retry-After` 1, when the coordinator runs as many checks of
+        signatures nothing has authenticated yet as it allows: the hello is
+        refused unchecked and unrecorded, so the same bytes may be sent again.
+        503 `session_unavailable` as for `getSessionResponder`.
       x-cerebryte-authz:
         permission: handshake-signers
         scopes: []
@@ -1332,7 +1344,7 @@ components:
       description: The request was refused; see `reason`.
       headers:
         Retry-After:
-          description: Seconds to wait before retrying (503, and 429 `rate_limited`).
+          description: Seconds to wait before retrying (503, and 429 `rate_limited`); 1 for `verification_busy`.
           schema:
             type: integer
             format: int64
