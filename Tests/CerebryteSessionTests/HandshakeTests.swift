@@ -109,6 +109,29 @@ func theInitiatorLearnsTheResponderClockOffset(ahead: TimeInterval) throws {
   #expect(session.clockOffsetBound == 1)
 }
 
+/// An initiator may sign by one clock and judge by another, as a node signs by its raw clock and judges by its
+/// guarded time (docs/spec/time.md, "Two clocks"): its hello is issued at the signing clock, the offset is measured
+/// from it, and the accept is judged by the other.
+@Test(.timeLimit(.minutes(1))) func anInitiatorSignsByOneClockAndJudgesByTheOther() throws {
+  let fleet = try SessionFleet()
+  let signing = ManualClock(Fleet.start - 30)
+  let initiator = try SessionInitiator(
+    identity: fleet.identity(SessionFleet.initiator), responder: SessionFleet.responder, roster: fleet.roster,
+    highestEpochSeen: 1, clock: fleet.clock, signingClock: signing, monotonic: ManualSleepClock())
+  #expect(try SignedObject(parsing: initiator.hello).header.issuedAt == Fleet.start - 30)
+  let pending = try fleet.responder().accept(initiator.hello)
+  let (session, finish) = try initiator.accept(pending.accept)
+  #expect(session.clockOffset == 30)
+  _ = try pending.finish(finish)
+
+  let judgingAhead = ManualClock(Fleet.start + 86_400)
+  let late = try SessionInitiator(
+    identity: fleet.identity(SessionFleet.initiator), responder: SessionFleet.responder, roster: fleet.roster,
+    highestEpochSeen: 1, clock: judgingAhead, signingClock: fleet.clock, monotonic: ManualSleepClock())
+  let answered = try fleet.responder().accept(late.hello)
+  #expect(throws: SessionRejection.object(.expired)) { try late.accept(answered.accept) }
+}
+
 /// An accept slow in coming, by the monotonic clock, widens the bound: the responder read its clock somewhere in
 /// between. A step of the initiator's wall clock meanwhile moves neither.
 @Test(.timeLimit(.minutes(1))) func aSlowHandshakeWidensTheBoundAndAStepMovesNothing() throws {
