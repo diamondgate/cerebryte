@@ -9,7 +9,7 @@ import Synchronization
 
 /// The coordinator's control API, through the client generated from its OpenAPI description, over a loopback
 /// address. Sends each request once: anything but an answer the API defines is ``CoordinatorAnswer/unreachable``,
-/// and the engine decides what to send again.
+/// or ``CoordinatorAnswer/notSent`` when the connection was never made, and the engine decides what to send again.
 public struct HTTPCoordinatorTransport: CoordinatorTransport {
   private let client: Client
   private let logger: Logger
@@ -46,7 +46,7 @@ public struct HTTPCoordinatorTransport: CoordinatorTransport {
       logger.log(
         level: outage.begin() ? .warning : .debug, "coordinator_request_failed",
         metadata: ["error": "\(error)"])
-      return .unreachable
+      return RequestNotSent.caused(error) ? .notSent : .unreachable
     }
   }
 

@@ -52,7 +52,7 @@ extension WorkerEngine {
       case .refused(let problem):
         noteRefusal(problem.reason)
         return
-      case .unreachable, .heartbeat, .offer, .noOffer, .prekeyHeld:
+      case .unreachable, .notSent, .heartbeat, .offer, .noOffer, .prekeyHeld:
         try await environment.clock.sleep(
           for: backoff.next(retryAfterSeconds: nil, random: environment.random))
         request = try signedReport()

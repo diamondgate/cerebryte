@@ -172,9 +172,30 @@ private func job() throws -> Data {
   #expect(await transport.send(.claim(Data())) == .unreachable)
   #expect(await transport.send(.start(Data(), reference)) == .unreachable)
   #expect(await transport.send(.result(Data(), reference)) == .unreachable)
+}
+
+/// A connection that was never made sent nothing; one that failed after it may have.
+@Test(.timeLimit(.minutes(1))) func aConnectionNeverMadeIsNotSent() async throws {
   // Nothing listening.
   let silent = try makeTransport(StubCoordinator())
-  #expect(await silent.send(.heartbeat(Data())) == .unreachable)
+  #expect(await silent.send(.heartbeat(Data())) == .notSent)
+  #expect(await silent.send(.claim(Data())) == .notSent)
+
+  let configuration = URLSessionConfiguration.ephemeral
+  configuration.protocolClasses = [LostConnectionURLProtocol.self]
+  let lost = HTTPCoordinatorTransport(
+    address: try CoordinatorAddress("http://127.0.0.1:23732"), configuration: configuration,
+    claimWaitMaximumSeconds: WorkerLimits.standard.claimWaitMaximumSeconds)
+  #expect(await lost.send(.heartbeat(Data())) == .unreachable)
+}
+
+private final class LostConnectionURLProtocol: URLProtocol, @unchecked Sendable {
+  override class func canInit(with request: URLRequest) -> Bool { true }
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+  override func startLoading() {
+    client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+  }
+  override func stopLoading() {}
 }
 
 /// The first request failure of an outage is a warning, with its error; the rest are debug until the coordinator
@@ -185,11 +206,11 @@ private func job() throws -> Data {
   ])
   let log = CapturedLog()
   let transport = try makeTransport(stub, logger: log.logger)
-  #expect(await transport.send(.heartbeat(Data())) == .unreachable)
-  #expect(await transport.send(.heartbeat(Data())) == .unreachable)
+  #expect(await transport.send(.heartbeat(Data())) == .notSent)
+  #expect(await transport.send(.heartbeat(Data())) == .notSent)
   #expect(
     await transport.send(.claim(Data())) == .refused(CoordinatorProblem(status: 403, reason: "out_of_scope")))
-  #expect(await transport.send(.heartbeat(Data())) == .unreachable)
+  #expect(await transport.send(.heartbeat(Data())) == .notSent)
   let failures = log.entries("coordinator_request_failed")
   #expect(failures.map(\.level) == [.warning, .debug, .warning])
   #expect(failures.allSatisfy { $0.metadata["error"] != nil })

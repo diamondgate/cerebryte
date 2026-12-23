@@ -777,7 +777,7 @@ public actor WorkerEngine {
         }
         guard moved || reset else { return false }
         backoff = Backoff()
-      case .unreachable, .offer, .noOffer, .accepted, .prekeyHeld:
+      case .unreachable, .notSent, .offer, .noOffer, .accepted, .prekeyHeld:
         try await environment.clock.sleep(
           for: backoff.next(retryAfterSeconds: nil, random: environment.random))
       }
@@ -817,7 +817,7 @@ public actor WorkerEngine {
       case .refused(let problem):
         claimRefused(problem.reason)
         return .refused(problem.reason)
-      case .unreachable, .heartbeat, .accepted, .prekeyHeld:
+      case .unreachable, .notSent, .heartbeat, .accepted, .prekeyHeld:
         try await environment.clock.sleep(
           for: backoff.next(retryAfterSeconds: nil, random: environment.random))
       }

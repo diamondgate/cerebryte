@@ -252,7 +252,7 @@ extension WorkerEngine {
         environment.logger.warning("result_refused", metadata: logged(entry, reason: problem.reason))
         try answered(entry, problem.reason)
         return
-      case .unreachable, .heartbeat, .offer, .noOffer, .prekeyHeld:
+      case .unreachable, .notSent, .heartbeat, .offer, .noOffer, .prekeyHeld:
         unsettledResults[entry.reference] = .unreachable
         try await environment.clock.sleep(
           for: backoff.next(retryAfterSeconds: nil, random: environment.random))
