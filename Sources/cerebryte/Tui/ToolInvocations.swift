@@ -52,6 +52,18 @@ struct ToolInvocations: Sendable {
   private func run<T>(
     retrying retries: Int, _ body: (Invocation) async throws(Failure) -> T
   ) async -> Result<T, Failure> {
+    let result = await attempt(retrying: retries, body)
+    // The model is told in the tool result; the operator, who has to act on it, as the CLI tells them.
+    if case .failure(let failure) = result, failure.token == "client_roster_stale" {
+      environment.terminal.write(
+        "cerebryte: \(failure.message(coordinator: global.coordinator))\n", to: .error)
+    }
+    return result
+  }
+
+  private func attempt<T>(
+    retrying retries: Int, _ body: (Invocation) async throws(Failure) -> T
+  ) async -> Result<T, Failure> {
     var remaining = retries
     var opened = await open()
     while remaining > 0, !Task.isCancelled, case .failure(let failure) = opened,

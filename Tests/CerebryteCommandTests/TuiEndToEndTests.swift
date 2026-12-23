@@ -410,6 +410,10 @@ struct TuiEndToEndTests {
         == "The call was refused.\n<untrusted label=\"refusal\">\nthe client's roster is out of date; run any "
         + "cerebryte command after the coordinator publishes\n</untrusted>")
     #expect(device.output.contains("● listNodes() → refused\n"))
+    // The operator is told as the CLI tells them, once.
+    let notice =
+      "! cerebryte: client_roster_stale: no current roster checkpoint, even from the coordinator; nothing was sent\n"
+    #expect(device.output.components(separatedBy: notice).count == 2)
   }
 }
 
