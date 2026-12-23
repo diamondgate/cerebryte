@@ -183,14 +183,8 @@ final class SlashCommands: SlashCommandTable {
 
   /// Why the conversation would refuse each rule of `rules` that it would refuse, in order.
   private func offenders(_ rules: [PermissionRule]) -> [ConversationControlError] {
-    rules.compactMap { rule in
-      guard
-        let definition = definitions.first(where: {
-          $0.name.unicodeScalars.elementsEqual(rule.tool.unicodeScalars)
-        })
-      else { return .unknownTool(rule.tool) }
-      return rule.effect == .allow && definition.touchPossible ? .touchToolCannotBeAllowed(rule.tool) : nil
-    }
+    let definitions = definitions
+    return rules.compactMap { $0.refusal(among: definitions) }
   }
 
   private func addSessionRule(_ rule: PermissionRule) async -> [String] {
@@ -305,6 +299,11 @@ final class SlashCommands: SlashCommandTable {
     case .unknownTool(let tool): "it names \(RuleText.bounded(tool)), which is no tool"
     case .touchToolCannotBeAllowed(let tool):
       "it allows \(RuleText.bounded(tool)), which can require your presence and so always asks"
+    case .unknownArgument(let tool, let argument):
+      "it matches \(RuleText.bounded(argument)), which \(RuleText.bounded(tool)) does not take"
+    case .unfitArgumentValue(_, let argument, let value, let requirement):
+      "it matches \(RuleText.bounded(argument)) on \(RuleText.bounded(RuleText.shown(value))), which no call can give it: "
+        + "\(RuleText.bounded(argument)) \(requirement)"
     case .turnRunning, .routing: "\(error)"
     }
   }
@@ -375,6 +374,13 @@ final class SlashCommands: SlashCommandTable {
     case .unknownTool(let tool):
       "no tool is named \(RuleText.bounded(tool)); the tools are: "
         + definitions.map(\.name).joined(separator: ", ")
+    case .unknownArgument(let tool, let argument):
+      "\(RuleText.bounded(tool)) takes no argument named \(RuleText.bounded(argument)); its arguments are: "
+        + (definitions.first { $0.name.unicodeScalars.elementsEqual(tool.unicodeScalars) }?.parameters ?? [])
+        .map(\.name).joined(separator: ", ")
+    case .unfitArgumentValue(let tool, let argument, let value, let requirement):
+      "no call to \(RuleText.bounded(tool)) can match \(RuleText.bounded(argument))=\(RuleText.bounded(RuleText.shown(value))): "
+        + "\(RuleText.bounded(argument)) \(requirement)"
     }
   }
 }
@@ -418,11 +424,14 @@ enum RuleText {
 
   /// `effect tool(name=value,…)`, each value as JSON.
   static func shown(_ rule: PermissionRule) -> String {
-    let arguments = rule.match.sorted { $0.key < $1.key }.map { name, value in
-      "\(name)=" + ((try? value.encoded()).map { String(decoding: $0, as: UTF8.self) } ?? "?")
-    }
+    let arguments = rule.match.sorted { $0.key < $1.key }.map { name, value in "\(name)=" + shown(value) }
     return "\(rule.effect.rawValue) \(rule.tool)"
       + (arguments.isEmpty ? "" : "(\(arguments.joined(separator: ",")))")
+  }
+
+  /// `value` as JSON.
+  static func shown(_ value: JSONValue) -> String {
+    (try? value.encoded()).map { String(decoding: $0, as: UTF8.self) } ?? "?"
   }
 
   static func describe(_ error: RulesFileError) -> String {

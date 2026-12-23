@@ -59,6 +59,31 @@ public enum ConversationControlError: Error, Equatable {
   case touchToolCannotBeAllowed(String)
   /// A rule names this tool, and the conversation has none by that name.
   case unknownTool(String)
+  /// A rule matches this argument, which the tool does not have.
+  case unknownArgument(tool: String, argument: String)
+  /// A rule matches an argument on a value no call can give it: the argument `requirement`, as "must be a string".
+  case unfitArgumentValue(tool: String, argument: String, value: JSONValue, requirement: String)
+}
+
+extension PermissionRule {
+  /// Why a conversation with the tools `definitions` refuses this rule; nil when it takes it. It must name one of
+  /// them, must not allow one that can require the operator's presence, and must match only the tool's arguments,
+  /// on values a call can give them: any other rule would match no call, so a deny of it would deny nothing.
+  public func refusal(among definitions: [ToolDefinition]) -> ConversationControlError? {
+    guard let definition = definitions.first(where: { $0.name.isExactly(tool) }) else {
+      return .unknownTool(tool)
+    }
+    guard effect != .allow || !definition.touchPossible else { return .touchToolCannotBeAllowed(tool) }
+    for (name, value) in match.sorted(by: { $0.key < $1.key }) {
+      guard let parameter = definition.parameters.first(where: { $0.name.isExactly(name) }) else {
+        return .unknownArgument(tool: tool, argument: name)
+      }
+      if let requirement = parameter.kind.unmetRequirement(of: value) {
+        return .unfitArgumentValue(tool: tool, argument: name, value: value, requirement: requirement)
+      }
+    }
+    return nil
+  }
 }
 
 /// A conversation between the operator and a model that can use tools, one turn at a time.
@@ -157,12 +182,7 @@ public actor Conversation {
   }
 
   private func check(_ rule: PermissionRule) throws(ConversationControlError) {
-    guard let tool = tools.first(where: { $0.definition.name.isExactly(rule.tool) }) else {
-      throw .unknownTool(rule.tool)
-    }
-    guard rule.effect != .allow || !tool.definition.touchPossible else {
-      throw .touchToolCannotBeAllowed(rule.tool)
-    }
+    if let refusal = rule.refusal(among: tools.map(\.definition)) { throw refusal }
   }
 
   /// Whether a history can be resumed. It has to start with a message of the operator's. Tool calls are only in

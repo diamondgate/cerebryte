@@ -223,6 +223,52 @@ private func runTui(
     ])
 }
 
+/// A rules file with a rule that matches an argument the tool does not have, or a value it can never take, is not
+/// in force, and says why; removing the rule puts the rest in force.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (
+      #"{"jobid":"\#(String(repeating: "c", count: 64))"}"#,
+      "it matches jobid, which cancelJob does not take"
+    ),
+    (
+      #"{"band":"Interactive"}"#,
+      "it matches band on \"Interactive\", which no call can give it: band must be one of: interactive, ci, "
+        + "batch, background"
+    ),
+  ])
+func rulesFileMatchingAnArgumentTheToolCannotBeGivenIsNotInForce(match: String, problem: String) async throws
+{
+  let scene = try await CommandScene()
+  let path = scene.state.path + "/tui-permissions.json"
+  let tool = match.contains("band") ? "submitDiagnostic" : "cancelJob"
+  let rules =
+    #"{"rules":[{"effect":"deny","tool":"getJob"},{"effect":"deny","tool":"\#(tool)","match":\#(match)}]}"#
+  #expect(
+    FileManager.default.createFile(
+      atPath: path, contents: Data(rules.utf8), attributes: [.posixPermissions: 0o600]))
+
+  // Wide enough that the notice does not wrap.
+  let ran = await runTui(scene, device: ScriptedTerminal(columns: 300)) { device in
+    #expect(
+      await device.waitForOutput(
+        containing:
+          "! tui-permissions.json is not in force, so no rule of it is: \(problem); /permissions changes it\n"
+      ))
+    device.type("/permissions remove 10\r")
+    #expect(await device.waitForOutput(containing: "! removed from tui-permissions.json: deny \(tool)("))
+    device.type("/permissions\r")
+    #expect(await device.waitForOutput(containing: "! 9  deny getJob  (tui-permissions.json)\n"))
+    device.type("/quit\r")
+  }
+
+  #expect(ran.status == 0, "\(ran.error)")
+  #expect(
+    try RulesFile.load(at: path) == [PermissionRule(effect: .deny, tool: "getJob", match: [:], source: .file)]
+  )
+}
+
 /// A refused file with two rules the conversation refuses is repaired one removal at a time: each is saved, and the
 /// file comes into force once neither is left.
 @Test(.timeLimit(.minutes(1))) func refusedRulesFileIsRepairedOneRuleAtATime() async throws {

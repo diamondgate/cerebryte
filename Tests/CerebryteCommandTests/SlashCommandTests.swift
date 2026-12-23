@@ -6,11 +6,21 @@ import Testing
 
 @testable import cerebryte
 
-/// Tools named as the tui's are: a read, a change, and a change that can require the operator's presence.
+/// Tools named as the tui's are: a read, a change, and a change that can require the operator's presence, with
+/// the band and exit code a submission takes.
 private func slashTools() -> [Tool] {
-  [
+  let submit = ToolDefinition(
+    name: "submitDiagnostic", description: "",
+    parameters: [
+      Parameter(
+        name: "band", kind: .enumeration(["interactive", "ci", "batch", "background"]),
+        required: false, description: ""),
+      Parameter(name: "exit_code", kind: .integer(min: 0, max: 255), required: false, description: ""),
+    ],
+    effect: .signedChange, touchPossible: true)
+  return [
     jobTool("getJob", .read, RecordingHandler()), jobTool("cancelJob", .signedChange, RecordingHandler()),
-    jobTool("submitDiagnostic", .signedChange, touchPossible: true, RecordingHandler()),
+    Tool(definition: submit, handler: RecordingHandler()),
   ]
 }
 
@@ -136,6 +146,28 @@ private struct Slash {
 
   let refusal = "! no tool is named nosuch; the tools are: getJob, cancelJob, submitDiagnostic\n"
   #expect(slash.output.components(separatedBy: refusal).count == 3)
+  #expect(!FileManager.default.fileExists(atPath: slash.rulesPath))
+  #expect(await slash.rules.count == builtInRuleCount)
+}
+
+/// A rule that matches an argument the tool does not have, or a value it can never take, is refused, in the file
+/// and the session alike.
+@Test(.timeLimit(.minutes(1))) func ruleOnAnArgumentTheToolCannotBeGivenIsRefused() async throws {
+  var slash = try Slash()
+  #expect(await slash.harness.loop.start())
+  let id = String(repeating: "c", count: 64)
+
+  for suffix in ["", " --session"] {
+    #expect(await slash.enter("/permissions deny cancelJob(jobid=\(id))\(suffix)"))
+    #expect(await slash.enter("/permissions deny submitDiagnostic(band=Interactive)\(suffix)"))
+  }
+
+  let unknown = "! cancelJob takes no argument named jobid; its arguments are: job_id\n"
+  let unfit =
+    "! no call to submitDiagnostic can match band=\"Interactive\": band must be one of: interactive, ci, "
+    + "batch, background\n"
+  #expect(slash.output.components(separatedBy: unknown).count == 3)
+  #expect(slash.output.components(separatedBy: unfit).count == 3)
   #expect(!FileManager.default.fileExists(atPath: slash.rulesPath))
   #expect(await slash.rules.count == builtInRuleCount)
 }
@@ -320,10 +352,10 @@ private struct Slash {
   var slash = try Slash()
   #expect(await slash.harness.loop.start())
 
-  #expect(await slash.enter("/permissions deny getJob(reason=tidy  up)  --session"))
+  #expect(await slash.enter("/permissions deny getJob(job_id=tidy  up)  --session"))
 
   let added = PermissionRule(
-    effect: .deny, tool: "getJob", match: ["reason": .string("tidy  up")], source: .session)
+    effect: .deny, tool: "getJob", match: ["job_id": .string("tidy  up")], source: .session)
   #expect(await slash.rules.last == added)
 }
 
