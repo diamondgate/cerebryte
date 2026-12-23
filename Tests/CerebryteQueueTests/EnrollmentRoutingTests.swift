@@ -536,11 +536,13 @@ private struct Routing {
   let (_, first, _) = try await routing.announcedRequest()
   let (_, second, _) = try await routing.announcedRequest()
   let flood = 50
-  var received = 0
   for envelope in [first.envelope.encoded, second.envelope.encoded] {
-    for _ in 0..<flood {
-      let renamed = enrollmentEnvelope(envelope, request: UUID())
-      if (try? await routing.queue.submitEnrollmentRequest(renamed))?.received == true { received += 1 }
+    let taken = enrollmentEnvelope(envelope, request: UUID())
+    #expect(try await routing.queue.submitEnrollmentRequest(taken).received)
+    for _ in 1..<flood {
+      await expectRejection(.tokenUsed) {
+        try await routing.queue.submitEnrollmentRequest(enrollmentEnvelope(envelope, request: UUID()))
+      }
     }
     for _ in 0..<flood {
       await expectRejection(.tokenNotOpen) {
@@ -548,7 +550,6 @@ private struct Routing {
       }
     }
   }
-  #expect(received == 2)
   #expect(try routing.harness.scalar("SELECT count(*) FROM enrollment_requests") == 2)
   #expect(try routing.harness.scalar("SELECT count(*) FROM enrollment_tokens") == 2)
   #expect(try await routing.queue.pendingEnrollmentCount() == 2)
