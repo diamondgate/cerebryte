@@ -1,7 +1,8 @@
 import CerebryteScrape
 
-/// The control API listener's connection limit, and the descriptors the coordinator holds back beside its listeners
-/// (docs/operations.md, "Connection limits"), each a `serve` setting with a range.
+/// The control API listener's connection limit and its deadline for reading a request, and the descriptors the
+/// coordinator holds back beside its listeners (docs/operations.md, "Connection limits"), each a `serve` setting with
+/// a range.
 public struct ConnectionSettings: Equatable, Sendable {
   /// A setting's name, as `serve` and the log write it, and its range.
   public struct Setting: Sendable {
@@ -15,14 +16,18 @@ public struct ConnectionSettings: Equatable, Sendable {
   /// Descriptors held back beside those open at the start and every listener's socket, connections and burst: for
   /// what the coordinator opens after its start, its database and the files it reads.
   public var descriptorsReserved: Int64 = 64
+  /// Seconds the control API's listener gives a request, headers and body, to arrive whole from its first byte; past
+  /// them it closes the connection (``RequestReadDeadline``).
+  public var requestReadSeconds: Int64 = 10
 
   public init() {}
 
-  public static let settings: [Setting] = [connectionsLimit, reserve]
+  public static let settings: [Setting] = [connectionsLimit, reserve, requestRead]
 
   static let connectionsLimit = Setting(name: "connections_max", range: 16...4_096, keyPath: \.maximum)
   static let reserve = Setting(
     name: "descriptors_reserved", range: 32...1_024, keyPath: \.descriptorsReserved)
+  static let requestRead = Setting(name: "request_read_seconds", range: 1...60, keyPath: \.requestReadSeconds)
 
   /// A setting outside its range.
   public struct OutOfRange: Error, Equatable, CustomStringConvertible {

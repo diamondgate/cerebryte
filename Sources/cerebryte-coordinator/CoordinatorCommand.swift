@@ -284,6 +284,13 @@ struct Serve: AsyncParsableCommand {
       """)
   var descriptorsReserved = ConnectionSettings().descriptorsReserved
 
+  @Option(
+    help: """
+      Seconds the control API's listener gives a request, headers and body, to arrive whole from its first byte; \
+      past them it closes the connection. From 1 to 60.
+      """)
+  var requestReadSeconds = ConnectionSettings().requestReadSeconds
+
   /// The scrape listener's address, parsed as the option is read: one it cannot take refuses the command.
   @Option(
     help: ArgumentHelp(
@@ -362,6 +369,7 @@ struct Serve: AsyncParsableCommand {
     var settings = ConnectionSettings()
     settings.maximum = connectionsMax
     settings.descriptorsReserved = descriptorsReserved
+    settings.requestReadSeconds = requestReadSeconds
     return settings
   }
 
