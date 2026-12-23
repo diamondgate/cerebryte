@@ -233,7 +233,9 @@ private func store(
   let hello = try scene.initiator().hello
   _ = try sessions.open(hello, as: scene.identity)
   for _ in 0..<10 {
-    #expect(throws: SessionRefusal.handshake(.object(.replayed))) { try sessions.open(hello, as: scene.identity) }
+    #expect(throws: SessionRefusal.handshake(.object(.replayed))) {
+      try sessions.open(hello, as: scene.identity)
+    }
   }
   _ = try sessions.open(try scene.initiator().hello, as: scene.identity)
 }

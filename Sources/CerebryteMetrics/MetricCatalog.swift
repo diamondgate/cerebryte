@@ -208,7 +208,8 @@ public enum MetricCatalog {
   public static let replayRejectsTotal = MetricFamily(
     "replay_rejects_total", .counter, "Session objects refused as replays.")
   public static let rateLimitRefusalsTotal = MetricFamily(
-    "rate_limit_refusals_total", .counter, "Requests and hellos refused as over their identity's budget, by scope.",
+    "rate_limit_refusals_total", .counter,
+    "Requests and hellos refused as over their identity's budget, by scope.",
     labels: [.enumeration("scope", RateLimitScope.self)])
   public static let enrollmentAttemptsTotal = MetricFamily(
     "enrollment_attempts_total", .counter, "Enrollment requests, by result.",

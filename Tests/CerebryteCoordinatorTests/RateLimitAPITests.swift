@@ -32,7 +32,8 @@ private func reason(of response: SessionResponse?) -> String? {
 /// A request over its peer's budget is answered `rate_limited` inside the session, sealed as any answer, and the
 /// session stays open: once the budget refills, the next request in it is answered. A signed directory read inside a
 /// session is charged once, as the session's request.
-@Test(.timeLimit(.minutes(1))) func aRequestOverBudgetInASessionIsRefusedAndTheSessionStaysOpen() async throws {
+@Test(.timeLimit(.minutes(1))) func aRequestOverBudgetInASessionIsRefusedAndTheSessionStaysOpen() async throws
+{
   let scene = try await ServedScene()
   let log = CapturedLog()
   try await served(scene, requestsPerMinute: 60, log: log).test(.router) { client in
@@ -53,7 +54,8 @@ private func reason(of response: SessionResponse?) -> String? {
     #expect(try await client.send(SessionRequest(method: "GET", path: "/jobs"), in: session)?.status == 200)
     #expect(log.closeReasons.isEmpty)
   }
-  #expect(scene.coordinator.queue.metrics.value(MetricCatalog.rateLimitRefusalsTotal, ["scope": "request"]) == 1)
+  #expect(
+    scene.coordinator.queue.metrics.value(MetricCatalog.rateLimitRefusalsTotal, ["scope": "request"]) == 1)
 }
 
 /// A directory read outside a session is charged to its signer once it is answered: over budget it is refused 429
@@ -66,7 +68,8 @@ private func reason(of response: SessionResponse?) -> String? {
     #expect(try await client.post("/directory", request).status == .ok)
     for _ in 0..<5 { #expect(try await client.post("/directory", request).status == .conflict) }
     for _ in 1..<60 {
-      #expect(try await client.post("/directory", try scene.fleet.directoryRequest(rosterVersion: 2)).status == .ok)
+      #expect(
+        try await client.post("/directory", try scene.fleet.directoryRequest(rosterVersion: 2)).status == .ok)
     }
     let refused = try await client.post("/directory", try scene.fleet.directoryRequest(rosterVersion: 2))
     #expect(refused.status == .tooManyRequests)
@@ -84,7 +87,9 @@ private func reason(of response: SessionResponse?) -> String? {
   var settings = RateLimitSettings()
   settings.handshakesPerMinute = 2
   let key = scene.fleet.key(SessionScene.coordinatorID)
-  try await scene.coordinator.application(rateLimitSettings: settings, responderKey: { _ in key }).test(.router) {
+  try await scene.coordinator.application(rateLimitSettings: settings, responderKey: { _ in key }).test(
+    .router
+  ) {
     client in
     for _ in 0..<2 { #expect(try await client.post("/sessions", try scene.initiator().hello).status == .ok) }
     let refused = try await client.post("/sessions", try scene.initiator().hello)

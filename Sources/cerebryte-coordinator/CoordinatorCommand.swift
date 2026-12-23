@@ -308,7 +308,9 @@ struct Serve: AsyncParsableCommand {
       """)
   var rateLimitRequestsPerMinute = RateLimitSettings().requestsPerMinute
 
-  @Option(help: "Hellos one identity has taken a minute at most; past it, each is refused rate_limited. From 2 to 120.")
+  @Option(
+    help:
+      "Hellos one identity has taken a minute at most; past it, each is refused rate_limited. From 2 to 120.")
   var rateLimitHandshakesPerMinute = RateLimitSettings().handshakesPerMinute
 
   /// The scrape listener's address, parsed as the option is read: one it cannot take refuses the command.
@@ -503,7 +505,8 @@ struct Serve: AsyncParsableCommand {
       queue: queue, clockGuard: opened.clockGuard, alerts: alerts,
       configuration: .init(host: host, port: port),
       sessionSettings: sessionSettings, connectionSettings: connectionSettings,
-      rateLimitSettings: rateLimitSettings, responderKey: { _ in try NodeKey.load(in: stateDirectory) }, scrape: scrape,
+      rateLimitSettings: rateLimitSettings, responderKey: { _ in try NodeKey.load(in: stateDirectory) },
+      scrape: scrape,
       clockResetRefusalLogWindow: clockResetRefusalLogWindowSeconds, logger: logger,
       services: [enrollment]
     ).runService()

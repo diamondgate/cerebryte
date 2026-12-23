@@ -118,7 +118,8 @@ final class RateLimits: Sendable {
     }
     if let suppressed = refused.alert {
       alerts.raise(
-        .identityRateLimited, ["peer": "\(identity)", "scope": "\(scope.rawValue)", "suppressed": "\(suppressed)"])
+        .identityRateLimited,
+        ["peer": "\(identity)", "scope": "\(scope.rawValue)", "suppressed": "\(suppressed)"])
     }
     return refused.wait
   }
