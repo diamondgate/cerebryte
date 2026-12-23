@@ -70,6 +70,18 @@ private func kept(
   return id
 }
 
+private struct ApprovesOnce: Approver {
+  func approve(_ request: ApprovalRequest) async -> ApprovalDecision { .once }
+}
+
+/// Declines once canceled, as the terminal's approver does.
+private struct WaitsUntilCanceled: Approver {
+  func approve(_ request: ApprovalRequest) async -> ApprovalDecision {
+    try? await Task.sleep(for: .seconds(120))
+    return .decline
+  }
+}
+
 /// `cerebryte tui` with `arguments`, stopped before it takes the terminal: what it failed with, and whether it took
 /// the terminal over.
 private func refusal(_ arguments: [String], in scene: CommandScene) async throws -> (
@@ -378,6 +390,114 @@ struct ResumeTests {
     #expect(try kinds(of: id, in: scene).filter { $0 == "withdrawn" }.count == 1)
   }
 
+  /// Unanswered messages too long, together, for the input are not resumed without: the conversation is left as it
+  /// is kept, nothing in it is withdrawn, and a new one starts.
+  @Test(.timeLimit(.minutes(1))) func unansweredTooLongForTheInputIsNotResumed() async throws {
+    let scene = try await CommandScene()
+    let half = LineEditor.maximumInputBytes / 2
+    let unanswered = [said(String(repeating: "a", count: half)), said(String(repeating: "b", count: half))]
+    let history = [said("what is running?"), answered("Nothing.")] + unanswered
+    let id = try await kept(history, in: scene)
+    let before = try #require(FileManager.default.contents(atPath: transcriptPath(id, in: scene)))
+    let provider = model([[.textDelta("A new start."), .stop(.endTurn)]])
+    let device = ScriptedTerminal(columns: 200)
+    try await serving(scene) { coordinator in
+      let tui = try await scene.tuiApp(
+        provider: provider, device: device, at: coordinator, arguments: ["--continue"])
+      #expect(
+        await device.waitForOutput(
+          containing:
+            "! not resumed: your last 2 messages had no answer, and they are too long to put back in "
+            + "the input; this is a new conversation\n"))
+      device.type("hello\r")
+      #expect(await device.waitForOutput(containing: "⏺ A new start.\n"))
+      #expect(await tui.quit() == .done)
+    }
+
+    #expect(!device.output.contains("back in the input\n"))
+    #expect(provider.requests.map(\.messages) == [[said("hello")]])
+    #expect(FileManager.default.contents(atPath: transcriptPath(id, in: scene)) == before)
+    #expect(try store(of: scene).load(id).history == history)
+  }
+
+  /// `/clear` and `/resume <n>` let go of the transcript of the conversation they leave before the next goes on, so
+  /// that another tui can take it up at once, and each conversation's messages go to its own transcript.
+  @Test(.timeLimit(.minutes(1)), arguments: ["/clear", "/resume 1"])
+  func leavingAConversationLetsGoOfItsTranscript(command: String) async throws {
+    let scene = try await CommandScene()
+    let other = try await kept([said("what is running?"), answered("Nothing.")], age: 600, in: scene)
+    let provider = model([
+      [.textDelta("First."), .stop(.endTurn)], [.textDelta("Second."), .stop(.endTurn)],
+    ])
+    let device = ScriptedTerminal(columns: 200)
+    let left = Mutex<String?>(nil)
+    try await serving(scene) { coordinator in
+      let tui = try await scene.tuiApp(provider: provider, device: device, at: coordinator)
+      device.type("one\r")
+      #expect(await device.waitForOutput(containing: "⏺ First.\n"))
+      #expect(await eventually { (try? store(of: scene).list(limit: 2).count) == 2 })
+      let id = try #require(try store(of: scene).list(limit: 2).map(\.id).first { $0 != other })
+      left.withLock { $0 = id }
+      if command == "/clear" {
+        device.type("/clear\r")
+        #expect(await device.waitForOutput(containing: "! a new conversation;"))
+      } else {
+        device.type("/resume\r")
+        #expect(await device.waitForOutput(containing: "! /resume <n> goes on with conversation n\n"))
+        device.type("/resume 1\r")
+        #expect(await device.waitForOutput(containing: "! resumed a conversation with no title;"))
+      }
+      // Taken up while the tui still runs.
+      let taken = try store(of: scene).writer(for: id)
+      await taken.release()
+      device.type("two\r")
+      #expect(await device.waitForOutput(containing: "⏺ Second.\n"))
+      #expect(await tui.quit() == .done)
+    }
+
+    let id = try #require(left.withLock { $0 })
+    #expect(try store(of: scene).load(id).history == [said("one"), answered("First.")])
+    let next =
+      command == "/clear"
+      ? try #require(try store(of: scene).list(limit: 3).map(\.id).first { $0 != id && $0 != other }) : other
+    let earlier = command == "/clear" ? [] : [said("what is running?"), answered("Nothing.")]
+    #expect(try store(of: scene).load(next).history == earlier + [said("two"), answered("Second.")])
+  }
+
+  /// An answer a card was given is kept; a call canceled at its card was answered by no one, so nothing is kept of
+  /// it but the call.
+  @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+  func approvalIsKeptUnlessItsCallWasCanceled(canceled: Bool) async throws {
+    let state = try TemporaryDirectory()
+    let store = TranscriptStore(
+      stateDirectory: state.path, settings: TuiSettings(), clock: ManualClock(1_000))
+    let id = UUID().uuidString
+    let writer = try store.writer(for: id)
+    let transcript = ConversationTranscript(
+      writer: writer, route: "default", resumed: false, titled: true, withdrawing: 0)
+    transcript.append(said("cancel it"))
+    let approver = TranscribingApprover(
+      approver: canceled ? WaitsUntilCanceled() : ApprovesOnce(), transcript: transcript)
+    let tool = jobTool("cancelJob", .signedChange, RecordingHandler())
+    let request = ApprovalRequest(
+      call: ToolCall(id: "1", name: "cancelJob", input: .object(["job_id": .string("j")])),
+      definition: tool.definition, summary: [])
+    let asking = Task { await approver.approve(request) }
+    if canceled { asking.cancel() }
+    #expect(await asking.value == (canceled ? .decline : .once))
+    await transcript.release()
+
+    let kinds = try String(contentsOfFile: state.file("transcripts/\(id).jsonl"), encoding: .utf8)
+      .split(separator: "\n").map { line in
+        if case .string(let kind) = try JSONDecoder().decode(JSONValue.self, from: Data(line.utf8))["kind"] {
+          kind
+        } else {
+          ""
+        }
+      }
+    #expect(kinds == ["route", "operator"] + (canceled ? [] : ["approval"]))
+  }
+
   /// A resumed conversation answers on the route it was last on, or on the default route, with a notice, when that
   /// route is gone; the transcript says which.
   @Test(.timeLimit(.minutes(1)), arguments: [("quick", "quick", false), ("gone", "default", true)])
@@ -406,7 +526,11 @@ struct ResumeTests {
   /// A kept title is text from a model, or from a file: it is made safe before the list shows it, as before it is
   /// kept.
   @Test(.timeLimit(.minutes(1))) func titlesAreMadeSafeToShow() {
-    #expect(ConversationKeeper.shown(title: "Jobs\u{1B}[2J\u{9B}31m\n\u{202E}") == "\"Jobs?[2J?31m??\"")
+    #expect(ConversationKeeper.shown(title: "Jobs\u{1B}[2J\u{9B}31m\n\u{202E}") == "\"Jobs?[2J?31m ?\"")
+    // A title from the file is held to what one written here can be: one line of at most 60 characters.
+    let long = String(repeating: "a", count: 59) + "bc"
+    #expect(ConversationKeeper.shown(title: long) == "\"" + String(repeating: "a", count: 59) + "b\"")
+    #expect(ConversationKeeper.shown(title: " \n ") == "a conversation with no title")
     #expect(ConversationKeeper.shown(title: nil) == "a conversation with no title")
     #expect(ConversationTitle.shown(" Jobs\u{1B}]0;x\u{07}\n  failed ") == "Jobs?]0;x? failed")
   }
@@ -614,8 +738,8 @@ struct ResumeTests {
     try await serving(scene, making: .nothing, recording: recorded) { coordinator in
       let job = try await submitted(scene, at: coordinator)
       let provider = model([
-        [call("1", "listNodes"), call("2", "getJob", ["job_id": .string(job)]), .stop(.toolUse)],
-        [call("3", "cancelJob", ["job_id": .string(job)]), .stop(.toolUse)],
+        [call("9", "listNodes"), call("10", "getJob", ["job_id": .string(job)]), .stop(.toolUse)],
+        [call("11", "cancelJob", ["job_id": .string(job)]), .stop(.toolUse)],
         [.textDelta("Done again."), .stop(.endTurn)],
       ])
       let device = ScriptedTerminal(columns: 200)

@@ -51,7 +51,9 @@ final class ConversationKeeper: Sendable {
 
   /// The conversation `id` resumed from its transcript, on the route it was last on, with none of its session rules.
   /// The operator's messages at its end that nothing answered are left out of it and given back as `input`. One
-  /// that cannot be resumed is refused, saying why, and a new conversation is started instead.
+  /// that cannot be resumed is refused, saying why, and a new conversation is started instead: so is one whose
+  /// unanswered messages are too long, together, for the input, since a conversation cannot go on from them
+  /// unanswered, and leaving them out would lose them.
   func resume(_ id: String) async throws(ConversationError) -> OpenedConversation {
     await releaseCurrent()
     let held: (writer: TranscriptWriter, transcript: LoadedTranscript)
@@ -67,8 +69,18 @@ final class ConversationKeeper: Sendable {
     var history = held.transcript.history
     var unanswered: [String] = []
     while let last = history.last, TranscriptStore.isOperatorText(last) {
-      unanswered.insert(Self.text(of: last), at: 0)
+      unanswered.insert(last.joinedText, at: 0)
       history.removeLast()
+    }
+    let input = unanswered.joined(separator: "\n\n")
+    // What an empty input takes, as the editor counts it.
+    guard SafeText.displayable(input).utf8.count <= LineEditor.maximumInputBytes else {
+      await held.writer.release()
+      let messages =
+        unanswered.count == 1
+        ? "your last message had no answer, and it is"
+        : "your last \(unanswered.count) messages had no answer, and they are"
+      return try await start(saying: "not resumed: \(messages) too long to put back in the input")
     }
     var notices = ["resumed \(Self.shown(title: held.transcript.title)); session rules are not restored"]
     var router = maker.router
@@ -89,6 +101,7 @@ final class ConversationKeeper: Sendable {
     do throws(ConversationError) {
       conversation = try maker.make(id: id, history: history, router: router, transcript: transcript)
     } catch .unfinishedHistory {
+      await held.writer.release()
       return try await start(saying: "not resumed: its history cannot be resumed")
     }
     transcript.switched(to: route)
@@ -99,8 +112,7 @@ final class ConversationKeeper: Sendable {
           ? "your last message had no answer, so it is back in the input"
           : "your last \(unanswered.count) messages had no answer, so they are back in the input")
     }
-    return OpenedConversation(
-      conversation: conversation, notices: notices, input: unanswered.joined(separator: "\n\n"))
+    return OpenedConversation(conversation: conversation, notices: notices, input: input)
   }
 
   /// The conversation kept last, resumed; a new one when none is kept.
@@ -168,15 +180,13 @@ final class ConversationKeeper: Sendable {
     return opened
   }
 
-  private static func text(of message: ModelMessage) -> String {
-    message.parts.compactMap { part in
-      if case .text(let text) = part { text } else { nil }
-    }.joined(separator: "\n")
-  }
-
-  /// A kept title, made safe to show: text from a model, or from a file anyone with the user's access could write.
+  /// A kept title, made safe to show: text from a model, or from a file anyone with the user's access could write,
+  /// so held to what a title written here is.
   static func shown(title: String?) -> String {
-    title.map { "\"\(SafeText.printable($0))\"" } ?? "a conversation with no title"
+    guard let title = title.map(ConversationTitle.shown), !title.isEmpty else {
+      return "a conversation with no title"
+    }
+    return "\"\(title)\""
   }
 }
 
@@ -270,9 +280,11 @@ struct TranscribingApprover: Approver {
   let approver: any Approver
   let transcript: ConversationTranscript
 
+  /// A call canceled while it waits, which `approver` declines, was answered by no one, and the conversation
+  /// takes it as interrupted: no answer is kept for it.
   func approve(_ request: ApprovalRequest) async -> ApprovalDecision {
     let decision = await approver.approve(request)
-    transcript.approval(decision, for: request.call)
+    if !Task.isCancelled { transcript.approval(decision, for: request.call) }
     return decision
   }
 }
@@ -291,7 +303,7 @@ enum ConversationTitle {
   /// and the first text the model answered with, and nothing else; when it gives no title, the title is the start
   /// of that message.
   static func make(for history: [ModelMessage], router: Router, metrics: AgentMetrics) async -> String {
-    let asked = history.first { $0.role == .operator_ }.map(text(of:)) ?? ""
+    let asked = history.first { $0.role == .operator_ }?.joinedText ?? ""
     let reply = history.filter { $0.role == .assistant }.flatMap(\.parts).compactMap { part -> String? in
       if case .text(let text) = part { text } else { nil }
     }.first
@@ -309,12 +321,6 @@ enum ConversationTitle {
   static func shown(_ text: String) -> String {
     let line = SafeText.printable(text.split(whereSeparator: \.isWhitespace).joined(separator: " "))
     return String(line.prefix(length)).trimmingCharacters(in: .whitespaces)
-  }
-
-  private static func text(of message: ModelMessage) -> String {
-    message.parts.compactMap { part in
-      if case .text(let text) = part { text } else { nil }
-    }.joined(separator: "\n")
   }
 
   /// The model's text in answer to `request`, counted as the conversation's requests are; nil when it gave none
@@ -371,5 +377,14 @@ private final class TriedRoutes: Sendable {
         route: attempt.route.name, provider: attempt.route.provider, outcome: isLast ? outcome : .fallback,
         seconds: Double(duration.seconds) + Double(duration.attoseconds) / 1e18)
     }
+  }
+}
+
+extension ModelMessage {
+  /// Its text, each part on a line of its own.
+  fileprivate var joinedText: String {
+    parts.compactMap { part in
+      if case .text(let text) = part { text } else { nil }
+    }.joined(separator: "\n")
   }
 }
