@@ -481,8 +481,8 @@ func unansweredEndIsReported(history: [ModelMessage], endsUnanswered: Bool) asyn
 @Test(.timeLimit(.minutes(1))) func failedLineCutsBackToWhereEveryCallIsAnswered() async throws {
   let state = try TemporaryDirectory()
   let log = CapturedLog()
-  // The fourth flush is the results': after the operator's text, the call and a tool call line.
-  let store = keeping(in: state, logger: log.logger, flush: FailingFlush(failing: 4).flush)
+  // The fifth flush is the results': after the directory, the operator's text, the call and a tool call line.
+  let store = keeping(in: state, logger: log.logger, flush: FailingFlush(failing: 5).flush)
   let id = UUID().uuidString
   let writer = try store.writer(for: id)
   writer.append(asked)
@@ -544,7 +544,8 @@ func unansweredEndIsReported(history: [ModelMessage], endsUnanswered: Bool) asyn
 @Test(.timeLimit(.minutes(1))) func failedFirstLineLeavesNoTranscript() async throws {
   let state = try TemporaryDirectory()
   let log = CapturedLog()
-  let store = keeping(in: state, logger: log.logger, flush: FailingFlush(failing: 1).flush)
+  // The second flush is the first line's, after the directory's.
+  let store = keeping(in: state, logger: log.logger, flush: FailingFlush(failing: 2).flush)
   let id = UUID().uuidString
   let writer = try store.writer(for: id)
   writer.append(asked)
@@ -558,6 +559,48 @@ func unansweredEndIsReported(history: [ModelMessage], endsUnanswered: Bool) asyn
   again.append(asked)
   await again.flush()
   #expect(try store.load(id).history == [asked])
+}
+
+/// A new transcript's name is flushed to disk as its lines are, its directory first.
+@Test(.timeLimit(.minutes(1))) func newTranscriptsDirectoryIsFlushedAsItsLinesAre() async throws {
+  let state = try TemporaryDirectory()
+  let kinds = Mutex<[mode_t]>([])
+  let store = keeping(in: state) { descriptor in
+    var info = stat()
+    guard fstat(descriptor, &info) == 0 else { return false }
+    kinds.withLock { $0.append(info.st_mode & S_IFMT) }
+    return AuditJournal.flush(descriptor)
+  }
+  let writer = try store.writer(for: UUID().uuidString)
+  writer.append(asked)
+  await writer.release()
+
+  #expect(kinds.withLock { $0 } == [S_IFDIR, S_IFREG])
+}
+
+/// When the directory of a new transcript cannot be flushed, the new file is removed, unless its name is by then
+/// another file's.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func newTranscriptIsRemovedWhenItsDirectoryCannotBeFlushed(replaced: Bool) async throws {
+  let state = try TemporaryDirectory()
+  let log = CapturedLog()
+  let id = UUID().uuidString
+  let path = transcriptPath(id, in: state)
+  let other = state.file("other")
+  try write("another's", to: other, mode: 0o600)
+  let store = keeping(in: state, logger: log.logger) { _ in
+    if replaced { #expect(rename(other, path) == 0) }
+    return false
+  }
+  let writer = try store.writer(for: id)
+  writer.append(asked)
+  await writer.release()
+
+  #expect(FileManager.default.contents(atPath: path) == (replaced ? Data("another's".utf8) : nil))
+  #expect(
+    log.lines("tui_transcript_write_failed") == [
+      ["conversation": "\(id)", "reason": "transcripts cannot be written"]
+    ])
 }
 
 /// A transcript removed while its conversation goes on is not made again part way through.

@@ -66,7 +66,8 @@ final class TranscriptStore: Sendable {
   /// - Parameters:
   ///   - clock: what each line's time is read from.
   ///   - userID: whose the directory and its files must be.
-  ///   - flush: what flushes each line to disk. Tests stand in for it to fail part way.
+  ///   - flush: what flushes each line, and the directory of a new transcript, to disk. Tests stand in for it to fail
+  ///     part way.
   init(
     stateDirectory: String, settings: TuiSettings, clock: any WallClock,
     logger: Logger = Logger(label: "cerebryte"), userID: uid_t = geteuid(),
@@ -438,7 +439,9 @@ final class TranscriptWriter: Sendable {
         guard let data = line.encoded() else {
           throw Refusal("a line would not load back: it is nested too deeply or not JSON")
         }
-        if state.held == nil { state.held = try destination.directory.make(destination.fileName) }
+        if state.held == nil {
+          state.held = try destination.directory.make(destination.fileName, flush: destination.flush)
+        }
         guard var held = state.held else { return }
         let end = try destination.directory.append(
           data, to: held.descriptor, destination.fileName, flush: destination.flush)
@@ -571,7 +574,7 @@ private struct TranscriptDirectory: Sendable {
 
   /// Makes the transcript `name`, which must not exist yet, and holds it: made and locked in one step, so that no
   /// prune or other writer takes it up between the two.
-  func make(_ name: String) throws(Refusal) -> TranscriptWriter.Held {
+  func make(_ name: String, flush: (Int32) -> Bool) throws(Refusal) -> TranscriptWriter.Held {
     guard let directory = try openDirectory(creating: true) else {
       throw Refusal("transcripts cannot be made")
     }
@@ -582,7 +585,7 @@ private struct TranscriptDirectory: Sendable {
     }
     do throws(Refusal) {
       // So is the new file's name.
-      guard fsync(directory) == 0 else { throw Refusal("transcripts cannot be written") }
+      guard flush(directory) else { throw Refusal("transcripts cannot be written") }
       return TranscriptWriter.Held(descriptor: file.descriptor, made: true, answeredEnd: 0)
     } catch {
       // Only while the name is still this file's.
