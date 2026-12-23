@@ -766,6 +766,37 @@ private func resend(
   #expect(log.lines("session_refused").map { $0["suppressed"]?.description } == ["0", "99"])
 }
 
+/// The window is kept per signer and reason, so one signer's copies never hide another's, or another reason; a
+/// window begun at a time a reset took the clock back from is over.
+@Test(.timeLimit(.minutes(1))) func helloCopiesAreWindowedPerSignerAndReason() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let replay = InMemoryReplayStore()
+  let laptop = try scene.initiator()
+  let phone = try scene.initiator(as: Fleet.phone)
+  // Refused for naming another responder before it is recorded, so each copy is refused for that again.
+  let misaddressed = try scene.initiator()
+  let first = store(scene, log: log, replayStore: replay)
+  for hello in [laptop.hello, phone.hello] { _ = try first.open(hello, as: scene.identity) }
+  let sessions = store(scene, log: log, replayStore: replay)
+  let other = SessionIdentity(id: Fleet.mac, key: scene.fleet.key(Fleet.mac))
+  for _ in 0..<3 {
+    resend(laptop.hello, to: sessions, as: scene.identity)
+    resend(phone.hello, to: sessions, as: scene.identity)
+    resend(misaddressed.hello, to: sessions, as: other)
+  }
+  let lines = { log.lines("session_refused").map { [$0["peer"]?.description, $0["reason"]?.description] } }
+  #expect(
+    lines() == [
+      [Fleet.laptop, "replayed"], [Fleet.phone, "replayed"], [Fleet.laptop, "responder_mismatch"],
+    ])
+
+  scene.clock.advance(by: -30)
+  resend(laptop.hello, to: sessions, as: scene.identity)
+  #expect(lines().count == 4)
+  #expect(log.lines("session_refused").last?["suppressed"]?.description == "2")
+}
+
 /// A finish that does not open is a frame anyone holding the session id can send: logged once per window.
 @Test(.timeLimit(.minutes(1))) func refusedFinishesAreLoggedOncePerWindow() throws {
   let scene = try SessionScene()
