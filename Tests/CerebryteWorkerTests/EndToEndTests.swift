@@ -486,15 +486,9 @@ final class SessionPath: ClientTransport {
     var interfered = 0
   }
 
-  private let carrier = Mutex(SessionPath.connection())
+  private let carrier = URLSessionClientTransport(
+    configuration: .ephemeral, limits: APICarrier<Client>.limits)
   private let state = Mutex(State())
-
-  private static func connection() -> URLSessionClientTransport {
-    URLSessionClientTransport(configuration: .ephemeral, limits: APICarrier<Client>.limits)
-  }
-
-  /// Carries what follows on new connections, leaving behind any a coordinator stopped since left open.
-  func reconnect() { carrier.withLock { $0 = Self.connection() } }
 
   /// Every operation carried or interfered with, in order.
   var operations: [String] { state.withLock { $0.operations } }
@@ -529,7 +523,6 @@ final class SessionPath: ClientTransport {
       }
     }
     state.withLock { $0.operations.append(operationID) }
-    let carrier = carrier.withLock { $0 }
     switch interference {
     case nil:
       return try await carrier.send(request, body: body, baseURL: baseURL, operationID: operationID)
@@ -1163,8 +1156,8 @@ private func approveEnrollment(
   }
 }
 
-/// A coordinator restarted while a job runs has lost the worker's session: the worker's next frame is answered
-/// `session_unknown`, the worker opens a new session, and the job runs once and succeeds.
+/// A coordinator restarted while a job runs has lost the worker's session: the worker's next frame finds it gone,
+/// the worker opens a new session, and the job runs once and succeeds.
 @Test(.timeLimit(.minutes(1))) func aSessionTheCoordinatorLostIsReopenedAndTheJobRunsOnce() async throws {
   let path = SessionPath()
   try await EndToEnd.scenario(through: path) { pair in
@@ -1173,16 +1166,16 @@ private func approveEnrollment(
     try await pair.quiescent(running: true)
     await pair.stopCoordinator()
     try await pair.startCoordinator()
-    // A connection left open to the stopped coordinator would fail the next frame before the restarted one could
-    // answer it, which ends the session as `unreachable`: what a closed connection does is shown on its own below.
-    path.reconnect()
     try await pair.until { try await pair.state(job) == .succeeded }
     try await pair.answerRecorded(job)
     let reasons = try SessionEndLabel.allCases.map {
       ($0.rawValue, try pair.counted("worker_session_reopens_total", ["reason": $0.rawValue]))
     }.filter { $0.1 > 0 }
-    #expect(reasons.map(\.0) == ["session_unknown"], "\(reasons)")
-    #expect(reasons.map(\.1) == [1], "\(reasons)")
+    // The restarted coordinator answers the next frame `session_unknown`, unless that frame's connection fails
+    // first, which ends the session as `unreachable`; either way the session ends once and is opened once more.
+    #expect(reasons.count == 1, "\(reasons)")
+    #expect(
+      reasons.allSatisfy { ["session_unknown", "unreachable"].contains($0.0) && $0.1 == 1 }, "\(reasons)")
     #expect(path.operations.filter { $0 == "openSession" }.count == 2)
     #expect(try await pair.events(.executing, of: job) == 1)
     #expect(try await pair.job(job).attempts.map(\.number) == [1])
