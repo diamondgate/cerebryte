@@ -365,8 +365,13 @@ paths:
         Takes an `attempt-result` signed by the node running the attempt. Results
         for an attempt that is no longer live are refused with 409 `stale_attempt`,
         except a late result for an `outcome_unknown` job from its node, which
-        resolves the job. A result checked under a roster replaced before it was
-        applied is refused unrecorded with 409 `roster_changed`; send it again.
+        resolves the job. A `refused` from a node told `started` is taken only
+        with the reason `job_expired` and once the spec has expired, and ends
+        the job: `canceled` with a cancel pending, otherwise `expired`. Before
+        then, or with any other reason, it is refused with 409
+        `outcome_not_allowed`. A result checked under a roster
+        replaced before it was applied is refused unrecorded with 409
+        `roster_changed`; send it again.
       x-cerebryte-authz:
         permission: node.results.report
         scopes: []
@@ -402,8 +407,10 @@ paths:
         (`also_requires`). The response answers every listed attempt, in order:
         `started` (run it), `withdrawn` (never started and no longer offered: do
         not run it) or `stop` (with a reason). A worker runs an attempt only once
-        told `started`, here or by `startAttempt`. The attempt of an
-        `outcome_unknown` job is never stopped.
+        told `started`, here or by `startAttempt`, and never begins one once
+        its spec has expired, beyond the clock tolerance: it reports `refused`
+        instead. The coordinator never stops the attempt of an
+        `outcome_unknown` job.
 
         The response also carries every roster newer than the version the
         heartbeat's header names, exact signed bytes, oldest first, within a

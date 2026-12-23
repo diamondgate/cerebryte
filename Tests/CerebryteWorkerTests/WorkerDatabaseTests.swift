@@ -321,7 +321,7 @@ private func workerRows(of database: Database) throws -> [String] {
 private let allowedMoves: Set<String> = [
   "admitted start_requested", "admitted dropped", "admitted refusing",
   "start_requested told_started", "start_requested dropped", "start_requested refusing",
-  "told_started executing", "told_started finished", "told_started fenced",
+  "told_started executing", "told_started finished", "told_started refusing", "told_started fenced",
   "executing finished", "executing fenced",
   "finished reported", "refusing reported",
 ]

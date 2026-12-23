@@ -13,8 +13,8 @@ struct DevCommand: AsyncParsableCommand {
       + "identities' status, and issue enrollment tokens and approve enrollments as the development authority.",
     discussion: """
       Everything this signs is accepted only by a node whose fleet-trust.json is in development mode. It \
-      writes files; publish them with curl, or with --send where offered, to a loopback coordinator only. Never \
-      part of a release.
+      writes files; publish them with curl, or with --send where offered, to a coordinator on this Mac only. \
+      Never part of a release.
       """,
     version: CerebryteVersion.current,
     subcommands: [
@@ -32,9 +32,10 @@ struct SendOptions: ParsableArguments {
   var send = false
 
   @Option(
-    help:
-      "The coordinator to send to: a loopback address literal, such as http://127.0.0.1 or http://[::1], with its port."
-  )
+    help: """
+      The coordinator to send to, on this Mac: a loopback address literal, such as http://127.0.0.1 or \
+      http://[::1], or an address of one of this Mac's own interfaces, with its port.
+      """)
   var coordinator = "http://127.0.0.1:23732"
 
   func validate() throws {

@@ -407,7 +407,7 @@ public enum RecoveryKind: String, MetricLabelEnum {
   case droppedAttempt = "dropped_attempt"
   /// A result the previous run left unanswered, delivered since.
   case deliveredResult = "delivered_result"
-  /// An attempt told started that never began, run once a heartbeat reply confirmed it.
+  /// An attempt told started that never began, confirmed by a heartbeat reply: run, unless its spec has expired.
   case confirmedStart = "confirmed_start"
   /// A run the previous process left executing, which may have run in part: reported `infrastructure_failure`.
   case interruptedRun = "interrupted_run"
