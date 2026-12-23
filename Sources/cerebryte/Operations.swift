@@ -3,6 +3,7 @@ import CerebryteClient
 import CerebryteJobs
 import CerebryteProtocol
 import Foundation
+import Logging
 
 /// The `cerebryte.diagnostic` job to submit.
 struct DiagnosticSpec: Sendable {
@@ -179,13 +180,32 @@ extension Invocation {
     }
   }
 
-  /// Records `job`'s spec before it is sent, so its result can be judged against it (``SubmittedJobs``).
+  /// Records `job`'s spec before it is sent, so its result can be judged against it (``SubmittedJobs``), then prunes
+  /// the oldest records past their use. Only once the session is open, as `sealedJob` opened it with its directory
+  /// read: the coordinator took this client's hello, so this clock is at most 120 s ahead of the coordinator's, which
+  /// ``SubmittedJobs/prune(at:retainingFor:)`` relies on. Keep pruning after the session opens.
   private func record(_ job: SealedJob) throws(Failure) {
+    let now = wholeSeconds(environment.wallClock.now())
     do {
-      try submittedJobs.record(job, at: wholeSeconds(environment.wallClock.now()))
+      try submittedJobs.record(job, at: now)
     } catch {
       throw .local(
         "state_directory_unusable: the job could not be recorded: \(error.detail); it was not submitted")
+    }
+    pruneSubmittedJobs(at: now)
+  }
+
+  /// Prunes one batch of the records of jobs that can no longer run, recorded longer ago than the retention. The
+  /// table grows only here, so pruning here keeps up with it. A failure leaves the records as they were and the job
+  /// just recorded is sent all the same, so it is only logged.
+  private func pruneSubmittedJobs(at now: Int64) {
+    do {
+      let pruned = try submittedJobs.prune(at: now, retainingFor: jobSpecRetentionDays * 86_400)
+      guard pruned > 0 else { return }
+      logger.info(
+        "job_specs_pruned", metadata: ["count": "\(pruned)", "retention_days": "\(jobSpecRetentionDays)"])
+    } catch {
+      logger.warning("job_specs_prune_failed", metadata: ["error": "\(error.detail)"])
     }
   }
 
