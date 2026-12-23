@@ -87,11 +87,14 @@ The coordinator keeps every tuning it applied and a policy event for every chang
 | `sessions_pending` | 64 | 8 to 512 | Pending sessions held at most. A hello beyond it is refused `session_capacity`. |
 | `session_refusal_alert_threshold` | 20 | 5 to 1 000 | Raise `session_handshake_refusals` once more handshakes than this are refused within the window. |
 | `session_refusal_alert_window_seconds` | 60 | 10 to 3 600 | The window of the refusal alert, and the least time between two of it or of `session_suite_below_floor`. |
+| `connections_max` | 128 | 16 to 4 096 | Connections the control API's listener holds open at most. Past it, new ones wait until one closes ([Connection limits](#connection-limits)). |
+| `descriptors_reserved` | 64 | 32 to 1 024 | Descriptors held back beside the listeners' connections, for the database, the logs and the server's own. `serve` refuses to start when they and the listeners could need more descriptors than it may open ([Connection limits](#connection-limits)). |
 | `clock_backwards_limit_seconds` | 5 | 1 to 60 | How far the system clock may be behind the latest time the node has trusted before it refuses new work; a forward step this large or larger waits to settle ([Time sync](#time-sync)). Also how far ahead of the node's clock a reset it applies may have been signed ([time.md](spec/time.md#reset)). |
 | `clock_step_settle_seconds` | 120 | 30 to 3 600 | How long a forward step must hold before its time is adopted; the node refuses new work meanwhile. |
 | `clock_drift_drain_ppm` | 500 | 100 to 1 000 | Parts per million of elapsed time by which the clock may gain without counting toward a step. The default is the kernel's limit on a time service's frequency correction. |
 | `metrics_scrape_cache_seconds` | 1 | 1 to 60 | Serve one rendering of the metrics to every scrape for this long ([Scraping the metrics](#scraping-the-metrics)). |
 | `metrics_scrape_refusal_log_window_seconds` | 60 | 1 to 3 600 | Log `metrics_scrape_refused` at most once within this long for each reason. |
+| `metrics_scrape_connections_max` | 8 | 2 to 64 | Connections the scrape listener holds open at most. Past it, new ones wait until one closes ([Connection limits](#connection-limits)). |
 | `clock_reset_refusal_log_window_seconds` | 60 | 1 to 3 600 | Log `clock_reset_refused` at most once within this long for each reason, measured on the monotonic clock ([Time sync](#time-sync)). |
 | `clock_offset_window` | 8 | 1 to 32 | Estimate each node's clock offset from the narrowest of its latest this many heartbeat exchanges ([time.md](spec/time.md#measurement)). A wider window rides out more slow exchanges in a row, and follows a change in the offset more slowly. |
 | `clock_offset_restart_floor_milliseconds` | 5 | 1 to 1 000 | Start a node's clock offset estimate again for a step once an exchange's bounds are this far from the estimate's, plus the drift below ([time.md](spec/time.md#measurement)). It covers the times' resolution and the drift during the exchanges themselves. A higher floor starts the estimate again less often, and leaves a step under it unseen: the estimate may then miss the offset by up to the floor and the drift, plus an exchange's width, beyond its bound, until the window moves past it. |
@@ -110,7 +113,37 @@ The coordinator keeps every tuning it applied and a policy event for every chang
 
 `serve` listens on a loopback address only, `127.0.0.1` by default: `--host` takes an IPv4 address in 127.0.0.0/8 written out in full, or `::1`, and refuses anything else, a name such as `localhost` included, before anything starts. Every byte of the API, sessions included, is nevertheless the one a relay would carry.
 
-`--metrics-listen <address:port>` starts the scrape listener beside the API's, on a loopback address only, written `127.0.0.1:9464` or `[::1]:9464`; anything else is refused before anything starts, as is the API's own address and port. Only an address configured on the Mac binds: on macOS that is `127.0.0.1` alone of 127.0.0.0/8, so another address in it passes the check and fails at start. It is off unless given. The two scrape settings apply only with it.
+`--metrics-listen <address:port>` starts the scrape listener beside the API's, on a loopback address only, written `127.0.0.1:9464` or `[::1]:9464`; anything else is refused before anything starts, as is the API's own address and port. Only an address configured on the Mac binds: on macOS that is `127.0.0.1` alone of 127.0.0.0/8, so another address in it passes the check and fails at start. It is off unless given. The three scrape settings apply only with it.
+
+### Connection limits
+
+Each listener holds a limited number of connections open: the control API's `connections_max`, the scrape listener's `metrics_scrape_connections_max`. At its limit a listener stops accepting. New connections are not refused: they wait in the kernel's listen backlog until one the listener holds closes, and are then served in turn. The ones it holds are served as before. The 60 s idle timeout closes a connection that sends nothing for that long; one that keeps sending, or waits on a claim, stays open.
+
+The server accepts up to four connections in one read of a listening socket (NIO's default `maxMessagesPerRead`) before it checks the limit again, so a burst can take a listener up to 3 over its limit.
+
+The listeners share the process's descriptors with its database, its logs and the server's own event loops. `serve` holds back `descriptors_reserved` of them, so a full listener cannot stop the coordinator's own work. It refuses to start, before anything is served, when its listeners' limits, each plus 3 for a burst, and the reserve add up to more than the descriptors the process may open, its soft `RLIMIT_NOFILE`. The defaults need 195 descriptors, or 206 with the scrape listener. That fits the soft limit of 256 that launchd gives a job by default. The refusal names each setting and the limit.
+
+Size the reserve to at least the Mac's core count plus 32: the server takes one descriptor for each core's event loop on macOS, or three on Linux, so there it is three times the core count plus 32. To raise the process's limit under launchd, set `NumberOfFiles` under `SoftResourceLimits` in the job's property list:
+
+```xml
+<key>SoftResourceLimits</key>
+<dict>
+  <key>NumberOfFiles</key>
+  <integer>1024</integer>
+</dict>
+```
+
+From a shell, `ulimit -n` sets the limit for what it starts. The process never raises its own limit.
+
+Each pause is counted, and logged at most once per listener per 60 s:
+
+| Token | Level | Metadata |
+|---|---|---|
+| `listener_connection_limit` | warning | `listener` (`api` or `scrape`), `connections_max` (the listener's limit), `suppressed` (the pauses of that listener not logged since its last line) |
+
+A pause starts when the listener reaches its limit and ends when it accepts again, so a listener that stays full counts once. `listener_accept_paused_total{listener}` counts every pause and `listener_connections{listener}` reads the connections held ([Coordinator metrics](#coordinator-metrics)). A pause that recurs points at a limit too low for the clients, or at a caller holding connections open.
+
+The worker's scrape listener has the same limit, `metrics_scrape_connections_max` ([Worker settings](#worker-settings)). The worker holds back a fixed 64 descriptors beside it, not a setting. With `--metrics-listen` it refuses to start when the listener's limit, plus 3, and the 64 add up to more than it may open, which the defaults do not.
 
 ### Snapshots
 
@@ -238,10 +271,11 @@ The worker's alert thresholds, safety limits and clock settings can be set when 
 | `clock_offset_refuse_milliseconds` | 5 000 | 1 000 to 60 000, and over the restart floor plus its drift over the window's heartbeats | Take no work after a start, adopt no forward step, and agree to no reset, until the worker's own estimate puts its clock certainly this close to the coordinator's either way; hold guarded time to the monotonic pace while it is certainly further ([time.md](spec/time.md#the-worker)). The coordinator's answer never changes it. |
 | `metrics_scrape_cache_seconds` | 1 | 1 to 60 | Serve one rendering of the worker's metrics to every scrape for this long. |
 | `metrics_scrape_refusal_log_window_seconds` | 60 | 1 to 3 600 | Log `metrics_scrape_refused` at most once within this long for each reason. |
+| `metrics_scrape_connections_max` | 8 | 2 to 64 | Connections the worker's scrape listener holds open at most. Past it, new ones wait until one closes ([Connection limits](#connection-limits)). |
 
 `--system-reserve-bytes` replaces the computed system reserve ([scheduling.md](scheduling.md#reserves)); it must not be negative, and must be below physical memory. `--coordinator` names the coordinator's address: plain HTTP to a loopback address of this Mac only, by default `http://127.0.0.1:23732`. The host must be an IPv4 address in 127.0.0.0/8 written out in full, such as `127.0.0.1`, or `[::1]`. A name such as `localhost`, a shortened or numeric form, an IPv4-mapped address or a zone id is refused. The port must be 1 to 65535. The address is only a scheme, a host and a port. The worker follows no redirects and uses no proxy. The roster staleness bounds are compiled in, not settings ([permissions.md](permissions.md#roster-staleness)).
 
-`--metrics-listen <address:port>` starts the worker's scrape listener, on a loopback address only, written `127.0.0.1:9465` or `[::1]:9465`, under the same rules as the coordinator's ([Coordinator settings](#coordinator-settings)); the coordinator's own address and port, as `--coordinator` names it, is refused. It is off unless given. The two scrape settings apply only with it.
+`--metrics-listen <address:port>` starts the worker's scrape listener, on a loopback address only, written `127.0.0.1:9465` or `[::1]:9465`, under the same rules as the coordinator's ([Coordinator settings](#coordinator-settings)); the coordinator's own address and port, as `--coordinator` names it, is refused. It is off unless given. The three scrape settings apply only with it.
 
 ## Client state
 
@@ -445,6 +479,8 @@ The coordinator keeps its metrics in one registry, made at start and shared by t
 | `node_metrics_samples_dropped_total` | `node` | samples of the node's reports not kept: unknown to the catalogue, outside their label sets, negative, repeated, or past the caps |
 | `node_metrics_run_changes_total` | `node` | reports that replaced the node's held report of another run: each restart of its worker, a run its worker began because its clock read before the run's start, as after a clock reset, or, rising every interval, two processes reporting under one identity |
 | `metrics_scrapes_total` | `result` | every request to the scrape listener, by `served` or the reason it was refused ([Scraping the metrics](#scraping-the-metrics)) |
+| `listener_connections` | `listener` | the connections the listener holds open, `api` or `scrape`, as they open and close ([Connection limits](#connection-limits)) |
+| `listener_accept_paused_total` | `listener` | times the listener reached its connection limit and stopped accepting, once per pause however long it lasts |
 
 Per-node families keep at most 64 nodes ([metrics](spec/metrics.md)); the coordinator keeps the series of the nodes its roster lists, so the per-node counters of a node that leaves the roster are dropped, and start again from zero if it returns.
 
@@ -546,7 +582,7 @@ Each run opens a session, so it counts a handshake and logs `session_opened` and
 
 The worker keeps a registry of its own, made at start, of the catalogue's worker families: `worker_offers_total{result,reason}`, `worker_verification_failures_total{object_type,reason}`, `worker_outbox_results`, `worker_outbox_retries_total{reason}`, `worker_restart_recoveries_total{kind}`, `worker_attempts_running`, `worker_capacity_memory_bytes`, `worker_capacity_cpu_millis`, `worker_system_reserve_bytes`, `worker_coordinator_unanswered_seconds`, `worker_memory_pressure_events_total{level}`, `worker_swap_used_bytes` and `worker_requests_resent_total{object_type,reason}`. When each is counted is in [worker.md](spec/worker.md#metrics-reports). It also keeps the clock guard's families, as the coordinator does: `clock_state{state}`, `clock_high_water_timestamp_seconds` and `clock_behind_seconds`, set at each check, `clock_events_total{event}`, `clock_reset_refused_total{reason}`, counted once per reset relayed and every time for one handed over, and `clock_reset_applied_total`; and its measure of its clock against the coordinator's ([time.md](spec/time.md#measurement)): `clock_offset_seconds`, the coordinator's clock less its own, `clock_offset_bound_seconds`, including the drift allowed since the estimate's exchange, and `clock_round_trip_seconds`, set at each answer with the coordinator's times, and `clock_samples_total{result}`, by `taken`, `discarded` (an answer no offset fits), `stale` (an answer to a heartbeat signed before a step its guard saw) or `reset` (the estimate started again, after a step its guard saw or an exchange further from it than the floor and the drift allow). The three gauges are absent until an exchange is taken and after a step its guard saw, and lost at a restart. `clock_offset_measured` is 0 after a start until its estimate has been within its refuse limit, and the worker claims nothing meanwhile; `clock_standing{standing}` is 1 for the standing the coordinator last reported, absent before its first ([time.md](spec/time.md#the-worker)). Those are on its scrape listener only, not in its reports, so a worker whose clock refuses work is read where it runs. Its counters start from zero with each start, and its series carry its node id as the `node` label. They leave the worker two ways:
 
-- **Its own scrape listener**, off unless `cerebryte-worker` is given `--metrics-listen` ([Worker settings](#worker-settings)). It is the coordinator's listener in every respect ([Scraping the metrics](#scraping-the-metrics)): one operation, `GET /metrics`, behind the token in `metrics-scrape-token` in the worker's state directory, made on the first start with the option, counted in `metrics_scrapes_total`. It answers whether or not the coordinator does. It binds first, before the worker settles what its last process left or sends the coordinator anything, so a listener that cannot bind stops the worker, logged as `metrics_listener_failed`, before it has done anything else.
+- **Its own scrape listener**, off unless `cerebryte-worker` is given `--metrics-listen` ([Worker settings](#worker-settings)). It is the coordinator's listener in every respect ([Scraping the metrics](#scraping-the-metrics)): one operation, `GET /metrics`, behind the token in `metrics-scrape-token` in the worker's state directory, made on the first start with the option, counted in `metrics_scrapes_total`, its connections in `listener_connections{listener="scrape"}` and `listener_accept_paused_total{listener="scrape"}` ([Connection limits](#connection-limits)). It answers whether or not the coordinator does. It binds first, before the worker settles what its last process left or sends the coordinator anything, so a listener that cannot bind stops the worker, logged as `metrics_listener_failed`, before it has done anything else.
 - **Signed reports to the coordinator**, every `metrics_report_interval_seconds` ([metrics](spec/metrics.md#worker-reports)). The coordinator holds each node's newest report in memory; its JSON lists them under `nodes`, and its text output, read in a session or scraped, carries the series of each report not older than `node_metrics_stale_after_seconds`, labeled with the node, unless `metrics_export_node_reports` is off. A stale report's series leave the text, so its scraper sees them end; `node_metrics_report_age_seconds{node}` keeps the age. A refusal is logged by the coordinator as `metrics_report_refused` once the report's signature verified; one before that is only counted in `node_metrics_reports_total{result}`.
 
 Scrape the workers, or the coordinator's aggregate, not both, or every worker count is summed twice. Either a Prometheus on each Mac scrapes its own worker, with the coordinator started with `--metrics-export-node-reports off`:
