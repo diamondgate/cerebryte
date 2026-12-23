@@ -17,6 +17,8 @@ enum TranscriptError: Error, Equatable {
   case damaged(line: Int)
   /// The last message asks for tools whose results were never written: the conversation stopped as they ran.
   case unfinished
+  /// Another writer, in this process or another, holds the transcript.
+  case inUse
 }
 
 /// A kept conversation, as a list of them shows it.
@@ -48,8 +50,8 @@ struct LoadedTranscript: Equatable, Sendable {
 /// refused. Nothing goes in but what a writer is given: no path, and no key, signature or credential, which no
 /// message holds.
 ///
-/// `list`, `load` and `prune` block on the file system, so a caller runs them off Swift's shared pool, as
-/// `Blocking.run` does. A writer writes on a queue of its own.
+/// `writer(for:)`, `list`, `load` and `prune` block on the file system, so a caller runs them off Swift's shared
+/// pool, as `Blocking.run` does. A writer writes on a queue of its own.
 final class TranscriptStore: Sendable {
   static let directoryName = "transcripts"
   /// More than any history a provider would take back in one request.
@@ -59,37 +61,36 @@ final class TranscriptStore: Sendable {
   private let settings: TuiSettings
   private let clock: any WallClock
   private let logger: Logger
+  private let flush: @Sendable (Int32) -> Bool
 
   /// - Parameters:
   ///   - clock: what each line's time is read from.
   ///   - userID: whose the directory and its files must be.
+  ///   - flush: what flushes each line to disk. Tests stand in for it to fail part way.
   init(
     stateDirectory: String, settings: TuiSettings, clock: any WallClock,
-    logger: Logger = Logger(label: "cerebryte"), userID: uid_t = geteuid()
+    logger: Logger = Logger(label: "cerebryte"), userID: uid_t = geteuid(),
+    flush: @escaping @Sendable (Int32) -> Bool = { AuditJournal.flush($0) }
   ) {
     directory = TranscriptDirectory(path: "\(stateDirectory)/\(Self.directoryName)", userID: userID)
     self.settings = settings
     self.clock = clock
     self.logger = logger
+    self.flush = flush
   }
 
   /// The writer for the conversation `conversationID`, which adds to its transcript if it has one. When
-  /// transcripts are off, it writes nothing.
+  /// transcripts are off, it writes nothing. Refused as `inUse` while another writer holds the transcript.
   func writer(for conversationID: String) throws(TranscriptError) -> TranscriptWriter {
     guard settings.transcripts == .keep else { return TranscriptWriter() }
     guard Self.isConversationID(conversationID) else { throw .unsafeFile("not a conversation id") }
     let name = Self.fileName(conversationID)
-    let exists = try checked { () throws(Refusal) -> Bool in
-      guard let opened = try directory.openDirectory(creating: false) else { return false }
-      defer { close(opened) }
-      guard let file = try directory.openTranscript(name, in: opened, flags: O_RDONLY) else { return false }
-      close(file.descriptor)
-      return true
-    }
+    let held = try checked { () throws(Refusal) in try directory.hold(name) }
     return TranscriptWriter(
       destination: .init(
-        directory: directory, fileName: name, conversationID: conversationID, clock: clock, logger: logger),
-      mustCreate: !exists)
+        directory: directory, fileName: name, conversationID: conversationID, clock: clock, flush: flush,
+        logger: logger),
+      held: held)
   }
 
   /// The `limit` transcripts written to last, newest first.
@@ -149,8 +150,22 @@ final class TranscriptStore: Sendable {
     do {
       return try body()
     } catch {
-      throw .unsafeFile(error.reason)
+      throw error.inUse ? .inUse : .unsafeFile(error.reason)
     }
+  }
+
+  /// Why what `info` describes cannot be the transcripts directory or a transcript, named `subject`; nil when it
+  /// can: it must be of `kind`, `userID`'s, of exactly `mode`, and a file with no other name.
+  static func refusal(of info: stat, _ subject: String, kind: mode_t, mode: mode_t, userID: uid_t) -> String?
+  {
+    guard info.st_mode & S_IFMT == kind else {
+      return "\(subject) is not a \(kind == S_IFDIR ? "directory" : "regular file")"
+    }
+    guard info.st_uid == userID else { return "\(subject) belongs to another user" }
+    let actual = info.st_mode & 0o7777
+    guard actual == mode else { return "\(subject) has mode \(octal(actual)), not \(octal(mode))" }
+    guard kind == S_IFDIR || info.st_nlink == 1 else { return "\(subject) has another name (a hard link)" }
+    return nil
   }
 
   /// Only the ids conversations are given: a UUID as Foundation spells it, which names nothing outside the
@@ -239,40 +254,67 @@ final class TranscriptStore: Sendable {
 
 /// Writes one conversation's transcript, a line for each thing it is given, in order, each on disk before the
 /// next. Lines are written on a queue of the writer's own, so giving one never blocks: a conversation's `onAppend`
-/// can call ``append(_:)``. A line that cannot be written, or would not load back as itself, is logged as
-/// `tui_transcript_write_failed`, and then nothing more of the conversation is kept, so that what is on disk stays a
-/// history that loads.
+/// can call ``append(_:)``.
+///
+/// From its first line, or from when it is made for a transcript there already is, until it is released, the
+/// writer holds the transcript open under an exclusive lock, so that no other writer, in this process or another,
+/// adds to it meanwhile.
+///
+/// A line that cannot be written, or would not load back as itself, is logged as `tui_transcript_write_failed`, and
+/// nothing more of the conversation is kept. The transcript is cut back to the end of its last line after which
+/// every call has its results, so that it still loads; one this writer made and kept nothing of is removed.
 final class TranscriptWriter: Sendable {
   fileprivate struct Destination: Sendable {
     let directory: TranscriptDirectory
     let fileName: String
     let conversationID: String
     let clock: any WallClock
+    let flush: @Sendable (Int32) -> Bool
     let logger: Logger
   }
 
+  /// The transcript as a writer holds it.
+  fileprivate struct Held {
+    /// Open for appending, and locked.
+    var descriptor: Int32
+    /// Whether this writer made it.
+    var made: Bool
+    /// The end of the last line after which no call waits for its results: where a failure cuts the file back to.
+    var answeredEnd: off_t
+    /// Whether the last message written asks for tools whose results are not written yet.
+    var awaitingResults = false
+  }
+
   private struct State {
-    /// Whether the next line makes the file: true until the first is written to a transcript that had none.
-    var mustCreate: Bool
-    var stopped = false
+    /// Nil until the first line makes the transcript, and once the writer has stopped.
+    var held: Held?
+    var stopped: Bool
   }
 
   /// Nil when transcripts are off.
   private let destination: Destination?
   private let state: Mutex<State>
-  /// Opening, writing and syncing block, so they run here and never on a thread of Swift's shared pool. Being
-  /// serial, it writes one line at a time, in order.
+  /// Opening, locking, writing and syncing block, so they run here and never on a thread of Swift's shared pool.
+  /// Being serial, it writes one line at a time, in order.
   private let writing = DispatchQueue(label: "cerebryte.tui.transcript")
 
   /// One that writes nothing.
   fileprivate init() {
     destination = nil
-    state = Mutex(State(mustCreate: false))
+    state = Mutex(State(held: nil, stopped: true))
   }
 
-  fileprivate init(destination: Destination, mustCreate: Bool) {
+  /// - Parameter held: the transcript there already is, held; nil for one the first line makes.
+  fileprivate init(destination: Destination, held: Held?) {
     self.destination = destination
-    state = Mutex(State(mustCreate: mustCreate))
+    state = Mutex(State(held: held, stopped: false))
+  }
+
+  /// Releases the transcript's lock.
+  deinit {
+    state.withLock { state in
+      if let held = state.held { close(held.descriptor) }
+    }
   }
 
   /// A message of the conversation's history: the operator's text, the model's message exactly as the provider
@@ -307,18 +349,35 @@ final class TranscriptWriter: Sendable {
   }
 
   private func writeNow(_ line: TranscriptLine, to destination: Destination) {
-    guard let mustCreate = state.withLock({ $0.stopped ? nil : $0.mustCreate }) else { return }
-    do throws(Refusal) {
-      guard let data = line.encoded() else {
-        throw Refusal("a line would not load back: it is nested too deeply or not JSON")
+    state.withLock { state in
+      guard !state.stopped else { return }
+      do throws(Refusal) {
+        guard let data = line.encoded() else {
+          throw Refusal("a line would not load back: it is nested too deeply or not JSON")
+        }
+        if state.held == nil { state.held = try destination.directory.make(destination.fileName) }
+        guard var held = state.held else { return }
+        let end = try destination.directory.append(
+          data, to: held.descriptor, destination.fileName, flush: destination.flush)
+        if case .message(let message) = line.event {
+          held.awaitingResults =
+            message.role == .assistant
+            && message.parts.contains { part in
+              if case .toolCall = part { true } else { false }
+            }
+        }
+        if !held.awaitingResults { held.answeredEnd = end }
+        state.held = held
+      } catch {
+        if let held = state.held {
+          destination.directory.release(held, afterFailureOf: destination.fileName, flush: destination.flush)
+        }
+        state.held = nil
+        state.stopped = true
+        destination.logger.warning(
+          "tui_transcript_write_failed",
+          metadata: ["conversation": "\(destination.conversationID)", "reason": "\(error.reason)"])
       }
-      try destination.directory.append(data, to: destination.fileName, creating: mustCreate)
-      state.withLock { $0.mustCreate = false }
-    } catch {
-      state.withLock { $0.stopped = true }
-      destination.logger.warning(
-        "tui_transcript_write_failed",
-        metadata: ["conversation": "\(destination.conversationID)", "reason": "\(error.reason)"])
     }
   }
 }
@@ -326,8 +385,13 @@ final class TranscriptWriter: Sendable {
 /// Why the transcripts directory, or a file in it, cannot be used.
 private struct Refusal: Error {
   let reason: String
+  /// Whether another writer holds the transcript.
+  var inUse = false
 
-  init(_ reason: String) { self.reason = reason }
+  init(_ reason: String, inUse: Bool = false) {
+    self.reason = reason
+    self.inUse = inUse
+  }
 }
 
 /// The transcripts directory. Each use opens it anew, without following a symbolic link, checks it, and reaches
@@ -376,12 +440,13 @@ private struct TranscriptDirectory: Sendable {
     // O_NONBLOCK: opening a pipe that nothing reads or writes would otherwise wait.
     let descriptor = openat(directory, name, flags | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
     guard descriptor >= 0 else {
-      switch errno {
-      case ENOENT: return nil
-      case ELOOP: throw Refusal("\(subject) is a symbolic link")
-      case EEXIST: throw Refusal("\(subject) was made by something else")
-      default: throw Refusal("\(subject) cannot be opened")
-      }
+      let failure = errno
+      if failure == ENOENT { return nil }
+      if failure == EEXIST { throw Refusal("\(subject) was made by something else") }
+      let kind = info(of: name, in: directory).map { $0.st_mode & S_IFMT }
+      if kind == S_IFLNK { throw Refusal("\(subject) is a symbolic link") }
+      if let kind, kind != S_IFREG { throw Refusal("\(subject) is not a regular file") }
+      throw Refusal("\(subject) cannot be opened")
     }
     do throws(Refusal) {
       if flags & O_CREAT != 0, fchmod(descriptor, 0o600) != 0 { throw Refusal("\(subject) cannot be made") }
@@ -395,27 +460,87 @@ private struct TranscriptDirectory: Sendable {
     }
   }
 
-  /// Adds `line` to the transcript `name` with one write, and flushes it to disk; or throws and leaves the file as
-  /// it was. With `creating`, the transcript must not exist yet.
-  func append(_ line: Data, to name: String, creating: Bool) throws(Refusal) {
-    guard let directory = try openDirectory(creating: creating) else { throw Refusal("transcripts is gone") }
+  /// The transcript `name` there already is, held; nil when there is none. Refused as in use while another
+  /// writer holds it.
+  func hold(_ name: String) throws(Refusal) -> TranscriptWriter.Held? {
+    guard let directory = try openDirectory(creating: false) else { return nil }
     defer { close(directory) }
-    let flags = O_WRONLY | O_APPEND | (creating ? O_CREAT | O_EXCL : 0)
-    guard let file = try openTranscript(name, in: directory, flags: flags) else {
-      throw Refusal("transcripts/\(name) is gone")
+    guard let file = try openTranscript(name, in: directory, flags: O_WRONLY | O_APPEND) else { return nil }
+    do throws(Refusal) {
+      try lock(file.descriptor, name)
+      // Read once the lock is held: until then another writer could still have been adding to it.
+      var info = stat()
+      guard fstat(file.descriptor, &info) == 0 else { throw Refusal("transcripts/\(name) cannot be opened") }
+      return TranscriptWriter.Held(descriptor: file.descriptor, made: false, answeredEnd: info.st_size)
+    } catch {
+      close(file.descriptor)
+      throw error
     }
-    defer { close(file.descriptor) }
+  }
+
+  /// Makes the transcript `name`, which must not exist yet, and holds it.
+  func make(_ name: String) throws(Refusal) -> TranscriptWriter.Held {
+    guard let directory = try openDirectory(creating: true) else {
+      throw Refusal("transcripts cannot be made")
+    }
+    defer { close(directory) }
+    let flags = O_WRONLY | O_APPEND | O_CREAT | O_EXCL
+    guard let file = try openTranscript(name, in: directory, flags: flags) else {
+      throw Refusal("transcripts/\(name) cannot be made")
+    }
+    do throws(Refusal) {
+      try lock(file.descriptor, name)
+      // So is the new file's name.
+      guard fsync(directory) == 0 else { throw Refusal("transcripts cannot be written") }
+      return TranscriptWriter.Held(descriptor: file.descriptor, made: true, answeredEnd: 0)
+    } catch {
+      unlinkat(directory, name, 0)
+      close(file.descriptor)
+      throw error
+    }
+  }
+
+  /// Adds `line` with one write to the transcript `name`, held open as `descriptor`, and flushes it to disk;
+  /// returns the transcript's new end. Refused unless the directory and the file are still this user's alone and
+  /// `name` still names the file.
+  func append(
+    _ line: Data, to descriptor: Int32, _ name: String, flush: (Int32) -> Bool
+  ) throws(Refusal) -> off_t {
+    let subject = "transcripts/\(name)"
+    guard let directory = try openDirectory(creating: false) else { throw Refusal("transcripts is gone") }
+    defer { close(directory) }
+    var info = stat()
+    guard fstat(descriptor, &info) == 0 else { throw Refusal("\(subject) cannot be written") }
+    guard let named = self.info(of: name, in: directory), named.st_dev == info.st_dev,
+      named.st_ino == info.st_ino
+    else { throw Refusal("\(subject) is gone") }
+    try check(info, subject, kind: S_IFREG, mode: 0o600)
     var written: Int
     repeat {
-      written = line.withUnsafeBytes { write(file.descriptor, $0.baseAddress, $0.count) }
+      written = line.withUnsafeBytes { write(descriptor, $0.baseAddress, $0.count) }
     } while written < 0 && errno == EINTR
-    guard written == line.count, fsync(file.descriptor) == 0 else {
-      // A line cut short would leave the transcript damaged.
-      _ = ftruncate(file.descriptor, file.info.st_size)
-      throw Refusal("transcripts/\(name) cannot be written")
+    guard written == line.count, flush(descriptor) else { throw Refusal("\(subject) cannot be written") }
+    return info.st_size + off_t(line.count)
+  }
+
+  /// Leaves the transcript `name`, held as `held`, as one that loads after a line failed, and releases it: cut back
+  /// to its last answered end, or removed when this writer made it and kept nothing in it.
+  func release(_ held: TranscriptWriter.Held, afterFailureOf name: String, flush: (Int32) -> Bool) {
+    defer { close(held.descriptor) }
+    var info = stat()
+    guard fstat(held.descriptor, &info) == 0 else { return }
+    if held.made && held.answeredEnd == 0 {
+      guard let directory = try? openDirectory(creating: false) else { return }
+      defer { close(directory) }
+      // Only while the name is still this file's.
+      if let named = self.info(of: name, in: directory), named.st_dev == info.st_dev,
+        named.st_ino == info.st_ino
+      {
+        unlinkat(directory, name, 0)
+      }
+    } else if info.st_size > held.answeredEnd, ftruncate(held.descriptor, held.answeredEnd) == 0 {
+      _ = flush(held.descriptor)
     }
-    // So is the new file's name.
-    if creating, fsync(directory) != 0 { throw Refusal("transcripts cannot be written") }
   }
 
   /// Everything in the open file `descriptor`, refused when it is longer than `limit` bytes.
@@ -451,17 +576,17 @@ private struct TranscriptDirectory: Sendable {
     return fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0 ? info : nil
   }
 
-  /// Refuses what `info` describes unless it is of `kind`, this user's, of exactly `mode`, and a file with no
-  /// other name.
-  private func check(_ info: stat, _ subject: String, kind: mode_t, mode: mode_t) throws(Refusal) {
-    guard info.st_mode & S_IFMT == kind else {
-      throw Refusal("\(subject) is not a \(kind == S_IFDIR ? "directory" : "regular file")")
+  /// Takes the lock a writer holds on the transcript `name`, open as `descriptor`, without waiting for another.
+  private func lock(_ descriptor: Int32, _ name: String) throws(Refusal) {
+    guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+      let held = errno == EWOULDBLOCK
+      throw Refusal("transcripts/\(name) \(held ? "is in use" : "cannot be locked")", inUse: held)
     }
-    guard info.st_uid == userID else { throw Refusal("\(subject) belongs to another user") }
-    let actual = info.st_mode & 0o7777
-    guard actual == mode else { throw Refusal("\(subject) has mode \(octal(actual)), not \(octal(mode))") }
-    guard kind == S_IFDIR || info.st_nlink == 1 else {
-      throw Refusal("\(subject) has another name (a hard link)")
+  }
+
+  private func check(_ info: stat, _ subject: String, kind: mode_t, mode: mode_t) throws(Refusal) {
+    if let refusal = TranscriptStore.refusal(of: info, subject, kind: kind, mode: mode, userID: userID) {
+      throw Refusal(refusal)
     }
   }
 }
@@ -564,8 +689,12 @@ private struct TranscriptLine: Codable, Equatable {
     return line + Data("\n".utf8)
   }
 
+  /// The line `line` spells; nil when it is not one. A line naming a member twice is not: the decoder would keep
+  /// one of the two. The scan refuses nesting at the depth the decoder does, as each counts one level per array or
+  /// object from the line itself, so what one takes the other takes too.
   static func decoded(_ line: Data) -> TranscriptLine? {
-    try? JSONDecoder().decode(TranscriptLine.self, from: line)
+    guard (try? DuplicateKeyScan.check(line)) != nil else { return nil }
+    return try? JSONDecoder().decode(TranscriptLine.self, from: line)
   }
 
   /// A history message's kind of line: results alone are `tool_result`, the rest of the operator's `operator`.

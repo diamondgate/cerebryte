@@ -546,18 +546,10 @@ struct LeakySession {
     let device = ScriptedTerminal(columns: 200)
     let recorded = RecordedRequests()
     let apiKey = "sk-test-\(UUID().uuidString)"
-    let missing = String(repeating: "b", count: 64)
     let ran = Mutex<(requests: [ModelRequest], credential: Credential, journal: String)?>(nil)
     try await serving(scene, making: .nothing, recording: recorded) { coordinator in
       let earlier = try await submitted(scene, at: coordinator)
-      let provider = scripted([
-        [call("1", "listNodes"), call("2", "fleetHealth"), call("3", "listJobs"), .stop(.toolUse)],
-        [call("4", "getJob", ["job_id": .string(earlier)]), call("5", "getPolicy"), .stop(.toolUse)],
-        [call("6", "submitDiagnostic", ["run_seconds": .integer(0)]), .stop(.toolUse)],
-        [call("7", "cancelJob", ["job_id": .string(earlier)]), .stop(.toolUse)],
-        [call("8", "cancelJob", ["job_id": .string(missing)]), .stop(.toolUse)],
-        [.textDelta("Done."), .stop(.endTurn)],
-      ])
+      let provider = scripted(turns(cancelling: earlier))
       let tui = try await scene.tuiApp(provider: provider, device: device, at: coordinator, apiKey: apiKey)
       device.type("look around, run a diagnostic and cancel my jobs\r")
       for (tool, count) in [("submitDiagnostic", 1), ("cancelJob", 1), ("cancelJob", 2)] {
@@ -585,9 +577,80 @@ struct LeakySession {
       journal: session.journal, needles: try LeakNeedles(scene: scene, recorded: recorded))
   }
 
+  /// The model's side of the session: reads, a submission, a cancel of `earlier`, a cancel of a job there is not,
+  /// which the coordinator refuses, and a last reply.
+  static func turns(cancelling earlier: String) -> [[ModelEvent]] {
+    let missing = String(repeating: "b", count: 64)
+    return [
+      [call("1", "listNodes"), call("2", "fleetHealth"), call("3", "listJobs"), .stop(.toolUse)],
+      [call("4", "getJob", ["job_id": .string(earlier)]), call("5", "getPolicy"), .stop(.toolUse)],
+      [call("6", "submitDiagnostic", ["run_seconds": .integer(0)]), .stop(.toolUse)],
+      [call("7", "cancelJob", ["job_id": .string(earlier)]), .stop(.toolUse)],
+      [call("8", "cancelJob", ["job_id": .string(missing)]), .stop(.toolUse)],
+      [.textDelta("Done."), .stop(.endTurn)],
+    ]
+  }
+
   /// Expects that no needle, and not the API key, is in any of `haystacks`, each named by where it is.
   func expectNothingSecret(in haystacks: [(String, String)]) {
-    for (name, set) in needles.sets {
+    needles.expectNone(in: haystacks)
+    for (place, haystack) in haystacks {
+      #expect(!haystack.contains(apiKey), "the credential is in the \(place)")
+    }
+  }
+}
+
+/// The session of ``LeakySession``, run by a conversation with the tools the tui gives it, its changes approved by a
+/// stand-in for the operator, so that a test sees each message through `onAppend`.
+struct LeakyConversation {
+  /// The conversation's whole history, its last reply included.
+  let history: [ModelMessage]
+  let needles: LeakNeedles
+
+  /// The session on `scene`, by the conversation `id`, which calls `onAppend` with each message.
+  static func run(
+    in scene: CommandScene, id: String, onAppend: @escaping @Sendable (ModelMessage) -> Void
+  ) async throws -> LeakyConversation {
+    let recorded = RecordedRequests()
+    let kept = Mutex<[ModelMessage]>([])
+    try await serving(scene, making: .nothing, recording: recorded) { coordinator in
+      let earlier = try await submitted(scene, at: coordinator)
+      let invocations = ToolInvocations(
+        global: try GlobalOptions.parse(["--state-directory", scene.state.path, "--coordinator", coordinator]
+        ),
+        environment: scene.environment(TestTerminal()), logger: scene.log.logger,
+        stateLockWaitMilliseconds: 100)
+      let provider = scripted(LeakySession.turns(cancelling: earlier))
+      let conversation = try Conversation(
+        system: "system", tools: ReadTools.all(invocations) + ChangeTools.all(invocations),
+        router: Router(config: .defaults, providers: [provider.id: provider]),
+        permissions: PermissionEngine(rules: []), approver: ApprovingEveryCall(),
+        journal: AuditJournal(path: scene.state.file(TuiConversation.journalFileName)), onAppend: onAppend,
+        id: id)
+      for await _ in await conversation.send("look around, run a diagnostic and cancel my jobs") {}
+
+      #expect(provider.requests.count == 6)
+      #expect(try await state(of: earlier, in: scene) == .canceled)
+      let history = await conversation.history
+      kept.withLock { $0 = history }
+    }
+    return LeakyConversation(
+      history: kept.withLock { $0 }, needles: try LeakNeedles(scene: scene, recorded: recorded))
+  }
+}
+
+/// Approves every call once, as an operator answering `y` to each card would.
+private struct ApprovingEveryCall: Approver {
+  func approve(_ request: ApprovalRequest) async -> ApprovalDecision { .once }
+}
+
+/// What must never reach the model, the journal or a transcript, each in every text form it could take there.
+struct LeakNeedles {
+  let sets: [(String, [String])]
+
+  /// Expects that no needle is in any of `haystacks`, each named by where it is.
+  func expectNone(in haystacks: [(String, String)]) {
+    for (name, set) in sets {
       #expect(!set.isEmpty, "no \(name) to look for")
       for needle in set {
         for (place, haystack) in haystacks {
@@ -595,15 +658,7 @@ struct LeakySession {
         }
       }
     }
-    for (place, haystack) in haystacks {
-      #expect(!haystack.contains(apiKey), "the credential is in the \(place)")
-    }
   }
-}
-
-/// What must never reach the model or the journal, each in every text form it could take there.
-struct LeakNeedles {
-  let sets: [(String, [String])]
 
   init(scene: CommandScene, recorded: RecordedRequests) throws {
     let key = try NodeKeyFile.load(at: NodeKeyFile.path(in: scene.state.path))

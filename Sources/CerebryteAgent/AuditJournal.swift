@@ -151,7 +151,8 @@ public final class AuditJournal: Sendable {
     }
   }
 
-  static func flush(_ descriptor: Int32) -> Bool {
+  /// Flushes the file open as `descriptor` to the disk itself, as far as its filesystem can.
+  package static func flush(_ descriptor: Int32) -> Bool {
     #if canImport(Darwin)
       // On Darwin fsync leaves the data in the drive's cache; not every filesystem can do more.
       if fcntl(descriptor, F_FULLFSYNC) == 0 { return true }
