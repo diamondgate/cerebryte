@@ -15,7 +15,8 @@ import Synchronization
 /// accept loop hands each connection over to be served, which finishes the writer. Once the loop has ended, as the
 /// listener stops, whether shut down gracefully or with the task that runs it canceled, a connection the server
 /// accepted meanwhile is let go without being handed over. Here such a connection keeps its writer until it has
-/// been finished and the connection closed, and is logged as `listener_connection_unserved`.
+/// been finished and the connection closed, and is counted in `listener_connections_unserved_total` and logged as
+/// `listener_connection_unserved`.
 struct ClosingUnservedConnections<Base: ServerChildChannel>: ServerChildChannel
 where Base.Value == NIOAsyncChannel<HTTPRequestPart, HTTPResponsePart> {
   let base: Base
@@ -63,25 +64,28 @@ final class AcceptedConnection: ServerChildChannelValue {
   }
 }
 
-/// One listener's connections closed unserved: each logged at most once per window.
+/// One listener's connections closed unserved: each counted, and logged at most once per window.
 public final class UnservedConnections: Sendable {
   /// Seconds between two `listener_connection_unserved` lines of one listener; the connections between are counted.
   static let logWindowSeconds: Int64 = 60
 
   let listener: ListenerLabel
+  private let metrics: MetricRegistry
   private let clock: any WallClock
   private let logger: Logger
   private let window = Mutex(EventWindow(seconds: UnservedConnections.logWindowSeconds))
 
   /// - Parameters:
   ///   - clock: wall time for the log's window.
-  public init(listener: ListenerLabel, clock: any WallClock, logger: Logger) {
+  public init(listener: ListenerLabel, metrics: MetricRegistry, clock: any WallClock, logger: Logger) {
     self.listener = listener
+    self.metrics = metrics
     self.clock = clock
     self.logger = logger
   }
 
   func record() {
+    metrics.increment(MetricCatalog.listenerConnectionsUnservedTotal, labels: [LabelValue(listener)])
     let now = wholeSeconds(clock.now())
     guard let suppressed = window.withLock({ $0.admit(listener.rawValue, at: now) }) else { return }
     logger.info(

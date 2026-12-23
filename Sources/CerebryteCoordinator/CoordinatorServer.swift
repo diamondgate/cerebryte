@@ -177,7 +177,8 @@ public enum CoordinatorServer {
         configuration: .init(
           additionalChannelHandlers: [RequestReadDeadline(closings: readDeadlineClosings)],
           idleTimeout: .seconds(connectionSettings.idleSeconds)),
-        closingUnserved: UnservedConnections(listener: .api, clock: clockGuard.rawClock, logger: logger)),
+        closingUnserved: UnservedConnections(
+          listener: .api, metrics: queue.metrics, clock: clockGuard.rawClock, logger: logger)),
       configuration: .init(
         address: .hostname(configuration.host, port: configuration.port), serverName: "cerebryte-coordinator",
         availableConnectionsDelegate: ConnectionLimit(

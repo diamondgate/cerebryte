@@ -67,7 +67,7 @@ private final class HeldListener: Sendable {
     let log = self.log
     let logger = Logger(label: "test") { _ in log }
     let clock = ManualClock(1_700_000_000)
-    let unserved = UnservedConnections(listener: .scrape, clock: clock, logger: logger)
+    let unserved = UnservedConnections(listener: .scrape, metrics: metrics, clock: clock, logger: logger)
     let held = self.held
     return Application(
       router: router,
@@ -104,12 +104,13 @@ private final class HeldListener: Sendable {
   }
 
   /// Once the listening socket has closed, lets the held connection through, by when the accept loop has ended, and
-  /// checks the listener closes it: counted closed, and logged.
+  /// checks the listener closes it: counted closed and unserved, and logged. The one served is not counted.
   func checkHeldConnectionClosed(_ late: any Channel, listening socket: any Channel) async throws {
     try await value(of: Task { try await socket.closeFuture.get() })
     held.letThrough()
     try await value(of: Task { try await late.closeFuture.get() })
     try await eventually { metrics.value(MetricCatalog.listenerConnections, ["listener": "scrape"]) == 0 }
+    #expect(metrics.value(MetricCatalog.listenerConnectionsUnservedTotal, ["listener": "scrape"]) == 1)
     #expect(log.lines("listener_connection_unserved") == [["listener": "scrape", "suppressed": "0"]])
   }
 }
@@ -144,14 +145,16 @@ private final class HeldListener: Sendable {
 
 /// A connection let go unserved, as the server lets go one it accepted once its accept loop has ended, is closed,
 /// whether the server makes it active after or had made it active before: either way its writer, let go unfinished,
-/// would stop the process. Logged at most once per window, with the connections not logged since.
+/// would stop the process. Each is counted, and logged at most once per window, with the connections not logged
+/// since.
 @Test(.timeLimit(.minutes(1))) func aConnectionLetGoUnservedIsClosedWhetherOrNotItIsActive() throws {
   let log = CapturedLog()
   let clock = ManualClock(1_700_000_000)
   let logger = Logger(label: "test") { _ in log }
+  let metrics = MetricRegistry(role: .coordinator, nodeID: nil, startedAt: 1_700_000_000)
   let connections = ClosingUnservedConnections(
     base: HTTP1Channel(responder: { _, _, _ in }),
-    unserved: UnservedConnections(listener: .api, clock: clock, logger: logger))
+    unserved: UnservedConnections(listener: .api, metrics: metrics, clock: clock, logger: logger))
   let address = try SocketAddress(ipAddress: "127.0.0.1", port: 1)
 
   /// Whether a connection set up and let go unserved is closed. The server makes a connection active once it has
@@ -179,17 +182,19 @@ private final class HeldListener: Sendable {
     log.lines("listener_connection_unserved") == [
       ["listener": "api", "suppressed": "0"], ["listener": "api", "suppressed": "1"],
     ])
+  #expect(metrics.value(MetricCatalog.listenerConnectionsUnservedTotal, ["listener": "api"]) == 3)
 }
 
 /// A connection let go unserved off its event loop once active, as the server lets go of one that its own loop has
 /// made active meanwhile, is held until its close is done, which finishes its writer: however long its loop takes to
 /// close it, the writer is not let go unfinished.
 @Test(.timeLimit(.minutes(1))) func aConnectionLetGoUnservedOnceActiveIsHeldUntilItHasClosed() async throws {
+  let metrics = MetricRegistry(role: .coordinator, nodeID: nil, startedAt: 1_700_000_000)
   let connections = ClosingUnservedConnections(
     base: HTTP1Channel(responder: { _, _, _ in }),
     unserved: UnservedConnections(
-      listener: .api, clock: ManualClock(1_700_000_000), logger: Logger(label: "test") { _ in CapturedLog() })
-  )
+      listener: .api, metrics: metrics, clock: ManualClock(1_700_000_000),
+      logger: Logger(label: "test") { _ in CapturedLog() }))
   let channel = NIOAsyncTestingChannel()
   let busy = DispatchSemaphore(value: 0)
   do {
@@ -204,6 +209,7 @@ private final class HeldListener: Sendable {
   busy.signal()
   try await value(of: Task { try await channel.closeFuture.get() })
   #expect(!channel.isActive)
+  #expect(metrics.value(MetricCatalog.listenerConnectionsUnservedTotal, ["listener": "api"]) == 1)
 }
 
 /// A connection handed over to be served is left to whoever serves it: let go once served, it is not taken for one
@@ -211,9 +217,11 @@ private final class HeldListener: Sendable {
 @Test(.timeLimit(.minutes(1))) func aConnectionHandedOverIsLeftToWhoeverServesIt() async throws {
   let log = CapturedLog()
   let logger = Logger(label: "test") { _ in log }
+  let metrics = MetricRegistry(role: .coordinator, nodeID: nil, startedAt: 1_700_000_000)
   let connections = ClosingUnservedConnections(
     base: HTTP1Channel(responder: { _, _, _ in }),
-    unserved: UnservedConnections(listener: .api, clock: ManualClock(1_700_000_000), logger: logger))
+    unserved: UnservedConnections(
+      listener: .api, metrics: metrics, clock: ManualClock(1_700_000_000), logger: logger))
   let channel = NIOAsyncTestingChannel()
   do {
     let setUp = try await channel.testingEventLoop.executeInContext {
@@ -226,4 +234,5 @@ private final class HeldListener: Sendable {
     try await value(of: serving)
   }
   #expect(log.lines("listener_connection_unserved").isEmpty)
+  #expect(metrics.value(MetricCatalog.listenerConnectionsUnservedTotal, ["listener": "api"]) == nil)
 }
