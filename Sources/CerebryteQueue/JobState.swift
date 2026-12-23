@@ -113,6 +113,8 @@ enum QueueEvent: Equatable {
   case lateRefusalCanceled
   /// As `lateRefusal`, with the spec expired.
   case lateRefusalExpired
+  /// The node of a running attempt, told to start it, refused it once the spec had expired: it never began it.
+  case refusedAfterExpiry
 }
 
 /// Whether a job hit by an infrastructure failure may run again.
@@ -196,6 +198,7 @@ func transition(
     return Transition(to: .canceled, reason: .lateRefusal)
   case (.outcomeUnknown, .lateRefusalExpired) where sideEffects:
     return Transition(to: .expired, reason: .lateRefusal)
+  case (.running, .refusedAfterExpiry): return Transition(to: .expired, reason: .refusedByWorker)
   default:
     return nil
   }
