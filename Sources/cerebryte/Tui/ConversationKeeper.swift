@@ -137,7 +137,7 @@ final class ConversationKeeper: Sendable {
     guard !changing.isEmpty else { return [notice] }
     return [
       notice,
-      "the result of \(changing.joined(separator: " and ")) is unknown: check with cerebryte jobs or "
+      "no result is known for \(changing.joined(separator: " and ")): check with cerebryte jobs or "
         + "cerebryte status <job id> before asking again",
     ]
   }

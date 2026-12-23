@@ -479,7 +479,7 @@ struct ResumeTests {
       #expect(
         await device.waitForOutput(
           containing: "! notice tui_transcript_cut changes_state=false messages=1\n"))
-      #expect(!device.output.contains("is unknown"))
+      #expect(!device.output.contains("no result is known"))
       // The unanswered message is back in the input.
       device.type(afterResults ? "and now?\r" : "\r")
       #expect(await device.waitForOutput(containing: "⏺ Five nodes.\n"))
@@ -568,7 +568,7 @@ struct ResumeTests {
       #expect(
         await device.waitForOutput(
           containing:
-            "! the result of submitDiagnostic is unknown: check with cerebryte jobs or cerebryte status <job id> "
+            "! no result is known for submitDiagnostic: check with cerebryte jobs or cerebryte status <job id> "
             + "before asking again\n"))
       #expect(
         await device.waitForOutput(
