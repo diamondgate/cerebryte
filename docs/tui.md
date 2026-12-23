@@ -208,7 +208,7 @@ Claude Opus 5.6 requires 30-day data retention on your Anthropic account, unless
 
 ## Transcripts
 
-Each conversation is written as it happens to `transcripts/<id>.jsonl` in the state directory, starting with your first message. The files are not encrypted, and hold what you typed, the replies and the tool results. The client adds no credential, and no key or signature of the fleet's; a secret you type or paste is stored as part of your message. Each line is JSON with its `kind` and `time`:
+Each conversation is written as it happens to `transcripts/<id>.jsonl` in the state directory, starting with your first message. The files are not encrypted, and hold what you typed, the replies and the tool results. The client adds no credential, and no key or signature of the fleet's; a secret you type or paste is stored as part of your message. `--continue`, `--resume` and `/resume` print the restored messages again, so anything you pasted earlier, secrets included, shows on the screen and in the terminal's scrollback again. Each line is JSON with its `kind` and `time`:
 
 | Kind | Holds |
 |---|---|
