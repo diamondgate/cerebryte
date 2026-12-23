@@ -20,3 +20,15 @@ import Testing
   ]
   #expect(admitted == [0, 0, nil])
 }
+
+/// A window with a capacity keeps that many kinds at most: a new kind ends the one let through longest ago, which
+/// loses only its count of those suppressed, and the kind settles a tie.
+@Test(.timeLimit(.minutes(1))) func anEventWindowWithACapacityEndsTheKindLetThroughLongestAgo() {
+  var window = EventWindow(seconds: 60, capacity: 2)
+  let admitted = [
+    window.admit("a", at: 1_000), window.admit("b", at: 1_000), window.admit("a", at: 1_001),
+    window.admit("c", at: 1_002), window.admit("a", at: 1_003), window.admit("c", at: 1_004),
+    window.admit("b", at: 1_005),
+  ]
+  #expect(admitted == [0, 0, nil, 0, 0, nil, 0])
+}
