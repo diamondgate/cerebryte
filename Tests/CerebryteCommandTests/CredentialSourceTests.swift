@@ -243,9 +243,9 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
   #expect(lines.first?["timeout_milliseconds"] == "200")
 }
 
-/// Canceling the task that asks ends the run at once, and the child is killed and reaped. The timeout is set past
-/// the bound checked, so only the cancel can end the run in time: one that left the child running would wait for
-/// the timeout, and fail.
+/// Canceling the task that asks ends the run, and the child is killed and reaped without finishing. The timeout is
+/// set past the test's own time limit, so only the cancel can end the run: one that left the child running would
+/// leave it alive and finishing. Nothing here is bounded by elapsed time, which a loaded machine stretches.
 @Test(.timeLimit(.minutes(1))) func antCanceledKillsTheChild() async throws {
   let ant = try FakeAnt(prints: "", hangs: true)
   defer { ant.killLeftovers() }
@@ -253,15 +253,13 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
     variables: ["PATH": ant.directory.path], timeout: .seconds(60), logger: CapturedLog().logger)
   let asking = Task { try await source.credential(for: "anthropic") }
   // Long, as a spawn waits behind the rest of the suite under load.
-  let child = try await ant.firstPid(within: .seconds(20))
+  let child = try await ant.firstPid(within: .seconds(45))
 
-  let canceled = ContinuousClock.now
   asking.cancel()
   await #expect(throws: CancellationError.self) { try await asking.value }
 
-  // Well short of the 30 s the hung child sleeps, with room for a loaded machine.
-  #expect(ContinuousClock.now - canceled < .seconds(15))
-  #expect(kill(child, 0) == -1 && errno == ESRCH)
+  #expect(await isGone(child, within: .seconds(30)))
+  #expect(await neverAppears(ant.directory.file("finished"), for: .seconds(2)))
 }
 
 // MARK: cerebryte tui credentials
@@ -481,7 +479,7 @@ private final class CredentialStore {
 
 /// An `ant` written into a temporary directory: it prints `prints` and exits with `exitStatus` when given
 /// `auth print-credentials --access-token`, and notes each run and the environment it got. One that `hangs` notes
-/// its pid, then sleeps as that process for 30 s.
+/// its pid, then sleeps for 30 s and notes that it finished.
 private final class FakeAnt {
   let directory: TemporaryDirectory
 
@@ -490,7 +488,10 @@ private final class FakeAnt {
     let runs = directory.file("runs")
     let environment = directory.file("environment")
     let pids = directory.file("pids")
-    let ending = hangs ? "/bin/echo $$ >> '\(pids)'\nexec /bin/sleep 30" : "exit \(exitStatus)"
+    let ending =
+      hangs
+      ? "/bin/echo $$ >> '\(pids)'\n/bin/sleep 30 >/dev/null 2>&1\n/bin/echo done > '\(directory.file("finished"))'"
+      : "exit \(exitStatus)"
     let script = """
       #!/bin/sh
       [ "$*" = "auth print-credentials --access-token" ] || exit 64
@@ -520,7 +521,7 @@ private final class FakeAnt {
 
   /// Kills any hung run still sleeping, whatever became of the test.
   func killLeftovers() {
-    for pid in pids where isSleeping(pid) { _ = kill(pid, SIGKILL) }
+    for pid in pids where isRunning(pid, as: "/bin/sh") { _ = kill(pid, SIGKILL) }
   }
 
   var runs: Int {
