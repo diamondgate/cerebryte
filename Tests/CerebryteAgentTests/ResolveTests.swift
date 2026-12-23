@@ -78,10 +78,10 @@ private let resolvedBandless = ToolCall(
 
 @Test(.timeLimit(.minutes(1))) func aChangeSummaryNamesItsJob() async throws {
   let known = CountingHandler(.result(.object(["job_id": .string(submittedJob)]), untrusted: []))
-  let unknown = CountingHandler(.outcomeUnknown(jobID: cancelledJob))
+  let unknown = CountingHandler(.outcomeUnknown(jobID: canceledJob))
   let read = CountingHandler(.result(.object(["job_id": .string("j1")]), untrusted: []))
   for (handler, summary) in [
-    (known, "done (job \(submittedJob))"), (unknown, "outcome unknown (job \(cancelledJob))"),
+    (known, "done (job \(submittedJob))"), (unknown, "outcome unknown (job \(canceledJob))"),
   ] {
     let conversation = try conversation(
       ScriptedProvider(turns: [calling(bandless), done]), approver: RecordingApprover(.once),

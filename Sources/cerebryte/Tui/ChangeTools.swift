@@ -111,12 +111,12 @@ enum ChangeTools {
         return .refused(reason: "\(error)")
       }
       var sent = false
-      let cancelled = await invocations.change { (invocation) async throws(Failure) in
+      let canceled = await invocations.change { (invocation) async throws(Failure) in
         try await invocation.cancel(jobID: jobID) { sent = true }
       }
-      switch cancelled {
+      switch canceled {
       case .success(let job):
-        let (value, untrusted) = Projection.cancelled(job)
+        let (value, untrusted) = Projection.canceled(job)
         return .result(value, untrusted: untrusted)
       case .failure(let failure): return ToolFailure.outcome(for: failure, sent: sent, jobID: jobID)
       }

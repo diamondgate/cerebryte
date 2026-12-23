@@ -243,10 +243,10 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
   #expect(lines.first?["timeout_milliseconds"] == "200")
 }
 
-/// Cancelling the task that asks ends the run at once, and the child is killed and reaped. The timeout is set past
+/// Canceling the task that asks ends the run at once, and the child is killed and reaped. The timeout is set past
 /// the bound checked, so only the cancel can end the run in time: one that left the child running would wait for
 /// the timeout, and fail.
-@Test(.timeLimit(.minutes(1))) func antCancelledKillsTheChild() async throws {
+@Test(.timeLimit(.minutes(1))) func antCanceledKillsTheChild() async throws {
   let ant = try FakeAnt(prints: "", hangs: true)
   defer { ant.killLeftovers() }
   let source = AntSource(
@@ -255,12 +255,12 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
   // Long, as a spawn waits behind the rest of the suite under load.
   let child = try await ant.firstPid(within: .seconds(20))
 
-  let cancelled = ContinuousClock.now
+  let canceled = ContinuousClock.now
   asking.cancel()
   await #expect(throws: CancellationError.self) { try await asking.value }
 
   // Well short of the 30 s the hung child sleeps, with room for a loaded machine.
-  #expect(ContinuousClock.now - cancelled < .seconds(15))
+  #expect(ContinuousClock.now - canceled < .seconds(15))
   #expect(kill(child, 0) == -1 && errno == ESRCH)
 }
 

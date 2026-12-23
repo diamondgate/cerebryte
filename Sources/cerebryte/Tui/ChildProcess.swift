@@ -13,8 +13,8 @@ enum ChildProcessFailure: Error, Equatable, CustomStringConvertible {
   /// Reading its output failed with this error number, and it was killed; or waiting for it failed, and it was left
   /// alone, as its pid may name another process by then.
   case cannotRead(Int32)
-  /// The task running it was cancelled, and it was killed.
-  case cancelled
+  /// The task running it was canceled, and it was killed.
+  case canceled
 
   var description: String {
     switch self {
@@ -22,7 +22,7 @@ enum ChildProcessFailure: Error, Equatable, CustomStringConvertible {
     case .timedOut: "child_process_timed_out"
     case .outputTooLong: "child_process_failed: output over \(ChildProcess.outputLimit) bytes"
     case .cannotRead(let number): "child_process_failed: cannot read its output (errno \(number))"
-    case .cancelled: "child_process_cancelled"
+    case .canceled: "child_process_canceled"
     }
   }
 }
@@ -37,7 +37,7 @@ enum ChildProcess {
   /// until it exits or `timeout` passes. SIGINT, SIGTERM and SIGHUP are reset to their default action and no
   /// signal is blocked in the child, whatever this process ignores or blocks. The status is the exit code, or 128
   /// plus the signal that ended it. A child still running at the deadline, or printing more than ``outputLimit``,
-  /// is killed and reaped, and so is one whose task is cancelled, at once.
+  /// is killed and reaped, and so is one whose task is canceled, at once.
   ///
   /// The child stays in this process's process group, so a Ctrl-C or a closed terminal reaches it as it reaches
   /// this process. Only the child is killed, not what it started: `ant` is a single process.
@@ -56,7 +56,7 @@ enum ChildProcess {
     } onCancel: {
       child.cancel()
     }
-    guard !child.isCancelled else { throw .cancelled }
+    guard !child.isCanceled else { throw .canceled }
     return try ran.get()
   }
 
@@ -72,7 +72,7 @@ enum ChildProcess {
     _ path: String, _ arguments: [String], environment: [String: String], deadline: ContinuousClock.Instant,
     child: RunningChild
   ) throws(ChildProcessFailure) -> (status: Int32, stdout: Data) {
-    guard !child.isCancelled else { throw .cancelled }
+    guard !child.isCanceled else { throw .canceled }
     var ends: [Int32] = [-1, -1]
     guard pipe(&ends) == 0 else { throw .cannotStart(errno) }
     let (readEnd, writeEnd) = (ends[0], ends[1])
@@ -219,29 +219,29 @@ enum ChildProcess {
   }
 }
 
-/// The child a run started, so that cancelling the run kills it at once. Its pid is held only until it is about to
+/// The child a run started, so that canceling the run kills it at once. Its pid is held only until it is about to
 /// be reaped.
 private final class RunningChild: Sendable {
   private struct State {
     var pid: pid_t?
-    var cancelled = false
+    var canceled = false
   }
 
   private let state = Mutex(State())
 
-  var isCancelled: Bool { state.withLock { $0.cancelled } }
+  var isCanceled: Bool { state.withLock { $0.canceled } }
 
-  /// Notes the spawned child; one whose run was cancelled meanwhile is killed now.
+  /// Notes the spawned child; one whose run was canceled meanwhile is killed now.
   func started(_ pid: pid_t) {
     state.withLock { state in
       state.pid = pid
-      if state.cancelled { _ = kill(pid, SIGKILL) }
+      if state.canceled { _ = kill(pid, SIGKILL) }
     }
   }
 
   func cancel() {
     state.withLock { state in
-      state.cancelled = true
+      state.canceled = true
       if let pid = state.pid { _ = kill(pid, SIGKILL) }
     }
   }

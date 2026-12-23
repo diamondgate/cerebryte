@@ -170,9 +170,9 @@ func cancelJobCancels() async throws {
     let answer = try value(
       await run(try changeTools(scene, at: coordinator), "cancelJob", ["job_id": .string(id)]))
     #expect(answer["job_id"] == .string(id))
-    #expect(answer["state"] == .string("cancelled"))
+    #expect(answer["state"] == .string("canceled"))
     #expect(text(answer["state_reason"])?.isEmpty == false)
-    #expect(try await state(of: id, in: scene) == .cancelled)
+    #expect(try await state(of: id, in: scene) == .canceled)
   }
 }
 
@@ -211,7 +211,7 @@ func cancelInterruptedInFlightIsOutcomeUnknown() async throws {
     call.cancel()
     #expect(try await call.value == .outcomeUnknown(jobID: id))
     held.release()
-    #expect(try await state(of: id, in: scene) == .cancelled)
+    #expect(try await state(of: id, in: scene) == .canceled)
   }
 }
 
@@ -242,7 +242,7 @@ func cancelWithTheCoordinatorDownIsRefused() async throws {
 
 @Test(.timeLimit(.minutes(1)))
 func rosterChangedIsSentAgainOnce() async throws {
-  for (refusals, expected) in [(1, JobState.cancelled), (2, .queued)] {
+  for (refusals, expected) in [(1, JobState.canceled), (2, .queued)] {
     let scene = try await CommandScene()
     let changes = RosterChanges(refusing: refusals)
     try await serving(scene, making: .refusesCancelsAsRosterChanged(changes)) { coordinator in
@@ -251,7 +251,7 @@ func rosterChangedIsSentAgainOnce() async throws {
         try changeTools(scene, at: coordinator), "cancelJob", ["job_id": .string(id)])
       #expect(changes.received == 2)
       if refusals == 1 {
-        #expect(try value(outcome)["state"] == .string("cancelled"))
+        #expect(try value(outcome)["state"] == .string("canceled"))
       } else {
         #expect(outcome == .refused(reason: "roster_changed"))
       }
