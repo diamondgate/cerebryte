@@ -411,12 +411,13 @@ public actor WorkerEngine {
 
   /// Settles what the worker's last process left: an attempt never asked to start is dropped, and one asked to start
   /// waits for the next heartbeat's reply. One told started that never began runs, but only once a reply says it is
-  /// still the node's with no stop for it, since it may have been stopped or reassigned meanwhile. One that began
-  /// executing may have run in part, so it is reported as an infrastructure failure and never run again. A cancel
-  /// obeyed before the restart stays obeyed: its attempt reports `canceled`. Results not yet answered are delivered.
+  /// still the node's with no stop for it, since it may have been stopped or reassigned meanwhile, and only while its
+  /// spec is fresh: past its expiry it is refused instead. One that began executing may have run in part, so it is
+  /// reported as an infrastructure failure and never run again. A cancel obeyed before the restart stays obeyed: its
+  /// attempt reports `canceled`. Results not yet answered are delivered.
   ///
-  /// Each is counted in `worker_restart_recoveries_total` by its kind as it is settled: a start confirmed once it
-  /// runs, a result once the coordinator answers it.
+  /// Each is counted in `worker_restart_recoveries_total` by its kind as it is settled: a start once a reply
+  /// confirms it, a result once the coordinator answers it.
   func recover() throws {
     recoveredResults = Set(
       try environment.database.withConnection { try $0.pendingResults() }.map(\.reference))

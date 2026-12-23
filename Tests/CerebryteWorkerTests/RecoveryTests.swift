@@ -84,6 +84,71 @@ import Testing
   _ = await running.value
 }
 
+/// An attempt told started whose run never began is not begun after a restart once its spec has expired, beyond
+/// the 120 s tolerance on the worker's clock, whatever the reply says, though the coordinator still answers
+/// `started` for its `lost` attempt: it is refused, `job_expired`, so the coordinator learns it never ran. At the
+/// last second the spec is fresh it still runs.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func anAttemptToldStartedIsNotRunAfterARestartOnceItsSpecHasExpired(pastExpiry: Bool) async throws {
+  let executor = CountingExecutor()
+  let setup = try EngineSetup(executor: executor)
+  let offer = try await setup.toldStartedBeforeRestart(lifetime: 600)
+  try setup.advance(pastExpiry ? 1 : 0, pastTheLastFreshSecondOf: offer.reference)
+
+  let restarted = try setup.engine()
+  let running = Task { try? await restarted.run() }
+  try await setup.transport.nextHeartbeat().answer(
+    .heartbeat(try setup.reply(attempts: [AttemptAnswer(reference: offer.reference, status: .started)])))
+  if pastExpiry {
+    let result = try await setup.nextResult()
+    let body = try StrictJSONBody.decode(ResultBody.self, from: try result.object.body)
+    #expect(
+      ResultBody.Expected(outcome: body.outcome, exitCode: body.exitCode, reason: body.reason)
+        == .init(outcome: .refused, exitCode: nil, reason: "job_expired"))
+    #expect(executor.runs == 0)
+    #expect(try setup.attempt(offer.reference)?.phase == .refusing)
+    #expect(try setup.events().contains { $0.event == .refused && $0.reason == "job_expired" })
+    result.answer(.accepted)
+    try await eventually { try setup.attempt(offer.reference)?.phase == .reported }
+  } else {
+    try await eventually { executor.runs == 1 }
+    #expect(try setup.attempt(offer.reference)?.phase == .executing)
+  }
+  #expect(await restarted.awaitingConfirmation.isEmpty)
+  running.cancel()
+  _ = await running.value
+}
+
+/// An attempt whose start was sent before a restart, its answer lost, is told `started` by the reply for the
+/// attempt the coordinator holds: it too is refused, never run, once its spec has expired.
+@Test(.timeLimit(.minutes(1))) func anAttemptAskedToStartBeforeARestartIsNotRunOnceItsSpecHasExpired()
+  async throws
+{
+  let executor = CountingExecutor()
+  let setup = try EngineSetup(executor: executor)
+  let first = try await setup.readyEngine()
+  let offer = try await setup.startRequested(on: first, lifetime: 600)
+  await first.shutdown()
+  try setup.advance(1, pastTheLastFreshSecondOf: offer.reference)
+
+  let restarted = try setup.engine()
+  let running = Task { try? await restarted.run() }
+  let heartbeat = try await setup.transport.nextHeartbeat()
+  #expect(try heartbeat.body(HeartbeatBody.self).running == [offer.reference])
+  heartbeat.answer(
+    .heartbeat(try setup.reply(attempts: [AttemptAnswer(reference: offer.reference, status: .started)])))
+  let result = try await setup.nextResult()
+  let body = try StrictJSONBody.decode(ResultBody.self, from: try result.object.body)
+  #expect(
+    ResultBody.Expected(outcome: body.outcome, exitCode: body.exitCode, reason: body.reason)
+      == .init(outcome: .refused, exitCode: nil, reason: "job_expired"))
+  #expect(executor.runs == 0)
+  #expect(try setup.events().contains { $0.event == .toldStarted })
+  running.cancel()
+  result.answer(.unreachable)
+  _ = await running.value
+}
+
 /// A cancel obeyed before the restart stays obeyed: the attempt reports `canceled`, and is not run.
 @Test(.timeLimit(.minutes(1)), arguments: [AttemptPhase.toldStarted, .executing])
 func aCancelObeyedBeforeARestartIsReported(phase: AttemptPhase) async throws {
@@ -163,9 +228,10 @@ func aCancelObeyedBeforeARestartIsReported(phase: AttemptPhase) async throws {
 
 extension EngineSetup {
   /// A side-effects attempt told started whose run never began, left by a worker that stopped.
-  func toldStartedBeforeRestart() async throws -> Offer {
+  func toldStartedBeforeRestart(lifetime: Int64 = 3600) async throws -> Offer {
     let first = try await readyEngine()
-    let offer = try fleet.offer(try fleet.diagnosticSpec(runSeconds: 5, retrySafety: .sideEffects))
+    let offer = try fleet.offer(
+      try fleet.diagnosticSpec(runSeconds: 5, retrySafety: .sideEffects, lifetime: lifetime))
     #expect(try await first.admit(offer) == .admitted)
     try database.withConnection { connection throws in
       #expect(try connection.move(offer.reference, from: .admitted, to: .startRequested, at: Fleet.start))
@@ -173,6 +239,14 @@ extension EngineSetup {
     }
     await first.shutdown()
     return offer
+  }
+
+  /// Moves the wall clock to `seconds` past the last second the attempt's spec is fresh on, its expiry plus the
+  /// 120 s tolerance.
+  func advance(_ seconds: Int64, pastTheLastFreshSecondOf reference: AttemptReference) throws {
+    let expiresAt = try #require(try attempt(reference)).specExpiresAt
+    let lastFresh = SignedObjectHeader.lastFreshSecond(expiringAt: expiresAt)
+    fleet.clock.advance(by: TimeInterval(lastFresh + seconds - fleet.clock.unixSeconds))
   }
 
   /// Moves the sleep clock a heartbeat interval once the running engine's loops all wait.
