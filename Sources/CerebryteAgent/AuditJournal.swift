@@ -52,7 +52,8 @@ public final class AuditJournal: Sendable {
   /// way.
   typealias Write = @Sendable (FileHandle, Data) throws -> Void
   typealias Sync = @Sendable (Int32) -> Bool
-  typealias Close = @Sendable (FileHandle) throws -> Void
+  package typealias Close = @Sendable (FileHandle) throws -> Void
+  package static let closeFile: Close = { try $0.close() }
 
   /// How long to wait for another writer's lock: a change must not hang on one that is never released.
   private let lockWait: Duration
@@ -72,10 +73,18 @@ public final class AuditJournal: Sendable {
     try self.init(path: path, sync: { AuditJournal.flush($0) })
   }
 
+  /// As `init(path:)`, with the warning of a file that could not be closed going to `logger`. Tests stand in for
+  /// `close` to fail it.
+  package convenience init(
+    path: String, logger: Logger, close: @escaping Close = AuditJournal.closeFile
+  ) throws(AuditJournalError) {
+    try self.init(path: path, sync: { AuditJournal.flush($0) }, close: close, logger: logger)
+  }
+
   init(
     path: String, sync: @escaping Sync,
     write: @escaping Write = { file, line in try file.write(contentsOf: line) },
-    close: @escaping Close = { try $0.close() }, logger: Logger = Logger(label: "cerebryte.agent"),
+    close: @escaping Close = AuditJournal.closeFile, logger: Logger = Logger(label: "cerebryte.agent"),
     lockWait: Duration = .seconds(2)
   ) throws(AuditJournalError) {
     self.path = path
