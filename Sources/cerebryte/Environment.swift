@@ -75,7 +75,10 @@ struct Environment: Sendable {
     environment.genericPasswords = LoginKeychain()
     environment.readSecret = TuiCredentials.readSecret(prompt:)
     if isatty(0) == 1, isatty(1) == 1 {
-      environment.openTerminal = { () throws(TerminalError) in try StandardTerminalDevice.open() }
+      // The credential helper is in a process group of its own, which a closed terminal does not hang up.
+      environment.openTerminal = { () throws(TerminalError) in
+        try StandardTerminalDevice.open(beforeEnding: { ChildGroups.running.killAll() })
+      }
     }
     environment.modelTransport = URLSessionModelTransport()
     return environment
