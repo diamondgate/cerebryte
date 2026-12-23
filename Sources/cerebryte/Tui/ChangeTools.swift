@@ -8,6 +8,30 @@ enum ChangeTools {
     "submitDiagnostic": ["readDirectory", "submitJob"], "cancelJob": ["cancelJob"],
   ]
 
+  /// What a tool's approval card says it signs.
+  struct SignedRequest {
+    /// The API operation the signed request is for.
+    let operation: String
+    /// Whether the request makes a job, whose id is known only once the request is signed.
+    let makesJob: Bool
+  }
+
+  static let signedRequests: [String: SignedRequest] = [
+    "submitDiagnostic": SignedRequest(operation: "submitJob", makesJob: true),
+    "cancelJob": SignedRequest(operation: "cancelJob", makesJob: false),
+  ]
+
+  /// The value a submission signs for each argument not given, as `DiagnosticSpec` and the job's schedule have it:
+  /// a schedule without a band is in the batch band.
+  static let submitDefaults: [String: JSONValue] = [
+    "run_seconds": .integer(DiagnosticSpec.defaultRunSeconds),
+    "exit_code": .integer(DiagnosticSpec.defaultExitCode),
+    "max_runtime_seconds": .integer(DiagnosticSpec.defaultMaxRuntimeSeconds),
+    "memory_bytes": .integer(DiagnosticSpec.defaultMemoryBytes),
+    "retry_safety": .string(DiagnosticSpec.defaultRetrySafety.rawValue),
+    "band": .string(Band.batch.rawValue),
+  ]
+
   static func all(_ invocations: ToolInvocations) -> [Tool] {
     [submitDiagnostic(invocations), cancelJob(invocations)]
   }
@@ -43,7 +67,11 @@ enum ChangeTools {
           name: "band", kind: .enumeration(Band.allValueStrings), required: false,
           description: "The job's priority band; batch if not given."),
       ],
-      touchPossible: true
+      touchPossible: true,
+      resolve: { input in
+        guard case .object(let given) = input else { return input }
+        return .object(given.merging(submitDefaults) { given, _ in given })
+      }
     ) { input in
       var spec = DiagnosticSpec()
       spec.runSeconds = input.integer("run_seconds") ?? spec.runSeconds
@@ -104,12 +132,13 @@ enum ChangeTools {
 
   private static func tool(
     _ name: String, _ description: String, _ parameters: [Parameter], touchPossible: Bool,
+    resolve: @escaping @Sendable (JSONValue) -> JSONValue = { $0 },
     run: @escaping @Sendable (JSONValue) async -> ToolOutcome
   ) -> Tool {
     Tool(
       definition: ToolDefinition(
         name: name, description: description, parameters: parameters, effect: .signedChange,
         touchPossible: touchPossible),
-      handler: ClosureHandler(call: run))
+      handler: ClosureHandler(call: run), resolve: resolve)
   }
 }

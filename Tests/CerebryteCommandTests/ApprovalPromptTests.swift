@@ -40,6 +40,7 @@ private func showing(
   #expect(
     card.fields == [
       ApprovalField(label: "tool", value: "cancelJob"),
+      ApprovalField(label: "operation", value: "cancelJob"),
       ApprovalField(label: "signs as", value: "operator device-1"),
       ApprovalField(label: "argument", value: "job_id: \"x?[2J\""),
       ApprovalField(label: "argument", value: "note: \"a?b\""),
@@ -50,14 +51,14 @@ private func showing(
 @Test(.timeLimit(.minutes(1))) func cardShowsAtMostTwelveFieldRowsAndOffersTheExactRequest() async throws {
   let short = (1...20).map { "argument_\($0): 1" }
   let capped = ApprovalPrompt.card(for: request(summary: short), signer: testSigner, width: 80)
-  // The tool and the signer, then ten arguments.
+  // The tool, the operation and the signer, then nine arguments.
   #expect(capped.fields.count == 12)
-  #expect(capped.choices == ["… 10 more (press s to show the exact request)"] + choices)
+  #expect(capped.choices == ["… 11 more (press s to show the exact request)"] + choices)
 
   // A value wider than the card takes a row for each piece of it.
   let long = (1...5).map { "value_\($0): \"\(String(repeating: "v", count: 150))\"" }
   let wrapped = ApprovalPrompt.card(for: request(summary: long), signer: testSigner, width: 80)
-  #expect(wrapped.fields.count == 5)
+  #expect(wrapped.fields.count == 6)
   #expect(wrapped.choices.first == "… 2 more (press s to show the exact request)")
 
   var (harness, answer) = try await showing(request(summary: short))
@@ -288,8 +289,8 @@ private struct ChangeApp {
 
   let card = ApprovalPrompt.card(for: request(summary: arguments), signer: signer, width: 40)
 
-  #expect(card.fields.map(\.label) == ["tool", "signs as", "argument", "argument"])
-  let signs = card.fields[1].value
+  #expect(card.fields.map(\.label) == ["tool", "operation", "signs as", "argument", "argument"])
+  let signs = card.fields[2].value
   #expect(signs.hasPrefix("operator ddd") && signs.hasSuffix("d..."))
   let rows = Renderer(width: 40, color: false).render(.approval(card)).split(separator: "\n")
   let signsRow = try #require(rows.first { $0.contains("signs as") })
@@ -300,5 +301,5 @@ private struct ChangeApp {
   #expect(!card.choices.contains { $0.contains("more") })
 
   let exact = ApprovalPrompt.exactRequest(for: request(summary: arguments), signer: signer)
-  #expect(exact.fields[1].value == "operator " + deviceID)
+  #expect(exact.fields[2].value == "operator " + deviceID)
 }

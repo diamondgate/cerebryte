@@ -145,12 +145,18 @@ enum ApprovalPrompt {
     "Approve \(request.definition.name)?"
   }
 
-  /// The tool, and for a change the identity that signs it.
+  /// The tool, and for a change the operation it signs, the job a new one gets, and the identity that signs it.
+  /// The job a request names is one of its arguments.
   private static func ownFields(of request: ApprovalRequest, signer: OperatorIdentity) -> [ApprovalField] {
     let tool = ApprovalField(label: "tool", value: request.definition.name)
     guard request.definition.effect == .signedChange else { return [tool] }
+    var fields = [tool]
+    if let signed = ChangeTools.signedRequests[request.definition.name] {
+      fields.append(ApprovalField(label: "operation", value: signed.operation))
+      if signed.makesJob { fields.append(ApprovalField(label: "job id", value: "assigned when signed")) }
+    }
     let signs = SafeText.printable(signer.kind) + " " + SafeText.printable(signer.deviceID)
-    return [tool, ApprovalField(label: "signs as", value: signs)]
+    return fields + [ApprovalField(label: "signs as", value: signs)]
   }
 
   /// `field`, its value cut short and ended in "..." if it takes more than one row: the signer's id is as long as

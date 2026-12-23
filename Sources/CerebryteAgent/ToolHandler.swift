@@ -23,10 +23,17 @@ public protocol ToolHandler: Sendable {
 public struct Tool: Sendable {
   public var definition: ToolDefinition
   public var handler: any ToolHandler
+  /// The input a call runs with, given the model's, which fits the definition: the same, with any defaults the
+  /// tool fills in. The rules, the approval and the journal see this input, and the handler is given it.
+  public var resolve: @Sendable (JSONValue) -> JSONValue
 
-  public init(definition: ToolDefinition, handler: any ToolHandler) {
+  public init(
+    definition: ToolDefinition, handler: any ToolHandler,
+    resolve: @escaping @Sendable (JSONValue) -> JSONValue = { $0 }
+  ) {
     self.definition = definition
     self.handler = handler
+    self.resolve = resolve
   }
 }
 

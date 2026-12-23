@@ -247,6 +247,77 @@ struct TuiEndToEndTests {
     }
   }
 
+  /// A submission that gives no arguments shows, on its card and its exact request, every value it will sign,
+  /// each default marked, and the operation; its job id is known only once it is signed, and its tool line names
+  /// it.
+  @Test(.timeLimit(.minutes(1))) func submitCardShowsTheResolvedRequest() async throws {
+    let scene = try await CommandScene()
+    let device = ScriptedTerminal(columns: 80)
+    try await serving(scene) { coordinator in
+      let provider = scripted([
+        [call("1", "submitDiagnostic"), .stop(.toolUse)], [.textDelta("Submitted."), .stop(.endTurn)],
+      ])
+      let tui = try await scene.tuiApp(provider: provider, device: device, at: coordinator)
+      device.type("submit one\r")
+      try #require(await tui.waitForCard("submitDiagnostic"))
+      let fields = [
+        #"operation: "submitJob""#, #"job id: "assigned when signed""#,
+        #"argument: "band: \"batch\" (default)""#, #"argument: "exit_code: 0 (default)""#,
+        #"argument: "max_runtime_seconds: 60 (default)""#, #"argument: "memory_bytes: 1073741824 (default)""#,
+        #"argument: "retry_safety: \"idempotent\" (default)""#, #"argument: "run_seconds: 5 (default)""#,
+      ]
+      for field in fields { #expect(device.output.components(separatedBy: field).count == 2, "\(field)") }
+      #expect(!device.output.contains("more (press s"))
+
+      device.type("s")
+      #expect(
+        await eventually { device.output.components(separatedBy: "Approve submitDiagnostic?").count == 3 })
+      for field in fields { #expect(device.output.components(separatedBy: field).count == 3, "\(field)") }
+      // Wide enough for the whole tool line.
+      device.resize(columns: 300, rows: 24)
+      device.type("y")
+      try #require(await device.waitForOutput(containing: "⏺ Submitted.\n"))
+      #expect(await tui.quit() == .done)
+
+      let journal = try tui.journal
+      let id = try #require(journal.last?.jobID)
+      let resolved = JSONValue.object([
+        "band": .string("batch"), "exit_code": .integer(0), "max_runtime_seconds": .integer(60),
+        "memory_bytes": .integer(1 << 30), "retry_safety": .string("idempotent"), "run_seconds": .integer(5),
+      ])
+      #expect(journal.map(\.arguments) == [resolved, resolved])
+      #expect(journal.map(\.outcome) == ["started", "ok"])
+      #expect(try await state(of: id, in: scene) == .queued)
+      #expect(device.output.contains("→ done (job \(id))\n"))
+    }
+  }
+
+  /// A deny on a default refuses a call that leaves the argument out.
+  @Test(.timeLimit(.minutes(1))) func denyOnADefaultRefusesACallThatLeavesItOut() async throws {
+    let scene = try await CommandScene()
+    let device = ScriptedTerminal(columns: 200)
+    try await serving(scene) { coordinator in
+      let provider = scripted([
+        [call("1", "submitDiagnostic", ["run_seconds": .integer(0)]), .stop(.toolUse)],
+        [.textDelta("A rule stops me."), .stop(.endTurn)],
+      ])
+      let tui = try await scene.tuiApp(provider: provider, device: device, at: coordinator)
+      device.type("/permissions deny submitDiagnostic(band=batch)\r")
+      #expect(
+        await device.waitForOutput(
+          containing: "! added to tui-permissions.json: deny submitDiagnostic(band=\"batch\")\n"))
+      device.type("submit one\r")
+      try #require(await device.waitForOutput(containing: "⏺ A rule stops me.\n"))
+      #expect(await tui.quit() == .done)
+
+      #expect(!device.output.contains("Approve "))
+      let journal = try tui.journal
+      #expect(journal.map(\.outcome) == ["denied"])
+      #expect(journal.first?.arguments["band"] == .string("batch"))
+      #expect(journal.first?.decisionSource == "file")
+    }
+  }
+
   @Test(.timeLimit(.minutes(1))) func sessionRuleSkipsTheSecondPrompt() async throws {
     let scene = try await CommandScene()
     let device = ScriptedTerminal(columns: 200)
