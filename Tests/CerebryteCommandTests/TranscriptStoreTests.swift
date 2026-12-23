@@ -114,11 +114,14 @@ func groupReadableFileIsRefused(mode: Int) async throws {
     "transcripts/\(id).jsonl has mode 0\(String(mode, radix: 8)), not 0600")
 
   #expect(throws: refusal) { try store.load(id) }
-  #expect(throws: refusal) { try store.writer(for: id) }
+  // Held, it is refused as in use before anything else is looked at.
+  #expect(throws: TranscriptError.inUse) { try store.writer(for: id) }
 
   // A writer already made writes nothing to it, says so once, and keeps nothing more of the conversation.
   writer.append(reply)
   await writer.flush()
+  // It let go when it stopped, so another is refused for the mode.
+  #expect(throws: refusal) { try store.writer(for: id) }
   try #require(chmod(path, 0o600) == 0)
   writer.append(asked)
   await writer.flush()
@@ -228,6 +231,15 @@ func truncatedLastLineIsDamaged(cut: Int) async throws {
     #"{"kind":"title","time":1,"title":"a","title":"b"}"#,
     #"{"kind":"assistant","time":1,"message":{"v":1,"role":"operator","parts":[],"providerContent":{}}}"#,
     #"{"kind":"operator","time":1,"message":{"v":2,"role":"operator","parts":[],"providerContent":{}}}"#,
+    // A member the kind does not have, even one another kind has.
+    #"{"kind":"title","time":1,"title":"a","note":"b"}"#,
+    #"{"kind":"route","time":1,"route":"quick","title":"a"}"#,
+    #"{"kind":"withdrawn","time":1,"count":1,"id":"1"}"#,
+    #"{"kind":"tool_call","time":1,"id":"1","name":"getJob","input":{},"decision":"once"}"#,
+    #"{"kind":"approval","time":1,"decision":"once","id":"1","name":"getJob","input":{}}"#,
+    #"{"kind":"operator","time":1,"route":"quick","message":{"v":1,"role":"operator","parts":[{"kind":"text","text":"a"}],"providerContent":{}}}"#,
+    #"{"kind":"operator","time":1,"message":{"v":1,"role":"operator","parts":[{"kind":"text","text":"a"}],"providerContent":{},"id":"1"}}"#,
+    #"{"kind":"operator","time":1,"message":{"v":1,"role":"operator","parts":[{"kind":"text","text":"a","isError":false}],"providerContent":{}}}"#,
   ])
 func unreadableLineIsDamaged(line: String) async throws {
   let state = try TemporaryDirectory()
@@ -260,6 +272,8 @@ func unreadableLineIsDamaged(line: String) async throws {
     ([asked, ModelMessage(role: .operator_, parts: [])], .damaged(line: 2)),
     ([asked, calls], .unfinished),
     ([asked, reply, asked, calls], .unfinished),
+    // A call id is the conversation's once: not again in a later message.
+    ([asked, calls, answered, calls, answered], .damaged(line: 4)),
   ])
 func historyThatCannotResumeIsRefused(history: [ModelMessage], refusal: TranscriptError) async throws {
   let state = try TemporaryDirectory()
@@ -267,6 +281,81 @@ func historyThatCannotResumeIsRefused(history: [ModelMessage], refusal: Transcri
   let id = try await kept(history, in: store)
 
   #expect(throws: refusal) { try store.load(id) }
+}
+
+/// What the provider is sent back of a message is its own content, so that content must say what the parts say: the
+/// operator's messages have none, and the model's calls are the ones in it, in order, with the same input.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    [ModelMessage(role: .operator_, parts: [.text("what is running?")], providerContent: ["p": textBlocks])],
+    [
+      asked,
+      ModelMessage(role: .assistant, parts: [.text("Looking.")], providerContent: ["p": thinkingThenCall]),
+    ],
+    [
+      asked, ModelMessage(role: .assistant, parts: [.toolCall(lookUp)], providerContent: ["p": textBlocks]),
+      answered,
+    ],
+    [
+      asked,
+      ModelMessage(
+        role: .assistant, parts: [.toolCall(ToolCall(id: "1", name: "getJob", input: .object([:])))],
+        providerContent: ["p": thinkingThenCall]),
+      answered,
+    ],
+    [
+      asked,
+      ModelMessage(
+        role: .assistant, parts: [.toolCall(ToolCall(id: "1", name: "getPolicy", input: lookUp.input))],
+        providerContent: ["p": thinkingThenCall]),
+      answered,
+    ],
+    [
+      asked,
+      ModelMessage(
+        role: .assistant, parts: [.toolCall(lookUp), .toolCall(otherCall)],
+        providerContent: ["p": .array([useBlock(otherCall), useBlock(lookUp)])]),
+      ModelMessage(role: .operator_, parts: [result("1"), result("2")]),
+    ],
+    [
+      asked,
+      ModelMessage(role: .assistant, parts: [.text("Nothing.")], providerContent: ["p": .string("Nothing.")]),
+    ],
+    [
+      asked,
+      ModelMessage(
+        role: .assistant, parts: [.toolCall(lookUp)],
+        providerContent: ["p": thinkingThenCall, "q": textBlocks]),
+      answered,
+    ],
+  ])
+func providerContentThatSaysOtherwiseIsDamaged(history: [ModelMessage]) async throws {
+  let state = try TemporaryDirectory()
+  let store = keeping(in: state)
+  let id = try await kept(history, in: store)
+  let line = history.count == 1 ? 1 : 2
+
+  #expect(throws: TranscriptError.damaged(line: line)) { try store.load(id) }
+}
+
+/// Content whose calls are the parts', with anything else beside them, loads as it was.
+@Test(.timeLimit(.minutes(1))) func providerContentThatAgreesLoads() async throws {
+  let state = try TemporaryDirectory()
+  let store = keeping(in: state)
+  let both = ModelMessage(
+    role: .assistant, parts: [.text("Looking."), .toolCall(lookUp), .toolCall(otherCall)],
+    providerContent: [
+      "p": .array([
+        .object(["type": .string("text"), "text": .string("Looking.")]), useBlock(lookUp),
+        .object(["type": .string("server_tool_use"), "id": .string("s1"), "name": .string("web_search")]),
+        useBlock(otherCall),
+      ])
+    ])
+  let history = [asked, both, ModelMessage(role: .operator_, parts: [result("1"), result("2")])]
+  let id = try await kept(history, in: store)
+
+  #expect(try store.load(id).history == history)
 }
 
 /// A history that ends in the operator's text, which nothing answered, loads and says so; one that ends in results
@@ -413,6 +502,42 @@ func unansweredEndIsReported(history: [ModelMessage], endsUnanswered: Bool) asyn
     ])
   // The writer released the transcript when it stopped.
   _ = try store.writer(for: id)
+}
+
+/// A writer released while the model's calls still wait for their results, as at a quit that could not wait for
+/// them, cuts the transcript back to where every call is answered, so that it still loads; the journal keeps the
+/// calls.
+@Test(.timeLimit(.minutes(1))) func writerReleasedWhileResultsAreAwaitedCutsBack() async throws {
+  let state = try TemporaryDirectory()
+  let store = keeping(in: state)
+  let id = UUID().uuidString
+  let writer = try store.writer(for: id)
+  writer.append(asked)
+  writer.append(reply)
+  writer.append(asked)
+  writer.append(calls)
+  writer.toolCall(lookUp)
+  writer.approval(.once, for: lookUp)
+  await writer.release()
+
+  let loaded = try store.load(id)
+  #expect(loaded.history == [asked, reply, asked])
+  #expect(loaded.endsUnanswered)
+  #expect(try kinds(in: transcriptPath(id, in: state)) == ["operator", "assistant", "operator"])
+}
+
+/// A writer released once every call has its results keeps everything it was given.
+@Test(.timeLimit(.minutes(1))) func writerReleasedOnceResultsAreInKeepsAll() async throws {
+  let state = try TemporaryDirectory()
+  let store = keeping(in: state)
+  let id = UUID().uuidString
+  let writer = try store.writer(for: id)
+  for message in [asked, calls, answered] { writer.append(message) }
+  writer.title("Looking up")
+  await writer.release()
+
+  #expect(try store.load(id).history == [asked, calls, answered])
+  #expect(try kinds(in: transcriptPath(id, in: state)) == ["operator", "assistant", "tool_result", "title"])
 }
 
 /// A transcript whose first line fails is removed, rather than left empty for the list to show.
@@ -807,6 +932,15 @@ private let asked = ModelMessage(role: .operator_, parts: [.text("what is runnin
 private let reply = ModelMessage(role: .assistant, parts: [.text("Nothing.")])
 private let calls = ModelMessage(role: .assistant, parts: [.toolCall(lookUp)])
 private let answered = ModelMessage(role: .operator_, parts: [result("1")])
+
+private let otherCall = ToolCall(id: "2", name: "getPolicy", input: .object([:]))
+
+/// The provider's own block for `call`.
+private func useBlock(_ call: ToolCall) -> JSONValue {
+  .object([
+    "type": .string("tool_use"), "id": .string(call.id), "name": .string(call.name), "input": call.input,
+  ])
+}
 
 private func result(_ id: String) -> ContentPart {
   .toolResult(id: id, content: #"{"state":"running"}"#, isError: false)

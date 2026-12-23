@@ -242,15 +242,18 @@ final class TranscriptStore: Sendable {
 
   /// Whether `history`, whose messages are on `lines`, ends in operator text that nothing answered; refused unless
   /// it is one a conversation could have had. As `Conversation` requires of a history it resumes: it starts with
-  /// the operator; tool calls are only in the model's messages, each id once in one; each result is the operator's
-  /// and answers a call of the message just before it, once; and every call is answered by the next message. Unlike
-  /// it, this refuses two results for one call.
+  /// the operator; tool calls are only in the model's messages; each result is the operator's and answers a call of
+  /// the message just before it, once; and every call is answered by the next message. Unlike it, this refuses two
+  /// results for one call, and an id that two calls have, in one message or two; and since what a provider is sent
+  /// back of a message is its own content, refused too is content that says otherwise than the parts: see
+  /// `agrees(_:)`.
   private static func endsUnanswered(_ history: [ModelMessage], lines: [Int]) throws(TranscriptError) -> Bool
   {
     var unanswered: Set<[Unicode.Scalar]> = []
+    var called: Set<[Unicode.Scalar]> = []
     for (message, line) in zip(history, lines) {
       guard line != lines.first || message.role == .operator_,
-        message.role == .assistant || !message.parts.isEmpty
+        message.role == .assistant || !message.parts.isEmpty, agrees(message)
       else { throw .damaged(line: line) }
       var calls: Set<[Unicode.Scalar]> = []
       var results: Set<[Unicode.Scalar]> = []
@@ -259,9 +262,9 @@ final class TranscriptStore: Sendable {
         case .text:
           break
         case .toolCall(let call):
-          guard message.role == .assistant, calls.insert(Array(call.id.unicodeScalars)).inserted else {
-            throw .damaged(line: line)
-          }
+          let id = Array(call.id.unicodeScalars)
+          guard message.role == .assistant, called.insert(id).inserted else { throw .damaged(line: line) }
+          calls.insert(id)
         case .toolResult(let id, _, _):
           let answered = Array(id.unicodeScalars)
           guard message.role == .operator_, unanswered.contains(answered), results.insert(answered).inserted
@@ -277,6 +280,30 @@ final class TranscriptStore: Sendable {
     guard let last = history.last, last.role == .operator_ else { return false }
     return last.parts.contains { part in
       if case .text = part { true } else { false }
+    }
+  }
+
+  /// Whether `message`'s own content from each provider says what its parts say: the operator's messages have none,
+  /// and each of the model's is a list of blocks whose `tool_use` blocks are its calls, in order, each with the same
+  /// id, name and input. A provider sends that content back in place of the parts, so content with a call the parts
+  /// lack would be sent with no result for it, and refused.
+  private static func agrees(_ message: ModelMessage) -> Bool {
+    guard message.role == .assistant else { return message.providerContent.isEmpty }
+    let calls = message.parts.compactMap { part in
+      if case .toolCall(let call) = part { call } else { nil }
+    }
+    return message.providerContent.values.allSatisfy { content in
+      guard case .array(let blocks) = content else { return false }
+      var used: [ToolCall] = []
+      for block in blocks {
+        guard case .object(let members) = block else { return false }
+        guard members["type"] == .string("tool_use") else { continue }
+        guard case .string(let id) = members["id"], case .string(let name) = members["name"],
+          let input = members["input"]
+        else { return false }
+        used.append(ToolCall(id: id, name: name, input: input))
+      }
+      return used == calls
     }
   }
 }
@@ -375,12 +402,20 @@ final class TranscriptWriter: Sendable {
   }
 
   /// Returns once every line given before is on disk or refused, and releases the transcript then: nothing given
-  /// after is kept.
+  /// after is kept. Calls of the model's still waiting for their results, as at a quit that could not wait for them,
+  /// are cut from it, as after a line that failed, so that it still loads; the audit journal keeps them.
   func release() async {
     await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
       writing.async {
         self.state.withLock { state in
-          if let held = state.held { close(held.descriptor) }
+          if let held = state.held {
+            if held.awaitingResults, let destination = self.destination {
+              destination.directory.release(
+                held, afterFailureOf: destination.fileName, flush: destination.flush)
+            } else {
+              close(held.descriptor)
+            }
+          }
           state.held = nil
           state.stopped = true
         }
@@ -480,17 +515,20 @@ private struct TranscriptDirectory: Sendable {
   }
 
   /// The transcript `name` in the open directory `directory`, opened with `flags` and checked, and what `fstat`
-  /// says of it; nil when there is none. With `O_CREAT` it is made with mode 0600. The caller closes it.
+  /// says of it; nil when there is none. With `O_CREAT` it is made with mode 0600; with `O_EXLOCK`, locked as it is
+  /// opened, and refused as in use while another writer holds it. The caller closes it.
   func openTranscript(
     _ name: String, in directory: Int32, flags: Int32
   ) throws(Refusal) -> (descriptor: Int32, info: stat)? {
     let subject = "transcripts/\(name)"
-    // O_NONBLOCK: opening a pipe that nothing reads or writes would otherwise wait.
+    // O_NONBLOCK: opening a pipe that nothing reads or writes would otherwise wait, and so would taking the lock
+    // that `O_EXLOCK` asks for while another writer holds it.
     let descriptor = openat(directory, name, flags | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
     guard descriptor >= 0 else {
       let failure = errno
       if failure == ENOENT { return nil }
       if failure == EEXIST { throw Refusal("\(subject) was made by something else") }
+      if failure == EWOULDBLOCK { throw Refusal("\(subject) is in use", as: .inUse) }
       let kind = info(of: name, in: directory).map { $0.st_mode & S_IFMT }
       if kind == S_IFLNK { throw Refusal("\(subject) is a symbolic link") }
       if let kind, kind != S_IFREG { throw Refusal("\(subject) is not a regular file") }
@@ -513,9 +551,10 @@ private struct TranscriptDirectory: Sendable {
   func hold(_ name: String) throws(Refusal) -> TranscriptWriter.Held? {
     guard let directory = try openDirectory(creating: false) else { return nil }
     defer { close(directory) }
-    guard let file = try openTranscript(name, in: directory, flags: O_WRONLY | O_APPEND) else { return nil }
+    guard let file = try openTranscript(name, in: directory, flags: O_WRONLY | O_APPEND | O_EXLOCK) else {
+      return nil
+    }
     do throws(Refusal) {
-      try lock(file.descriptor, name)
       // Read once the lock is held: until then another writer could still have been adding to it, and a prune
       // removing it.
       var info = stat()
@@ -530,23 +569,26 @@ private struct TranscriptDirectory: Sendable {
     }
   }
 
-  /// Makes the transcript `name`, which must not exist yet, and holds it.
+  /// Makes the transcript `name`, which must not exist yet, and holds it: made and locked in one step, so that no
+  /// prune or other writer takes it up between the two.
   func make(_ name: String) throws(Refusal) -> TranscriptWriter.Held {
     guard let directory = try openDirectory(creating: true) else {
       throw Refusal("transcripts cannot be made")
     }
     defer { close(directory) }
-    let flags = O_WRONLY | O_APPEND | O_CREAT | O_EXCL
+    let flags = O_WRONLY | O_APPEND | O_CREAT | O_EXCL | O_EXLOCK
     guard let file = try openTranscript(name, in: directory, flags: flags) else {
       throw Refusal("transcripts/\(name) cannot be made")
     }
     do throws(Refusal) {
-      try lock(file.descriptor, name)
       // So is the new file's name.
       guard fsync(directory) == 0 else { throw Refusal("transcripts cannot be written") }
       return TranscriptWriter.Held(descriptor: file.descriptor, made: true, answeredEnd: 0)
     } catch {
-      unlinkat(directory, name, 0)
+      // Only while the name is still this file's.
+      if TranscriptStore.isNamed(file.info, by: info(of: name, in: directory)) {
+        unlinkat(directory, name, 0)
+      }
       close(file.descriptor)
       throw error
     }
@@ -575,8 +617,9 @@ private struct TranscriptDirectory: Sendable {
     return info.st_size + off_t(line.count)
   }
 
-  /// Leaves the transcript `name`, held as `held`, as one that loads after a line failed, and releases it: cut back
-  /// to its last answered end, or removed when this writer made it and kept nothing in it.
+  /// Leaves the transcript `name`, held as `held`, as one that loads after a line failed or with calls still waiting
+  /// for their results, and releases it: cut back to its last answered end, or removed when this writer made it and
+  /// kept nothing in it.
   func release(_ held: TranscriptWriter.Held, afterFailureOf name: String, flush: (Int32) -> Bool) {
     defer { close(held.descriptor) }
     var info = stat()
@@ -647,14 +690,6 @@ private struct TranscriptDirectory: Sendable {
     return unlinkat(directory, name, 0) == 0
   }
 
-  /// Takes the lock a writer holds on the transcript `name`, open as `descriptor`, without waiting for another.
-  private func lock(_ descriptor: Int32, _ name: String) throws(Refusal) {
-    guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
-      let held = errno == EWOULDBLOCK
-      throw Refusal("transcripts/\(name) \(held ? "is in use" : "cannot be locked")", as: held ? .inUse : nil)
-    }
-  }
-
   private func check(_ info: stat, _ subject: String, kind: mode_t, mode: mode_t) throws(Refusal) {
     if let refusal = TranscriptStore.refusal(of: info, subject, kind: kind, mode: mode, userID: userID) {
       throw Refusal(refusal)
@@ -684,6 +719,23 @@ private struct TranscriptLine: Codable, Equatable {
     case kind, time, message, id, name, input, decision, route, title, count
   }
 
+  /// The members each kind of line has, and no other.
+  private static let members: [String: Set<CodingKeys>] = {
+    let message: Set<CodingKeys> = [.kind, .time, .message]
+    return [
+      "operator": message, "assistant": message, "tool_result": message,
+      "tool_call": [.kind, .time, .id, .name, .input], "approval": [.kind, .time, .decision, .id, .name],
+      "route": [.kind, .time, .route], "title": [.kind, .time, .title], "withdrawn": [.kind, .time, .count],
+    ]
+  }()
+
+  /// The members a message has, as HistoryCoding writes it, and those of each kind of its parts.
+  private static let messageMembers: Set = ["v", "role", "parts", "providerContent"]
+  private static let partMembers: [String: Set<String>] = [
+    "text": ["kind", "text"], "tool_call": ["kind", "id", "name", "input"],
+    "tool_result": ["kind", "id", "content", "isError"],
+  ]
+
   private static let decisions: [(name: String, decision: ApprovalDecision)] = [
     ("once", .once), ("session", .session(exactArguments: false)),
     ("session_exact_arguments", .session(exactArguments: true)), ("decline", .decline),
@@ -702,6 +754,11 @@ private struct TranscriptLine: Codable, Equatable {
     }
     time = try container.decode(Int64.self, forKey: .time)
     let kind = try string(.kind)
+    // A member no writer writes is refused, as in the settings file, so that nothing on disk goes unread.
+    guard case .object(let line) = try decoder.singleValueContainer().decode(JSONValue.self),
+      let allowed = Self.members[kind]?.map(\.rawValue), Set(line.keys).isSubset(of: allowed),
+      line["message"].map(Self.hasOnlyKnownMembers) ?? true
+    else { throw corrupted(.kind) }
     switch kind {
     case "operator", "assistant", "tool_result":
       let message = try container.decode(ModelMessage.self, forKey: .message)
@@ -772,6 +829,21 @@ private struct TranscriptLine: Codable, Equatable {
   static func decoded(_ line: Data) -> TranscriptLine? {
     guard (try? DuplicateKeyScan.check(line)) != nil else { return nil }
     return try? JSONDecoder().decode(TranscriptLine.self, from: line)
+  }
+
+  /// Whether `message`, and each of its parts, has only the members HistoryCoding writes; what it holds is checked
+  /// as it is decoded.
+  private static func hasOnlyKnownMembers(_ message: JSONValue) -> Bool {
+    guard case .object(let members) = message, Set(members.keys).isSubset(of: messageMembers) else {
+      return false
+    }
+    guard case .array(let parts) = members["parts"] else { return true }
+    return parts.allSatisfy { part in
+      guard case .object(let members) = part, case .string(let kind) = members["kind"],
+        let allowed = partMembers[kind]
+      else { return true }
+      return Set(members.keys).isSubset(of: allowed)
+    }
   }
 
   /// A history message's kind of line: results alone are `tool_result`, the rest of the operator's `operator`.
