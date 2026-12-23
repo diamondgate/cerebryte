@@ -354,3 +354,30 @@ private struct Slash {
   #expect(FileManager.default.contents(atPath: saving.rulesPath) == edited)
   #expect(await saving.rules.filter { $0.source == .file }.map(\.tool) == ["getJob"])
 }
+
+/// A rule number is whatever the operator typed: one out of range, at the edge of `Int` or past it, is refused,
+/// and nothing is written.
+@Test(.timeLimit(.minutes(1))) func removeRefusesNumbersOutOfRange() async throws {
+  var slash = try Slash()
+  #expect(await slash.harness.loop.start())
+
+  #expect(await slash.enter("/permissions remove -9223372036854775808"))
+  #expect(await slash.enter("/permissions remove 0"))
+  #expect(await slash.enter("/permissions remove 99999999999999999999"))
+
+  #expect(slash.output.contains("! no rule is numbered -9223372036854775808; /permissions lists them\n"))
+  #expect(slash.output.contains("! no rule is numbered 0; /permissions lists them\n"))
+  #expect(slash.output.contains("! usage: /permissions allow|ask|deny"))
+  #expect(!FileManager.default.fileExists(atPath: slash.rulesPath))
+  #expect(await slash.rules.count == builtInRuleCount)
+}
+
+/// A rule may follow its effect on the next line.
+@Test(.timeLimit(.minutes(1))) func ruleMayFollowItsEffectOnANewLine() async throws {
+  let slash = try Slash()
+
+  _ = await slash.commands.run("permissions deny\ngetJob --session", turnRunning: false)
+
+  #expect(
+    await slash.rules.last == PermissionRule(effect: .deny, tool: "getJob", match: [:], source: .session))
+}

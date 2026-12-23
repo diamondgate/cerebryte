@@ -168,9 +168,10 @@ struct TuiConversation: Command {
   private static func problem(_ error: RoutingConfigError) -> String {
     switch error {
     case .malformed(let reason): reason
-    case .unknownRoute(let name): "no route is named \(name)"
-    case .unknownProvider(let name): "no provider is named \(name)"
-    case .fallbackCycle(let name): "the fallbacks from \(name) lead back to a route already tried"
+    case .unknownRoute(let name): "no route is named \(RuleText.bounded(name))"
+    case .unknownProvider(let name): "no provider is named \(RuleText.bounded(name))"
+    case .fallbackCycle(let name):
+      "the fallbacks from \(RuleText.bounded(name)) lead back to a route already tried"
     }
   }
 

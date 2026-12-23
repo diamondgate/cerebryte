@@ -223,6 +223,46 @@ private func runTui(
     ])
 }
 
+/// A refused file with two rules the conversation refuses is repaired one removal at a time: each is saved, and the
+/// file comes into force once neither is left.
+@Test(.timeLimit(.minutes(1))) func refusedRulesFileIsRepairedOneRuleAtATime() async throws {
+  let scene = try await CommandScene()
+  let path = scene.state.path + "/tui-permissions.json"
+  let rules =
+    #"{"rules":[{"effect":"deny","tool":"cancelJob"},{"effect":"deny","tool":"nosuch"},"#
+    + #"{"effect":"ask","tool":"other"}]}"#
+  #expect(
+    FileManager.default.createFile(
+      atPath: path, contents: Data(rules.utf8), attributes: [.posixPermissions: 0o600]))
+
+  let ran = await runTui(scene) { device in
+    #expect(
+      await device.waitForOutput(containing: "! tui-permissions.json is not in force, so no rule of it is"))
+    device.type("/permissions remove 10\r")
+    #expect(await device.waitForOutput(containing: "! removed from tui-permissions.json: deny nosuch\n"))
+    #expect(
+      await device.waitForOutput(
+        containing: "! tui-permissions.json is still not in force: it names other, which is no tool\n"))
+    device.type("/permissions\r")
+    #expect(
+      await device.waitForOutput(
+        containing:
+          "! 9  deny cancelJob  (tui-permissions.json, not in force: it names other, which is no tool)\n"))
+
+    device.type("/permissions remove 10\r")
+    #expect(await device.waitForOutput(containing: "! removed from tui-permissions.json: ask other\n"))
+    device.type("/permissions\r")
+    #expect(await device.waitForOutput(containing: "! 9  deny cancelJob  (tui-permissions.json)\n"))
+    device.type("/quit\r")
+  }
+
+  #expect(ran.status == 0, "\(ran.error)")
+  #expect(
+    try RulesFile.load(at: path) == [
+      PermissionRule(effect: .deny, tool: "cancelJob", match: [:], source: .file)
+    ])
+}
+
 /// A rules file that is not the operator's own is refused, as the other state files are.
 @Test(.timeLimit(.minutes(1))) func rulesFileOthersCanReadIsRefused() async throws {
   let scene = try await CommandScene()

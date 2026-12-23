@@ -173,15 +173,19 @@ final class SlashCommands: SlashCommandTable {
   /// What the conversation would refuse `rules` for, checked here so that the file is never written with a list
   /// it would refuse.
   private func check(_ rules: [PermissionRule]) -> ConversationControlError? {
-    for rule in rules {
+    offenders(rules).first
+  }
+
+  /// Why the conversation would refuse each rule of `rules` that it would refuse, in order.
+  private func offenders(_ rules: [PermissionRule]) -> [ConversationControlError] {
+    rules.compactMap { rule in
       guard
         let definition = definitions.first(where: {
           $0.name.unicodeScalars.elementsEqual(rule.tool.unicodeScalars)
         })
       else { return .unknownTool(rule.tool) }
-      if rule.effect == .allow, definition.touchPossible { return .touchToolCannotBeAllowed(rule.tool) }
+      return rule.effect == .allow && definition.touchPossible ? .touchToolCannotBeAllowed(rule.tool) : nil
     }
-    return nil
   }
 
   private func addSessionRule(_ rule: PermissionRule) async -> [String] {
@@ -201,7 +205,8 @@ final class SlashCommands: SlashCommandTable {
 
   private func remove(_ number: Int) async -> [String] {
     let rules = await listed()
-    guard rules.indices.contains(number - 1) else {
+    // Compared before any arithmetic: the number is whatever the operator typed.
+    guard number >= 1, number <= rules.count else {
       return ["no rule is numbered \(number); /permissions lists them"]
     }
     let rule = rules[number - 1]
@@ -213,9 +218,12 @@ final class SlashCommands: SlashCommandTable {
       return ["removed from this conversation: \(RuleText.shown(rule))"]
     case .file:
       var fileRules = file.withLock { $0.rules }
+      let offending = offenders(fileRules).count
       fileRules.remove(at: number - 1 - rules.prefix { $0.source == .builtin }.count)
-      if let refusal = await save(fileRules) { return [refusal] }
-      return ["removed from \(Self.rulesFileName): \(RuleText.shown(rule))"]
+      if let refusal = await save(fileRules, repairing: offending) { return [refusal] }
+      let removed = "removed from \(Self.rulesFileName): \(RuleText.shown(rule))"
+      guard let problem = file.withLock({ $0.problem }) else { return [removed] }
+      return [removed, "\(Self.rulesFileName) is still not in force: \(problem)"]
     }
   }
 
@@ -223,8 +231,13 @@ final class SlashCommands: SlashCommandTable {
   /// a list the conversation would refuse, or over a file that something else changed since this run last read or
   /// wrote it: its rules would be lost. The file is written first, so that no rule is in force that it does not
   /// hold.
-  private func save(_ rules: [PermissionRule]) async -> String? {
-    if let refused = check(rules) {
+  ///
+  /// - Parameter repairing: for a removal, how many rules the file held that the conversation refuses. A list
+  ///   with fewer is saved all the same, and stays out of force until it has none, so that a file can be repaired
+  ///   one rule at a time.
+  private func save(_ rules: [PermissionRule], repairing: Int? = nil) async -> String? {
+    let offending = offenders(rules)
+    if let refused = offending.first, offending.count >= repairing ?? 0 {
       return "\(Self.rulesFileName) was not changed: \(Self.problem(refused)); remove that rule first"
     }
     let (path, definitions) = (rulesPath, definitions)
@@ -242,7 +255,9 @@ final class SlashCommands: SlashCommandTable {
     guard case .saved(let contents) = saved else {
       return "\(Self.rulesFileName) changed since it was loaded; restart cerebryte tui to pick up the change"
     }
-    file.withLock { $0 = RulesFileState(rules: rules, contents: contents) }
+    let problem = offending.first.map(Self.problem)
+    file.withLock { $0 = RulesFileState(rules: rules, problem: problem, contents: contents) }
+    guard problem == nil else { return nil }
     do throws(ConversationControlError) {
       try await conversation.replaceFileRules(rules)
     } catch {
@@ -341,7 +356,7 @@ enum RuleText {
   /// `exit_code=1` is a number, and text otherwise, so that `band=interactive` is a string.
   static func rule(_ text: String, effect: RuleEffect, source: RuleSource) -> Result<PermissionRule, Refusal>
   {
-    let text = text.trimmingCharacters(in: .whitespaces)
+    let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
     let usage = Refusal(message: "a rule is <tool> or <tool>(name=value,…)")
     guard let open = text.firstIndex(of: "(") else {
       guard !text.isEmpty, !text.contains(where: \.isWhitespace), !text.contains(")") else {
@@ -357,8 +372,8 @@ enum RuleText {
     var match: [String: JSONValue] = [:]
     for pair in inner.split(separator: ",", omittingEmptySubsequences: false) {
       guard let equals = pair.firstIndex(of: "=") else { return .failure(usage) }
-      let name = pair[..<equals].trimmingCharacters(in: .whitespaces)
-      let value = pair[pair.index(after: equals)...].trimmingCharacters(in: .whitespaces)
+      let name = pair[..<equals].trimmingCharacters(in: .whitespacesAndNewlines)
+      let value = pair[pair.index(after: equals)...].trimmingCharacters(in: .whitespacesAndNewlines)
       guard !name.isEmpty, !value.isEmpty else { return .failure(usage) }
       guard match[name] == nil else {
         return .failure(Refusal(message: "\(bounded(name)) is named twice in the rule"))
