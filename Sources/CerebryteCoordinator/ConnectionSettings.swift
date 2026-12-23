@@ -12,8 +12,8 @@ public struct ConnectionSettings: Equatable, Sendable {
 
   /// Connections the control API's listener holds open at most; past it, new ones wait until one closes.
   public var maximum: Int64 = 128
-  /// Descriptors held back beside every listener's connections and their bursts: for the database, the logs and
-  /// the server's own.
+  /// Descriptors held back beside those open at the start and every listener's connections and their bursts: for
+  /// what the coordinator opens after its start, its listening sockets, its database and the files it reads.
   public var descriptorsReserved: Int64 = 64
 
   public init() {}

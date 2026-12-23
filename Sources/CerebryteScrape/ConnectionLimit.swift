@@ -16,7 +16,8 @@ import Synchronization
 
 /// A listener's limit on the connections it holds open (docs/operations.md, "Connection limits"). At the limit the
 /// listener stops accepting: further connections wait in the kernel's listen backlog until one it holds closes, and
-/// none is refused. Each pause is counted in `listener_accept_paused_total`, and logged as
+/// once the backlog is full the kernel turns new ones away. Each pause is counted in `listener_accept_paused_total`,
+/// and logged as
 /// `listener_connection_limit` at most once per window. The control API's listener and the scrape listener each
 /// have one.
 public struct ConnectionLimit: AvailableConnectionsDelegate {
@@ -111,9 +112,10 @@ private final class Connections: Sendable {
   }
 }
 
-/// The open descriptors a process's listeners may take with their connections, beside the ones it holds back for
-/// everything else: its database, its logs and the server's own (docs/operations.md, "Connection limits"). A process
-/// whose limits could take more than it may open refuses to start.
+/// The open descriptors a process's listeners may take with their connections, beside those it has open at its
+/// start, the server's event loops among them, and those it holds back for what it opens after: its listening
+/// sockets, its database and the files it reads (docs/operations.md, "Connection limits"). A process whose limits
+/// could take more than it may open refuses to start.
 public enum DescriptorBudget {
   /// A listener's connection limit, and the setting that sets it.
   public struct Listener: Equatable, Sendable {

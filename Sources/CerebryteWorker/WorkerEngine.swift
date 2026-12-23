@@ -289,8 +289,9 @@ public actor WorkerEngine {
     }
   }
 
-  /// Descriptors the worker holds back beside its scrape listener's connections, for its databases, its logs and the
-  /// server's own: fixed, not a setting (docs/operations.md, "Connection limits").
+  /// Descriptors the worker holds back beside those open at its start and its scrape listener's connections, for
+  /// the listening socket, its databases and the files it reads: fixed, not a setting. Not sized for its client's
+  /// connections to the coordinator or for what a job's task opens (docs/operations.md, "Connection limits").
   static let descriptorsReserved: Int64 = 64
 
   /// Refuses a scrape listener with `settings` when its connection limit, with its burst, and the
