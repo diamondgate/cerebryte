@@ -9,6 +9,7 @@ import Hummingbird
 import HummingbirdTesting
 import Logging
 import OpenAPIRuntime
+import Synchronization
 import Testing
 import Yams
 
@@ -220,4 +221,68 @@ private func dispatcher(
     handlers: handlers,
     transportRefusals: TransportRefusals(elapsed: { .zero }, metrics: metrics, logger: logger), logger: logger
   )
+}
+
+/// The dispatcher never runs the handler of an operation its session's origin may not ask: in a relayed session each
+/// operation a relay may not carry is refused `transport_not_allowed`, counted, and its handler never called, and in a
+/// direct one it is refused only as an operation no session carries. A handler it does run sees the session's origin
+/// as the request's.
+@Test(.timeLimit(.minutes(1))) func theDispatcherNeverRunsAHandlerItsSessionsOriginMayNotAsk() async throws {
+  let scene = try SessionScene()
+  let handlers = RecordedHandlers()
+  let called = Mutex<[String]>([])
+  let origins = Mutex<[RequestOrigin?]>([])
+  let restricted = RecordedHandlers.routes.filter { $0.value.transport != .any }
+  #expect(!restricted.isEmpty)
+  for (route, rule) in restricted {
+    try handlers.record(
+      { _, _, _ in
+        called.withLock { $0.append(rule.operation) }
+        return (HTTPResponse(status: .ok), nil)
+      }, for: route)
+  }
+  try handlers.record(
+    { _, _, _ in
+      origins.withLock { $0.append(RequestOrigin.current) }
+      return (HTTPResponse(status: .ok), nil)
+    }, for: RecordedHandlers.Route(method: .get, path: "/jobs"))
+  let roster = scene.roster
+  let instruments = sessionInstruments(Logger(label: "test"))
+  let sessions = SessionStore(
+    settings: SessionSettings(), clock: scene.clock, signingClock: scene.clock, roster: { roster.current },
+    replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
+    logger: Logger(label: "test"))
+  let dispatching = dispatcher(handlers, metrics: instruments.metrics)
+  for origin in [RequestOrigin.relay, .direct] {
+    let handshake = try scene.initiator()
+    let (session, finish) = try handshake.accept(
+      try sessions.open(handshake.hello, as: scene.identity, from: origin))
+    _ = try sessions.receive(finish, from: origin)
+    /// The dispatcher's answer to `request` in the session.
+    func answer(_ request: SessionRequest) async throws -> SessionResponse {
+      guard
+        case .request(let taken, let exchange) = try sessions.receive(try session.seal(request), from: origin)
+      else { throw SessionSceneError.unexpected("no request") }
+      let response = try #require(await dispatching.answer(taken, in: exchange))
+      _ = try session.open(
+        try sessions.respond(response, to: exchange, fallback: SessionResponse(status: 500)))
+      return response
+    }
+    for (route, rule) in restricted {
+      let response = try await answer(SessionRequest(method: route.method.rawValue, path: path(route.path)))
+      #expect(response.status == 400, "\(origin) \(rule.operation)")
+      #expect(
+        try JSONDecoder().decode(Problem.self, from: response.body).reason
+          == (origin == .relay ? "transport_not_allowed" : "session_not_allowed"),
+        "\(origin) \(rule.operation)")
+    }
+    #expect(try await answer(SessionRequest(method: "GET", path: "/jobs")).status == 200)
+  }
+  #expect(called.withLock { $0 }.isEmpty)
+  #expect(origins.withLock { $0 } == [.relay, .direct])
+  for rule in restricted.values {
+    #expect(
+      instruments.metrics.value(MetricCatalog.transportRefusalsTotal, ["operation": rule.operation]) == 1,
+      "\(rule.operation)")
+  }
 }
