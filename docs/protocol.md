@@ -47,7 +47,7 @@ Wire-format details:
 - No downgrades: minimum engine version and minimum crypto suite are recorded in the journal and nodes refuse anything lower. Verifiers accept the current and previous minor protocol version and upgrade before submitters.
 - Software-held post-quantum keys (Linux workers, phones without hardware support) are allowed with a visible protection record and a default ceiling.
 
-Signature use: each session starts with a signed handshake; reads and streams use session counters; every state-changing or journaled operation is signed individually.
+Signature use: each session starts with a signed handshake; reads and streams use session counters; every state-changing or journaled operation is signed individually, and travels inside a session too. The coordinator refuses a signed operation outside a session as `session_required`, but for enrollment, which comes before a session, and four whole signed objects it answers either way: the directory read, a roster, a roster checkpoint and a clock reset ([spec/session.md](spec/session.md#use)).
 
 ## Design note: signature malleability
 

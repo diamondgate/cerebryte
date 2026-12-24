@@ -30,14 +30,14 @@ import Testing
   #expect(roster.verifier?.roster.contentHash == second.contentHash)
   #expect(roster.standing(at: Fleet.start) == .active)
   #expect(roster.permitsClaims(at: Fleet.start))
-  #expect(roster.counters.adoptions == 2)
+  #expect(roster.counters.adoptions == [.heartbeat: 2])
   let adopted = setup.log.entries("roster_adopted")
   #expect(adopted.map { $0.metadata["version"]?.description } == ["1", "2"])
   #expect(adopted.allSatisfy { $0.metadata["source"] == "heartbeat" })
   // The same delivery again changes nothing.
   let movedAgain = roster.receive(delivery)
   #expect(!movedAgain)
-  #expect(roster.counters.adoptions == 2)
+  #expect(roster.counters.adoptions == [.heartbeat: 2])
   #expect(setup.alerts.all.isEmpty)
 
   var restarted = setup.roster()
@@ -72,6 +72,35 @@ import Testing
   #expect(roster.verifier?.roster.rosterVersion == 3)
 }
 
+/// What the worker adopts, or refuses, is counted, logged and raised under where it came from: the directory, read
+/// before a session with the coordinator opens, or a heartbeat's reply.
+@Test(.timeLimit(.minutes(1))) func aDeliveryIsCountedUnderTheSourceItCameFrom() throws {
+  let fleet = try Fleet()
+  let second = try fleet.successor(of: fleet.roster) { $0.identities[0].labels = ["second"] }
+  let third = try fleet.successor(of: second) { $0.identities[0].labels = ["third"] }
+  let fourth = try fleet.successor(of: third) { $0.identities[0].labels = ["fourth"] }
+  let setup = try RosterSetup(fleet)
+  var roster = setup.roster()
+  try roster.load()
+  _ = roster.receive(
+    DeliveredRosters(rosters: [fleet.roster.encoded, second.encoded], rosterVersion: 2, checkpoint: nil),
+    from: .directory)
+  _ = roster.receive(DeliveredRosters(rosters: [third.encoded], rosterVersion: 3, checkpoint: nil))
+  #expect(roster.counters.adoptions == [.directory: 2, .heartbeat: 1])
+  #expect(
+    setup.log.entries("roster_adopted").map { $0.metadata["source"]?.description }
+      == ["directory", "directory", "heartbeat"])
+  // The fifth, with the fourth missing: a gap in the chain.
+  let fifth = try fleet.successor(of: fourth) { $0.identities[0].labels = ["fifth"] }
+  _ = roster.receive(
+    DeliveredRosters(rosters: [fifth.encoded], rosterVersion: 5, checkpoint: nil), from: .directory)
+  let reason = try #require(
+    setup.log.entries("roster_delivery_refused").first?.metadata["reason"]?.description)
+  #expect(roster.counters.rejections == [.directory: [reason: 1]])
+  #expect(setup.log.entries("roster_delivery_refused").map { $0.metadata["source"] } == ["directory"])
+  #expect(setup.alerts.all == [.rosterRefused(reason: reason, claimedVersion: 5, source: .directory)])
+}
+
 /// A roster missing from the chain leaves the worker on what it holds: the refusal is counted and logged, and
 /// raised once, since a key the roster names signed the roster it skipped to.
 @Test(.timeLimit(.minutes(1))) func aGapInTheChainIsKeptAndLogged() throws {
@@ -92,8 +121,8 @@ import Testing
   let refusals = setup.log.entries("roster_delivery_refused")
   #expect(refusals.count == 2)
   let reason = try #require(refusals.first?.metadata["reason"]?.description)
-  #expect(roster.counters.rejections == [reason: 2])
-  #expect(setup.alerts.all == [.rosterRefused(reason: reason, claimedVersion: 3)])
+  #expect(roster.counters.rejections == [.heartbeat: [reason: 2]])
+  #expect(setup.alerts.all == [.rosterRefused(reason: reason, claimedVersion: 3, source: .heartbeat)])
 }
 
 /// Two rosters with valid signatures at one version: a fork, raised every time it is delivered.
@@ -137,7 +166,7 @@ import Testing
     DeliveredRosters(rosters: [fleet.roster.encoded], rosterVersion: 1, checkpoint: checkpoint))
   #expect(roster.held?.head.rosterVersion == 1)
   #expect(roster.held?.checkpoint == nil)
-  #expect(roster.counters.checkpointRejections == ["expired": 1])
+  #expect(roster.counters.checkpointRejections == [.heartbeat: ["expired": 1]])
   #expect(
     setup.log.entries("roster_checkpoint_delivery_refused").map { $0.metadata["reason"] } == ["expired"])
   #expect(setup.alerts.all.isEmpty)
@@ -221,7 +250,7 @@ import Testing
   try roster.load()
   _ = roster.receive(DeliveredRosters(rosters: [Data([1, 2, 3])], rosterVersion: 1, checkpoint: Data([4])))
   #expect(roster.held == nil)
-  #expect(roster.counters.rejections.values.reduce(0, +) == 1)
+  #expect(roster.counters.rejections[.heartbeat]?.values.reduce(0, +) == 1)
   #expect(setup.alerts.all.isEmpty)
 }
 

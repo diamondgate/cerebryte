@@ -72,7 +72,9 @@ private struct Scene {
     let held = try node { try $0.load().held }
     let heartbeat = try fleet.heartbeat(rosterVersion: held?.head.rosterVersion ?? 0)
     let (status, carried) = try await coordinator { client in
-      let response = try await client.post("/nodes/heartbeat", heartbeat)
+      let response = try await inSession(of: Fleet.mac) {
+        try await client.post("/nodes/heartbeat", heartbeat)
+      }
       return (response.status, try response.json(Carried.self))
     }
     let now = now

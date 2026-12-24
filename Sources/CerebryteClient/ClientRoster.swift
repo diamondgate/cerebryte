@@ -48,6 +48,8 @@ public final class ClientRoster: SessionRoster {
   /// The roster and checkpoint held now.
   public var held: HeldRoster { current.withLock { $0 } }
 
+  public func heldRoster() async -> HeldRoster? { held }
+
   /// Whether a checkpoint for the roster held is within the bound at `now`.
   public func isFresh(at now: Int64) -> Bool { held.staleness.permits(Self.boundingWork, at: now) }
 
@@ -64,7 +66,9 @@ public final class ClientRoster: SessionRoster {
   /// roster, until it holds the coordinator's current roster or the coordinator has nothing newer; adopts every roster
   /// and the checkpoint delivered that verify. A refusal that carries rosters, as for a client behind an epoch, is
   /// caught up from too. A request refused because the coordinator's roster changed under it is sent once more.
-  public func refresh(through carrier: any DirectoryCarrier) async throws(ClientFailure) {
+  /// Answers the roster held then.
+  @discardableResult
+  public func refresh(through carrier: any DirectoryCarrier) async throws(ClientFailure) -> HeldRoster {
     var resentAfterRosterChange = false
     while true {
       let (delivered, refusal): (DeliveredRosters?, CoordinatorProblem?) =
@@ -73,10 +77,10 @@ public final class ClientRoster: SessionRoster {
         case .refused(let problem): (problem.rosters, problem)
         }
       if let delivered, try receive(delivered) {
-        if held.head.rosterVersion >= delivered.rosterVersion { return }
+        if held.head.rosterVersion >= delivered.rosterVersion { return held }
         continue
       }
-      guard let refusal else { return }
+      guard let refusal else { return held }
       if refusal.isRosterChanged, !resentAfterRosterChange {
         resentAfterRosterChange = true
         continue

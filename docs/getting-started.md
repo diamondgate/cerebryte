@@ -127,14 +127,27 @@ Without the token it answers 401 `scrape_token_required`, whatever is asked ([Op
 
 The job API is described by `Sources/CerebryteAPI/openapi.yaml` and specified in [the job queue](spec/job-queue.md). Until a roster is published, every job endpoint answers HTTP 503 `roster_unavailable`. Job requests must be signed by identities in the roster: an enrolled operator device sends them with `cerebryte` ([below](#use-the-fleet-from-an-operator-device)).
 
-## Run a worker
+## Enroll the coordinator
 
-A worker keeps its node key, its database and the fleet's trust file in a state directory of its own, under the same rules as the coordinator's ([Operations](operations.md#worker-state)). It joins the fleet by enrollment ([worker.md](spec/worker.md#enrollment)): the development fleet's authority issues a single-use token, the worker sends a request through the coordinator, and you approve it once the words on both sides match. With the coordinator above running, publish the authority's prekey once; it is renewed by the commands below when it has less than a day left:
+The coordinator enrolls too, as a node of its own bound to the built-in `coordinator` role, under an id that is not a worker's ([enrollment.md](spec/enrollment.md#the-coordinator)). Encrypted sessions need its identity: until it is enrolled, every session operation answers `session_unavailable`, so no worker or operator device can reach it but to enroll. Until it is enrolled it logs `awaiting_enrollment` at start and serves as above. Each enrollment goes through the development fleet's authority: with the coordinator running, publish the authority's prekey once; it is renewed by the commands below when it has less than a day left:
 
 ```sh
 F="$HOME/cerebryte-dev-fleet"
 swift run cerebryte-dev enrollment prekey --dir "$F" --send
 ```
+
+Then issue a token for the coordinator and hand the bundle to it, on its own state directory:
+
+```sh
+swift run cerebryte-dev enrollment token --dir "$F" --id coordinator-1 --role coordinator --send \
+  | swift run cerebryte-coordinator enroll --state-dir "$HOME/cerebryte-state" --bundle - --node-id coordinator-1
+```
+
+The coordinator service makes its node key, in the Secure Enclave unless `enroll` is given `--software-key`, and sends the request to its own queue; `enroll` then prints the 12 words. Compare and approve them with `enrollment pending` and `enrollment approve`, as for a worker ([Run a worker](#run-a-worker)). The coordinator logs `enrollment_completed` and pins its id in its database, and at every start after that it logs `coordinator_identity` with the id. It holds that identity for good: a bundle handed to it later is refused (`already_enrolled`). The `coordinator` role holds no `node.jobs.run`, so the coordinator is never sent a job.
+
+## Run a worker
+
+A worker keeps its node key, its database and the fleet's trust file in a state directory of its own, under the same rules as the coordinator's ([Operations](operations.md#worker-state)). It joins the fleet by enrollment ([worker.md](spec/worker.md#enrollment)): the development fleet's authority issues a single-use token, the worker sends a request through the coordinator, and you approve it once the words on both sides match. It then sends its heartbeats and reports in an encrypted session with the coordinator ([worker.md](spec/worker.md#sessions)), so enroll the coordinator first (above): until it is, the worker enrolls, then logs `coordinator_request_failed` and waits.
 
 Start the worker on a new, empty state directory. Not yet enrolled, it logs `awaiting_enrollment` and waits:
 
@@ -164,7 +177,7 @@ swift run cerebryte-dev enrollment approve --dir "$F" --request <request id> --s
 
 Approval writes the next roster, which lists the node, its checkpoint and the response, and publishes them in that order. The worker adopts the response: it logs `roster_adopted` with `source` `enrollment` and `enrollment_completed`, writes `fleet-trust.json` and starts. `enrollment deny --request <request id>` refuses a request instead. No answer is sent: the worker ends its enrollment (`request_not_held` or `enrollment_expired`) once the coordinator no longer holds the request or its window has passed. Without `--send`, these commands write the files and you publish them with `curl` (`PUT /enrollment/authority`, `PUT /enrollment/tokens/<token id>`, `PUT /roster`, `PUT /roster/checkpoint`, `PUT /enrollment/requests/<request id>/response`); `pending` then lists only the requests already taken in. The authority's ledger and record live in the fleet directory ([Operations](operations.md#enrollment)).
 
-It then logs `worker_started` with its capacity net of the [system reserve](scheduling.md#reserves), `roster_adopted` with `source` `heartbeat` for each later roster it takes from the coordinator, and `prekey_created` and `prekey_published`: its first prekey, which submitters seal jobs to ([worker.md](spec/worker.md#prekeys)). It keeps the private prekey in `prekeys/` in its state directory. It claims work only while it holds a checkpoint for its roster, and adopts a checkpoint only while it is valid: if the worker starts more than 10 minutes after the checkpoint was published, sign and publish a new one. The worker reaches the coordinator at `http://127.0.0.1:23732` unless given `--coordinator`, which takes an IP address; for now the coordinator listens on a loopback address only, so that is one of this Mac. It stops on Ctrl-C or SIGTERM; what it was running is settled when it starts again ([worker.md](spec/worker.md#restarts)).
+It then logs `worker_started` with its capacity net of the [system reserve](scheduling.md#reserves), `roster_adopted` with `source` `directory` or `heartbeat` for each later roster it takes from the coordinator, `session_opened` once each of its two sessions with the coordinator opens, with `session` `control` for its heartbeats, starts, results, prekeys and reports and `claim` for its claims ([worker.md](spec/worker.md#sessions)), and `prekey_created` and `prekey_published`: its first prekey, which submitters seal jobs to ([worker.md](spec/worker.md#prekeys)). It keeps the private prekey in `prekeys/` in its state directory. It claims work, and opens its sessions, only while it holds a checkpoint for its roster within a day, and adopts a checkpoint only while it is valid: if the worker starts more than 10 minutes after the checkpoint was published, sign and publish a new one. The worker reaches the coordinator at `http://127.0.0.1:23732` unless given `--coordinator`, which takes an IP address; for now the coordinator listens on a loopback address only, so that is one of this Mac. It stops on Ctrl-C or SIGTERM; what it was running is settled when it starts again ([worker.md](spec/worker.md#restarts)).
 
 The worker counts what it does in metrics of its own, and sends them to the coordinator every minute, signed ([Operations](operations.md#worker-metrics)). To let a scraper on this Mac read them from the worker itself, start it with `--metrics-listen` on a port of its own; it writes its own token to `metrics-scrape-token` in its state directory:
 
@@ -175,17 +188,6 @@ curl -sS -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$HOME/cerebryte-worke
 ```
 
 It answers whether or not the coordinator does. Scrape the workers or the coordinator, not both: the coordinator's text carries the workers' series too, unless it was started with `--metrics-export-node-reports off`.
-
-## Enroll the coordinator
-
-The coordinator enrolls too, as a node of its own bound to the built-in `coordinator` role, under an id that is not a worker's ([enrollment.md](spec/enrollment.md#the-coordinator)). Encrypted sessions need its identity: until it is enrolled, every session operation answers `session_unavailable`. Until it is enrolled it logs `awaiting_enrollment` at start and serves as above. With it running and the authority's prekey published (above), issue a token for it and hand the bundle to the coordinator, on its own state directory:
-
-```sh
-swift run cerebryte-dev enrollment token --dir "$F" --id coordinator-1 --role coordinator --send \
-  | swift run cerebryte-coordinator enroll --state-dir "$HOME/cerebryte-state" --bundle - --node-id coordinator-1
-```
-
-The coordinator service makes its node key, in the Secure Enclave unless `enroll` is given `--software-key`, and sends the request to its own queue; `enroll` then prints the 12 words. Compare and approve them with `enrollment pending` and `enrollment approve`, as for the worker. The coordinator logs `enrollment_completed` and pins its id in its database, and at every start after that it logs `coordinator_identity` with the id. It holds that identity for good: a bundle handed to it later is refused (`already_enrolled`). The `coordinator` role holds no `node.jobs.run`, so the coordinator is never sent a job.
 
 ## Use the fleet from an operator device
 

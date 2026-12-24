@@ -25,7 +25,7 @@ private struct HeartbeatPrekeyBody: Decodable {
   let log = CapturedLog()
   let prekey = try fleet.publishedPrekey()
   let id = try SignedObject(parsing: prekey).header.uniqueID.uuidString.lowercased()
-  try await coordinator.application(log: log).test(.router) { client in
+  try await coordinator.application(log: log).testInSession { client in
     let before = try await client.post("/nodes/heartbeat", try fleet.heartbeat())
     #expect(try before.json(HeartbeatPrekeyBody.self).prekey_id == nil)
     let published = try await client.put("/prekeys", prekey)
@@ -51,7 +51,7 @@ private struct HeartbeatPrekeyBody: Decodable {
   let notAKey = try fleet.sign(
     .prekey, body: try fleet.encode(PrekeyBody(publicKey: Data(count: 32))), by: Fleet.mac,
     audience: RosterVerifier.audience)
-  try await coordinator.application(log: log).test(.router) { client in
+  try await coordinator.application(log: log).testInSession { client in
     let laptop = try await client.put(
       "/prekeys", try fleet.prekey(for: Fleet.laptop, key: try Fleet.prekeyKey(for: Fleet.mac)))
     #expect(laptop.status == .forbidden)
@@ -102,7 +102,7 @@ private struct DirectoryBody: Decodable {
   let fleet = coordinator.fleet
   let log = CapturedLog()
   let prekey = try fleet.publishedPrekey()
-  try await coordinator.application(log: log).test(.router) { client in
+  try await coordinator.application(log: log).testInSession { client in
     #expect(try await client.put("/roster", fleet.roster.encoded).status == .ok)
     let checkpoint = try fleet.checkpoint(of: fleet.roster)
     #expect(try await client.put("/roster/checkpoint", checkpoint).status == .ok)
@@ -154,7 +154,7 @@ private struct ProblemWithRosters: Decodable {
   let malformed = try fleet.sign(
     .jobSpec, body: try fleet.encode(JobSpecBody(schedule: Fleet.defaultSchedule, payload: box + Data([0]))),
     by: Fleet.laptop, lifetime: 3600)
-  try await coordinator.application(log: log).test(.router) { client in
+  try await coordinator.application(log: log).testInSession { client in
     let cleartext = try await client.post("/jobs", try fleet.cleartextJobSpec())
     #expect(cleartext.status == .badRequest)
     #expect(cleartext.problem?.reason == "payload_not_sealed")

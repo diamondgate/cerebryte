@@ -285,7 +285,7 @@ extension WorkerEngine {
           for: backoff.next(retryAfterSeconds: honoredRetryAfter(problem), random: environment.random))
       case .refused(let problem):
         return try drop(reference, from: .startRequested, reason: problem.reason)
-      case .unreachable, .notSent, .heartbeat, .offer, .noOffer, .prekeyHeld:
+      case .unreachable, .notSent, .heldBack, .heartbeat, .offer, .noOffer, .prekeyHeld:
         try await environment.clock.sleep(
           for: backoff.next(retryAfterSeconds: nil, random: environment.random))
       }

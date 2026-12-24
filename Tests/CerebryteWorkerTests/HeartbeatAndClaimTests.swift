@@ -286,6 +286,51 @@ func aHeartbeatRefusedForStandingPausesClaimsUntilOneIsAccepted(reason: String) 
       == [["object_type": "job-claim", "reason": "roster_changed"]: 1])
 }
 
+/// A claim is sent again only while the roster still permits claims: one whose roster went past the bound during its
+/// back-off, as a coordinator answering `rate_limited` until it does could bring about, is not sent again.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [.unreachable, .refused(CoordinatorProblem(status: 429, reason: "rate_limited"))]
+    as [CoordinatorAnswer])
+func aClaimIsNotSentAgainOnceTheRosterIsPastTheBound(answer: CoordinatorAnswer) async throws {
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: try setup.chain()))
+  let claim = Task { try await engine.claim() }
+  let isClaim = { (request: CoordinatorRequest) -> Bool in
+    if case .claim = request { return true }
+    return false
+  }
+  try await setup.transport.next(where: isClaim).answer(answer)
+  try await eventually { setup.clock.sleeperCount == 1 }
+  let sent = setup.transport.sent
+  setup.fleet.clock.advance(by: TimeInterval(RosterStaleness.otherWorkBound + 1))
+  try await setup.advanceSleeper(by: .seconds(1))
+  #expect(try await value(of: claim) == .notClaiming)
+  #expect(setup.transport.sent == sent)
+  #expect(!setup.transport.hasPending(where: isClaim))
+}
+
+/// A claim is not sent again once a heartbeat during its back-off is refused for the node's standing.
+@Test(.timeLimit(.minutes(1))) func aClaimIsNotSentAgainOnceTheHeartbeatIsRefusedForStanding() async throws {
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: try setup.chain()))
+  let claim = Task { try await engine.claim() }
+  let isClaim = { (request: CoordinatorRequest) -> Bool in
+    if case .claim = request { return true }
+    return false
+  }
+  try await setup.transport.next(where: isClaim).answer(.unreachable)
+  try await eventually { setup.clock.sleeperCount == 1 }
+  try await refusedHeartbeat(engine, in: setup, reason: "signer_not_active")
+  let sent = setup.transport.sent
+  try await setup.advanceSleeper(by: .seconds(1))
+  #expect(try await value(of: claim) == .notClaiming)
+  #expect(setup.transport.sent == sent)
+  #expect(!setup.transport.hasPending(where: isClaim))
+}
+
 /// A node whose clock ran ahead with the coordinator's has every claim refused `signed_before_reset` until its clock
 /// passes its floor, so that refusal is logged once until a claim is answered otherwise, and any other refusal every
 /// time; the coordinator counts each one.
@@ -386,8 +431,9 @@ struct EngineSetup {
   }
 
   /// A new engine, as a process starting on this state would make it: with a registry of its own, and a clock guard
-  /// awaiting the worker's measure from its start.
-  func engine() throws -> WorkerEngine {
+  /// awaiting the worker's measure from its start. It reaches the coordinator through `transport`, or the one the
+  /// test answers by hand when none is given.
+  func engine(transport: (any CoordinatorTransport)? = nil) throws -> WorkerEngine {
     let clockGuard = try clocks.clockGuard(on: database)
     clockGuard.observeAgreement(.unsure)
     return try WorkerEngine(
@@ -396,7 +442,8 @@ struct EngineSetup {
         clockResetHandoff: ClockResetHandoff(stateDirectory: stateDirectory.path), capacity: capacity,
         metrics: MetricRegistry(
           role: .worker, nodeID: MetricNodeID(Fleet.mac), startedAt: Double(fleet.clock.unixSeconds)),
-        transport: transport, executor: executor ?? DiagnosticExecutor(clock: clock), memory: memory,
+        transport: transport ?? self.transport, executor: executor ?? DiagnosticExecutor(clock: clock),
+        memory: memory,
         clockGuard: clockGuard,
         clock: clock, alertThresholds: alertThresholds, limits: limits, alerts: alerts.sink,
         logger: log.logger,

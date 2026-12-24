@@ -44,7 +44,7 @@ private func call(
 }
 
 /// The rules the coordinator compiles in are the spec's: every operation, its method, path, permission and session
-/// use.
+/// use, and where it may be asked from.
 @Test(.timeLimit(.minutes(1))) func theCompiledSessionRulesAreTheSpecs() throws {
   let specURL = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -59,22 +59,46 @@ private func call(
       }
       let authz = try #require(operation["x-cerebryte-authz"] as? [String: Any], "\(id)")
       let use = try #require(SessionUse(rawValue: authz["session"] as? String ?? ""), "\(id)")
+      let transport = try #require(OperationTransport(rawValue: authz["transport"] as? String ?? ""), "\(id)")
       let route = RecordedHandlers.Route(
         method: try #require(HTTPRequest.Method(method.uppercased())), path: path)
       declared[route] = SessionRoute(
-        operation: id, permission: try #require(authz["permission"] as? String), use: use)
+        operation: id, permission: try #require(authz["permission"] as? String), use: use,
+        transport: transport)
     }
   }
   #expect(declared == RecordedHandlers.routes)
 }
 
+/// No operation a relay may not carry travels in a session. A session does not yet record the origin it opened on, so
+/// the dispatcher could not tell a session opened through a relay from a direct one: such an operation allowed in a
+/// session could be asked through a relay. Until sessions are bound to their origin and the dispatcher refuses such an
+/// operation in a relayed one, each stays out of sessions altogether.
+@Test(.timeLimit(.minutes(1))) func noOperationARelayMayNotCarryTravelsInASession() {
+  let restricted = RecordedHandlers.routes.values.filter { $0.transport != .any }
+  #expect(!restricted.isEmpty)
+  for route in restricted {
+    #expect(
+      route.use == .never,
+      """
+      \(route.operation) is \(route.transport.rawValue) but may travel in a session; sessions are not bound to the \
+      origin they opened on, so it could be asked through a relay
+      """)
+  }
+}
+
 /// A recorded handler answers as the router does: the body, its media type, the path's parameters and the query are
-/// decoded and checked by the same generated code, and a read answers only when a principal is set.
+/// decoded and checked by the same generated code, and a read or a signed request answers only when a principal is
+/// set, as it is in a session.
 @Test(.timeLimit(.minutes(1))) func aRecordedHandlerAnswersAsTheRouterDoes() async throws {
   let coordinator = try Coordinator()
   let (router, handlers) = try recorded(coordinator)
   let spec = try coordinator.fleet.jobSpec()
-  let submitted = try await call(handlers, .post, "/jobs", contentType: signedObjectMediaType, body: spec)
+  let refused = try await call(handlers, .post, "/jobs", contentType: signedObjectMediaType, body: spec)
+  #expect(refused.status == 401)
+  let submitted = try await inSession {
+    try await call(handlers, .post, "/jobs", contentType: signedObjectMediaType, body: spec)
+  }
   #expect(submitted.status == 201)
   let job = try JSONDecoder().decode(JobBody.self, from: submitted.body)
   let read = try await RequestPrincipal.$current.withValue(Fleet.laptop) {
@@ -95,14 +119,20 @@ private func call(
       (.get, "/jobs?limit=0", nil, nil),
       (.get, "/jobs/not-a-job-id", nil, nil),
     ]
-    for (method, path, contentType, body) in cases {
-      let direct = try await call(handlers, method, path, contentType: contentType, body: body)
-      var headers = HTTPFields()
-      if let contentType { headers[.contentType] = contentType }
-      let routed = try await client.execute(
-        uri: path, method: method, headers: headers, body: body.map { ByteBuffer(bytes: $0) })
-      #expect(direct.status == Int(routed.status.code), "\(method) \(path)")
-      #expect(direct.body == Data(buffer: routed.body), "\(method) \(path)")
+    for principal in [nil, Fleet.laptop] {
+      for (method, path, contentType, body) in cases {
+        let (direct, routed) = try await RequestPrincipal.$current.withValue(principal) {
+          var headers = HTTPFields()
+          if let contentType { headers[.contentType] = contentType }
+          return (
+            try await call(handlers, method, path, contentType: contentType, body: body),
+            try await client.execute(
+              uri: path, method: method, headers: headers, body: body.map { ByteBuffer(bytes: $0) })
+          )
+        }
+        #expect(direct.status == Int(routed.status.code), "\(method) \(path) \(principal ?? "-")")
+        #expect(direct.body == Data(buffer: routed.body), "\(method) \(path) \(principal ?? "-")")
+      }
     }
   }
 }

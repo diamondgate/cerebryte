@@ -4,7 +4,7 @@ import Foundation
 /// until the alert webhook exists.
 public enum WorkerAlert: Equatable, Sendable {
   /// A roster with valid signatures was refused. `claimedVersion` is what its body says, unverified.
-  case rosterRefused(reason: String, claimedVersion: UInt64?)
+  case rosterRefused(reason: String, claimedVersion: UInt64?, source: WorkerRosterSource)
   /// A checkpoint was refused: one with valid signatures delivered, or the stored one dropped at start.
   case rosterCheckpointRefused(reason: String, source: WorkerRosterSource)
   /// Two rosters with valid signatures share a version. Hashes are lowercase hex; `published` is `none` for a
@@ -76,4 +76,6 @@ public enum WorkerRosterSource: String, Equatable, Sendable {
   case load
   /// A heartbeat reply, or a heartbeat refused after its signatures verified.
   case heartbeat
+  /// The signed directory, read to catch up before a session with the coordinator opens.
+  case directory
 }

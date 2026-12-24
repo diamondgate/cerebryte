@@ -254,7 +254,7 @@ public enum VerifierLabel: String, MetricLabelEnum {
 
 /// Where a roster or checkpoint came from.
 public enum RosterSourceLabel: String, MetricLabelEnum {
-  case load, publish, heartbeat
+  case load, publish, heartbeat, directory
 }
 
 /// A signed object's type; `none` for a request that is not a signed object, such as a read.
@@ -426,6 +426,49 @@ public enum RecoveryKind: String, MetricLabelEnum {
   case interruptedRun = "interrupted_run"
   /// A run whose cancel was obeyed before the restart: reported `canceled`.
   case canceledRun = "canceled_run"
+}
+
+/// Which of a worker's sessions with the coordinator (docs/spec/worker.md, "Sessions").
+public enum WorkerSessionLabel: String, MetricLabelEnum {
+  /// The session its heartbeats, starts, results, prekeys and metrics reports travel in.
+  case control
+  /// The session its claims travel in, each waiting there for work.
+  case claim
+}
+
+/// How a worker's attempt to hold a session with the coordinator came out (docs/spec/worker.md, "Sessions").
+public enum SessionOpenResult: String, MetricLabelEnum {
+  /// A session opened.
+  case opened
+  /// The coordinator refused the hello or the finish.
+  case refused
+  /// No answer the API defines came back.
+  case unreachable
+  /// The worker's roster was past its freshness bound, even after the directory was asked for a newer one.
+  case rosterStale = "roster_stale"
+  /// The responder the coordinator named is not an active node holding `node.route` in the worker's roster.
+  case responderNotRouting = "responder_not_routing"
+  /// The accept failed a check under the worker's roster.
+  case acceptRefused = "accept_refused"
+  /// Anything else: the hello could not be signed, or the worker's own store failed.
+  case failed
+}
+
+/// Why a session the worker held ended, as its client logs it in `session_closed` (docs/spec/session.md, "The
+/// client").
+public enum SessionEndLabel: String, MetricLabelEnum {
+  case closed
+  case peerClosed = "peer_closed"
+  case frameRejected = "frame_rejected"
+  case sessionUnknown = "session_unknown"
+  case rosterEntryChanged = "roster_entry_changed"
+  case epochChanged = "epoch_changed"
+  case responderNotRouting = "responder_not_routing"
+  case rosterStale = "client_roster_stale"
+  case sessionAged = "client_session_aged"
+  case frameLimit = "frame_limit"
+  case exchangeRefused = "exchange_refused"
+  case unreachable
 }
 
 /// The alerts the engine raises, by their log token.

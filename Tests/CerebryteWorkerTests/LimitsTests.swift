@@ -18,7 +18,24 @@ import Testing
   #expect(standard.clockSkewBackoffFloorSeconds == 60)
   #expect(standard.clockSkewBackoffCapSeconds == 900)
   #expect(standard.unknownPrekeyReplacementIntervalSeconds == 900)
+  #expect(standard.staleRosterSessionMaximumAgeSeconds == 43_200)
   #expect(try WorkerLimits() == standard)
+}
+
+/// The coordinator's range for its own maximum session age, so the worker's is never the longer by default.
+@Test(.timeLimit(.minutes(1))) func theStaleRosterSessionMaximumAgeIsHeldToItsRange() {
+  let range = WorkerLimits.staleRosterSessionMaximumAgeRange
+  #expect(range == 300...43_200)
+  for value in [range.lowerBound, range.upperBound] {
+    #expect(
+      (try? WorkerLimits(staleRosterSessionMaximumAgeSeconds: value))?.staleRosterSessionMaximumAgeSeconds
+        == value)
+  }
+  for value in [0, -1, range.lowerBound - 1, range.upperBound + 1] {
+    #expect(
+      throws: WorkerLimitError(name: "stale_roster_session_maximum_age_seconds", value: value, allowed: range)
+    ) { try WorkerLimits(staleRosterSessionMaximumAgeSeconds: value) }
+  }
 }
 
 @Test(.timeLimit(.minutes(1))) func theUnknownPrekeyReplacementIntervalIsHeldToItsRange() {

@@ -65,9 +65,12 @@ public struct CoordinatorProblem: Equatable, Sendable {
   /// A request checked under a roster replaced before it was applied: send the same bytes again.
   public var isRosterChanged: Bool { status == 409 && reason == "roster_changed" }
 
-  /// Worth sending again: the coordinator is unavailable or failed, or the roster changed under the request. Any
-  /// other answer is definitive.
-  public var isRetryable: Bool { status >= 500 || isRosterChanged }
+  /// Worth sending again: the coordinator is unavailable or failed, the roster changed under the request, or its
+  /// signer was over its request budget (`rate_limited`, which inside a session carries no `Retry-After`). Any other
+  /// answer is definitive.
+  public var isRetryable: Bool {
+    status >= 500 || isRosterChanged || (status == 429 && reason == "rate_limited")
+  }
 }
 
 /// What a reason the coordinator sends may be before anything logs, prints or compares it: every reason the API

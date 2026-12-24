@@ -81,7 +81,25 @@ final class CapturedLog: LogHandler, @unchecked Sendable {
     entries.withLock { $0.append((event.level, event.message.description, event.metadata ?? [:])) }
   }
 
-  var logger: Logger { Logger(label: "test") { _ in self } }
+  /// A logger whose lines are captured here, each with the metadata set on the logger merged in: set on a copy, it
+  /// stays with that copy.
+  var logger: Logger { Logger(label: "test") { _ in Capturing(log: self) } }
+
+  private struct Capturing: LogHandler {
+    let log: CapturedLog
+    var metadata: Logger.Metadata = [:]
+    var logLevel: Logger.Level = .trace
+
+    subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+      get { metadata[key] }
+      set { metadata[key] = newValue }
+    }
+
+    func log(event: LogEvent) {
+      let merged = metadata.merging(event.metadata ?? [:]) { $1 }
+      log.entries.withLock { $0.append((event.level, event.message.description, merged)) }
+    }
+  }
 }
 
 /// The alerts a worker raised, in order.
@@ -111,9 +129,40 @@ final class ScriptedTransport: CoordinatorTransport {
 
   private let pending = Mutex<[Pending]>([])
   private let sentCount = Mutex(0)
+  private let turn = Mutex<(held: Bool, waiting: [CheckedContinuation<Void, Never>])>((false, []))
 
   /// Every request sent so far.
   var sent: Int { sentCount.withLock { $0 } }
+
+  /// Holds back each request made in its turn, before it is made, until ``passTurn()``: as a request waits in a
+  /// session's turn behind another.
+  func holdTurn() { turn.withLock { $0.held = true } }
+
+  /// Lets every request held back be made, and holds back no more.
+  func passTurn() {
+    let waiting = turn.withLock { turn in
+      defer { turn = (false, []) }
+      return turn.waiting
+    }
+    for continuation in waiting { continuation.resume() }
+  }
+
+  /// Requests held back, waiting for their turn.
+  var turnsWaiting: Int { turn.withLock { $0.waiting.count } }
+
+  func send<Made: Sendable>(
+    making make: @Sendable () async throws -> (CoordinatorRequest, Made)
+  ) async throws -> (CoordinatorAnswer, Made) {
+    await withCheckedContinuation { continuation in
+      let waits = turn.withLock { turn in
+        if turn.held { turn.waiting.append(continuation) }
+        return turn.held
+      }
+      if !waits { continuation.resume() }
+    }
+    let (request, made) = try await make()
+    return (await send(request), made)
+  }
 
   func send(_ request: CoordinatorRequest) async -> CoordinatorAnswer {
     let id = UUID()

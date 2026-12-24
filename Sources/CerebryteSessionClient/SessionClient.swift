@@ -6,7 +6,7 @@ import Foundation
 import Logging
 
 /// Why a session the client held ended. Raw values are stable log and metric labels.
-enum ClientSessionEnd: String, Sendable {
+public enum ClientSessionEnd: String, CaseIterable, Sendable {
   /// The client closed it at exit.
   case closed
   /// The coordinator sent `close`.
@@ -23,6 +23,8 @@ enum ClientSessionEnd: String, Sendable {
   case responderNotRouting = "responder_not_routing"
   /// The client's roster is past the freshness bound, even after asking the directory for a newer one.
   case rosterStale = "client_roster_stale"
+  /// A session kept with the roster past the bound grew older than the client keeps one for.
+  case sessionAged = "client_session_aged"
   /// 2^32 frames were sealed or opened in one direction.
   case frameLimit = "frame_limit"
   /// The coordinator refused an exchange for another reason.
@@ -35,9 +37,9 @@ enum ClientSessionEnd: String, Sendable {
 /// when it first needs one: with a fresh roster, caught up through the directory when it is not, and only to the
 /// responder the hint names once its own roster lists that responder as an active node holding `node.route`. It
 /// carries one request at a time, in the order they were made. When the coordinator no longer holds the session or a
-/// frame is refused, it opens a new one once and sends the request again. Before each request it refreshes a roster
-/// past the bound, and closes the session if the coordinator's entry in its roster or the roster's epoch changed since
-/// the handshake, or the coordinator no longer holds `node.route`. ``close()`` sends `close`. Nothing of a session is
+/// frame is refused, it opens a new one once and sends the request again, unless made to leave every resend to its
+/// caller. Before each request it refreshes a roster past the bound, and closes the session if the coordinator's entry
+/// in its roster or the roster's epoch changed since the handshake, or the coordinator no longer holds `node.route`. ``close()`` sends `close`. Nothing of a session is
 /// written anywhere.
 public actor SessionClient {
   private struct OpenSession {
@@ -45,6 +47,8 @@ public actor SessionClient {
     /// The responder's entry and the epoch in the roster the accept was checked under.
     let entry: RosterIdentity?
     let epoch: UInt64
+    /// Its age on the client's monotonic clock, timed from before its hello was made.
+    let age: @Sendable () -> Duration
   }
 
   private enum Exchanged {
@@ -59,10 +63,14 @@ public actor SessionClient {
   private let identity: SessionIdentity
   private let roster: any SessionRoster
   private let carrier: any SessionCarrier
-  private let clock: any VerifyingClock & SigningClock
+  private let clock: any VerifyingClock
+  private let signingClock: any SigningClock
   private let logger: Logger
   private let monotonic: any Clock<Duration>
+  private let resends: Bool
+  private let staleRosterSessionMaximumAge: Duration?
   private let onSessionOpened: (@Sendable (OpenedSession) -> Void)?
+  private let onSessionEnded: (@Sendable (ClientSessionEnd) -> Void)?
   private var current: OpenSession?
   private var isClosed = false
   /// Whether a call holds the turn, and the calls waiting for it, oldest first.
@@ -79,13 +87,42 @@ public actor SessionClient {
     logger: Logger, monotonic: any Clock<Duration> = ContinuousClock(),
     onSessionOpened: (@Sendable (OpenedSession) -> Void)? = nil
   ) {
+    self.init(
+      identity: identity, roster: roster, carrier: carrier, clock: clock, signingClock: clock, logger: logger,
+      monotonic: monotonic, onSessionOpened: onSessionOpened)
+  }
+
+  /// - Parameters:
+  ///   - clock: what the coordinator's handshake and roster are judged by.
+  ///   - signingClock: what each hello and finish is issued at.
+  ///   - resends: whether a request is sent once more in a new session when its session ends under it as
+  ///     docs/spec/session.md, "The client", lists. When not, the session still ends, the failure is answered as it
+  ///     would be after a second attempt, and the next request opens a new session: what to send again is the
+  ///     caller's.
+  ///   - staleRosterSessionMaximumAge: how long after its hello, by `monotonic`, the open session is kept when the
+  ///     roster stays past the bound after asking the directory. Kept, it is judged against the roster held, and ends
+  ///     as `client_session_aged` once older, if nothing ends it first. When nil, it is not kept: it ends as
+  ///     `client_roster_stale`. Either way no session opens past the bound.
+  ///   - onSessionEnded: handed why each session ended, as it ends.
+  public init(
+    identity: SessionIdentity, roster: any SessionRoster, carrier: any SessionCarrier,
+    clock: any VerifyingClock, signingClock: any SigningClock, logger: Logger,
+    monotonic: any Clock<Duration> = ContinuousClock(), resends: Bool = true,
+    staleRosterSessionMaximumAge: Duration? = nil,
+    onSessionOpened: (@Sendable (OpenedSession) -> Void)? = nil,
+    onSessionEnded: (@Sendable (ClientSessionEnd) -> Void)? = nil
+  ) {
     self.identity = identity
     self.roster = roster
     self.carrier = carrier
     self.clock = clock
+    self.signingClock = signingClock
     self.logger = logger
     self.monotonic = monotonic
+    self.resends = resends
+    self.staleRosterSessionMaximumAge = staleRosterSessionMaximumAge
     self.onSessionOpened = onSessionOpened
+    self.onSessionEnded = onSessionEnded
   }
 
   /// Sends `request` inside the session, opening one first if none is open, and answers its response. Once a request
@@ -111,7 +148,7 @@ public actor SessionClient {
       case .ended(let reason, let error, let reopens, let left):
         await end(session, reason, sendingClose: false)
         sent = sent || left
-        guard reopens, !reopened else { throw sent ? .outcomeUnknown(error) : error }
+        guard resends, reopens, !reopened else { throw sent ? .outcomeUnknown(error) : error }
         reopened = true
       }
     }
@@ -139,15 +176,24 @@ public actor SessionClient {
 
   /// The open session, closed first when the roster moved under it; a new one when none is open. A roster past the
   /// bound is refreshed first, so the session is checked against a current one, and ends the session if it stays
-  /// past it.
+  /// past it, unless the session is kept past the bound: then, up to its maximum age, it is checked against the
+  /// roster held.
   private func openSession() async throws(ClientFailure) -> OpenSession {
     if let current {
       let held: HeldRoster
       switch await freshRoster() {
       case .success(let fresh): held = fresh
       case .failure(let error):
-        await end(current, .rosterStale, sendingClose: true)
-        throw error
+        guard let maximumAge = staleRosterSessionMaximumAge, let stale = await roster.heldRoster() else {
+          await end(current, .rosterStale, sendingClose: true)
+          throw error
+        }
+        // The coordinator's own maximum age is not relied on: one a newer roster revoked need not keep it.
+        guard current.age() <= maximumAge else {
+          await end(current, .sessionAged, sendingClose: true)
+          throw error
+        }
+        held = stale
       }
       guard let change = change(under: held, of: current) else { return current }
       await end(current, change, sendingClose: true)
@@ -195,6 +241,9 @@ public actor SessionClient {
     var finishResent = false
     while true {
       let (responder, held) = try await routingResponder(under: try await roster.fresh(through: carrier))
+      // Read before the initiator is made, so this reading falls outside the two that time the handshake for the clock
+      // offset.
+      let age = Self.stopwatch(monotonic)
       let initiator = try initiator(to: responder, under: held)
       guard let answer = try? await carrier.open(initiator.hello) else { throw .unreachable }
       switch answer {
@@ -210,7 +259,8 @@ public actor SessionClient {
             logOpened(session, under: held)
             onSessionOpened?(OpenedSession(session))
             return OpenSession(
-              session: session, entry: entry(of: responder, in: held), epoch: held.head.document.epoch)
+              session: session, entry: entry(of: responder, in: held), epoch: held.head.document.epoch,
+              age: age)
           case let problem? where problem.reason == ClientSessionEnd.sessionUnknown.rawValue && !finishResent:
             finishResent = true
             continue
@@ -229,6 +279,11 @@ public actor SessionClient {
     }
   }
 
+  private static func stopwatch<C: Clock<Duration>>(_ clock: C) -> @Sendable () -> Duration {
+    let start = clock.now
+    return { start.duration(to: clock.now) }
+  }
+
   private static func check(
     _ accept: Data, by initiator: SessionInitiator
   ) -> Result<(session: InitiatorSession, finish: Data), SessionRejection> {
@@ -240,7 +295,7 @@ public actor SessionClient {
   }
 
   /// The responder the hint names, once `held` lists it as routing; otherwise after asking the directory once for a
-  /// newer roster that does, which must be fresh too.
+  /// newer roster that does. Either way the roster must still be fresh once the hint is back.
   private func routingResponder(
     under held: HeldRoster
   ) async throws(ClientFailure) -> (responder: String, held: HeldRoster) {
@@ -250,12 +305,14 @@ public actor SessionClient {
     case .answer(let named): hint = named
     case .refused(let problem): throw .refused(problem)
     }
-    if isRouting(hint.id, under: held) { return (hint.id, held) }
-    try await roster.refresh(through: carrier)
-    let refreshed = roster.held
-    guard isRouting(hint.id, under: refreshed) else { throw .responderNotRouting(hint.id) }
+    var routing = held
+    if !isRouting(hint.id, under: held) {
+      routing = try await roster.refresh(through: carrier)
+      guard isRouting(hint.id, under: routing) else { throw .responderNotRouting(hint.id) }
+    }
+    // The hint, and a refresh, can take as long as a call may: the roster may have gone past the bound meanwhile.
     guard roster.isFresh(at: now) else { throw .rosterStale }
-    return (hint.id, refreshed)
+    return (hint.id, routing)
   }
 
   /// Whether `id` holds `node.route` in `held` now: an active, unexpired node with a live binding to a role that
@@ -270,7 +327,7 @@ public actor SessionClient {
     do {
       return try SessionInitiator(
         identity: identity, responder: responder, roster: held.head, highestEpochSeen: held.highestEpochSeen,
-        clock: clock, monotonic: monotonic)
+        clock: clock, signingClock: signingClock, monotonic: monotonic)
     } catch {
       throw .handshake(error)
     }
@@ -357,6 +414,7 @@ public actor SessionClient {
         "session_id": "\(session.session.sessionID)", "responder": "\(session.session.responder)",
         "reason": "\(reason.rawValue)",
       ])
+    onSessionEnded?(reason)
   }
 
   // MARK: Turns

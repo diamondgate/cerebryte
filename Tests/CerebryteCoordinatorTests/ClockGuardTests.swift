@@ -90,7 +90,7 @@ private func heartbeat(by node: String, freshUntil seconds: Int64, before time: 
   let directory = try coordinatorState(fleet)
   let opened = try await start(directory, fleet)
   let marked = Fleet.start + 300
-  try await application(opened).test(.router) { client in
+  try await application(opened).testInSession { client in
     fleet.clock.advance(by: 300)
     #expect(try await client.post("/nodes/heartbeat", try fleet.heartbeat()).status == .ok)
     fleet.clock.advance(by: -4)
@@ -114,7 +114,7 @@ private func heartbeat(by node: String, freshUntil seconds: Int64, before time: 
   let directory = try coordinatorState(fleet)
   let opened = try await start(directory, fleet)
   let first = try fleet.heartbeat()
-  try await application(opened).test(.router) { client in
+  try await application(opened).testInSession { client in
     #expect(try await client.post("/nodes/heartbeat", first).status == .ok)
     // Past the heartbeat's expiry and the tolerance it is held for; the next insert prunes its record.
     fleet.clock.advance(by: 400)
@@ -139,17 +139,15 @@ private func heartbeat(by node: String, freshUntil seconds: Int64, before time: 
   let marked = Fleet.start + 300
   do {
     let opened = try await start(directory, fleet)
-    try await application(opened).test(.live) { client in
+    try await application(opened).test(.live) { _ in
       fleet.clock.advance(by: 300)
-      let heartbeat = try fleet.heartbeat()
-      let answer = try await client.post("/nodes/heartbeat", heartbeat)
-      #expect(answer.status == .ok)
+      _ = try await opened.queue.heartbeat(try fleet.heartbeat())
     }
   }
   fleet.clock.advance(by: -4)
   let restarted = try await start(directory, fleet)
   #expect(restarted.clockGuard.status == ClockStatus(state: .holding, highWater: marked, behindSeconds: 4))
-  try await application(restarted).test(.router) { client in
+  try await application(restarted).testInSession { client in
     let stale = try await client.post(
       "/nodes/heartbeat", try heartbeat(by: Fleet.otherMac, freshUntil: 2, before: marked, fleet))
     #expect(stale.problem?.reason == "expired")
@@ -196,7 +194,7 @@ private func heartbeat(by node: String, freshUntil seconds: Int64, before time: 
     requestID: UUID())
   guard case .pinned = pinning else { throw SessionSceneError.unexpected("not pinned") }
   let key = fleet.key(SessionScene.coordinatorID)
-  try await coordinator.application(responderKey: { _ in key }).test(.router) { client in
+  try await coordinator.application(responderKey: { _ in key }).testInSession { client in
     fleet.clock.advance(by: 300)
     #expect(try await client.post("/nodes/heartbeat", try fleet.heartbeat()).status == .ok)
     fleet.clock.advance(by: -4)
@@ -274,7 +272,8 @@ private func refusing(_ state: ClockState) throws -> Coordinator {
 }
 
 /// While the clock refuses new work, every operation but the health check answers 503 with the state's reason and
-/// `Retry-After`, before anything about the request is checked; the health check answers as ever. Publishing a clock
+/// `Retry-After`, before anything about the request is checked; the health check answers as ever. Each is sent as
+/// inside a session, which a signed request needs before the clock is looked at. Publishing a clock
 /// reset is gated in its handler instead, which answers the same for a reset of any node but the coordinator, as
 /// here, and takes one of its own (ClockResetTests).
 @Test(.timeLimit(.minutes(1)), arguments: [ClockState.behind, .unconfirmed])
@@ -284,7 +283,7 @@ func whileTheClockRefusesWorkEveryOperationButHealthIsUnavailable(state: ClockSt
   let operations = try routedOperations()
   #expect(operations.count == 30)
   let key = coordinator.fleet.key(SessionScene.coordinatorID)
-  try await coordinator.application(responderKey: { _ in key }).test(.router) { client in
+  try await coordinator.application(responderKey: { _ in key }).testInSession { client in
     for operation in operations {
       let response = try await client.execute(
         uri: operation.uri, method: operation.method,
@@ -305,11 +304,43 @@ func whileTheClockRefusesWorkEveryOperationButHealthIsUnavailable(state: ClockSt
   #expect(metrics.value(MetricCatalog.clockWorkRefusedTotal, ["operation": "getMetrics"]) == 1)
 }
 
+/// Outside a session, while the clock refuses new work, every operation that must travel in a session, a read or a
+/// signed request, is still refused `session_required` from its operation, ahead of the clock: what it may never be
+/// answered outside a session does not depend on the clock. Only the others answer for the clock.
+@Test(.timeLimit(.minutes(1)))
+func whileTheClockRefusesWorkAnOperationOnlyASessionCarriesIsRefusedForItsSessionOutsideOne() async throws {
+  let coordinator = try refusing(.behind)
+  let operations = try routedOperations()
+  let required = Set(RecordedHandlers.routes.values.filter { $0.use == .required }.map(\.operation))
+  #expect(required.isSuperset(of: ["listJobs", "getJob", "getMetrics", "reportHeartbeat", "claimJob"]))
+  try await coordinator.application().test(.router) { client in
+    for operation in operations where operation.id != "getHealth" {
+      let response = try await client.execute(
+        uri: operation.uri, method: operation.method,
+        headers: operation.mediaType.map { [.contentType: $0] } ?? [:],
+        body: operation.mediaType.map { _ in ByteBuffer(string: "x") })
+      if required.contains(operation.id) {
+        #expect(response.status == .unauthorized, "\(operation.id)")
+        #expect(response.problem?.reason == "session_required", "\(operation.id)")
+      } else {
+        #expect(response.status == .serviceUnavailable, "\(operation.id)")
+        #expect(response.problem?.reason == ClockState.behind.refusalReason, "\(operation.id)")
+      }
+    }
+  }
+  let metrics = coordinator.queue.metrics
+  let refusedForTheClock = Set(
+    metrics.series(MetricCatalog.clockWorkRefusedTotal).keys.compactMap { $0["operation"] })
+  #expect(refusedForTheClock.isDisjoint(with: required))
+  #expect(metrics.value(MetricCatalog.sessionRequiredTotal, ["operation": "listJobs"]) == 1)
+  #expect(metrics.series(MetricCatalog.metricsReadsTotal).isEmpty)
+}
+
 /// A coordinator behind its mark takes work again by itself once its clock is back.
 @Test(.timeLimit(.minutes(1))) func aCoordinatorBehindItsMarkAnswersAgainOnceItsClockIsBack() async throws {
   let coordinator = try refusing(.behind)
   let fleet = coordinator.fleet
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     let refused = try await client.post("/nodes/heartbeat", try fleet.heartbeat())
     #expect(refused.problem?.reason == "clock_behind")
     fleet.clock.advance(by: 600)
@@ -401,7 +432,7 @@ private struct NoBootClock: BootClock {
     queue: queue, clockGuard: clockGuard, alerts: alertSink(Logger(label: "test"), metrics: queue.metrics),
     configuration: .init(port: 0))
   let settle = ClockGuardSettings.defaults.stepSettleSeconds
-  try await application.test(.router) { client in
+  try await application.testInSession { client in
     #expect(try await client.post("/nodes/heartbeat", try fleet.heartbeat()).status == .ok)
     fleet.clock.advance(by: 3_600)
     let stepped = try await client.post("/nodes/heartbeat", try fleet.heartbeat(by: Fleet.otherMac))
@@ -702,7 +733,7 @@ func anOfferMadeAfterARefusalEndsLapsesOnTime(claim: ClaimAfterRefusal) async th
   fleet.clock.advance(by: -600)
   let log = CapturedLog()
   let opened = try await start(directory, fleet)
-  try await application(opened, log: log).test(.router) { client in
+  try await application(opened, log: log).testInSession { client in
     let first = try fleet.heartbeat()
     #expect(try await client.post("/nodes/heartbeat", first).status == .serviceUnavailable)
     let second = try fleet.heartbeat(by: Fleet.otherMac)

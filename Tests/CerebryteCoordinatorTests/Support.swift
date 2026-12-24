@@ -57,7 +57,6 @@ struct Coordinator {
     sessionSettings: SessionSettings = SessionSettings(),
     connectionSettings: ConnectionSettings = ConnectionSettings(),
     rateLimitSettings: RateLimitSettings = RateLimitSettings(), limits: SignedRequestLimits? = nil,
-    requireSessions: Bool = false,
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil
   ) throws -> some ApplicationProtocol {
     let logger =
@@ -69,7 +68,7 @@ struct Coordinator {
       sessionSettings: sessionSettings, connectionSettings: connectionSettings,
       rateLimitSettings: rateLimitSettings,
       limits: limits ?? self.limits(rateLimitSettings, logger: logger, alerts: alerts),
-      requireSessions: requireSessions, responderKey: responderKey, scrape: nil,
+      responderKey: responderKey, scrape: nil,
       clockResetRefusalLogWindow: CoordinatorServer.defaultClockResetRefusalLogWindow, logger: logger,
       services: [], onServerRunning: { _ in }, onScrapeListening: { _ in })
   }
@@ -127,6 +126,25 @@ final class CapturedLog: LogHandler, @unchecked Sendable {
 }
 
 let signedObjectMediaType = "application/vnd.cerebryte.signed-object"
+
+/// Runs `body` as a request inside a session runs: with `peer`, the session's peer, as the request's principal, as
+/// ``SessionDispatcher`` sets it around the operation's own handler. A signed request is checked on its own signature,
+/// whoever the peer is. A request the router's test framework answers in `body` carries it, since that framework
+/// answers in a child task of the caller's; a live server's does not. The frames themselves are tested in
+/// SessionAPITests and SessionDispatchTests.
+func inSession<T>(of peer: String = Fleet.laptop, _ body: () async throws -> T) async rethrows -> T {
+  try await RequestPrincipal.$current.withValue(peer) { try await body() }
+}
+
+extension ApplicationProtocol {
+  /// Tests the application through its router, as `test(.router, _:)` does, each request answered as inside a session
+  /// of `peer` (``inSession(of:_:)``).
+  func testInSession<Value>(
+    of peer: String = Fleet.laptop, _ test: @Sendable (any TestClientProtocol) async throws -> Value
+  ) async throws -> Value {
+    try await inSession(of: peer) { try await self.test(.router, test) }
+  }
+}
 
 extension TestClientProtocol {
   /// POSTs one signed object, exact bytes.

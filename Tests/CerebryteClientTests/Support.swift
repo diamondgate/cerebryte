@@ -217,6 +217,8 @@ final class SessionCoordinator: SessionCarrier {
     var refusesConnectionAfterRequests: Int?
     /// Throws on every hello, as a relay that blocks the handshake does.
     var blocksHellos = false
+    /// How long each responder hint takes to come back, in seconds of the scene's clock.
+    var responderTakes: TimeInterval = 0
     /// Forgets this many of the next hellos accepted before their finish arrives, as a restart between them does.
     var pendingToForget = 0
   }
@@ -267,6 +269,7 @@ final class SessionCoordinator: SessionCarrier {
   func responder() async throws -> CarrierAnswer<ResponderHint> {
     state.withLock { state in
       state.hints += 1
+      clock.advance(by: state.responderTakes)
       return .answer(ResponderHint(id: state.hint))
     }
   }

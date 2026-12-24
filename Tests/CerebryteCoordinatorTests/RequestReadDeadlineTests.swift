@@ -20,9 +20,10 @@ import Testing
 // The control API listener's bound on a connection's idle time, its deadline for reading a request whole, and the
 // connection closed when a request is answered before it has all arrived (docs/operations.md, "Connection limits").
 
-/// A request whose body never arrives whole: `POST /jobs` reads its body before it answers.
-private let unfinishedSubmission =
-  "POST /jobs HTTP/1.1\r\nHost: localhost\r\nContent-Type: \(signedObjectMediaType)\r\nContent-Length: 100000\r\n\r\n"
+/// A request whose body never arrives whole: `PUT /roster`, answered outside a session, reads its body before it
+/// answers.
+private let unfinishedPublication =
+  "PUT /roster HTTP/1.1\r\nHost: localhost\r\nContent-Type: \(signedObjectMediaType)\r\nContent-Length: 100000\r\n\r\n"
 
 private let api = ["listener": "api"]
 
@@ -89,7 +90,7 @@ private func deadlineLines(_ log: CapturedLog) -> [Logger.Metadata] {
     // The deadline runs from when the listener reads the head, after it was sent.
     var sent = ContinuousClock.now
     let received = try await trickle([
-      startedRequest(unfinishedSubmission, to: port), startedRequest(unfinishedSubmission, to: port),
+      startedRequest(unfinishedPublication, to: port), startedRequest(unfinishedPublication, to: port),
     ])
     #expect(ContinuousClock.now - sent >= .seconds(1))
     #expect(received.allSatisfy(isTimedOut), "\(received.map { String(decoding: $0, as: UTF8.self) })")
@@ -98,7 +99,7 @@ private func deadlineLines(_ log: CapturedLog) -> [Logger.Metadata] {
 
     coordinator.fleet.clock.advance(by: Double(RequestReadDeadline.logWindowSeconds))
     sent = ContinuousClock.now
-    #expect(try await trickle([startedRequest(unfinishedSubmission, to: port)]).allSatisfy(isTimedOut))
+    #expect(try await trickle([startedRequest(unfinishedPublication, to: port)]).allSatisfy(isTimedOut))
     #expect(ContinuousClock.now - sent >= .seconds(1))
     #expect(metrics.value(MetricCatalog.listenerReadDeadlineClosedTotal, api) == 3)
     try await eventually { metrics.value(MetricCatalog.listenerConnections, api) == 0 }
@@ -120,7 +121,7 @@ private func deadlineLines(_ log: CapturedLog) -> [Logger.Metadata] {
     let idle = try await heldConnection(to: port)
     let sent = ContinuousClock.now
     var slow: [RawConnection] = []
-    for _ in 1...15 { slow.append(try await startedRequest(unfinishedSubmission, to: port)) }
+    for _ in 1...15 { slow.append(try await startedRequest(unfinishedPublication, to: port)) }
     try await eventually { metrics.value(MetricCatalog.listenerConnections, api) == 16 }
 
     let waiting = WaitingRequest(to: port)
@@ -169,7 +170,7 @@ func aRefusedBodyStillBeingSentGetsItsWholeAnswerThenAnOrderlyClose() async thro
   let length = 4 << 20
   try await servingAPI(coordinator, settings(requestReadSeconds: 30)) { port in
     let connection = try await startedRequest(
-      "POST /jobs HTTP/1.1\r\nHost: localhost\r\nContent-Type: \(signedObjectMediaType)\r\nContent-Length: \(length)\r\n\r\n",
+      "PUT /roster HTTP/1.1\r\nHost: localhost\r\nContent-Type: \(signedObjectMediaType)\r\nContent-Length: \(length)\r\n\r\n",
       to: port)
     let answer = try await connection.sendWhileReceiving([UInt8](repeating: 0x61, count: length))
     #expect(answer.ending == .closed)
@@ -226,37 +227,42 @@ func aRefusedBodyStillBeingSentGetsItsWholeAnswerThenAnOrderlyClose() async thro
   }
 }
 
-/// A large body that arrives within the deadline, over many reads, is served, and its connection stays open.
+/// A large body that arrives within the deadline, over many reads, is served, and its connection stays open: a job
+/// submitted in a session, whose frame is the largest body a client sends.
 @Test(.timeLimit(.minutes(1))) func aLargeBodyWithinTheReadDeadlineIsServed() async throws {
-  let coordinator = try Coordinator()
-  let spec = try coordinator.fleet.jobSpec(payload: Data(repeating: 0x61, count: 600 << 10))
+  let scene = try await ServedScene()
+  let spec = try scene.fleet.jobSpec(payload: Data(repeating: 0x61, count: 600 << 10))
   #expect((512 << 10..<1 << 20).contains(spec.count))
-  try await servingAPI(coordinator, settings(requestReadSeconds: 10)) { port in
-    let client = TestClient(host: "127.0.0.1", port: port, configuration: .init(timeout: .seconds(20)))
-    client.connect()
-    let submitted = try await client.post(
-      "/jobs", headers: [.contentType: signedObjectMediaType], body: ByteBuffer(bytes: spec))
-    #expect(submitted.status == .created)
-    #expect(try await client.get("/health").status == .ok)
-    try await client.shutdown()
+  let key = scene.fleet.key(SessionScene.coordinatorID)
+  let app = try scene.coordinator.application(
+    .init(port: 0), connectionSettings: settings(requestReadSeconds: 10), responderKey: { _ in key })
+  try await app.test(.live) { client in
+    let session = try await client.openSession(try scene.initiator())
+    #expect(try await client.send(signed("POST", "/jobs", spec), in: session)?.status == 201)
+    #expect(try await client.execute(uri: "/health", method: .get).status == .ok)
   }
-  #expect(coordinator.queue.metrics.value(MetricCatalog.listenerReadDeadlineClosedTotal, api) == nil)
+  #expect(scene.coordinator.queue.metrics.value(MetricCatalog.listenerReadDeadlineClosedTotal, api) == nil)
 }
 
 /// A claim's request has all arrived before it waits for work, so the read deadline does not cut off the wait for
 /// its answer.
 @Test(.timeLimit(.minutes(1))) func aLongPollWaitingForItsAnswerOutlastsTheReadDeadline() async throws {
-  let coordinator = try Coordinator(sleeper: ContinuousClock())
-  let heartbeat = try coordinator.fleet.heartbeat()
-  let claim = try coordinator.fleet.claim(waitSeconds: 3)
-  let app = try coordinator.application(.init(port: 0), connectionSettings: settings(requestReadSeconds: 1))
+  let scene = try await ServedScene(sleeper: ContinuousClock())
+  let fleet = scene.fleet
+  let initiator = try scene.initiator(as: Fleet.mac)
+  let heartbeat = signed("POST", "/nodes/heartbeat", try fleet.heartbeat(rosterVersion: 2))
+  let claim = signed("POST", "/attempts/claim", try fleet.claim(waitSeconds: 3))
+  let key = fleet.key(SessionScene.coordinatorID)
+  let app = try scene.coordinator.application(
+    .init(port: 0), connectionSettings: settings(requestReadSeconds: 1), responderKey: { _ in key })
   try await app.test(.live) { client in
-    _ = try await client.post("/nodes/heartbeat", heartbeat)
+    let session = try await client.openSession(initiator)
+    #expect(try await client.send(heartbeat, in: session)?.status == 200)
     let started = ContinuousClock.now
-    #expect(try await client.post("/attempts/claim", claim).status == .noContent)
+    #expect(try await client.send(claim, in: session)?.status == 204)
     #expect(ContinuousClock.now - started >= .seconds(3))
   }
-  #expect(coordinator.queue.metrics.value(MetricCatalog.listenerReadDeadlineClosedTotal, api) == nil)
+  #expect(scene.coordinator.queue.metrics.value(MetricCatalog.listenerReadDeadlineClosedTotal, api) == nil)
 }
 
 // MARK: - Raw connections
