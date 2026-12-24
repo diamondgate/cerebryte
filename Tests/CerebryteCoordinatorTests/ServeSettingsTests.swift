@@ -159,17 +159,27 @@ import Testing
     #expect(process.lines.listens(on: "127.0.0.1:\(port)"))
   }
 
-  /// Ports taken every time end the launch, attempt by attempt, rather than waiting on a listener that never comes.
-  @Test(.timeLimit(.minutes(1))) func metricsPortsTakenEveryTimeFailTheLaunchPromptly() async throws {
+  /// Ports taken every time end the launch: each attempt's process exits with the refusal, and no attempt follows the
+  /// last. A retry with no limit is stopped, and failed, at the first launch too many.
+  @Test(.timeLimit(.minutes(1))) func metricsPortsTakenEveryTimeFailTheLaunch() async throws {
     let held = try HeldLoopbackPort(on: "127.0.0.1")
-    let started = ContinuousClock.now
-    await #expect(throws: LaunchedExecutable.LaunchFailed.self) {
-      _ = try await launchListening(on: "127.0.0.1", attempts: 3, ports: { held.port }) { port in
-        try launchServe(["--metrics-listen", "127.0.0.1:\(port)"])
+    let attempts = 3
+    var launched: [LaunchedExecutable] = []
+    let failure = await #expect(throws: LaunchedExecutable.LaunchFailed.self) {
+      _ = try await launchListening(on: "127.0.0.1", attempts: attempts, ports: { held.port }) { port in
+        try #require(launched.count < attempts, "launched again after the last attempt")
+        let process = try launchServe(["--metrics-listen", "127.0.0.1:\(port)"])
+        launched.append(process)
+        return process
       }
     }
-    let elapsed = ContinuousClock.now - started
-    #expect(elapsed < .seconds(15))
+    #expect(launched.count == attempts)
+    for process in launched {
+      #expect(try await process.exitStatus() == EXIT_FAILURE)
+      #expect(process.output.contains("Address already in use"))
+    }
+    let taken = Array(repeating: held.port, count: attempts)
+    #expect(failure?.reason == "every port tried on 127.0.0.1 was taken first: \(taken)")
   }
 #endif
 
