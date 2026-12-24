@@ -75,7 +75,7 @@ public enum RosterRejection: Error, Equatable, Sendable {
   case invalidSchedulingBounds
   /// The `relay` record's id is not 32 lowercase hex digits or is the id of an identity in this roster or an earlier
   /// one of its chain, or its origins are not one to four distinct origins of the grammar in docs/spec/roster.md,
-  /// "Relay".
+  /// "Relay"; or an identity has the id of the relay of this roster or an earlier one.
   case invalidRelay
   /// An identity's `relay` mark is empty, out of order or repeats a use, or has a use its kind may not have.
   case invalidRelayUse
@@ -179,6 +179,8 @@ public struct VerifiedRoster: SignerDirectory {
   fileprivate let entries: [String: DirectoryEntry]
   /// The UTF-8 bytes of every identity id this roster or an earlier one of its chain lists: no relay may take one.
   fileprivate let listedIDs: Set<[UInt8]>
+  /// The UTF-8 bytes of every relay id this roster or an earlier one of its chain names: no identity may take one.
+  fileprivate let relayIDs: Set<[UInt8]>
 
   public var rosterVersion: UInt64 { document.version }
   public var rosterContentHash: Data { contentHash }
@@ -335,12 +337,14 @@ public struct RosterVerifier: Sendable {
     }
     // Every chain is verified from its first roster, so `current` carries the ids of all the rosters before it.
     let listedIDs = (current?.listedIDs ?? []).union(document.identities.map { Array($0.id.utf8) })
-    let entries = try validate(document, at: header.issuedAt, listedIDs: listedIDs)
+    let relayIDs = (current?.relayIDs ?? []).union(document.relay.map { [Array($0.id.utf8)] } ?? [])
+    let entries = try validate(document, at: header.issuedAt, listedIDs: listedIDs, relayIDs: relayIDs)
     return CheckedRoster(
       pending: VerifiedRoster(
         document: document, contentHash: checked.object.contentHash,
         acceptedUnderDevelopmentKey: isDevelopment,
-        encoded: encoded, issuedAt: header.issuedAt, entries: entries, listedIDs: listedIDs),
+        encoded: encoded, issuedAt: header.issuedAt, entries: entries, listedIDs: listedIDs,
+        relayIDs: relayIDs),
       checked: checked, verifier: verifier, checkedBy: instance)
   }
 
@@ -464,9 +468,11 @@ public struct RosterVerifier: Sendable {
 
   /// Structural checks; returns the parsed keys by identity id.
   ///
-  /// - Parameter listedIDs: the identity ids of `document` and of every roster before it in the chain.
+  /// - Parameters:
+  ///   - listedIDs: the identity ids of `document` and of every roster before it in the chain.
+  ///   - relayIDs: the relay ids of `document` and of every roster before it in the chain.
   private func validate(
-    _ document: RosterDocument, at issuedAt: Int64, listedIDs: Set<[UInt8]>
+    _ document: RosterDocument, at issuedAt: Int64, listedIDs: Set<[UInt8]>, relayIDs: Set<[UInt8]>
   ) throws(RosterRejection) -> [String: DirectoryEntry] {
     guard SignatureSuite.supported.contains(SignatureSuite(rawValue: document.minimumSuite)) else {
       throw .unsupportedMinimumSuite
@@ -534,6 +540,10 @@ public struct RosterVerifier: Sendable {
     if let recoveryKey = document.recoveryKey { _ = try keys.register(recoveryKey.publicKey) }
     if let scheduling = document.scheduling { try check(scheduling) }
     if let relay = document.relay { try check(relay, listedIDs: listedIDs) }
+    // The other way round: no identity takes an id the chain gave a relay, even once the relay is gone.
+    guard !document.identities.contains(where: { relayIDs.contains(Array($0.id.utf8)) }) else {
+      throw .invalidRelay
+    }
     try checkLiveness(document, at: issuedAt)
     return entries
   }

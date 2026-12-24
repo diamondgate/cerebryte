@@ -764,6 +764,37 @@ func noReservedIDCanBeARelayID(id: String) throws {
     try fleet.signedByDevelopmentKey(relayed, rosterVersion: 2), current: second, highestEpochSeen: 1)
 }
 
+/// The other way round: no identity takes an id an earlier roster of the chain gave the relay, once the relay is
+/// gone, when a roster arrives and when a stored chain is verified again.
+@Test(.timeLimit(.minutes(1))) func anIdentityIDThatAnEarlierRosterGaveTheRelayIsRefused() throws {
+  let fleet = try RosterFixture()
+  let verifier = try fleet.developmentVerifier()
+  var genesis = try fleet.genesis()
+  genesis.relay = RosterRelay(id: relayID, origins: ["https://relay.example.com"])
+  let firstObject = try fleet.signedByDevelopmentKey(genesis)
+  let first = try verifier.verify(firstObject, current: nil, highestEpochSeen: 0)
+  var removed = first.document
+  removed.version = 2
+  removed.previousHash = first.contentHash
+  removed.relay = nil
+  let secondObject = try fleet.signedByDevelopmentKey(removed, rosterVersion: 1)
+  let second = try verifier.verify(secondObject, current: first, highestEpochSeen: 1)
+  var taken = second.document
+  taken.version = 3
+  taken.previousHash = second.contentHash
+  taken.identities[2].id = relayID
+  let third = try fleet.signedByDevelopmentKey(taken, rosterVersion: 2)
+  #expect(throws: RosterRejection.invalidRelay) {
+    try verifier.verify(third, current: second, highestEpochSeen: 1)
+  }
+  let reloaded = try verifier.reverify(
+    secondObject, current: try verifier.reverify(firstObject, current: nil))
+  #expect(throws: RosterRejection.invalidRelay) { try verifier.reverify(third, current: reloaded) }
+  taken.identities[2].id = "f" + relayID.dropFirst()
+  _ = try verifier.verify(
+    try fleet.signedByDevelopmentKey(taken, rosterVersion: 2), current: second, highestEpochSeen: 1)
+}
+
 /// Swift strings compare by canonical equivalence, so two spellings of one name are equal as strings; origins
 /// are compared as bytes.
 @Test(.timeLimit(.minutes(1))) func relayOriginsAreDistinctByTheirBytes() {
