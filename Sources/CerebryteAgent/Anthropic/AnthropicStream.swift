@@ -20,6 +20,9 @@ public struct AnthropicStreamAssembler: Sendable {
     "cyber", "bio", "frontier_llm", "reasoning_extraction", "general_harms", "cryptanalysis",
   ]
 
+  /// The stop reasons a reply can have only once every one of its blocks is closed.
+  private static let wholeBlockStopReasons: Set = ["end_turn", "tool_use", "pause_turn"]
+
   private var isStarted = false
   private var isStopped = false
   /// Set by the first `message_delta`, after which no block may follow.
@@ -120,7 +123,7 @@ public struct AnthropicStreamAssembler: Sendable {
 
   private mutating func closeBlock(_ payload: JSONValue) throws(ProviderError) {
     try requireOpenBlock(payload)
-    if let block = try open?.closed() { blocks.append(block) }
+    if let block = open?.closed() { blocks.append(block) }
     open = nil
   }
 
@@ -139,12 +142,13 @@ public struct AnthropicStreamAssembler: Sendable {
     return usage(payload["usage"])
   }
 
-  /// A block still open here is left out: it was cut off, and the API says not to send it back. Only a stop that
-  /// cuts a reply short leaves one open; after any other, part of the stream was lost.
+  /// A block still open here was cut off. The API says not to send it back, so it is left out, apart from what
+  /// `keptOpenBlock` keeps. After a stop reason that promises whole blocks, part of the stream was lost.
   private mutating func finish() throws(ProviderError) -> [ModelEvent] {
     try requireMessage()
     guard let stop else { throw .malformedStream("no stop reason") }
-    if open != nil, [.toolUse, .endTurn, .pauseTurn].contains(stop) {
+    // By the name on the wire: `stop` reads every name the client does not know as a normal end.
+    if open != nil, let stopReason, Self.wholeBlockStopReasons.contains(stopReason) {
       throw .malformedStream("a block is still open")
     }
     isStopped = true
@@ -153,7 +157,12 @@ public struct AnthropicStreamAssembler: Sendable {
     case .refusal, .schemaFailure:
       return [.stop(stop)]
     case .endTurn, .toolUse, .maxTokens, .pauseTurn:
+      if let block = keptOpenBlock(at: stop) { blocks.append(block) }
       let kept = blocksToSendBack()
+      // Only of the kept blocks: one that is discarded is never sent back.
+      guard !kept.contains(where: \.lacksSignature) else {
+        throw .malformedStream("thinking without a signature")
+      }
       var events = kept.compactMap(\.call)
       if !kept.isEmpty {
         let content = JSONValue.array(kept.map { .object($0.content) })
@@ -161,6 +170,23 @@ public struct AnthropicStreamAssembler: Sendable {
       }
       events.append(.stop(stop))
       return events
+    }
+  }
+
+  /// What is kept of the block still open. A `fallback` block arrives whole in its start and marks what must not
+  /// be sent back, closed or not. Text is kept at a normal end, which with a block open is `stop_sequence` or a
+  /// stop reason added since; not when it is only whitespace, which the API may refuse and was never sent.
+  private func keptOpenBlock(at stop: StopReason) -> Block? {
+    guard let open else { return nil }
+    let block = open.closed()
+    switch open.type {
+    case "fallback": return block
+    case "text" where stop == .endTurn:
+      guard case .string(let text) = block.content["text"],
+        text.unicodeScalars.contains(where: { !$0.properties.isWhitespace })
+      else { return nil }
+      return block
+    default: return nil
     }
   }
 
@@ -255,6 +281,12 @@ private struct Block {
   var type: String {
     if case .string(let type) = content["type"] { type } else { "" }
   }
+
+  /// A thinking block without its signature, which the API refuses when it is sent back.
+  var lacksSignature: Bool {
+    guard type == "thinking" else { return false }
+    return if case .string(let signature) = content["signature"] { signature.isEmpty } else { true }
+  }
 }
 
 /// A block whose `content_block_stop` has not arrived: its start, and what its deltas have added.
@@ -302,9 +334,8 @@ private struct OpenBlock {
   }
 
   /// The finished block. A tool call's input is read only now, since it arrives in pieces that need not be JSON;
-  /// one that cannot be read goes back as an empty object, the API taking nothing else there. A thinking block
-  /// needs its signature, without which the API refuses it when it is sent back.
-  func closed() throws(ProviderError) -> Block {
+  /// one that cannot be read goes back as an empty object, the API taking nothing else there.
+  func closed() -> Block {
     var content = content
     for (key, added) in [("text", text), ("thinking", thinking), ("signature", signature)]
     where !added.isEmpty {
@@ -312,11 +343,6 @@ private struct OpenBlock {
         content[key] = .string(start + added)
       } else {
         content[key] = .string(added)
-      }
-    }
-    if type == "thinking" {
-      guard case .string(let signature) = content["signature"], !signature.isEmpty else {
-        throw .malformedStream("thinking without a signature")
       }
     }
     var problem: String?

@@ -279,6 +279,24 @@ func supportedParameterKindsAreAccepted(kind: Parameter.Kind) throws {
       ]))
 }
 
+/// What the model wrote goes back as it wrote it, whitespace alone included, with the provider's own content or
+/// without it.
+@Test(.timeLimit(.minutes(1))) func whitespaceOnlyAssistantTextIsSentBackUnchanged() throws {
+  let blocks = JSONValue.array([textBlock(" \n\t")])
+  let history = [
+    operatorText("Hi"),
+    ModelMessage(role: .assistant, parts: [.text(" \n\t")], providerContent: ["anthropic": blocks]),
+    operatorText("Again"),
+    ModelMessage(role: .assistant, parts: [.text(" \n\t")]),
+    operatorText("More"),
+  ]
+
+  let messages = try body(of: request(messages: history))["messages"]
+
+  let reply = JSONValue.object(["role": .string("assistant"), "content": blocks])
+  #expect(messages == .array([userText("Hi"), reply, userText("Again"), reply, userText("More")]))
+}
+
 /// A reply of nothing but a `fallback` block has nothing left to send to a model without the beta, and the API
 /// refuses an empty assistant message, so it is left out and the operator messages around it go as one.
 @Test(.timeLimit(.minutes(1))) func assistantMessageWithNothingLeftIsLeftOut() throws {
