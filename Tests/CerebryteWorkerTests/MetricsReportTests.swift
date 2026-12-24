@@ -77,6 +77,21 @@ private let admitted = ["result": "admitted", "reason": "none"]
   #expect(second.value("worker_offers_total", admitted) == 2)
 }
 
+/// A report held back for a roster past the bound is followed by a new one after the back-off, which settles the
+/// round once accepted.
+@Test(.timeLimit(.minutes(1))) func aReportHeldBackIsFollowedByANewOne() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let round = Task { try await engine.reportMetrics() }
+  let first = try await setup.nextReport()
+  first.answer(.heldBack)
+  try await setup.advanceSleeper(by: .seconds(1))
+  let second = try await setup.nextReport()
+  #expect(try second.report.sequence == 2)
+  second.answer(.accepted)
+  try await value(of: round)
+}
+
 /// A report that gets no answer is not kept: after the back-off a new one goes, with the totals counted meanwhile.
 @Test(.timeLimit(.minutes(1))) func anUnansweredReportIsFollowedByACompleteOne() async throws {
   let setup = try EngineSetup()

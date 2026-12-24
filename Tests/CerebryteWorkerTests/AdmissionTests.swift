@@ -178,6 +178,23 @@ func aStartRefusedDefinitivelyDropsTheAttempt(status: Int, reason: String) async
   #expect(try setup.events().contains { $0.event == .dropped && $0.reason == reason })
 }
 
+/// A start held back for a roster past the bound is sent again unchanged, and the attempt is told started once it is
+/// accepted.
+@Test(.timeLimit(.minutes(1))) func aStartHeldBackIsSentAgain() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let offer = try setup.fleet.offer(try setup.fleet.diagnosticSpec())
+  #expect(try await engine.admit(offer) == .admitted)
+  let start = Task { try await engine.start(offer.reference) }
+  let first = try await setup.transport.next()
+  first.answer(.heldBack)
+  try await setup.advanceSleeper(by: .milliseconds(500))
+  let second = try await setup.transport.next()
+  #expect(second.request.object == first.request.object)
+  second.answer(.accepted)
+  #expect(try await value(of: start) == .toldStarted)
+}
+
 /// A start with no answer is sent again unchanged while valid, then signed afresh; `roster_changed` resends it.
 @Test(.timeLimit(.minutes(1))) func aStartIsResentUnchangedWhileValid() async throws {
   let setup = try EngineSetup()
