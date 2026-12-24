@@ -51,8 +51,11 @@ info:
     `optional` one only inside a session; `vault-local` ones only on the vault
     node; `direct` ones only by a direct connection to the coordinator, never
     through a relay, inside a session or outside one. Enrollment is `direct`
-    (docs/spec/enrollment.md, "Routing"). A request's origin is the listener
-    it arrived on, which the coordinator knows from where it took it, never
+    (docs/spec/enrollment.md, "Routing"). The coordinator's own listener is
+    on one address, a loopback one or one beyond loopback, and answers the
+    same on either: no answer depends on a caller's address. A request's origin
+    is the listener it arrived on, which the coordinator knows from where it
+    took it, never
     anything the request or its client claims; a session has the origin of
     its hello, and a frame from another origin is answered as one of no
     session. What its origin may not ask is refused 400

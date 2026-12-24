@@ -1,6 +1,6 @@
 # Sessions
 
-Status: the library is implemented in `CerebryteSession` (the handshake, the two contexts, frames and their messages, and both sides' state), with test vectors in [`spec/vectors/session.json`](../../spec/vectors/session.json). The coordinator answers handshakes and serves sessions over its API ([Over the API](#over-the-api)). The initiator's side is built in the `CerebryteSessionClient` library ([The client](#the-client)), and the `cerebryte` command-line client uses it ([cli.md](../cli.md)), carrying it over the API to a coordinator on the same Mac.
+Status: the library is implemented in `CerebryteSession` (the handshake, the two contexts, frames and their messages, and both sides' state), with test vectors in [`spec/vectors/session.json`](../../spec/vectors/session.json). The coordinator answers handshakes and serves sessions over its API ([Over the API](#over-the-api)). The initiator's side is built in the `CerebryteSessionClient` library ([The client](#the-client)), and the `cerebryte` command-line client uses it ([cli.md](../cli.md)), carrying it over the API to a coordinator on the same Mac or, on a listener beyond loopback, on another.
 
 A session carries API requests and their responses between an initiator (a client, such as an operator's device) and a responder (the coordinator), encrypted end to end. The session is opened by a signed three-message handshake and carried in two HPKE ([RFC 9180](https://www.rfc-editor.org/rfc/rfc9180)) contexts, one in each direction.
 

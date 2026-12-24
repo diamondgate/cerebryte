@@ -1,6 +1,6 @@
 # Architecture
 
-Status: designed; partly implemented at M0: signed objects, rosters (verification, storage, catch-up and checkpoints), sealed job payloads, the coordinator's job queue and API, enrollment of workers, the coordinator and operator devices with keys in the Secure Enclave, encrypted sessions, the worker agent, which runs diagnostic jobs for a coordinator on its own Mac, and the CLI's first commands. See each page's status line.
+Status: designed; partly implemented at M0: signed objects, rosters (verification, storage, catch-up and checkpoints), sealed job payloads, the coordinator's job queue and API, enrollment of workers, the coordinator and operator devices with keys in the Secure Enclave, encrypted sessions, the worker agent, which runs diagnostic jobs for a coordinator on its own Mac or another, the coordinator's listener on loopback or on one address beyond it, and the CLI's first commands. See each page's status line.
 
 ## Goals
 
@@ -128,6 +128,36 @@ sequenceDiagram
   W-->>Q: signed heartbeats, status,<br/>signed log head
   C->>W: fetch logs, served from the worker
 ```
+
+## The direct listener
+
+The coordinator's control API listens on one address. By default that is a loopback address, so only processes on the coordinator's own Mac reach it. Given `serve --host` with one address of one of the Mac's interfaces, it listens there instead, so workers and operator devices on other Macs reach it directly, over the local network or an operator VPN. It never binds a wildcard, which would listen on every interface, including ones nobody chose, nor a name, which says nothing of the interface it would be ([Operations](operations.md#coordinator-settings)).
+
+Where it listens changes who can reach it, never what it answers. No caller is trusted for its address, and the network is trusted with nothing but carrying the traffic. Every read and every signed request travels inside an encrypted session, except four signed objects that authenticate themselves: the directory read, which a client needs before it can check a handshake, and the authority's roster, roster checkpoint and clock reset. Outside a session it answers only those, the handshake, enrollment and the health check ([session.md](spec/session.md#use)). The connection limits hold on either listener ([Operations](operations.md#connection-limits)).
+
+```mermaid
+flowchart TD
+  W["Worker<br/>on another Mac"] --> L
+  D["Operator device<br/>on another Mac"] --> L
+  L["Direct listener:<br/>one address, plain HTTP"] --> B["Connection limits:<br/>total, per peer,<br/>read deadline, idle,<br/>write stall"]
+  B --> R{"Inside a<br/>session?"}
+  R -- "yes" --> S["Frame opened under<br/>the session's keys,<br/>answered by the<br/>operation's handler"]
+  R -- "no" --> E{"Handshake, enrollment,<br/>health, or a signed<br/>exception?"}
+  E -- "yes" --> X["Answered: each is<br/>public or checks itself"]
+  E -- "no" --> N["401 session_required,<br/>before the body is read"]
+  S --> Q["Queue and scheduling"]
+  X --> Q
+```
+
+### What someone on the network can and cannot do
+
+Someone who can reach the listener's address, or see and change its traffic, on the local network or the VPN:
+
+- **Can read** what travels outside a session: the hello and the accept of each handshake, which show the fleet id and both parties' roster ids; the rosters and checkpoints of directory reads and of the authority's publications, with every identity's id, kind, owner, device class, labels, roles and public keys, and the nodes' prekeys; enrollment's token and request ids; and the size and timing of every frame ([session.md](spec/session.md)). So keep roster ids random and labels free of anything you would not show there.
+- **Can deny service.** It can hold connections open up to the listener's limit, so that new connections wait until those close; clients already holding their connections ride through. It can reset or drop connections to break single exchanges, and delay traffic, which widens clock estimates until a node is too uncertain to be given work: a denial, as dropping its traffic is. With a token id it saw, it can use up the token's one request before the device sends, and with a request id, read the sealed enrollment response. It can stop an `enroll`, or let it go on, by changing the unsigned clock times of the enrollment authority read ([time.md](spec/time.md#enrollment)). Each kind of junk it sends is refused, counted and bounded ([Operations](operations.md#connection-limits)).
+- **Cannot** read a request, an answer or a job's payload inside a session; forge an answer, a roster, a result or a time measured in a session; end a session by sending frames into it; spend an identity's request or handshake budget without its key; or enroll a device, approve an enrollment, or replace an answer.
+
+Everything it can do costs availability or reads metadata. Nothing it can do gives it control, which the signatures and the session keys keep.
 
 ## Clients and interfaces
 
