@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 #if canImport(Darwin)
   import Darwin
@@ -9,46 +10,68 @@ import Foundation
 #endif
 
 /// One of the package's own executables, run as a real process by a test. Its standard output and error go to one
-/// file, read as it grows. It is stopped by its PID when the test stops it or releases it, before anything it was
-/// given to keep, such as its state directory, is released.
+/// file, read as it grows. It is stopped by its PID when the test stops it, and killed when the test releases it, or
+/// when the test process dies without doing either. Anything it was given to keep, such as its state directory, is
+/// not released before it has exited.
 public final class LaunchedExecutable {
   public let arguments: [String]
   private let process: Process
   private let outputPath: String
-  private let kept: AnyObject?
+  private let exit = ExitLatch()
+  private let kept: Kept
 
   /// Starts `name`, from the products directory the tests were built into, with `arguments`; its output goes to a
-  /// file in `outputDirectory`. `keeping` is held until the process has stopped. With a `descriptorLimit`, the
-  /// process may open no more descriptors than that: a shell sets its soft limit, leaving the hard one as it is, and
-  /// becomes the process, so its PID is the process's own.
-  public init(
+  /// file in `outputDirectory`. `keeping` is held until the process has stopped. A shell starts the watchdog that
+  /// ends the process with this one, then becomes the process, so its PID is the process's own. With a
+  /// `descriptorLimit`, the process may open no more descriptors than that: the shell sets its soft limit, leaving
+  /// the hard one as it is.
+  public convenience init(
     _ name: String, arguments: [String], outputIn outputDirectory: TemporaryDirectory,
     keeping: AnyObject? = nil, descriptorLimit: Int64? = nil
   ) throws {
-    let executable = try Self.path(of: name)
+    try self.init(
+      executableAt: Self.path(of: name), arguments: arguments, outputIn: outputDirectory, keeping: keeping,
+      descriptorLimit: descriptorLimit)
+  }
+
+  /// As the public initializer, for an executable at any path, such as a system tool the harness is tested with.
+  package init(
+    executableAt executable: String, arguments: [String], outputIn outputDirectory: TemporaryDirectory,
+    keeping: AnyObject? = nil, descriptorLimit: Int64? = nil
+  ) throws {
+    let name = URL(fileURLWithPath: executable).lastPathComponent
     self.arguments = arguments
     outputPath = outputDirectory.file("\(name)-\(UUID().uuidString).log")
     guard FileManager.default.createFile(atPath: outputPath, contents: nil),
       let output = FileHandle(forWritingAtPath: outputPath)
     else { throw LaunchFailed(reason: "could not make \(outputPath)") }
     defer { try? output.close() }
+    let limit = descriptorLimit.map { "ulimit -S -n \($0) && " } ?? ""
     process = Process()
-    if let descriptorLimit {
-      process.executableURL = URL(fileURLWithPath: "/bin/sh")
-      process.arguments =
-        ["-c", "ulimit -S -n \(descriptorLimit) && exec \"$0\" \"$@\"", executable] + arguments
-    } else {
-      process.executableURL = URL(fileURLWithPath: executable)
-      process.arguments = arguments
+    process.executableURL = URL(fileURLWithPath: "/bin/sh")
+    process.arguments = ["-c", "\(endingWithItsParent)\n\(limit)exec \"$0\" \"$@\"", executable] + arguments
+    // Nothing is written to it: it reaches its end when this process closes it or dies. Closed on exec, so that
+    // no other process launched meanwhile holds it open.
+    let lifeline = Pipe()
+    guard fcntl(lifeline.fileHandleForWriting.fileDescriptor, F_SETFD, FD_CLOEXEC) == 0 else {
+      throw LaunchFailed(reason: "could not keep the watchdog's pipe from other processes")
     }
-    process.standardInput = FileHandle.nullDevice
+    process.standardInput = lifeline
     process.standardOutput = output
     process.standardError = output
-    kept = keeping
+    kept = Kept(keeping)
+    // The handler holds `kept` until the process has exited, however soon this object is released.
+    process.terminationHandler = { [exit, kept] process in
+      try? lifeline.fileHandleForWriting.close()
+      exit.record(process.terminationStatus)
+      withExtendedLifetime(kept) {}
+    }
     try process.run()
   }
 
-  deinit { stop() }
+  deinit {
+    if isRunning { kill(processIdentifier, SIGKILL) }
+  }
 
   /// The package's executable `name`, built beside the test bundle by `swift build --build-tests`.
   public static func path(of name: String) throws -> String {
@@ -61,7 +84,7 @@ public final class LaunchedExecutable {
     return path
   }
 
-  public var isRunning: Bool { process.isRunning }
+  public var isRunning: Bool { exit.status == nil }
 
   public var processIdentifier: Int32 { process.processIdentifier }
 
@@ -89,10 +112,10 @@ public final class LaunchedExecutable {
   ) async throws -> [LogLine] {
     let deadline = ContinuousClock.now.advanced(by: timeout)
     while true {
-      let running = process.isRunning
+      let status = exit.status
       let lines = lines
       if condition(lines) { return lines }
-      guard running else { throw Ended(status: process.terminationStatus, output: output) }
+      if let status { throw Ended(status: status, output: output) }
       guard ContinuousClock.now < deadline else { throw NotLogged(output: output) }
       try await Task.sleep(for: .milliseconds(20))
     }
@@ -102,14 +125,14 @@ public final class LaunchedExecutable {
   /// stopped, and fails with what it wrote.
   public func exitStatus(within timeout: Duration = testWaitLimit) async throws -> Int32 {
     let deadline = ContinuousClock.now.advanced(by: timeout)
-    while process.isRunning {
+    while true {
+      if let status = exit.status { return status }
       guard ContinuousClock.now < deadline else {
-        stop()
+        try await stop()
         throw StillRunning(output: output)
       }
       try await Task.sleep(for: .milliseconds(20))
     }
-    return process.terminationStatus
   }
 
   /// `name` with `arguments`, run to its exit within `timeout`: its status and everything it wrote.
@@ -121,15 +144,15 @@ public final class LaunchedExecutable {
     return (try await process.exitStatus(within: timeout), process.output)
   }
 
-  /// Ends the process if it still runs: SIGTERM, then SIGKILL if it has not exited within 5 s.
-  public func stop() {
-    guard process.isRunning else { return }
-    let pid = process.processIdentifier
-    kill(pid, SIGTERM)
-    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-    while process.isRunning, ContinuousClock.now < deadline { usleep(10_000) }
-    if process.isRunning { kill(pid, SIGKILL) }
-    process.waitUntilExit()
+  /// Ends the process if it still runs: SIGTERM, then SIGKILL if it has not exited within 5 s. Returns once it has
+  /// exited, holding no thread while it waits, and not ended early by cancellation. One not seen to exit within
+  /// `testWaitLimit` of SIGKILL fails.
+  public nonisolated(nonsending) func stop() async throws {
+    guard isRunning else { return }
+    kill(processIdentifier, SIGTERM)
+    if await exit.wait(within: .seconds(5)) { return }
+    kill(processIdentifier, SIGKILL)
+    guard await exit.wait(within: testWaitLimit) else { throw NotStopped(output: output) }
   }
 
   public struct LaunchFailed: Error, CustomStringConvertible {
@@ -155,6 +178,76 @@ public final class LaunchedExecutable {
   public struct StillRunning: Error, CustomStringConvertible {
     public let output: String
     public var description: String { "still running, so stopped:\n\(output)" }
+  }
+
+  /// The process was killed, and its exit was not seen in time.
+  public struct NotStopped: Error, CustomStringConvertible {
+    public let output: String
+    public var description: String { "killed, but not seen to exit:\n\(output)" }
+  }
+}
+
+/// Shell commands run before the shell becomes the executable, leaving a child of it behind: a watchdog that reads
+/// the pipe on standard input to its end, then kills its parent, if it still has the one it started under. The end
+/// comes when the test process dies, or, after the executable has exited and the watchdog has another parent, when
+/// the test process closes the pipe. The executable itself gets `/dev/null` as standard input.
+private let endingWithItsParent = """
+  exec 3<&0 0</dev/null
+  (
+    exec >/dev/null 2>&1
+    watchdog=$(exec sh -c 'echo "$PPID"')
+    while read -r _; do :; done <&3
+    [ "$(ps -o ppid= -p "$watchdog" | tr -d ' ')" = "$$" ] && kill -KILL "$$"
+  ) &
+  exec 3<&-
+  """
+
+/// An object a launched process was given to keep, held until it has exited. Never used, only released, so it may
+/// be released on the thread that reports the exit.
+private struct Kept: @unchecked Sendable {
+  private let object: AnyObject?
+
+  init(_ object: AnyObject?) { self.object = object }
+}
+
+/// The exit of a launched process, recorded once by its termination handler. Tasks wait for it without holding a
+/// thread, so nothing waits on the run loop of the thread that launched the process.
+package final class ExitLatch: Sendable {
+  private struct State {
+    var status: Int32?
+    var waiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
+  }
+
+  private let state = Mutex(State())
+
+  package init() {}
+
+  package var status: Int32? { state.withLock { $0.status } }
+
+  package func record(_ status: Int32) {
+    let waiters = state.withLock { state in
+      state.status = status
+      defer { state.waiters = [:] }
+      return Array(state.waiters.values)
+    }
+    for waiter in waiters { waiter.resume(returning: true) }
+  }
+
+  /// Whether the exit is recorded within `timeout`. The bound is timed on a dispatch queue, so it holds with every
+  /// thread of the cooperative pool busy, and through cancellation.
+  package nonisolated(nonsending) func wait(within timeout: Duration) async -> Bool {
+    let id = UUID()
+    return await withCheckedContinuation { continuation in
+      let recorded = state.withLock { state in
+        if state.status != nil { return true }
+        state.waiters[id] = continuation
+        return false
+      }
+      guard !recorded else { return continuation.resume(returning: true) }
+      DispatchQueue.global().asyncAfter(deadline: .now() + timeout / .seconds(1)) {
+        self.state.withLock { $0.waiters.removeValue(forKey: id) }?.resume(returning: false)
+      }
+    }
   }
 }
 
