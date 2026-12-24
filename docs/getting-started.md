@@ -136,6 +136,8 @@ F="$HOME/cerebryte-dev-fleet"
 swift run cerebryte-dev enrollment prekey --dir "$F" --send
 ```
 
+`--send` hands each signed object to the coordinator and fails the command on any refusal but one. While the coordinator runs as many signature checks as it allows, it refuses an object 503 `verification_busy` before checking it, and `--send` sends the same bytes again, up to three times, after the `Retry-After` the refusal gives, from one second to five ([Operations](operations.md#the-cap-on-verifications)).
+
 Then issue a token for the coordinator and hand the bundle to it, on its own state directory. Give every device a random id: `enrollment random-id` prints one, alone on standard output, so that the shell keeps it and gives the same id to the token and to the device's `enroll`, and the bundle can be piped from one to the other. A roster id is readable by others: session hellos show it to anyone who can see them, such as a relay, and the rosters, which travel in the clear outside a session, show it to anyone who can see a direct connection's traffic, with each identity's owner, device class, labels and roles ([session.md](spec/session.md)). So keep anything you would not show there out of all of them. An id of your own that describes the device, such as `coordinator-1`, is for local development only. `enrollment token` without `--id` also issues the token for a random id, which it shows on standard error, but then the id must be carried to the device by hand.
 
 ```sh

@@ -313,13 +313,17 @@ private func parsedRequestID(_ text: String) throws -> UUID {
 }
 
 /// Sends `object` to `path`, notes the status on standard error, and answers the body of a success; anything else
-/// is printed and fails the command.
+/// is printed and fails the command. A refusal `verification_busy` is sent again, a few times, after the wait it
+/// gives (``LoopbackCoordinator/sendWhileBusy(_:to:method:retrying:sleep:)``).
 @discardableResult
 private func publish(
   _ object: Data, to path: String, at coordinator: LoopbackCoordinator, method: String = "PUT"
 ) async throws -> Data {
-  let answer = try await coordinator.send(object, to: path, method: method)
-  printNote("Sent to \(coordinator.url.absoluteString)\(path): \(answer.status)")
+  let target = "\(coordinator.url.absoluteString)\(path)"
+  let answer = try await coordinator.sendWhileBusy(object, to: path, method: method) { wait in
+    printNote("Sent to \(target): 503 verification_busy; sending again in \(wait) s")
+  }
+  printNote("Sent to \(target): \(answer.status)")
   guard (200..<300).contains(answer.status) else {
     printNote(String(decoding: answer.body, as: UTF8.self))
     throw ExitCode.failure

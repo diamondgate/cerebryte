@@ -629,3 +629,81 @@ private final class RecordingReply: URLProtocol, @unchecked Sendable {
   #expect(help.contains("The device's class."))
   #expect(!help.contains("device's device class"))
 }
+
+/// `--send` sends a signed object the coordinator refused `verification_busy` again, the same bytes, up to three times,
+/// each after the `Retry-After` the refusal gives, from one second to five: the coordinator checked and recorded
+/// nothing of it. Any other refusal, and a fourth busy one, is the answer.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    ("/busy/2/1/verification_busy", 200, 3, [1, 1]), ("/busy/4/1/verification_busy", 503, 4, [1, 1, 1]),
+    ("/busy/1/60/verification_busy", 200, 2, [5]), ("/busy/1/none/verification_busy", 200, 2, [1]),
+    ("/busy/1/1/store_unavailable", 503, 1, []),
+  ] as [(String, Int, Int, [Int64])])
+func aSignedObjectRefusedBusyIsSentAgainAFewTimes(path: String, status: Int, sent: Int, waits: [Int64])
+  async throws
+{
+  let configuration = URLSessionConfiguration.ephemeral
+  configuration.protocolClasses = [BusyReply.self]
+  let coordinator = try LoopbackCoordinator("http://127.0.0.1:9", configuration: configuration)
+  let slept = Mutex<[Duration]>([])
+  let noted = Mutex<[Int64]>([])
+  let answer = try await coordinator.sendWhileBusy(
+    Data("object".utf8), to: path, method: "PUT", retrying: { wait in noted.withLock { $0.append(wait) } },
+    sleep: { wait in slept.withLock { $0.append(wait) } })
+  #expect(answer.status == status)
+  #expect(BusyReply.bodies.withLock { $0[path] } == Array(repeating: "object", count: sent))
+  #expect(noted.withLock { $0 } == waits)
+  #expect(slept.withLock { $0 } == waits.map { .seconds($0) })
+}
+
+/// For a path `/busy/<count>/<retry-after or none>/<reason>`, answers its first `count` requests 503 with that reason
+/// and `Retry-After`, and every one after 200, noting each request's body under its path.
+private final class BusyReply: URLProtocol, @unchecked Sendable {
+  static let bodies = Mutex<[String: [String]]>([:])
+
+  override class func canInit(with request: URLRequest) -> Bool { true }
+
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+  override func startLoading() {
+    let parts = request.url?.path.split(separator: "/").map(String.init) ?? []
+    guard let url = request.url, parts.count == 4, let count = Int(parts[1]) else {
+      client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+      return
+    }
+    let body = String(decoding: Self.body(of: request), as: UTF8.self)
+    let seen = Self.bodies.withLock { bodies in
+      bodies[url.path, default: []].append(body)
+      return bodies[url.path, default: []].count
+    }
+    let busy = seen <= count
+    let headers = busy && parts[2] != "none" ? ["Retry-After": parts[2]] : [:]
+    guard
+      let response = HTTPURLResponse(
+        url: url, statusCode: busy ? 503 : 200, httpVersion: "HTTP/1.1", headerFields: headers)
+    else {
+      client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+      return
+    }
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    client?.urlProtocol(self, didLoad: Data((busy ? #"{"reason":"\#(parts[3])"}"# : "{}").utf8))
+    client?.urlProtocolDidFinishLoading(self)
+  }
+
+  override func stopLoading() {}
+
+  /// The body sent, which reaches a protocol as a stream.
+  private static func body(of request: URLRequest) -> Data {
+    if let body = request.httpBody { return body }
+    guard let stream = request.httpBodyStream else { return Data() }
+    stream.open()
+    defer { stream.close() }
+    var data = Data()
+    var buffer = [UInt8](repeating: 0, count: 1024)
+    while case let read = stream.read(&buffer, maxLength: buffer.count), read > 0 {
+      data.append(buffer, count: read)
+    }
+    return data
+  }
+}

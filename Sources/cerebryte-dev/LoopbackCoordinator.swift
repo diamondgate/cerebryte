@@ -76,10 +76,48 @@ struct LoopbackCoordinator {
     return configuration
   }
 
-  /// Sends `object` to `path` with `method`, POST or PUT, answering the status and body.
-  func send(_ object: Data, to path: String, method: String = "POST") async throws -> (
-    status: Int, body: Data
-  ) {
+  /// An answer: its status, its body, and the `Retry-After` seconds it gives.
+  typealias Answer = (status: Int, body: Data, retryAfterSeconds: Int64?)
+
+  /// How often a signed object refused `verification_busy` is sent again: the coordinator refused it before any check
+  /// and recorded nothing of it, so the same bytes are taken once a check is free.
+  static let busyRetries = 3
+  /// The longest wait taken from a refusal's `Retry-After`; a refusal that gives none, or none that is whole seconds,
+  /// waits a second.
+  static let longestBusyWait: Int64 = 5
+
+  /// Sends `object` as ``send(_:to:method:)`` does, and while the coordinator refuses it 503 `verification_busy`, sends
+  /// the same bytes again, up to ``busyRetries`` times, each after the `Retry-After` the refusal gives, calling
+  /// `retrying` with the wait first.
+  func sendWhileBusy(
+    _ object: Data, to path: String, method: String,
+    retrying: (_ waitSeconds: Int64) -> Void = { _ in },
+    sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+  ) async throws -> (status: Int, body: Data) {
+    var answer = try await send(object, to: path, method: method)
+    var retries = 0
+    while retries < Self.busyRetries, Self.isBusy(answer) {
+      retries += 1
+      let wait = min(max(answer.retryAfterSeconds ?? 1, 1), Self.longestBusyWait)
+      retrying(wait)
+      try await sleep(.seconds(wait))
+      answer = try await send(object, to: path, method: method)
+    }
+    return (answer.status, answer.body)
+  }
+
+  private struct Problem: Decodable {
+    let reason: String
+  }
+
+  private static func isBusy(_ answer: Answer) -> Bool {
+    answer.status == 503
+      && (try? JSONDecoder().decode(Problem.self, from: answer.body))?.reason == "verification_busy"
+  }
+
+  /// Sends `object` to `path` with `method`, POST or PUT, answering the status, the body, and the `Retry-After`
+  /// seconds an answer gives.
+  func send(_ object: Data, to path: String, method: String = "POST") async throws -> Answer {
     let target = url.appending(path: path)
     var request = URLRequest(url: target)
     request.httpMethod = method
@@ -106,9 +144,10 @@ struct LoopbackCoordinator {
 private final class BoundedAnswer: NSObject, URLSessionDataDelegate, Sendable {
   private struct Collected {
     var status: Int?
+    var retryAfterSeconds: Int64?
     var body = Data()
     var tooLarge = false
-    var continuation: CheckedContinuation<(status: Int, body: Data), any Error>?
+    var continuation: CheckedContinuation<LoopbackCoordinator.Answer, any Error>?
   }
 
   private let limit: Int
@@ -120,7 +159,7 @@ private final class BoundedAnswer: NSObject, URLSessionDataDelegate, Sendable {
     self.tooLarge = tooLarge
   }
 
-  func deliver(to continuation: CheckedContinuation<(status: Int, body: Data), any Error>) {
+  func deliver(to continuation: CheckedContinuation<LoopbackCoordinator.Answer, any Error>) {
     collected.withLock { $0.continuation = continuation }
   }
 
@@ -134,6 +173,7 @@ private final class BoundedAnswer: NSObject, URLSessionDataDelegate, Sendable {
         return .cancel
       }
       collected.status = http.statusCode
+      collected.retryAfterSeconds = http.value(forHTTPHeaderField: "Retry-After").flatMap { Int64($0) }
       return .allow
     }
   }
@@ -155,13 +195,13 @@ private final class BoundedAnswer: NSObject, URLSessionDataDelegate, Sendable {
     let (continuation, result) = collected.withLock { collected in
       let continuation = collected.continuation
       collected.continuation = nil
-      let result: Result<(status: Int, body: Data), any Error>
+      let result: Result<LoopbackCoordinator.Answer, any Error>
       if collected.tooLarge {
         result = .failure(tooLarge)
       } else if let error {
         result = .failure(error)
       } else if let status = collected.status {
-        result = .success((status, collected.body))
+        result = .success((status, collected.body, collected.retryAfterSeconds))
       } else {
         result = .failure(URLError(.badServerResponse))
       }
