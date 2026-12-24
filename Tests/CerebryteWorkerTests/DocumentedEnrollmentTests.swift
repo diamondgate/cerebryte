@@ -28,59 +28,93 @@ private struct ShownRequest {
   }
 }
 
-/// A shell, with the package's executables first on its path and `variables` exported, running `script`.
-private func shell(
-  _ script: String, _ variables: [String: String], outputIn directory: TemporaryDirectory
-) throws -> LaunchedExecutable {
-  let products = URL(fileURLWithPath: try LaunchedExecutable.path(of: "cerebryte-dev"))
-    .deletingLastPathComponent()
-  let exports = variables.merging(["PATH": "\(products.path):/usr/bin:/bin"]) { $1 }.sorted {
-    $0.key < $1.key
+/// A shell, with the package's executables first on its path and `variables` exported, running `script`. It is
+/// launched as the leader of its own process group, and every process of its pipelines is in that group: a shell
+/// released while it runs, as when a test fails, or not exited in time, is killed with its group, so that no
+/// pipeline it started is left running.
+private final class Shell {
+  let process: LaunchedExecutable
+
+  init(_ script: String, _ variables: [String: String], outputIn directory: TemporaryDirectory) throws {
+    let products = URL(fileURLWithPath: try LaunchedExecutable.path(of: "cerebryte-dev"))
+      .deletingLastPathComponent()
+    let exports = variables.merging(["PATH": "\(products.path):/usr/bin:/bin"]) { $1 }.sorted {
+      $0.key < $1.key
+    }
+    .map { "export \($0.key)='\($0.value)'" }
+    process = try LaunchedExecutable(
+      executableAt: "/bin/sh", arguments: ["-c", (["set -eu"] + exports + [script]).joined(separator: "\n")],
+      outputIn: directory, keeping: directory)
   }
-  .map { "export \($0.key)='\($0.value)'" }
-  return try LaunchedExecutable(
-    executableAt: "/bin/sh", arguments: ["-c", (["set -eu"] + exports + [script]).joined(separator: "\n")],
-    outputIn: directory, keeping: directory)
+
+  /// The status the shell exited with. One still running after the test wait limit is killed with its group first.
+  func exitStatus() async throws -> Int32 {
+    if (try? await eventually { !process.isRunning }) == nil { killGroup() }
+    return try await process.exitStatus()
+  }
+
+  deinit { killGroup() }
+
+  /// Only while the shell runs, so that its id still names its group and no other.
+  private func killGroup() {
+    let group = process.processIdentifier
+    if process.isRunning, getpgid(group) == group { kill(-group, SIGKILL) }
+  }
 }
 
-/// `script` in a ``shell(_:_:outputIn:)``, run to its exit, which must be 0: what it wrote.
+/// `script` in a ``Shell``, run to its exit, which must be 0: what it wrote.
 private func ran(_ script: String, _ variables: [String: String]) async throws -> String {
   let directory = try TemporaryDirectory()
-  let process = try shell(script, variables, outputIn: directory)
-  let status = try await process.exitStatus()
-  try #require(status == 0, "\(script)\n\(process.output)")
-  return process.output
+  let shell = try Shell(script, variables, outputIn: directory)
+  let status = try await shell.exitStatus()
+  try #require(status == 0, "\(script)\n\(shell.process.output)")
+  return shell.process.output
+}
+
+/// A development fleet made with `fleet init`, and its coordinator, running and holding the first roster, its
+/// checkpoint and the authority's prekey. `variables` names them to a shell: `F` the fleet directory, `C` the
+/// coordinator's state directory and `URL` its address.
+private struct ServedFleet {
+  let root: TemporaryDirectory
+  let coordinator: LaunchedExecutable
+  let url: String
+  let variables: [String: String]
+
+  init() async throws {
+    root = try TemporaryDirectory()
+    let coordinatorState = try TemporaryDirectory()
+    var variables = ["F": root.file("fleet"), "C": coordinatorState.path]
+    _ = try await ran(#"cerebryte-dev fleet init --dir "$F" --coordinator-state-dir "$C""#, variables)
+    coordinator = try LaunchedExecutable(
+      "cerebryte-coordinator", arguments: ["serve", "--state-dir", coordinatorState.path, "--port", "0"],
+      outputIn: root, keeping: coordinatorState)
+    let address = try #require(
+      try await coordinator.lines { !$0.listeningAddresses.isEmpty }.listeningAddresses.first)
+    url = "http://\(address)"
+    variables["URL"] = url
+    _ = try await ran(
+      """
+      curl -fsS -X PUT -H 'Content-Type: application/vnd.cerebryte.signed-object' \
+        --data-binary @"$F/roster-1.cbo" "$URL/roster"
+      curl -fsS -X PUT -H 'Content-Type: application/vnd.cerebryte.signed-object' \
+        --data-binary @"$F/checkpoint-1.cbo" "$URL/roster/checkpoint"
+      cerebryte-dev enrollment prekey --dir "$F" --send --coordinator "$URL"
+      """, variables)
+    self.variables = variables
+  }
 }
 
 /// A node and an operator device enroll as getting-started.md shows, each under an id from `random-id` given to the
 /// token and to the device's own `enroll`, and each is listed under that id in the roster it adopts.
 @Test(.timeLimit(.minutes(1))) func theDocumentedPipesEnrollUnderARandomID() async throws {
-  let root = try TemporaryDirectory()
-  let coordinatorState = try TemporaryDirectory()
+  let fleet = try await ServedFleet()
   let workerState = try TemporaryDirectory()
   let clientState = try TemporaryDirectory()
-  var variables = ["F": root.file("fleet"), "C": coordinatorState.path, "W": workerState.path]
-  _ = try await ran(#"cerebryte-dev fleet init --dir "$F" --coordinator-state-dir "$C""#, variables)
-
-  let coordinator = try LaunchedExecutable(
-    "cerebryte-coordinator", arguments: ["serve", "--state-dir", coordinatorState.path, "--port", "0"],
-    outputIn: root)
-  let address = try #require(
-    try await coordinator.lines { !$0.listeningAddresses.isEmpty }.listeningAddresses.first)
-  let url = "http://\(address)"
-  variables["URL"] = url
-  _ = try await ran(
-    """
-    curl -fsS -X PUT -H 'Content-Type: application/vnd.cerebryte.signed-object' \
-      --data-binary @"$F/roster-1.cbo" "$URL/roster"
-    curl -fsS -X PUT -H 'Content-Type: application/vnd.cerebryte.signed-object' \
-      --data-binary @"$F/checkpoint-1.cbo" "$URL/roster/checkpoint"
-    cerebryte-dev enrollment prekey --dir "$F" --send --coordinator "$URL"
-    """, variables)
-
+  var variables = fleet.variables
+  variables["W"] = workerState.path
   let worker = try LaunchedExecutable(
-    "cerebryte-worker", arguments: ["run", "--state-dir", workerState.path, "--coordinator", url],
-    outputIn: root)
+    "cerebryte-worker", arguments: ["run", "--state-dir", workerState.path, "--coordinator", fleet.url],
+    outputIn: fleet.root)
   try await worker.lines { $0.contains { $0.message == "awaiting_enrollment" } }
   let node = try #require(
     ShownRequest(
@@ -97,18 +131,20 @@ private func ran(_ script: String, _ variables: [String: String]) async throws -
 
   let clientOutput = try TemporaryDirectory()
   variables["S"] = clientState.path
-  let client = try shell(
+  let client = try Shell(
     """
     id=$(cerebryte-dev enrollment random-id)
     echo "id=$id"
     cerebryte-dev enrollment token --dir "$F" --kind operator-device --id "$id" --tier routine --send \
       --coordinator "$URL" | cerebryte enroll --state-directory "$S" --bundle - --id "$id" --software-key
-    """, variables, outputIn: clientOutput)
-  try await eventually { ShownRequest(client.output) != nil || !client.isRunning }
-  let device = try #require(ShownRequest(client.output), "\(client.output)")
+    """, variables, outputIn: clientOutput
+  )
+  try await eventually { ShownRequest(client.process.output) != nil || !client.process.isRunning }
+  let device = try #require(ShownRequest(client.process.output), "\(client.process.output)")
   try await approve(device, variables)
-  #expect(try await client.exitStatus() == 0, "\(client.output)")
-  #expect(client.output.contains("Enrolled as \(device.id), an operator device, at roster version 3."))
+  #expect(try await client.exitStatus() == 0, "\(client.process.output)")
+  #expect(
+    client.process.output.contains("Enrolled as \(device.id), an operator device, at roster version 3."))
 
   #expect(node.id != device.id)
   for id in [node.id, device.id] {
@@ -116,7 +152,76 @@ private func ran(_ script: String, _ variables: [String: String]) async throws -
       id.count == EnrollmentGrant.randomIDLength && id.allSatisfy(EnrollmentGrant.randomIDAlphabet.contains))
   }
   try await worker.stop()
-  try await coordinator.stop()
+  try await fleet.coordinator.stop()
+}
+
+/// A device given a mistyped id sends a request the authority refuses, naming the id the token is for and saying to
+/// issue a new token: the refused request used up the coordinator's one slot for the token, so the same bundle sent
+/// again under the right id is `token_used`. A new token for the right id then enrolls, from a fresh state directory,
+/// as docs/cli.md says.
+@Test(.timeLimit(.minutes(1))) func aMistypedIDIsRecoveredWithANewTokenNotTheSameBundle() async throws {
+  let fleet = try await ServedFleet()
+  let mistypedState = try TemporaryDirectory()
+  let resentState = try TemporaryDirectory()
+  let freshState = try TemporaryDirectory()
+  let output = try TemporaryDirectory()
+  var variables = fleet.variables
+  variables["S"] = mistypedState.path
+  variables["T"] = resentState.path
+  let refused = output.file("refused")
+  variables["REFUSED"] = refused
+  // The shell waits, a bounded while, for the test to mark that the authority has refused the mistyped request.
+  let shell = try Shell(
+    """
+    id=$(cerebryte-dev enrollment random-id)
+    case "$id" in *0) mistyped="${id%?}1" ;; *) mistyped="${id%?}0" ;; esac
+    echo "id=$id"
+    bundle=$(cerebryte-dev enrollment token --dir "$F" --kind operator-device --id "$id" --tier routine --send \
+      --coordinator "$URL")
+    printf '%s\n' "$bundle" | cerebryte enroll --state-directory "$S" --bundle - --id "$mistyped" --software-key &
+    waiting=$!
+    tries=0
+    until [ -e "$REFUSED" ]; do
+      tries=$((tries + 1))
+      [ "$tries" -le 300 ] || exit 3
+      sleep 0.1
+    done
+    resent=0
+    printf '%s\n' "$bundle" | cerebryte enroll --state-directory "$T" --bundle - --id "$id" --software-key \
+      || resent=$?
+    echo "resent=$resent"
+    kill "$waiting"
+    """, variables, outputIn: output)
+  try await eventually { ShownRequest(shell.process.output) != nil || !shell.process.isRunning }
+  let mistyped = try #require(ShownRequest(shell.process.output), "\(shell.process.output)")
+  let pending = try await ran(
+    #"cerebryte-dev enrollment pending --dir "$F" --send --coordinator "$URL""#, variables)
+  #expect(
+    pending.contains(
+      "Refused:  \(mistyped.requestID) (payload_unseal_failed; the token is for \(mistyped.id); issue a new token)"
+    ),
+    "\(pending)")
+  try #require(FileManager.default.createFile(atPath: refused, contents: nil))
+  #expect(try await shell.exitStatus() == 0, "\(shell.process.output)")
+  #expect(shell.process.output.contains("resent=1"), "\(shell.process.output)")
+  #expect(shell.process.output.contains("token_used"), "\(shell.process.output)")
+
+  variables["ID"] = mistyped.id
+  variables["U"] = freshState.path
+  let recovered = try Shell(
+    """
+    echo "id=$ID"
+    cerebryte-dev enrollment token --dir "$F" --kind operator-device --id "$ID" --tier routine --send \
+      --coordinator "$URL" | cerebryte enroll --state-directory "$U" --bundle - --id "$ID" --software-key
+    """, variables, outputIn: try TemporaryDirectory()
+  )
+  try await eventually { ShownRequest(recovered.process.output) != nil || !recovered.process.isRunning }
+  let device = try #require(ShownRequest(recovered.process.output), "\(recovered.process.output)")
+  try await approve(device, variables)
+  #expect(try await recovered.exitStatus() == 0, "\(recovered.process.output)")
+  #expect(
+    recovered.process.output.contains("Enrolled as \(mistyped.id), an operator device, at roster version 2."))
+  try await fleet.coordinator.stop()
 }
 
 /// The authority takes in the requests the coordinator holds and approves `shown`'s with the last six words it

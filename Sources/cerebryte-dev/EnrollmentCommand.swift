@@ -197,10 +197,11 @@ struct EnrollmentCommand: ParsableCommand {
 
     /// A refusal, with the id its token was issued for when the request names a token the ledger holds: a request
     /// made for any other id is sealed to it and does not open (`payload_unseal_failed`), so the id the device gave
-    /// cannot be shown, only the one it had to give.
+    /// cannot be shown, only the one it had to give. The refused request used up the coordinator's one slot for the
+    /// token, so no request under it can follow, and the line says to issue a new token.
     static func describe(_ refused: DevelopmentFleet.RefusedRequest) -> String {
       let request = refused.requestID?.uuidString.lowercased() ?? "an unreadable request"
-      let token = refused.tokenGrantID.map { "; the token is for \($0)" } ?? ""
+      let token = refused.tokenGrantID.map { "; the token is for \($0); issue a new token" } ?? ""
       return "Refused:  \(request) (\(refused.reason)\(token))"
     }
 

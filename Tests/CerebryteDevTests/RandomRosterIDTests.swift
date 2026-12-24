@@ -27,8 +27,8 @@ private func isRandomID(_ id: String) -> Bool {
 }
 
 /// A request for another id than the token's does not open, since the box is sealed to the id the device claims;
-/// it is refused without spending the token, and the refusal names the id the token is for, which the device then
-/// enrolls under.
+/// the refusal names the id the token is for, and says to issue a new one, since the coordinator's slot for the token
+/// is used up (DocumentedEnrollmentTests).
 @Test(.timeLimit(.minutes(1))) func aRequestForAnotherIDIsRefusedNamingTheTokensID() throws {
   let root = try TemporaryDirectory()
   let state = try TemporaryDirectory()
@@ -59,11 +59,10 @@ private func isRandomID(_ id: String) -> Bool {
   #expect(
     EnrollmentCommand.Pending.describe(refused)
       == "Refused:  \(try #require(refused.requestID).uuidString.lowercased()) "
-      + "(payload_unseal_failed; the token is for \(id))")
+      + "(payload_unseal_failed; the token is for \(id); issue a new token)")
   let record = try String(contentsOfFile: "\(directory)/\(DevelopmentFleet.recordFileName)", encoding: .utf8)
     .split(separator: "\n").map { try JSONDecoder().decode([String: String].self, from: Data($0.utf8)) }
   #expect(record.last { $0["event"] == "request_refused" }?["id"] == id)
-  #expect(try receive(as: id).pending.map(\.claim.id) == [id])
 }
 
 /// What `enrollment token` printed: the id it named, the bundle and the prekey the bundle's token is sealed to.
