@@ -13,14 +13,57 @@ private func isRandomID(_ id: String) -> Bool {
   id.count == EnrollmentGrant.randomIDLength && id.allSatisfy(EnrollmentGrant.randomIDAlphabet.contains)
 }
 
-/// Without `--id` a token is for a random id, a new one each time; an id given is kept as given.
-@Test(.timeLimit(.minutes(1))) func aTokenWithoutAnIDIsForARandomOne() throws {
-  let first = try EnrollmentCommand.Token.parse(["--dir", "/fleet"]).grant()
-  let second = try EnrollmentCommand.Token.parse(["--dir", "/fleet", "--kind", "operator-device"]).grant()
-  #expect(isRandomID(first.id), "\(first.id)")
-  #expect(isRandomID(second.id), "\(second.id)")
-  #expect(first.id != second.id)
-  #expect(try EnrollmentCommand.Token.parse(["--dir", "/fleet", "--id", "mac-10"]).grant().id == "mac-10")
+/// `enrollment random-id` prints one random id alone on standard output, so that a shell can keep it, and a new one
+/// each time.
+@Test(.timeLimit(.minutes(1))) func randomIDPrintsANewIDAlone() async throws {
+  var printed: [String] = []
+  for _ in 0..<2 {
+    let ran = try await LaunchedExecutable.ran("cerebryte-dev", ["enrollment", "random-id"])
+    try #require(ran.status == 0, "\(ran.output)")
+    printed.append(ran.output)
+  }
+  #expect(printed.allSatisfy { $0.hasSuffix("\n") && isRandomID(String($0.dropLast())) }, "\(printed)")
+  #expect(printed[0] != printed[1])
+}
+
+/// A request for another id than the token's does not open, since the box is sealed to the id the device claims;
+/// it is refused without spending the token, and the refusal names the id the token is for, which the device then
+/// enrolls under.
+@Test(.timeLimit(.minutes(1))) func aRequestForAnotherIDIsRefusedNamingTheTokensID() throws {
+  let root = try TemporaryDirectory()
+  let state = try TemporaryDirectory()
+  let directory = root.file("fleet")
+  let clock = ManualClock(Fleet.start)
+  _ = try DevelopmentFleet.initialize(
+    fleetDirectory: directory, coordinatorStateDirectory: state.path, at: Fleet.start)
+  let id = EnrollmentGrant.randomID()
+  let grant = try EnrollmentCommand.Token.parse(["--dir", directory]).grant(id: id)
+  let issued = try DevelopmentFleet.issueToken(
+    fleetDirectory: directory, grant: grant, addressHint: "http://127.0.0.1:23732", clock: clock)
+  let mistyped = String(id.dropLast()) + (id.last == "0" ? "1" : "0")
+  func receive(as claimed: String) throws -> (
+    refused: [DevelopmentFleet.RefusedRequest], pending: [PendingApproval]
+  ) {
+    let device = try deviceRequest(
+      issued, id: claimed, key: try SoftwareCompositeSigningKey(), fleetDirectory: directory, clock: clock)
+    return try DevelopmentFleet.receiveRequests(
+      fleetDirectory: directory,
+      answer: try JSONSerialization.data(withJSONObject: [
+        "requests": [device.pending.envelope.encoded.base64EncodedString()]
+      ]), clock: clock)
+  }
+  let wrong = try receive(as: mistyped)
+  let refused = try #require(wrong.refused.first)
+  #expect(wrong.refused.count == 1 && wrong.pending.isEmpty)
+  #expect(refused.reason == "payload_unseal_failed" && refused.tokenGrantID == id)
+  #expect(
+    EnrollmentCommand.Pending.describe(refused)
+      == "Refused:  \(try #require(refused.requestID).uuidString.lowercased()) "
+      + "(payload_unseal_failed; the token is for \(id))")
+  let record = try String(contentsOfFile: "\(directory)/\(DevelopmentFleet.recordFileName)", encoding: .utf8)
+    .split(separator: "\n").map { try JSONDecoder().decode([String: String].self, from: Data($0.utf8)) }
+  #expect(record.last { $0["event"] == "request_refused" }?["id"] == id)
+  #expect(try receive(as: id).pending.map(\.claim.id) == [id])
 }
 
 /// What `enrollment token` printed: the id it named, the bundle and the prekey the bundle's token is sealed to.

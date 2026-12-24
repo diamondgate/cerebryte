@@ -32,7 +32,7 @@ import Testing
   #expect(Set(ids.joined()) == Set(EnrollmentGrant.randomIDAlphabet))
 }
 
-/// Random ids come from the system's generator, so none repeats.
+/// 2,000 random ids hold no repeat. This shows only that ids do not repeat, not that their generator is secure.
 @Test(.timeLimit(.minutes(1))) func randomIDsDoNotRepeat() {
   let ids = (0..<2_000).map { _ in EnrollmentGrant.randomID() }
   #expect(Set(ids).count == ids.count)

@@ -200,6 +200,11 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
   /// throws: a refusal can spend a token or count wrong words.
   public var ledger: EnrollmentLedger { state.withLock { $0.ledger } }
 
+  /// The grant of the token `tokenID` names, while the ledger holds the token: what a request under it must claim.
+  public func grant(ofToken tokenID: UUID) -> EnrollmentGrant? {
+    state.withLock { state in state.ledger.tokens.first { $0.id == tokenID }?.grant }
+  }
+
   /// Removes every token whose lifetime has passed, and the requests received under it, and drops every prekey past
   /// its expiry. Returns how many were removed.
   public func sweep() -> Int {

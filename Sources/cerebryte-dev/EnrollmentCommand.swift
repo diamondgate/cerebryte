@@ -12,7 +12,7 @@ struct EnrollmentCommand: ParsableCommand {
       The development key is the authority. Its ledger, prekeys and a record of what it did, with no token and \
       no word, live in the fleet directory; one command uses them at a time.
       """,
-    subcommands: [Prekey.self, Token.self, Pending.self, Approve.self, Deny.self])
+    subcommands: [Prekey.self, RandomID.self, Token.self, Pending.self, Approve.self, Deny.self])
 
   struct Prekey: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
@@ -31,6 +31,22 @@ struct EnrollmentCommand: ParsableCommand {
     }
   }
 
+  struct RandomID: ParsableCommand {
+    static let configuration = CommandConfiguration(
+      commandName: "random-id",
+      abstract: "Print a new random roster id, for a token's --id and the device's enroll.",
+      discussion: """
+        The id is \(EnrollmentGrant.randomIDLength) characters, each drawn uniformly by the system's secure \
+        generator from \(String(EnrollmentGrant.randomIDAlphabet)), and is the only line on standard output, so \
+        that a shell keeps it: id=$(cerebryte-dev enrollment random-id). Give it to `enrollment token --id "$id"` \
+        and to the device's enroll, so that the bundle can be piped from one to the other. It reads and writes \
+        nothing else. Session hellos show roster ids to anyone who sees them, such as a relay, and an id that tells \
+        nothing about the device tells them nothing.
+        """)
+
+    func run() { print(EnrollmentGrant.randomID()) }
+  }
+
   struct Token: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
       abstract: "Issue a single-use token for a node or an operator device and print its bundle.",
@@ -43,10 +59,10 @@ struct EnrollmentCommand: ParsableCommand {
         `cerebryte enroll` sends there unless given its own --coordinator. Without --send it may be any address \
         the device reaches the coordinator at. A token is valid for \(EnrollmentToken.lifetime) s. A node is bound \
         to the worker role with capacity caps unless told otherwise; an operator device to operator-submit, with \
-        none. Without --id the token is for a random id of \(EnrollmentGrant.randomIDLength) digits and lowercase \
-        letters, shown on standard error with the token id: give it to the device's enroll, as its --node-id or \
-        --id. Session hellos show roster ids to anyone who sees them, such as a relay, so an id that describes \
-        the device is for local development only.
+        none. Session hellos show roster ids to anyone who sees them, such as a relay, so give an id from \
+        `enrollment random-id`, and the same id to the device's enroll, as its --node-id or --id: then the bundle \
+        can be piped from this command to it. Without --id the token is for a random id drawn here, shown on \
+        standard error with the token id. An id that describes the device is for local development only.
         """)
 
     @OptionGroup var fleet: FleetDirectoryOption
@@ -117,12 +133,11 @@ struct EnrollmentCommand: ParsableCommand {
     /// The roles the token binds: those given, or the kind's default.
     var roles: [String] { role.isEmpty ? [kind == .node ? "worker" : "operator-submit"] : role }
 
-    /// What the token grants: under a new random id each call, without --id.
-    func grant() -> EnrollmentGrant {
+    /// What the token grants, to the identity `id`.
+    func grant(id: String) -> EnrollmentGrant {
       let scope = tier.isEmpty ? nil : GrantScope(tiers: tier)
       return EnrollmentGrant(
-        kind: kind, id: id ?? EnrollmentGrant.randomID(), owner: owner, deviceClass: deviceClass,
-        labels: label,
+        kind: kind, id: id, owner: owner, deviceClass: deviceClass, labels: label,
         bindings: roles.map { RoleBinding(role: $0, scope: scope, expires: nil) },
         capacityCaps: kind == .node
           ? CapacityCaps(memoryBytes: memoryCapBytes ?? 64 << 30, cpuMillis: cpuCapMillis ?? 16_000) : nil,
@@ -130,7 +145,8 @@ struct EnrollmentCommand: ParsableCommand {
     }
 
     func run() async throws {
-      let grant = grant()
+      // Drawn once, so that the token is issued for the id the note shows.
+      let grant = grant(id: id ?? EnrollmentGrant.randomID())
       let issued = try DevelopmentFleet.issueToken(
         fleetDirectory: fleet.dir, grant: grant, addressHint: sending.coordinator,
         clock: UnguardedSystemClock())
@@ -167,11 +183,7 @@ struct EnrollmentCommand: ParsableCommand {
           request, to: "/enrollment/requests/pending", at: coordinator, method: "POST")
         let received = try DevelopmentFleet.receiveRequests(
           fleetDirectory: fleet.dir, answer: answer, clock: clock)
-        for refused in received.refused {
-          printNote(
-            "Refused:  \(refused.requestID?.uuidString.lowercased() ?? "an unreadable request") (\(refused.reason))"
-          )
-        }
+        for refused in received.refused { printNote(Self.describe(refused)) }
         pending = received.pending
       } else {
         pending = try DevelopmentFleet.pendingApprovals(fleetDirectory: fleet.dir, clock: clock)
@@ -181,6 +193,15 @@ struct EnrollmentCommand: ParsableCommand {
         return
       }
       print(pending.map(Self.describe).joined(separator: "\n\n"))
+    }
+
+    /// A refusal, with the id its token was issued for when the request names a token the ledger holds: a request
+    /// made for any other id is sealed to it and does not open (`payload_unseal_failed`), so the id the device gave
+    /// cannot be shown, only the one it had to give.
+    static func describe(_ refused: DevelopmentFleet.RefusedRequest) -> String {
+      let request = refused.requestID?.uuidString.lowercased() ?? "an unreadable request"
+      let token = refused.tokenGrantID.map { "; the token is for \($0)" } ?? ""
+      return "Refused:  \(request) (\(refused.reason)\(token))"
     }
 
     static func describe(_ pending: PendingApproval) -> String {
