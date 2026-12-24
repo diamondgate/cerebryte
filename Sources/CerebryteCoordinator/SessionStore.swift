@@ -465,6 +465,16 @@ final class SessionStore: Sendable {
     return .opened
   }
 
+  /// Whether a frame that opened at `opened` is recent after its session's previous frame at `previous`, both by the
+  /// monotonic clock, and the session's last frame time after it. A frame opened before `previous` was recorded, as a
+  /// request whose close, on another connection, opened after it but took the lock first, is not recent, and leaves
+  /// the time as it was: the session's frame time never moves backward.
+  static func frameTiming(openedAt opened: Duration, after previous: Duration) -> (
+    recent: Bool, last: Duration
+  ) {
+    (opened >= previous && opened - previous <= JobQueue.heartbeatFreshness, max(previous, opened))
+  }
+
   /// Opens a frame of an open session. Only a frame that opened is the session's activity: one refused before it opened
   /// changes nothing, so it neither holds an idle session open nor counts among `frames_in`.
   private func take(
@@ -477,11 +487,12 @@ final class SessionStore: Sendable {
       let withdrawal = Withdrawal()
       let (held, recent) = state.withLock { state -> (Bool, Bool) in
         guard let previous = state.open[id]?.lastFrameElapsed else { return (false, false) }
+        let timing = Self.frameTiming(openedAt: opened, after: previous)
         state.open[id]?.lastFrameAt = now
-        state.open[id]?.lastFrameElapsed = opened
+        state.open[id]?.lastFrameElapsed = timing.last
         state.open[id]?.framesIn += 1
         if case .request = event { state.open[id]?.inFlight = withdrawal }
-        return (true, opened - previous <= JobQueue.heartbeatFreshness)
+        return (true, timing.recent)
       }
       switch event {
       case .closed:
