@@ -23,8 +23,8 @@ public final class AcceptErrors: Sendable {
   static let logWindowSeconds: Int64 = 60
   /// The errnos NIO keeps a listening socket open on (`ServerSocketChannel.shouldCloseOnReadError` in NIOPosix):
   /// conditions that pass, a connection aborted in the listen queue, or descriptors or memory running short. On any
-  /// other the socket closes, and so does the listener on any error but these and the one below: an error that is
-  /// not an `IOError` ends the server's accept loop.
+  /// other error but these and the one below, NIO closes the socket itself, and the listener with it; an error that is
+  /// not an `IOError` also ends the server's accept loop.
   static let recoverableErrnos: Set<Int32> = [ECONNABORTED, EMFILE, ENFILE, ENOBUFS, ENOMEM]
 
   let listener: ListenerLabel

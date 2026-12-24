@@ -220,7 +220,7 @@ A listener can meet an error as it accepts a connection. The server keeps the li
 - `ENOBUFS`, `ENOMEM`: memory is short.
 - `NIOFcntlFailedError`, on macOS: a connection opened and closed at once.
 
-Every other error is `closing`: it closes the listener. An errno not in the list above closes the listening socket, and an error that is not an errno ends the server's accept loop. Which errors `accept(2)` can return on macOS, which a client can cause, and what the server does with each are set out, with the evidence, in [issue #169](https://github.com/diamondgate/cerebryte/issues/169#issuecomment-8039064697). None known that a client can cause closes the listener on macOS, where the listeners run.
+Every other error is `closing`: it closes the listener. An errno not in the list above closes the listening socket. So does an error that is not an errno, which also ends the server's accept loop. Which errors `accept(2)` can return on macOS, which a client can cause, and what the server does with each are set out, with the evidence, in [issue #169](https://github.com/diamondgate/cerebryte/issues/169#issuecomment-8039064697). None known that a client can cause closes the listener on macOS, where the listeners run.
 
 Each error is counted in `listener_accept_errors_total{listener,kind}`, and logged at most once per listener and kind per 60 s, so a flood of recoverable errors cannot hide the one that closes the listener:
 
@@ -233,7 +233,9 @@ A listener closed by an error is not opened again. Its socket cannot listen agai
 
 A count of `recoverable` errors that keeps rising points at descriptors or memory running short, or at clients that reset their connections before they are accepted.
 
-The listener begins watching its socket once the server listens: the server library gives no way to watch it from when the socket is set up. So an error in the moment between, from when the socket binds until the watch begins, is not counted and logs no `listener_accept_error`. The server library's own `Server channel error` line, at error level, still logs it: on macOS it logs every accept error that way but `NIOFcntlFailedError`, the recoverable ones too. If such an error closes the listener, no `listener_closed` line follows. ServiceLifecycle logs `Service finished unexpectedly`, but at debug level, below what `serve` logs by default, so what shows the stop is the server library's line and the error `serve` exits with.
+On macOS the server library also logs its own `Server channel error` line, at error level, for each recoverable accept error but `NIOFcntlFailedError`, with no window. The server's one-second wait after each limits those lines to about one a second.
+
+The listener begins watching its socket once the server listens: the server library gives no way to watch it from when the socket is set up. So an error in the moment between, from when the socket binds until the watch begins, is not counted and logs no `listener_accept_error`. On macOS, the server library's own `Server channel error` line, at error level, still logs it, as it logs every accept error but `NIOFcntlFailedError`, the recoverable ones too. On Linux nothing logs a recoverable error in that window. If such an error closes the listener, no `listener_closed` line follows. ServiceLifecycle logs `Service finished unexpectedly`, but at debug level, below what `serve` logs by default, so what shows the stop is the server library's line and the error `serve` exits with.
 
 ### Rate limits
 
