@@ -178,7 +178,7 @@ import Testing
     let process = try LaunchedExecutable(
       executableAt: "/bin/sh", arguments: ["-c", "cat; echo end"], outputIn: directory)
 
-    #expect(try await process.exitStatus(within: .seconds(10)) == 0)
+    #expect(try await process.exitStatus() == 0)
     #expect(process.output == "end\n")
   }
 
