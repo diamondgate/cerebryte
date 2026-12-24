@@ -51,3 +51,20 @@ func aNodeKeyFailureIsTransientOnlyForASystemCallThatMayPass(
   let error = #expect(throws: NodeIdentityError.self) { try NodeKey.load(in: directory.path) }
   #expect(error?.keyLoadFailure == .definite(cause: "ENOENT"))
 }
+
+/// Only nothing at the Secure Enclave key file's path means the node key is `node-key`. Any other failure to look is
+/// a failure to load that file, by its errno, so one that passes is not taken for a node with no such file.
+@Test(.timeLimit(.minutes(1))) func aStateDirectoryThatCannotBeLookedInFailsToLoadByItsErrno() throws {
+  let directory = try TemporaryDirectory()
+  let state = "\(directory.path)/state"
+  #expect(mkdir(state, 0o700) == 0)
+  try SoftwareCompositeSigningKey.fixed("node").writeAsNodeKey(in: state)
+  #expect(chmod(state, 0o600) == 0)
+  defer { withExtendedLifetime(directory) { _ = chmod(state, 0o700) } }
+  let refused = NodeIdentityError.hardwareKeyStorage(
+    .io(path: HardwareNodeKey.path(in: state), errno: EACCES))
+  #expect(throws: refused) { try NodeKey.storage(in: state) }
+  let error = #expect(throws: NodeIdentityError.self) { try NodeKey.load(in: state) }
+  #expect(error == refused)
+  #expect(error?.keyLoadFailure == .definite(cause: "EACCES"))
+}

@@ -559,11 +559,11 @@ private func otherTrust() throws -> FleetTrust {
 /// leads nowhere, which the key's load refuses rather than taking `node-key`.
 @Test(.timeLimit(.minutes(1))) func theKeyStorageIsTheOneTheNodeKeyIsLoadedFrom() async throws {
   let enrolling = try await CoordinatorEnrolling()
-  #expect(NodeKey.storage(in: enrolling.directory.path) == .software)
+  #expect(try NodeKey.storage(in: enrolling.directory.path) == .software)
   try FileManager.default.createSymbolicLink(
     atPath: enrolling.directory.file(HardwareNodeKey.name),
     withDestinationPath: enrolling.directory.file("gone"))
-  #expect(NodeKey.storage(in: enrolling.directory.path) == .hardware)
+  #expect(try NodeKey.storage(in: enrolling.directory.path) == .hardware)
 }
 
 /// A key file that is not the key pinned, or none, is reported; the coordinator still serves.
@@ -582,6 +582,35 @@ private func otherTrust() throws -> FleetTrust {
   #expect(reported.map(\.level) == [.error, .error])
   #expect(reported.map { $0.metadata["reason"] } == ["key_missing", "key_not_pinned"])
   #expect(reported.allSatisfy { $0.metadata["node_id"] == "\(Fleet.mac)" })
+  #expect(enrolling.log.entries("coordinator_identity").isEmpty)
+}
+
+/// A key that could not be loaded at start for a reason that passes is reported as a warning with its cause, not as
+/// unusable: the first session loads it again. A definite failure is still reported unusable.
+@Test(.timeLimit(.minutes(1))) func aKeyNotLoadedAtStartForAReasonThatPassesIsAWarning() async throws {
+  let enrolling = try await CoordinatorEnrolling()
+  let queue = try await enrolling.openQueue().queue
+  _ = try await queue.pinCoordinatorIdentity(
+    nodeID: Fleet.mac, publicKey: enrolling.fleet.key(Fleet.mac).publicKey, requestID: UUID())
+  let failures: [NodeIdentityError] = [
+    .keyFile(.io(errno: EMFILE)), .hardwareKeyStorage(.io(path: "/state/node-hardware-key", errno: EIO)),
+    .keyFile(.malformed),
+  ]
+  for failure in failures {
+    await CoordinatorIdentityCheck.log(queue: queue, logger: enrolling.log.logger) {
+      () throws(NodeIdentityError) in throw failure
+    }
+  }
+  let warned = enrolling.log.entries("coordinator_key_load_failed")
+  #expect(warned.map(\.level) == [.warning, .warning])
+  #expect(
+    warned.map(\.metadata) == [
+      ["node_id": "\(Fleet.mac)", "reason": "transient", "cause": "EMFILE"],
+      ["node_id": "\(Fleet.mac)", "reason": "transient", "cause": "EIO"],
+    ])
+  let reported = enrolling.log.entries("coordinator_key_unusable")
+  #expect(reported.map(\.level) == [.error])
+  #expect(reported.map { $0.metadata["reason"] } == ["\(NodeIdentityError.keyFile(.malformed))"])
   #expect(enrolling.log.entries("coordinator_identity").isEmpty)
 }
 

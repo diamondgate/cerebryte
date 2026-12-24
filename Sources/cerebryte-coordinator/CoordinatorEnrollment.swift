@@ -151,13 +151,32 @@ struct EnrollmentService<Sleeper: Clock<Duration>>: Service {
 
 /// Reports at start who the coordinator is, once enrolled: `coordinator_identity` when the key in its state directory
 /// is the one pinned and the current roster lists it as current, `coordinator_key_unusable` when the key is not the
-/// one pinned, and `coordinator_identity_not_current` when the roster no longer lists it so. It serves either way.
+/// one pinned, `coordinator_key_load_failed` when it could not be loaded for a reason that passes (``KeyLoadFailure``),
+/// and `coordinator_identity_not_current` when the roster no longer lists it so. It serves either way.
 enum CoordinatorIdentityCheck {
   static func log(stateDirectory: String, queue: JobQueue, logger: Logger) async {
+    await log(queue: queue, logger: logger) { () throws(NodeIdentityError) in
+      (try NodeKey.storage(in: stateDirectory), try NodeKey.load(in: stateDirectory))
+    }
+  }
+
+  /// The report, of the key `load` gives and where it is held.
+  static func log(
+    queue: JobQueue, logger: Logger,
+    load: () throws(NodeIdentityError) -> (storage: KeyStorage, key: any CompositeSigningKey)
+  ) async {
     guard let pinned = await pinnedIdentity(queue, logger: logger) else { return }
-    if let reason = unusable(pinned, in: stateDirectory) {
+    let storage: KeyStorage
+    switch check(pinned, load) {
+    case .usable(let held): storage = held
+    case .unusable(let reason):
       logger.error(
         "coordinator_key_unusable", metadata: ["node_id": "\(pinned.nodeID)", "reason": "\(reason)"])
+      return
+    case .notLoaded(let cause):
+      logger.warning(
+        "coordinator_key_load_failed",
+        metadata: ["node_id": "\(pinned.nodeID)", "reason": "transient", "cause": "\(cause)"])
       return
     }
     let standing = await queue.coordinatorStanding(of: pinned)
@@ -168,10 +187,7 @@ enum CoordinatorIdentityCheck {
       return
     }
     logger.info(
-      "coordinator_identity",
-      metadata: [
-        "node_id": "\(pinned.nodeID)", "key_storage": "\(NodeKey.storage(in: stateDirectory).rawValue)",
-      ])
+      "coordinator_identity", metadata: ["node_id": "\(pinned.nodeID)", "key_storage": "\(storage.rawValue)"])
   }
 
   private static func pinnedIdentity(_ queue: JobQueue, logger: Logger) async -> CoordinatorIdentity? {
@@ -183,15 +199,26 @@ enum CoordinatorIdentityCheck {
     }
   }
 
-  /// Why the key in `stateDirectory` cannot sign as `pinned`; nil when it can.
-  private static func unusable(_ pinned: CoordinatorIdentity, in stateDirectory: String) -> String? {
+  private enum KeyCheck {
+    case usable(KeyStorage)
+    /// Why the key cannot sign as the pin.
+    case unusable(String)
+    /// The cause of a load that failed for a reason that passes.
+    case notLoaded(String)
+  }
+
+  private static func check(
+    _ pinned: CoordinatorIdentity,
+    _ load: () throws(NodeIdentityError) -> (storage: KeyStorage, key: any CompositeSigningKey)
+  ) -> KeyCheck {
     do {
-      let key = try NodeKey.load(in: stateDirectory)
-      return key.publicKey.rawRepresentation == pinned.publicKey ? nil : "key_not_pinned"
+      let loaded = try load()
+      return loaded.key.publicKey.rawRepresentation == pinned.publicKey
+        ? .usable(loaded.storage) : .unusable("key_not_pinned")
     } catch .keyFile(.io(errno: ENOENT)) {
-      return "key_missing"
+      return .unusable("key_missing")
     } catch {
-      return "\(error)"
+      return error.keyLoadFailure.isTransient ? .notLoaded(error.keyLoadFailure.cause) : .unusable("\(error)")
     }
   }
 }
