@@ -251,6 +251,65 @@ import Testing
   #expect(groupMembers(leader).isEmpty)
 }
 
+/// A child that exits with its answer is not held up by a process it left that holds its output open: the read ends
+/// soon after the exit, with what the child printed. The process is in a group of its own, so nothing kills it, and
+/// it sleeps for 120 s. The run's timeout is longer than the test's limit, so a run that waited for either the end of
+/// the output or the deadline would fail the test.
+@Test(.timeLimit(.minutes(1))) func childThatExitsIsNotHeldUpByAProcessHoldingItsOutput() async throws {
+  let token = "fake-\(UUID().uuidString)"
+  let tree = try ForkingChild(
+    leavingTheSleeper: true, sleeperInAGroupOfItsOwn: true, sleeping: 120, thenPrinting: token)
+  defer { tree.killLeftovers() }
+
+  let ran = try await ChildProcess.run("/bin/sh", tree.arguments, environment: [:], timeout: .seconds(300))
+
+  #expect(ran.status == 0)
+  #expect(ran.stdout == Data(token.utf8))
+  let pids = try #require(tree.pids)
+  #expect(getpgid(pids.sleeper) == pids.sleeper)
+  #expect(isRunning(pids.sleeper, as: "/bin/sleep"))
+}
+
+/// What a child that exits leaves in its group is killed, and the child's answer is kept: here a sleeper whose
+/// parent exited, which holds the output open for 120 s. The run's timeout is longer than the test's limit, so a run
+/// that waited for the end of the output would fail the test.
+@Test(.timeLimit(.minutes(1))) func childThatExitsHasWhatItLeftInItsGroupKilled() async throws {
+  let token = "fake-\(UUID().uuidString)"
+  let tree = try ForkingChild(leavingTheSleeper: true, sleeping: 120, thenPrinting: token)
+  defer { tree.killLeftovers() }
+
+  let ran = try await ChildProcess.run("/bin/sh", tree.arguments, environment: [:], timeout: .seconds(300))
+
+  #expect(ran.status == 0)
+  #expect(ran.stdout == Data(token.utf8))
+  let pids = try #require(tree.pids)
+  #expect(await areGone([pids.grandchild, pids.sleeper], within: .seconds(20)))
+}
+
+/// The group of a child that exits is killed once, while the child is a zombie not yet reaped, so that its id can be
+/// no other group's; and the client's ending, later, does not signal it again.
+@Test(.timeLimit(.minutes(1))) func childThatExitsHasItsGroupKilledOnceBeforeItIsReaped() async throws {
+  let directory = try TemporaryDirectory()
+  let noted = directory.file("child")
+  let recorder = SignalRecorder(holdingTheFirst: true)
+  // So that no thread is left waiting if the test stops early.
+  defer { recorder.releaseTheFirst() }
+  let groups = ChildGroups(signals: recorder.signals)
+  let running = Task {
+    try await ChildProcess.run(
+      "/bin/sh", ["-c", "/bin/echo $$ > '\(noted)'"], environment: [:], timeout: .seconds(50), groups: groups)
+  }
+  try #require(await Blocking.run { recorder.firstArrived(within: .seconds(45)) })
+  let child = try #require(pid(notedIn: noted))
+
+  #expect(isUnreaped(child))
+  #expect(recorder.sent == [.group(child, SIGKILL)])
+  recorder.releaseTheFirst()
+  #expect(try await running.value.status == 0)
+  groups.killAll()
+  #expect(recorder.sent == [.group(child, SIGKILL)])
+}
+
 /// A child that prints an answer but does not exit by the deadline is killed, and its answer is never given.
 @Test(.timeLimit(.minutes(1))) func childThatPrintsButDoesNotExitTimesOut() async throws {
   let directory = try TemporaryDirectory()
@@ -420,33 +479,24 @@ import Testing
   #expect(isRunning(bystander, as: "/bin/sleep") && !isStopped(bystander))
 }
 
-/// A child reaped by another waiter fails the wait. Its grandchild holds the output open until the test has reaped
-/// the child, so the run waits for the child only after that.
+/// A child reaped by another waiter fails the wait. The run is held as it kills the exited child's group, which it
+/// does before it reaps the child, while the test reaps it; the signal is only recorded.
 @Test(.timeLimit(.minutes(1))) func childReapedElsewhereFailsTheWait() async throws {
   let directory = try TemporaryDirectory()
   let noted = directory.file("child")
-  let go = directory.file("go")
-  defer { FileManager.default.createFile(atPath: go, contents: nil) }
-  // For about 60 s at most, so that it ends even if the test does not. Its `$` are escaped from the child, which
-  // reads it inside double quotes.
-  let holding = "i=0; while [ ! -e '\(go)' ] && [ \\$i -lt 1200 ]; do /bin/sleep 0.05; i=\\$((i + 1)); done"
+  let recorder = SignalRecorder(holdingTheFirst: true)
+  // So that no thread is left waiting if the test stops early.
+  defer { recorder.releaseTheFirst() }
+  let groups = ChildGroups(signals: recorder.signals)
   let running = Task {
     try await ChildProcess.run(
-      "/bin/sh", ["-c", "/bin/echo $$ > '\(noted)'; /bin/sh -c \"\(holding)\" &"], environment: [:],
-      timeout: .seconds(60))
+      "/bin/sh", ["-c", "/bin/echo $$ > '\(noted)'"], environment: [:], timeout: .seconds(50), groups: groups)
   }
-  let deadline = ContinuousClock.now + .seconds(45)
-  var pid: pid_t?
-  while pid == nil, ContinuousClock.now < deadline {
-    pid = (try? String(contentsOfFile: noted, encoding: .utf8)).flatMap { pid_t($0.dropLast()) }
-    if pid == nil { try await Task.sleep(for: .milliseconds(10)) }
-  }
-  let child = try #require(pid)
+  try #require(await Blocking.run { recorder.firstArrived(within: .seconds(45)) })
+  let child = try #require(pid(notedIn: noted))
   var status: Int32 = 0
-  while waitpid(child, &status, WNOHANG) == 0, ContinuousClock.now < deadline {
-    try await Task.sleep(for: .milliseconds(10))
-  }
-  FileManager.default.createFile(atPath: go, contents: nil)
+  try #require(waitpid(child, &status, 0) == child)
+  recorder.releaseTheFirst()
 
   await #expect(throws: ChildProcessFailure.cannotRead(ECHILD)) { try await running.value }
 }
@@ -600,8 +650,8 @@ private let leaders: [pid_t] = [pid_t.max - 1, pid_t.max - 2]
   #expect(ending.wait(timeout: .now() + .seconds(45)) == .success)
 }
 
-/// A child is forgotten as it exits, before it is reaped, so that the client's ending never signals its group once
-/// the group's id may be another's. One still running is held.
+/// A child that exits has what is left in its group killed, and is forgotten, before it is reaped, so that the
+/// client's ending never signals its group once the group's id may be another's. One still running is held.
 @Test(.timeLimit(.minutes(1))) func childIsForgottenBeforeItIsReaped() throws {
   let recorder = SignalRecorder()
   let groups = ChildGroups(signals: recorder.signals)
@@ -611,10 +661,76 @@ private let leaders: [pid_t] = [pid_t.max - 1, pid_t.max - 2]
   running.started(leaders[1])
 
   exited.exited()
+  #expect(recorder.sent == [.group(leaders[0], SIGKILL)])
   groups.killAll()
 
-  #expect(recorder.sent == [.group(leaders[1], SIGKILL)])
+  #expect(recorder.sent == [.group(leaders[0], SIGKILL), .group(leaders[1], SIGKILL)])
   for child in [exited, running] { child.finished() }
+}
+
+/// A child lost to a wait that failed is forgotten without a signal, as it may have been reaped elsewhere and its
+/// group's id may be another's; the client's ending does not signal it either.
+@Test(.timeLimit(.minutes(1))) func childLostToAFailedWaitIsNeverSignaled() throws {
+  let recorder = SignalRecorder()
+  let groups = ChildGroups(signals: recorder.signals)
+  let child = try #require(RunningChild(groups: groups))
+  defer { child.finished() }
+  child.started(leaders[0])
+
+  child.waitFailed()
+  groups.killAll()
+
+  #expect(recorder.sent.isEmpty)
+  #expect(child.isForgotten)
+}
+
+/// How a child's exit and the client's ending can fall: the ending before the child's group is held, after it is
+/// held, or after the child has exited.
+enum ExitAndEnding: CaseIterable, Sendable {
+  case endingBeforeTheHold, endingBeforeTheExit, exitBeforeTheEnding
+}
+
+/// A child's group is killed once, by its exit or by the client's ending, whichever comes first.
+@Test(.timeLimit(.minutes(1)), arguments: ExitAndEnding.allCases)
+func exitAndEndingKillAGroupOnce(_ order: ExitAndEnding) throws {
+  let recorder = SignalRecorder()
+  let groups = ChildGroups(signals: recorder.signals)
+  let child = try #require(RunningChild(groups: groups))
+  defer { child.finished() }
+
+  switch order {
+  case .endingBeforeTheHold:
+    groups.killAll()
+    child.started(leaders[0])
+    child.exited()
+  case .endingBeforeTheExit:
+    child.started(leaders[0])
+    groups.killAll()
+    child.exited()
+  case .exitBeforeTheEnding:
+    child.started(leaders[0])
+    child.exited()
+    groups.killAll()
+  }
+
+  #expect(recorder.sent == [.group(leaders[0], SIGKILL)])
+}
+
+/// A child's exit never signals a group that must not be signaled: launchd's, this process's own, or one that `kill`
+/// reads as every process or this process's group.
+@Test(.timeLimit(.minutes(1))) func exitSignalsNoGroupThatMustNotBe() throws {
+  let recorder = SignalRecorder()
+  let groups = ChildGroups(signals: recorder.signals)
+
+  for spared in [-1, 0, 1, getpid(), getpgrp()] {
+    let child = try #require(RunningChild(groups: groups))
+    child.started(spared)
+    child.exited()
+    child.finished()
+  }
+  groups.killAll()
+
+  #expect(recorder.sent.isEmpty)
 }
 
 /// The tui's terminal is taken over so that a terminating signal kills the helpers' groups before it ends the
@@ -641,7 +757,7 @@ private let leaders: [pid_t] = [pid_t.max - 1, pid_t.max - 2]
 }
 
 /// Of two endings at once, as two terminating signals can start, the second waits for the group the first is
-/// signaling and signals it too, rather than passing over it and ending the process first.
+/// signaling, rather than passing over it and ending the process before it is killed. It does not signal it again.
 @Test(.timeLimit(.minutes(1))) func aSecondEndingWaitsForAGroupTheFirstIsSignaling() throws {
   let recorder = SignalRecorder(holdingTheFirst: true)
   // So that no thread is left waiting if the test stops early.
@@ -658,7 +774,7 @@ private let leaders: [pid_t] = [pid_t.max - 1, pid_t.max - 2]
   recorder.releaseTheFirst()
   #expect(second.wait(timeout: .now() + .seconds(45)) == .success)
   #expect(first.wait(timeout: .now() + .seconds(45)) == .success)
-  #expect(recorder.sent == [.group(leaders[0], SIGKILL), .group(leaders[0], SIGKILL)])
+  #expect(recorder.sent == [.group(leaders[0], SIGKILL)])
 }
 
 /// Whether `pid` is gone, polled for at most `limit`.
@@ -714,6 +830,12 @@ private func isChild(of parent: pid_t, _ pid: pid_t) -> Bool {
   return pid_t(info.pbi_ppid) == parent
 }
 
+/// Whether `pid`, a child of this process, has exited and is not yet reaped. It is not reaped here.
+private func isUnreaped(_ pid: pid_t) -> Bool {
+  var info = siginfo_t()
+  return waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT | WNOHANG) == 0 && info.si_pid == pid
+}
+
 /// The processes in process group `group` now, as the system lists them.
 private func groupMembers(_ group: pid_t) -> [pid_t] {
   var pids = [pid_t](repeating: 0, count: 256)
@@ -738,12 +860,16 @@ func isRunning(_ pid: pid_t, as program: String) -> Bool {
 /// for 40 s and ignores SIGHUP, as a process that detached itself would, so that the hangup the system sends a
 /// group orphaned while it is stopped does not end it. One `sleeperInAGroupOfItsOwn` has the grandchild start the
 /// sleeper as a job, which job control puts in a process group of its own. One `sleeping` sleeps for that many
-/// seconds instead.
+/// seconds instead. One `thenPrinting` has the child, once the sleeper is left, print that and exit rather than
+/// sleep, as a helper that answers does; it is for one `leavingTheSleeper`.
 private final class ForkingChild {
   let directory: TemporaryDirectory
   let arguments: [String]
 
-  init(leavingTheSleeper: Bool = false, sleeperInAGroupOfItsOwn: Bool = false, sleeping: Int? = nil) throws {
+  init(
+    leavingTheSleeper: Bool = false, sleeperInAGroupOfItsOwn: Bool = false, sleeping: Int? = nil,
+    thenPrinting output: String? = nil
+  ) throws {
     directory = try TemporaryDirectory()
     let grandchild = directory.file("grandchild.sh")
     let script = """
@@ -758,10 +884,11 @@ private final class ForkingChild {
       """
     try Data(script.utf8).write(to: URL(fileURLWithPath: grandchild))
     let noted = "/bin/echo $$ > '\(directory.file("child"))'"
+    let ending = output.map { "/usr/bin/printf '%s' '\($0)'" } ?? "/bin/sleep 30 >/dev/null 2>&1"
     arguments = [
       "-c",
       leavingTheSleeper
-        ? "\(noted); /bin/sh '\(grandchild)'; /bin/sleep 30 >/dev/null 2>&1"
+        ? "\(noted); /bin/sh '\(grandchild)'; \(ending)"
         : "\(noted); /bin/sh '\(grandchild)' & wait",
     ]
   }

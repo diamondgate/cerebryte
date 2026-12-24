@@ -32,8 +32,14 @@ enum ChildProcessFailure: Error, Equatable, CustomStringConvertible {
 enum ChildProcess {
   /// The most standard output kept, in bytes.
   static let outputLimit = 64 * 1024
-  /// How long a read waits before looking again whether its run was canceled.
+  /// How long a read waits before looking again whether its run was canceled, or its child has exited.
   private static let cancelCheckInterval = Duration.milliseconds(50)
+  /// How long the output is read for its end once the child has exited and been reaped, as a process it left may
+  /// hold the output open. What the child printed is all in the pipe by its exit, and the read takes whatever is
+  /// there before it looks at the time, so a runner that stalls for longer still reads all of it: this bounds only
+  /// how long a process left behind can hold up the answer. What the exit killed has usually closed the output
+  /// well within it.
+  private static let exitGrace = Duration.milliseconds(250)
 
   /// Runs the program at `path` with `arguments`, in `environment` less what a child is never given (``scrubbed``),
   /// until it exits or `timeout` passes. SIGINT, SIGTERM and SIGHUP are reset to their default action and no
@@ -47,9 +53,10 @@ enum ChildProcess {
   /// runs, for the client to kill as it ends (``ChildGroups/killAll()``); with every slot taken, or once the
   /// client is ending, no child is started. Killing it kills what it started too: its group, and what left
   /// the group, found by following the process tree down from it (``killTree(from:maximumPasses:signals:)``).
-  /// A process that has left both, such as one in a group of its own whose parent had exited already, is not
-  /// found, nor, rarely, one started while the tree is being stopped. Such a process may hold the child's
-  /// output open, so the output is not read past a kill.
+  /// However it ends, once it has exited, and before it is reaped, its group is killed again, which reaches what
+  /// it left there. A process that has left both its tree and its group, such as one in a group or session of its
+  /// own whose parent had exited already, is never found. Such a process may hold the child's output open, so the
+  /// output is not read past a kill, nor for more than ``exitGrace`` once the child has exited.
   static func run(
     _ path: String, _ arguments: [String], environment: [String: String], timeout: Duration,
     groups: ChildGroups = .running
@@ -98,14 +105,15 @@ enum ChildProcess {
     close(writeEnd)
     let pid = try spawned.get()
     child.started(pid)
-    let output: Data
+    let read: (output: Data, status: Int32?)
     do {
-      output = try read(readEnd, until: deadline, child)
+      read = try self.read(readEnd, of: pid, until: deadline, child)
     } catch {
       killAndReap(pid, child)
       throw error
     }
-    return (try exitStatus(of: pid, child, by: deadline), output)
+    if let status = read.status { return (status, read.output) }
+    return (try exitStatus(of: pid, child, by: deadline), read.output)
   }
 
   private static func spawn(
@@ -159,28 +167,44 @@ enum ChildProcess {
     return .success(body(&attributes))
   }
 
-  /// Everything the child writes until it closes its output, or throws at the deadline, past the limit, or once
-  /// the run is canceled.
+  /// Everything the child `pid` writes until its output is closed, with its status if it has exited and been reaped
+  /// by then. Once it has, the read ends too when nothing more is there after ``exitGrace``, or the deadline if that
+  /// comes first, as a process it left may hold the output open. It throws at the deadline while the child runs,
+  /// past the limit, once the run is canceled, or when a wait for the child fails.
   private static func read(
-    _ descriptor: Int32, until deadline: ContinuousClock.Instant, _ child: RunningChild
-  ) throws(ChildProcessFailure) -> Data {
+    _ descriptor: Int32, of pid: pid_t, until deadline: ContinuousClock.Instant, _ child: RunningChild
+  ) throws(ChildProcessFailure) -> (output: Data, status: Int32?) {
     var output = Data()
     var buffer = [UInt8](repeating: 0, count: 16 * 1024)
+    var status: Int32?
+    var end = deadline
     while true {
       guard !child.isCanceled else { throw .canceled }
-      let left = deadline - .now
-      guard left > .zero else { throw .timedOut }
-      let wait = min(left, cancelCheckInterval)
+      // Before the deadline is looked at, so that a child seen to exit only after a stall is not taken as timed out.
+      if status == nil, let exited = try reaped(pid, child, waiting: false) {
+        status = exited
+        end = min(.now + exitGrace, deadline)
+      }
+      let left = end - .now
+      guard status != nil || left > .zero else { throw .timedOut }
+      let wait = max(.zero, min(left, cancelCheckInterval))
       var ready = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
       let polled = poll(&ready, 1, Int32((wait / .milliseconds(1)).rounded(.up)))
-      if polled < 0, errno != EINTR { throw .cannotRead(errno) }
-      guard polled > 0 else { continue }
+      if polled < 0 {
+        guard errno == EINTR else { throw .cannotRead(errno) }
+        continue
+      }
+      // Only once nothing is there to read, so that what the child printed is all read, however late this looks.
+      guard polled > 0 else {
+        if status != nil, left <= .zero { return (output, status) }
+        continue
+      }
       let count = Darwin.read(descriptor, &buffer, buffer.count)
       if count < 0 {
         guard errno == EINTR || errno == EAGAIN else { throw .cannotRead(errno) }
         continue
       }
-      guard count > 0 else { return output }
+      guard count > 0 else { return (output, status) }
       output.append(contentsOf: buffer[..<count])
       guard output.count <= outputLimit else { throw .outputTooLong }
     }
@@ -203,14 +227,19 @@ enum ChildProcess {
     }
   }
 
+  /// Kills the child and reaps it, unless it is reaped already or a wait for it failed: its pid may be another
+  /// process's then, even another child's, whose wait this would take.
   private static func killAndReap(_ pid: pid_t, _ child: RunningChild) {
+    guard !child.isForgotten else { return }
     child.kill()
     _ = try? reaped(pid, child, waiting: true)
   }
 
   /// The status of a child that has exited, which is then reaped; nil while it runs, unless `waiting`. It is seen
-  /// to exit before it is reaped, and forgotten in between, so that a cancel never signals its pid once the system
-  /// may have given it to another process. A wait that fails forgets it too, as it may have been reaped elsewhere.
+  /// to exit before it is reaped, and in between its group is killed and it is forgotten, so that what it left in
+  /// its group is killed while the group's id can be no other's, and a cancel never signals its pid once the system
+  /// may have given it to another process. A wait that fails forgets it too, without a signal, as it may have been
+  /// reaped elsewhere.
   private static func reaped(_ pid: pid_t, _ child: RunningChild, waiting: Bool) throws(ChildProcessFailure)
     -> Int32?
   {
@@ -230,7 +259,7 @@ enum ChildProcess {
 
   /// Forgets the child's pid after a wait that failed with `number`, and gives the failure to throw.
   private static func forgotten(_ child: RunningChild, after number: Int32) -> ChildProcessFailure {
-    child.exited()
+    child.waitFailed()
     return .cannotRead(number)
   }
 
@@ -305,7 +334,8 @@ enum ChildProcess {
 
 /// The child a run started, so that canceling the run kills it at once. Its pid, and its group in a slot of
 /// `groups`, are held only until it is about to be reaped, or a wait for it fails, and it is killed, with what it
-/// started, at most once.
+/// started, at most once while it runs. Its group is killed again as it is forgotten after its exit, unless the
+/// client's ending has killed it already.
 final class RunningChild: Sendable {
   private struct State {
     var pid: pid_t?
@@ -326,6 +356,9 @@ final class RunningChild: Sendable {
 
   var isCanceled: Bool { state.withLock { $0.canceled } }
 
+  /// Whether the child is no longer held: about to be reaped or reaped, or lost to a wait that failed.
+  var isForgotten: Bool { state.withLock { $0.pid == nil } }
+
   /// Notes the spawned child; one whose run was canceled meanwhile is killed now.
   func started(_ pid: pid_t) {
     state.withLock { state in
@@ -345,7 +378,16 @@ final class RunningChild: Sendable {
   /// Kills the child and what it started, unless it is reaped or killed already.
   func kill() { state.withLock { Self.kill(&$0) } }
 
+  /// Kills what the child left in its group and forgets it, once it has exited but before it is reaped.
   func exited() {
+    state.withLock { state in
+      state.pid = nil
+      groups.killAndForget(slot)
+    }
+  }
+
+  /// Forgets the child without a signal, after a wait for it failed: it may have been reaped elsewhere.
+  func waitFailed() {
     state.withLock { state in
       state.pid = nil
       groups.forget(slot)
@@ -364,8 +406,9 @@ final class RunningChild: Sendable {
 
 /// The process groups of the children running now, for the client to kill as it ends, when a terminating signal
 /// leaves it no time to kill each tree (``killAll()``). A child reserves a slot before it is spawned, holds its
-/// group there while it runs, and gives the slot back once its run is over. The slots take no lock and allocate
-/// nothing, so that the client's ending never waits on a run.
+/// group there while it runs, and gives the slot back once its run is over. A slot holds a group only until it is
+/// killed, by the ending or by the child's exit (``killAndForget(_:)``), or forgotten, so that it is killed once.
+/// The slots take no lock and allocate nothing, so that the client's ending never waits on a run.
 final class ChildGroups: Sendable {
   private typealias Slots = InlineArray<64, Atomic<pid_t>>
 
@@ -376,8 +419,8 @@ final class ChildGroups: Sendable {
 
   private static let free: pid_t = 0
   private static let reserved: pid_t = -1
-  /// While ``killAll()`` signals the slot's group, so that the group is not forgotten, and its leader not reaped,
-  /// until the signal is sent.
+  /// While the slot's group is signaled, so that the group is not forgotten, and its leader not reaped, until the
+  /// signal is sent.
   private static let signaling: pid_t = -2
 
   private let slots: Slots
@@ -404,7 +447,7 @@ final class ChildGroups: Sendable {
     guard let group = ChildProcess.group(ledBy: leader) else { return }
     // Sequentially consistent with the ending's, so that one of the two sees the other.
     slots[slot].store(group, ordering: .sequentiallyConsistent)
-    if ending.load(ordering: .sequentiallyConsistent) { signals.group(group, SIGKILL) }
+    if ending.load(ordering: .sequentiallyConsistent) { killAndForget(slot) }
   }
 
   /// Forgets the group held in `slot`, before its leader is reaped, waiting out a signal to it under way.
@@ -423,20 +466,23 @@ final class ChildGroups: Sendable {
 
   /// Kills every group held, and from now on every group as it is held, and refuses new children. What left a
   /// child's group is not reached. Two endings may run at once, as two terminating signals can: a group the other
-  /// is signaling is waited for and signaled again, so that neither ends the process before it is killed.
+  /// is signaling is waited for, so that neither ends the process before it is killed.
   func killAll() {
     ending.store(true, ordering: .sequentiallyConsistent)
-    for slot in slots.indices { killGroup(in: slot) }
+    for slot in slots.indices { killAndForget(slot) }
   }
 
-  private func killGroup(in slot: Int) {
+  /// Kills the group held in `slot` and forgets it, waiting out a signal to it under way; nothing when the slot
+  /// holds none, as when the group was killed already. Its leader must not yet be reaped, though it may have
+  /// exited: until it is reaped its pid is no other process's, so no other group can have that id.
+  func killAndForget(_ slot: Int) {
     while true {
       let held = slots[slot].load(ordering: .sequentiallyConsistent)
       if held == Self.signaling { continue }
       guard held > 1 else { return }
       guard exchange(slot, from: held, to: Self.signaling) else { continue }
       signals.group(held, SIGKILL)
-      slots[slot].store(held, ordering: .sequentiallyConsistent)
+      slots[slot].store(Self.reserved, ordering: .sequentiallyConsistent)
       return
     }
   }

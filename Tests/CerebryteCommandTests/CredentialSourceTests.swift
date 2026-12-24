@@ -263,6 +263,24 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
   #expect(await neverAppears(ant.directory.file("finished"), for: .seconds(2)))
 }
 
+/// An `ant` that exits with a token but leaves a process holding its output open gives that token, and the process
+/// is killed. The timeout is longer than the test's limit, so waiting for the end of the output, which comes only
+/// after the holder's 120 s sleep, would fail the test.
+@Test(.timeLimit(.minutes(1))) func antTokenIsUsedThoughAProcessItLeftHoldsItsOutput() async throws {
+  let token = fakeToken()
+  let ant = try FakeAnt(prints: token + "\n", leavingAHolder: true)
+  defer { ant.killLeftovers() }
+  let source = AntSource(
+    variables: ["PATH": ant.directory.path], timeout: .seconds(300), logger: CapturedLog().logger)
+
+  let credential = try #require(try await source.credential(for: "anthropic"))
+
+  guard case .bearer(let value) = credential.kind else { return #expect(Bool(false), "not a bearer token") }
+  #expect(value == token)
+  let holder = try #require(ant.holder)
+  #expect(await isGone(holder, within: .seconds(20)))
+}
+
 // MARK: cerebryte tui credentials
 
 @Test(.timeLimit(.minutes(1))) func credentialsSetRefusesAnArgument() async throws {
@@ -480,11 +498,14 @@ private final class CredentialStore {
 
 /// An `ant` written into a temporary directory: it prints `prints` and exits with `exitStatus` when given
 /// `auth print-credentials --access-token`, and notes each run and the environment it got. One that `hangs` notes
-/// its pid, then sleeps for 30 s and notes that it finished.
+/// its pid, then sleeps for 30 s and notes that it finished. One `leavingAHolder` starts a sleeper that holds its
+/// output open for 120 s, and notes its pid, before it exits.
 private final class FakeAnt {
   let directory: TemporaryDirectory
 
-  init(prints output: String, exitStatus: Int32 = 0, hangs: Bool = false) throws {
+  init(
+    prints output: String, exitStatus: Int32 = 0, hangs: Bool = false, leavingAHolder: Bool = false
+  ) throws {
     directory = try TemporaryDirectory()
     let runs = directory.file("runs")
     let environment = directory.file("environment")
@@ -493,12 +514,14 @@ private final class FakeAnt {
       hangs
       ? "/bin/echo $$ >> '\(pids)'\n/bin/sleep 30 >/dev/null 2>&1\n/bin/echo done > '\(directory.file("finished"))'"
       : "exit \(exitStatus)"
+    let holder = leavingAHolder ? "/bin/sleep 120 &\n/bin/echo $! > '\(directory.file("holder"))'" : ""
     let script = """
       #!/bin/sh
       [ "$*" = "auth print-credentials --access-token" ] || exit 64
       /bin/echo run >> '\(runs)'
       /usr/bin/env > '\(environment)'
       printf '\(output.replacingOccurrences(of: "%", with: "%%"))'
+      \(holder)
       \(ending)
 
       """
@@ -520,9 +543,15 @@ private final class FakeAnt {
     return try #require(pids.first)
   }
 
-  /// Kills any hung run still sleeping, whatever became of the test.
+  /// The pid of the sleeper a run `leavingAHolder` started, once it has noted it.
+  var holder: pid_t? {
+    (try? String(contentsOfFile: directory.file("holder"), encoding: .utf8)).flatMap { pid_t($0.dropLast()) }
+  }
+
+  /// Kills any hung run still sleeping, and the holder, whatever became of the test.
   func killLeftovers() {
     for pid in pids where isChildOfThisProcess(pid) { _ = kill(pid, SIGKILL) }
+    if let holder, isRunning(holder, as: "/bin/sleep") { _ = kill(holder, SIGKILL) }
   }
 
   var runs: Int {
