@@ -220,6 +220,13 @@ struct Serve: AsyncParsableCommand {
       """)
   var clockOffsetRefusedShareMinNodes = ClockOffsetLimitSettings.defaults.refusedShareMinimumNodes
 
+  @Option(
+    help: """
+      Log node_clock_unmeasured, and raise clock_unmeasured_nodes, once an alive node has gone this long with no \
+      heartbeat exchange measuring its clock. From 30 to 3600.
+      """)
+  var clockOffsetUnmeasuredAfterSeconds = JobQueue.defaultClockUnmeasuredAfter
+
   var clockOffsetLimits: ClockOffsetLimitSettings {
     var limits = ClockOffsetLimitSettings()
     limits.warnMilliseconds = clockOffsetWarnMilliseconds
@@ -442,6 +449,9 @@ struct Serve: AsyncParsableCommand {
       "node_metrics_stale_after_seconds", nodeMetricsStaleAfterSeconds, JobQueue.nodeMetricsStaleAfterRange)
     try Self.check("clock_offset_window", clockOffsetWindow, JobQueue.clockOffsetWindowRange)
     try Self.check(
+      "clock_offset_unmeasured_after_seconds", clockOffsetUnmeasuredAfterSeconds,
+      JobQueue.clockUnmeasuredAfterRange)
+    try Self.check(
       "clock_offset_restart_floor_milliseconds", clockOffsetRestartFloorMilliseconds,
       JobQueue.clockOffsetRestartFloorRange)
     try Self.check(
@@ -513,7 +523,8 @@ struct Serve: AsyncParsableCommand {
       exportsNodeReports: metricsExportNodeReports == .on,
       clockOffsetWindow: clockOffsetWindow,
       clockOffsetRestartFloor: clockOffsetRestartFloorMilliseconds,
-      clockOffsetRestartDriftPPM: clockOffsetRestartDriftPpm, clockOffsetLimits: clockOffsetLimits
+      clockOffsetRestartDriftPPM: clockOffsetRestartDriftPpm, clockOffsetLimits: clockOffsetLimits,
+      clockUnmeasuredAfter: clockOffsetUnmeasuredAfterSeconds
     )
     let queue = opened.queue
     await CoordinatorIdentityCheck.log(stateDirectory: state.stateDir, queue: queue, logger: logger)

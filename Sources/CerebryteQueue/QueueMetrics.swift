@@ -263,7 +263,7 @@ extension JobQueue {
       return
     }
     // Last, once the nodes the roster no longer lists are forgotten; with no roster, of every node heard.
-    defer { checkRefusedShare(alive: Self.alive(reading.nodes)) }
+    defer { checkClockAlerts(alive: Self.alive(reading.nodes)) }
     for state in OpenJobState.allCases {
       metrics.set(
         MetricCatalog.queueJobs, to: Double(reading.jobs[state.rawValue] ?? 0), labels: [LabelValue(state)])

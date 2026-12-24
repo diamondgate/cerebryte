@@ -28,6 +28,11 @@ public final class NodeClockOffsets: Sendable {
     var judge: ClockStandingJudge
     /// The latest reading's figures, which a refusal for the standing carries.
     var figures: ClockOffsetFigures?
+    /// The monotonic clock when it was first heard, which the time it has stood `unmeasured` is counted from: it
+    /// stands so from then until a reading moves it, and never again until it is forgotten.
+    let since: Duration
+    /// Whether it has been reported as left `unmeasured`, which is done once.
+    var reportedUnmeasured = false
   }
 
   package init(window: Int64, tolerance: ClockOffsetTolerance = .standard, metrics: MetricRegistry) {
@@ -38,10 +43,10 @@ public final class NodeClockOffsets: Sendable {
 
   /// Notes a heartbeat taken from `node`: a node first heard since the coordinator started stands `unmeasured`
   /// until an exchange measures it.
-  func heard(_ node: String) {
+  func heard(_ node: String, at elapsed: Duration) {
     nodes.withLock { nodes in
       guard nodes[node] == nil else { return }
-      nodes[node] = newClock(of: node, at: .zero)
+      nodes[node] = newClock(of: node, at: elapsed)
       exportStandings(of: nodes)
     }
   }
@@ -52,7 +57,7 @@ public final class NodeClockOffsets: Sendable {
     return NodeClock(
       estimator: ClockOffsetEstimator(
         window: window, tolerance: tolerance, interval: .seconds(JobObjects.heartbeatInterval)),
-      seen: elapsed, judge: judge, figures: nil)
+      seen: elapsed, judge: judge, figures: nil, since: elapsed)
   }
 
   /// Takes the exchange of a heartbeat taken from `node`, which reported `clock`, received at `receivedAt` and
@@ -197,6 +202,25 @@ public final class NodeClockOffsets: Sendable {
         refused: Int64(measured.filter { $0.judge.standing == .refused }.count),
         medianOffsetMilliseconds: offsets.isEmpty
           ? nil : (offsets[(offsets.count - 1) / 2] + offsets[offsets.count / 2]) / 2)
+    }
+  }
+
+  /// The nodes in `alive` that have stood `unmeasured` for longer than `limit` as of `elapsed`: how many, and those
+  /// not reported before, which are marked as reported.
+  func leftUnmeasured(among alive: Set<String>, longerThan limit: Duration, at elapsed: Duration) -> (
+    count: Int, unreported: [(node: String, duration: Duration)]
+  ) {
+    nodes.withLock { nodes in
+      var count = 0
+      var unreported: [(node: String, duration: Duration)] = []
+      for (node, held) in nodes
+      where alive.contains(node) && held.judge.standing == .unmeasured && elapsed - held.since > limit {
+        count += 1
+        guard !held.reportedUnmeasured else { continue }
+        nodes[node]?.reportedUnmeasured = true
+        unreported.append((node, elapsed - held.since))
+      }
+      return (count, unreported.sorted { $0.node < $1.node })
     }
   }
 
