@@ -4,6 +4,14 @@
   import Foundation
   import Synchronization
 
+  #if canImport(Darwin)
+    import Darwin
+  #elseif canImport(Glibc)
+    import Glibc
+  #elseif canImport(Musl)
+    import Musl
+  #endif
+
   /// **Development only.** A node's system clock read at an offset its operator changes while it runs, by writing a
   /// file, for stepping a running process's clock without changing the machine's (docs/operations.md, "Clock faults
   /// in development").
@@ -27,7 +35,8 @@
     /// can change at any time.
     ///
     /// - Parameter readings: called with each reading of the file that differs from the one before, the first
-    ///   included, outside any lock.
+    ///   included. It runs outside the file clock's own lock but while the clock guard holds its lock, as the guard
+    ///   reads the system clock under it, so it must be quick and must never read the node's clocks.
     public static func machine(
       settings: ClockGuardSettings, markWriteInterval: Duration, systemClockOffsetFile path: String,
       inStateDirectory stateDirectory: String,
@@ -52,17 +61,38 @@
       if case .offset(let milliseconds) = self { milliseconds } else { 0 }
     }
 
-    /// Reads the offset file at `path`: one whole number, optionally signed, with any white space around it.
+    /// The most bytes of the file read: more than any offset in range takes, with white space around it.
+    static let maximumCount = 64
+
+    /// Reads the offset file at `path`: one whole number, optionally signed, with any white space around it. It
+    /// is read while the clock guard holds its lock, so it never waits: only a regular file is read, a symbolic
+    /// link is not followed, opening a pipe does not wait for a writer, and no more than ``maximumCount`` bytes
+    /// are read, a longer file being no offset.
     public init(readingFileAt path: String) {
-      guard FileManager.default.fileExists(atPath: path) else {
-        self = .refused(.missing)
+      let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+      guard descriptor >= 0 else {
+        self = .refused(errno == ENOENT ? .missing : errno == ELOOP ? .notARegularFile : .unreadable)
         return
       }
-      guard let contents = FileManager.default.contents(atPath: path) else {
+      let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+      defer { try? file.close() }
+      var info = stat()
+      guard fstat(descriptor, &info) == 0 else {
         self = .refused(.unreadable)
         return
       }
-      guard
+      guard info.st_mode & S_IFMT == S_IFREG else {
+        self = .refused(.notARegularFile)
+        return
+      }
+      let contents: Data
+      do {
+        contents = try file.read(upToCount: Self.maximumCount + 1) ?? Data()
+      } catch {
+        self = .refused(.unreadable)
+        return
+      }
+      guard contents.count <= Self.maximumCount,
         let text = String(data: contents, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
         let milliseconds = Int64(text)
       else {
@@ -80,6 +110,7 @@
   /// Why the offset file gave no offset.
   public enum SystemClockOffsetFileProblem: String, Sendable {
     case missing, unreadable
+    case notARegularFile = "not_a_regular_file"
     case notANumber = "not_a_number"
     case outOfRange = "out_of_range"
   }

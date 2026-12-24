@@ -6,6 +6,14 @@ import Testing
 
 @testable import CerebryteStorage
 
+#if canImport(Darwin)
+  import Darwin
+#elseif canImport(Glibc)
+  import Glibc
+#elseif canImport(Musl)
+  import Musl
+#endif
+
 // A debug build's worker can read its system clock at an offset held in a file, which it reads again while it runs,
 // to step a running process's clock without changing the machine's (docs/operations.md, "Clock faults in
 // development").
@@ -53,11 +61,32 @@ func theFileIsReadAsWholeMilliseconds(_ text: String, expected: SystemClockOffse
   _ = directory
 }
 
-@Test(.timeLimit(.minutes(1))) func aMissingOrUnreadableFileIsNoOffset() throws {
+@Test(.timeLimit(.minutes(1))) func aMissingFileIsNoOffset() throws {
   let (directory, path) = try developmentDirectory()
   #expect(SystemClockOffsetFileReading(readingFileAt: path) == .refused(.missing))
-  #expect(SystemClockOffsetFileReading(readingFileAt: directory.path) == .refused(.unreadable))
-  #expect(SystemClockOffsetFileReading.refused(.unreadable).milliseconds == 0)
+  #expect(SystemClockOffsetFileReading.refused(.missing).milliseconds == 0)
+  _ = directory
+}
+
+/// The file is read while the clock guard holds its lock, so nothing but a regular file is read, and none past its
+/// first 64 bytes: a pipe nothing writes to, which a read would wait on, a directory, and a symbolic link, even to a
+/// file holding an offset, are each no offset, as is a file too long to be one, at once.
+@Test(.timeLimit(.minutes(1))) func onlyARegularFileOfAtMost64BytesIsRead() throws {
+  let (directory, path) = try developmentDirectory()
+  let pipe = directory.path + "/pipe"
+  #expect(mkfifo(pipe, 0o600) == 0)
+  #expect(SystemClockOffsetFileReading(readingFileAt: pipe) == .refused(.notARegularFile))
+  #expect(SystemClockOffsetFileReading(readingFileAt: directory.path) == .refused(.notARegularFile))
+  try write("-600000", to: path)
+  let link = directory.path + "/link"
+  try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: path)
+  #expect(SystemClockOffsetFileReading(readingFileAt: link) == .refused(.notARegularFile))
+  try write(String(repeating: " ", count: 57) + "-600000", to: path)
+  #expect(SystemClockOffsetFileReading(readingFileAt: path) == .offset(milliseconds: -600_000))
+  try write(String(repeating: " ", count: 58) + "-600000", to: path)
+  #expect(SystemClockOffsetFileReading(readingFileAt: path) == .refused(.notANumber))
+  try write(String(repeating: "0", count: 1 << 20), to: path)
+  #expect(SystemClockOffsetFileReading(readingFileAt: path) == .refused(.notANumber))
 }
 
 @Test(.timeLimit(.minutes(1))) func theRangeIsTenYearsEitherWayInMilliseconds() {
