@@ -6,7 +6,9 @@ import Testing
 // The enrollment pipes of docs/getting-started.md, typed into a shell as an operator types them: the built
 // `cerebryte-dev`, `cerebryte-coordinator`, `cerebryte-worker` and `cerebryte`, each a real process. Each device's id
 // comes from `cerebryte-dev enrollment random-id`, kept in a shell variable and given to both ends of the pipe. The
-// keys are software keys, as on a Mac without a Secure Enclave.
+// keys are software keys, as on a Mac without a Secure Enclave. The worker's `enroll` measures its clock against
+// 127.0.0.1 (`--time-server`), where no time server answers: its preflight only warns, at once, and no test reaches
+// the network.
 
 /// The id `random-id` drew, the request it was sent as and the 12 words the device showed, from its output.
 private struct ShownRequest {
@@ -116,15 +118,17 @@ private struct ServedFleet {
     "cerebryte-worker", arguments: ["run", "--state-dir", workerState.path, "--coordinator", fleet.url],
     outputIn: fleet.root)
   try await worker.lines { $0.contains { $0.message == "awaiting_enrollment" } }
-  let node = try #require(
-    ShownRequest(
-      try await ran(
-        """
-        id=$(cerebryte-dev enrollment random-id)
-        echo "id=$id"
-        cerebryte-dev enrollment token --dir "$F" --id "$id" --label macos --send --coordinator "$URL" \
-          | cerebryte-worker enroll --state-dir "$W" --bundle - --node-id "$id" --software-key
-        """, variables)))
+  let nodeOutput = try await ran(
+    """
+    id=$(cerebryte-dev enrollment random-id)
+    echo "id=$id"
+    cerebryte-dev enrollment token --dir "$F" --id "$id" --label macos --send --coordinator "$URL" \
+      | cerebryte-worker enroll --state-dir "$W" --bundle - --node-id "$id" --software-key --time-server 127.0.0.1
+    """, variables)
+  #expect(
+    nodeOutput.contains("clock_offset: warn: no answer from 127.0.0.1 (given with --time-server)"),
+    "\(nodeOutput)")
+  let node = try #require(ShownRequest(nodeOutput))
   try await approve(node, variables)
   let completed = try await worker.lines { $0.contains { $0.message == "enrollment_completed" } }
   #expect(completed.first { $0.message == "enrollment_completed" }?.metadata["node_id"] == node.id)
