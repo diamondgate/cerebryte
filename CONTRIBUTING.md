@@ -22,11 +22,14 @@ This is optional: the Xcode toolchain from [Getting started](docs/getting-starte
 scripts/ci-toolchains.sh check                   # what is installed, and how to install what is not
 scripts/ci-toolchains.sh macos-test --shard 2/4  # CI's test shard 2 of 4; without --shard, every test
 scripts/ci-toolchains.sh linux-build             # each target Package.swift has on Linux, one at a time
+scripts/ci-toolchains.sh default-build           # optional: every target and test, compiled with your own `swift`
 ```
 
 It needs [swiftly](https://www.swift.org/install/macos/) and the two toolchains, and installs neither: `check` prints the commands for you to run. Both toolchains build against the newest SDK of the macOS version CI runs (a Command Line Tools or Xcode SDK, found by `xcrun` or in their SDK directories), since a newer SDK passes options these compilers do not know. The script passes the SDK as `SDKROOT` and selects each toolchain with `swiftly run`, so your default `swift` and shell profile are untouched. Each toolchain builds in a scratch path of its own under `.build-ci/`, which git ignores; delete it to start again.
 
 `linux-build` compiles with the Linux job's Swift on macOS. It shows what that compiler accepts, not that the code builds or passes on Linux, whose Foundation differs; CI's Linux build and test shards do that. The macOS-only targets are left out: that compiler crashes on some of them.
+
+`default-build` needs neither swiftly nor CI's toolchains. It compiles with the `swift` on your PATH, in `.build-ci/default`, and runs no tests. CI does not run it and no check requires it. Run it after a change if your Swift is newer than CI's: a newer compiler can give up on an expression CI's accept.
 
 ## Sign your commits off (DCO)
 
