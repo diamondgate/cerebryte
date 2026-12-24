@@ -14,7 +14,7 @@ import Testing
 
 /// What a test logger was given.
 final class CapturedLog: LogHandler, @unchecked Sendable {
-  private let entries = Mutex<[(String, Logger.Metadata)]>([])
+  private let entries = Mutex<[(String, Logger.Metadata, Logger.Level)]>([])
   var metadata: Logger.Metadata = [:]
   var metadataProvider: Logger.MetadataProvider?
   var logLevel: Logger.Level = .trace
@@ -28,10 +28,15 @@ final class CapturedLog: LogHandler, @unchecked Sendable {
     entries.withLock { $0.filter { $0.0 == message }.map(\.1) }
   }
 
+  /// The level of each line logged as `message`, in order.
+  func levels(_ message: String) -> [Logger.Level] {
+    entries.withLock { $0.filter { $0.0 == message }.map(\.2) }
+  }
+
   /// Every message and metadata value logged, as one text.
   var everything: String {
     entries.withLock { entries in
-      entries.map { message, metadata in
+      entries.map { message, metadata, _ in
         ([message] + metadata.values.map(\.description)).joined(separator: " ")
       }
       .joined(separator: "\n")
@@ -39,7 +44,7 @@ final class CapturedLog: LogHandler, @unchecked Sendable {
   }
 
   func log(event: LogEvent) {
-    entries.withLock { $0.append((event.message.description, event.metadata ?? [:])) }
+    entries.withLock { $0.append((event.message.description, event.metadata ?? [:], event.level)) }
   }
 }
 

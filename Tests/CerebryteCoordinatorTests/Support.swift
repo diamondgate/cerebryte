@@ -7,6 +7,7 @@ import Foundation
 import Hummingbird
 import HummingbirdTesting
 import Logging
+import NIOCore
 import Synchronization
 import Testing
 
@@ -51,13 +52,14 @@ struct Coordinator {
   }
 
   /// The application, bounded by `limits` when given, a test holding them; otherwise by limits made of
-  /// `rateLimitSettings`, as `makeApplication` makes them.
+  /// `rateLimitSettings`, as `makeApplication` makes them. `onServerRunning` is given the listening socket.
   func application(
     _ configuration: CoordinatorServer.Configuration = .init(), log: CapturedLog? = nil,
     sessionSettings: SessionSettings = SessionSettings(),
     connectionSettings: ConnectionSettings = ConnectionSettings(),
     rateLimitSettings: RateLimitSettings = RateLimitSettings(), limits: SignedRequestLimits? = nil,
-    responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil
+    responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil,
+    onServerRunning: @escaping @Sendable (any Channel) async -> Void = { _ in }
   ) throws -> some ApplicationProtocol {
     let logger =
       log.map { log in Logger(label: "test") { _ in log } } ?? Logger(label: "cerebryte-coordinator")
@@ -70,7 +72,7 @@ struct Coordinator {
       limits: limits ?? self.limits(rateLimitSettings, logger: logger, alerts: alerts),
       responderKey: responderKey, scrape: nil,
       clockResetRefusalLogWindow: CoordinatorServer.defaultClockResetRefusalLogWindow, logger: logger,
-      services: [], onServerRunning: { _ in }, onScrapeListening: { _ in })
+      services: [], onServerRunning: onServerRunning, onScrapeListening: { _ in })
   }
 
   /// Limits made of `settings` as `makeApplication` makes them, over the queue's metrics and the guard's monotonic
