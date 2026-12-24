@@ -45,8 +45,44 @@ private let neverInASession: Set<String> = [
   "getEnrollmentResponse", "getHealth",
 ]
 
+/// The operations answered only from the direct listener, never through a relay: enrollment's.
+private let directOnly: Set<String> = [
+  "getEnrollmentAuthority", "publishEnrollmentPrekey", "openEnrollmentToken", "submitEnrollmentRequest",
+  "listPendingEnrollmentRequests", "storeEnrollmentResponse", "getEnrollmentResponse",
+]
+
+/// The media type `operation`'s request takes, so that its request reaches its handler; nil for a read.
+private func mediaType(of route: RecordedHandlers.Route, _ operation: String) -> String? {
+  switch operation {
+  case _ where route.method == .get: nil
+  case "submitEnrollmentRequest": "application/vnd.cerebryte.enrollment-request"
+  case "exchangeSessionFrame": "application/vnd.cerebryte.session-frame"
+  default: signedObjectMediaType
+  }
+}
+
+/// How the handler recorded for `route` answers a request outside a session from `origin`, with `body`: its status
+/// and its problem's reason, if any.
+private func answer(
+  _ handlers: RecordedHandlers, _ route: RecordedHandlers.Route, _ operation: String,
+  from origin: RequestOrigin,
+  body: HTTPBody?
+) async throws -> (status: Int, reason: String?) {
+  let concrete = path(route.path)
+  let match = try #require(handlers.match(route.method, concrete), "\(concrete)")
+  var fields = HTTPFields()
+  if let mediaType = mediaType(of: route, operation) { fields[.contentType] = mediaType }
+  let (response, responseBody) = try await RequestOrigin.$current.withValue(origin) {
+    try await match.handler(
+      HTTPRequest(method: route.method, scheme: nil, authority: nil, path: concrete, headerFields: fields),
+      route.method == .get ? nil : body, match.metadata)
+  }
+  let bytes = try await Data(collecting: responseBody ?? HTTPBody(), upTo: 1 << 20)
+  return (Int(response.status.code), (try? JSONDecoder().decode(Problem.self, from: bytes))?.reason)
+}
+
 /// `template` with a value for each of its parameters.
-private func path(_ template: String) -> String {
+func path(_ template: String) -> String {
   template.replacingOccurrences(of: "{attempt}", with: "1")
     .replacingOccurrences(of: "{jobId}", with: "0f")
     .replacingOccurrences(of: "{nodeId}", with: Fleet.mac)
@@ -107,10 +143,13 @@ private func isRecorded(_ object: Data, in coordinator: Coordinator) throws -> B
 }
 
 /// Outside a session, each signed operation that must travel in one is refused `session_required` before anything of
-/// its body is read: a valid signed object, which nothing reads, so no signature of it is checked, nothing of it is
-/// recorded against replay and nothing is charged to its signer's budget. Each refusal is counted.
-@Test(.timeLimit(.minutes(1)))
-func outsideASessionEachSignedOperationThatMustTravelInOneIsRefusedBeforeItsBodyIsRead() async throws {
+/// its body is read, on the direct listener and through a relay alike: a valid signed object, which nothing reads, so
+/// no signature of it is checked, nothing of it is recorded against replay and nothing is charged to its signer's
+/// budget. Each refusal is counted.
+@Test(.timeLimit(.minutes(1)), arguments: [RequestOrigin.direct, .relay])
+func outsideASessionEachSignedOperationThatMustTravelInOneIsRefusedBeforeItsBodyIsRead(
+  from origin: RequestOrigin
+) async throws {
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
   let logger = Logger(label: "test") { _ in SwiftLogNoOpLogHandler() }
@@ -133,11 +172,13 @@ func outsideASessionEachSignedOperationThatMustTravelInOneIsRefusedBeforeItsBody
     let observed = ObservedBody(signed)
     let concrete = path(route.path)
     let match = try #require(handlers.match(route.method, concrete), "\(concrete)")
-    let (response, body) = try await match.handler(
-      HTTPRequest(
-        method: route.method, scheme: nil, authority: nil, path: concrete,
-        headerFields: [.contentType: signedObjectMediaType]),
-      observed.body, match.metadata)
+    let (response, body) = try await RequestOrigin.$current.withValue(origin) {
+      try await match.handler(
+        HTTPRequest(
+          method: route.method, scheme: nil, authority: nil, path: concrete,
+          headerFields: [.contentType: signedObjectMediaType]),
+        observed.body, match.metadata)
+    }
     let bytes = try await Data(collecting: try #require(body), upTo: 1 << 16)
     #expect(response.status.code == 401, "\(rule.operation)")
     #expect(
@@ -161,15 +202,16 @@ func outsideASessionEachSignedOperationThatMustTravelInOneIsRefusedBeforeItsBody
   }
 }
 
-/// The operations answered outside a session are exactly those decided: the session operations, enrollment, the
-/// health check and the four signed exceptions. Every other is refused `session_required` outside one, from its
-/// route. What the spec says of each is what the coordinator compiles in
-/// (`theCompiledSessionRulesAreTheSpecs`), so an annotation that moved moves this too.
+/// The operations answered outside a session on the direct listener are exactly those decided: the session
+/// operations, enrollment, the health check and the signed exceptions. Every other is refused `session_required`
+/// outside one, from its route, and none `transport_not_allowed`. What the spec says of each is what the coordinator
+/// compiles in (`theCompiledSessionRulesAreTheSpecs`), so an annotation that moved moves this too.
 @Test(.timeLimit(.minutes(1))) func theOperationsAnsweredOutsideASessionAreTheDecidedOnes() async throws {
   let routes = RecordedHandlers.routes.values
   #expect(Set(routes.filter { $0.use == .never }.map(\.operation)) == neverInASession)
   #expect(Set(routes.filter { $0.use == .optional }.map(\.operation)) == answeredOutside)
   #expect(Set(routes.filter { $0.use == .required }.map(\.operation)) == refusedOutside.union(reads))
+  #expect(Set(routes.filter { $0.transport != .any }.map(\.operation)) == directOnly)
   #expect(SessionRequirement.refusedOutsideSessions == refusedOutside.union(reads))
 
   let coordinator = try Coordinator()
@@ -178,19 +220,81 @@ func outsideASessionEachSignedOperationThatMustTravelInOneIsRefusedBeforeItsBody
     on: RecordingTransport(transport: Router(), recorded: handlers), middlewares: [ErrorHandlingMiddleware()])
   var answered: Set<String> = []
   for (route, rule) in RecordedHandlers.routes {
-    let concrete = path(route.path)
-    let match = try #require(handlers.match(route.method, concrete), "\(concrete)")
-    let isRead = route.method == .get
-    let (_, body) = try await match.handler(
-      HTTPRequest(
-        method: route.method, scheme: nil, authority: nil, path: concrete,
-        headerFields: isRead ? [:] : [.contentType: signedObjectMediaType]),
-      isRead ? nil : HTTPBody(Data("not a signed object".utf8)), match.metadata)
-    let bytes = try await Data(collecting: body ?? HTTPBody(), upTo: 1 << 20)
-    let reason = (try? JSONDecoder().decode(Problem.self, from: bytes))?.reason
+    let (_, reason) = try await answer(
+      handlers, route, rule.operation, from: .direct, body: HTTPBody(Data("not a signed object".utf8)))
+    #expect(reason != "transport_not_allowed", "\(rule.operation)")
     if reason != "session_required" { answered.insert(rule.operation) }
   }
   #expect(answered == neverInASession.union(answeredOutside))
+}
+
+/// Through a relay, outside a session, the operations a relay may not carry (enrollment) and those a session need not
+/// carry (`optional`) are refused 400 `transport_not_allowed`, before their body is read, so nothing of it is
+/// checked, recorded or charged; on a relay, `optional` means `required`. Those that must travel in a session are
+/// refused `session_required` as on the direct listener, and the health check and the session operations are
+/// answered.
+@Test(.timeLimit(.minutes(1))) func throughARelayOutsideASessionOnlyTheHealthCheckAndTheSessionsAreAnswered()
+  async throws
+{
+  let coordinator = try Coordinator()
+  let handlers = RecordedHandlers()
+  try coordinator.api().registerHandlers(
+    on: RecordingTransport(transport: Router(), recorded: handlers), middlewares: [ErrorHandlingMiddleware()])
+  var refusedForTransport: Set<String> = []
+  var answered: Set<String> = []
+  for (route, rule) in RecordedHandlers.routes {
+    let observed = ObservedBody(Data("not a signed object".utf8))
+    let (status, reason) = try await answer(
+      handlers, route, rule.operation, from: .relay, body: observed.body)
+    switch reason {
+    case "transport_not_allowed":
+      #expect(status == 400, "\(rule.operation)")
+      #expect(!observed.wasRead, "\(rule.operation) read its body")
+      refusedForTransport.insert(rule.operation)
+    case "session_required":
+      #expect(!observed.wasRead, "\(rule.operation) read its body")
+    default:
+      answered.insert(rule.operation)
+    }
+  }
+  #expect(refusedForTransport == answeredOutside.union(directOnly))
+  #expect(answered == neverInASession.subtracting(directOnly))
+  #expect(coordinator.queue.metrics.series(MetricCatalog.queueRejectionsTotal).isEmpty)
+  #expect(coordinator.queue.metrics.series(MetricCatalog.verificationBusyTotal).isEmpty)
+}
+
+/// A request the coordinator's own listener takes arrives as the direct listener's, through the router the coordinator
+/// serves: outside a session, each operation a relay could not ask there (the signed exceptions and enrollment) is
+/// answered, never refused `transport_not_allowed`; inside a session the listener opened, an operation a relay may not
+/// carry is refused only as one no session carries.
+@Test(.timeLimit(.minutes(1))) func theDirectListenersRequestsArriveAsDirect() async throws {
+  let scene = try await ServedScene()
+  let relayed = RecordedHandlers.routes.filter { !$0.value.admits(from: .relay, inSession: false) }
+  #expect(Set(relayed.values.map(\.operation)) == answeredOutside.union(directOnly))
+  try await scene.application().test(.router) { client in
+    for (route, rule) in relayed {
+      var headers = HTTPFields()
+      if let mediaType = mediaType(of: route, rule.operation) { headers[.contentType] = mediaType }
+      let outside = try await client.execute(
+        uri: path(route.path), method: route.method, headers: headers,
+        body: route.method == .get ? nil : ByteBuffer(string: "not a signed object"))
+      #expect(outside.problem?.reason != "transport_not_allowed", "\(rule.operation)")
+      #expect(outside.problem?.reason != "session_required", "\(rule.operation)")
+    }
+    let session = try await client.openSession(try scene.initiator())
+    for (route, rule) in relayed where rule.transport != .any {
+      let request = SessionRequest(
+        method: route.method.rawValue, path: path(route.path),
+        contentType: mediaType(of: route, rule.operation),
+        body: Data(route.method == .get ? [] : Array("not a signed object".utf8)))
+      let inside = try #require(try await client.send(request, in: session), "\(rule.operation)")
+      #expect(inside.status == 400, "\(rule.operation)")
+      #expect(
+        (try? JSONDecoder().decode(Problem.self, from: inside.body))?.reason == "session_not_allowed",
+        "\(rule.operation)")
+    }
+    #expect(try await client.read("/jobs", in: session)?.status == 200)
+  }
 }
 
 /// A signed request is answered inside a session and refused outside one, the claim long-poll among them: each one

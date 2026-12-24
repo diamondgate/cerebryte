@@ -555,8 +555,9 @@ func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSetting
     replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
     logger: Logger(label: "test"))
   let handshake = try elsewhere.initiator()
-  let (session, finish) = try handshake.accept(try otherStore.open(handshake.hello, as: elsewhere.identity))
-  _ = try otherStore.receive(finish)
+  let (session, finish) = try handshake.accept(
+    try otherStore.open(handshake.hello, as: elsewhere.identity, from: .direct))
+  _ = try otherStore.receive(finish, from: .direct)
   let frame = try session.seal(SessionRequest(method: "GET", path: "/jobs"))
   // The header, then a failure: a handler that read on would answer body_unreadable.
   let (stream, continuation) = AsyncThrowingStream<ArraySlice<UInt8>, any Error>.makeStream()
@@ -578,10 +579,12 @@ func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSetting
   let api = CoordinatorAPI(
     queue: queue, clock: testClock(scene.coordinator.clockGuard), sessions: sessions,
     limits: scene.coordinator.limits(), logger: Logger(label: "test"))
-  let output = try await api.exchangeSessionFrame(
-    .init(
-      body: .application_vnd_period_cerebryte_period_session_hyphen_frame(
-        HTTPBody(stream, length: .unknown, iterationBehavior: .single))))
+  let output = try await RequestOrigin.$current.withValue(.direct) {
+    try await api.exchangeSessionFrame(
+      .init(
+        body: .application_vnd_period_cerebryte_period_session_hyphen_frame(
+          HTTPBody(stream, length: .unknown, iterationBehavior: .single))))
+  }
   guard case .default(let status, let problem) = output, case .json(let body) = problem.body else {
     throw SessionSceneError.unexpected("\(output)")
   }

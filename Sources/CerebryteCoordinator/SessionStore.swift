@@ -74,9 +74,16 @@ struct SessionExchange: Sendable {
   /// way, by the coordinator's monotonic clock: the peer sealed it after it opened that frame, so it was alive that
   /// recently (docs/spec/session.md, "Liveness").
   let recent: Bool
+  /// The listener the session's hello arrived on, which each of its frames arrived on too.
+  let origin: RequestOrigin
   /// Called by whatever ends the session while the request is in flight.
   let withdrawal: Withdrawal
   fileprivate let session: ResponderSession
+
+  /// The peer, when the frame is evidence that it was alive recently: a recent frame of a session the direct listener
+  /// took; nil otherwise. The one gate on that evidence (``RequestPrincipal/recentFrame``): no relayed session is
+  /// evidence (docs/spec/session.md, "Liveness").
+  var livenessEvidence: String? { origin == .direct && recent ? peer : nil }
 }
 
 /// The withdrawal of a session's request in flight, which the session's end calls, whatever ends it: a request whose
@@ -178,6 +185,8 @@ final class SessionStore: Sendable {
   private struct Pending {
     let pending: PendingSession
     let peer: Peer
+    /// The listener its hello arrived on: only a frame from there finds it.
+    let origin: RequestOrigin
     let acceptedAt: Int64
     let started: ContinuousClock.Instant
     /// The monotonic clock before its accept was made.
@@ -189,6 +198,8 @@ final class SessionStore: Sendable {
   private struct Open {
     let session: ResponderSession
     let peer: Peer
+    /// The listener its hello arrived on: only a frame from there finds it.
+    let origin: RequestOrigin
     let openedAt: Int64
     var lastFrameAt: Int64
     /// The monotonic clock as its last frame either way opened, or before it was sealed; before its accept was made
@@ -255,7 +266,11 @@ final class SessionStore: Sendable {
   /// budget only once it verified, was recorded against replay and would be held, so neither a copy nor a hello
   /// refused for capacity is charged; over the budget it is refused, and nothing is held or ended for it. Its check
   /// takes one of the coordinator's verifications; with none free it is refused unchecked, and nothing is recorded.
-  func open(_ hello: Data, as identity: SessionIdentity) throws(SessionRefusal) -> Data {
+  /// The session is held as `origin`'s, the listener the hello arrived on: a frame from any other finds no session.
+  /// The signer's limit counts its sessions of every origin.
+  func open(
+    _ hello: Data, as identity: SessionIdentity, from origin: RequestOrigin
+  ) throws(SessionRefusal) -> Data {
     let started = ContinuousClock.now
     // Before the accept is made, so its first request, sealed after the accept opened, comes no sooner after this.
     let accepting = elapsed()
@@ -309,7 +324,7 @@ final class SessionStore: Sendable {
       if let refusal = rateLimits?.spend(.handshake, by: peer.id) { return (.overBudget(refusal), ended) }
       ended += evict(evicting, from: &state)
       state.pending[pending.sessionID] = Pending(
-        pending: pending, peer: peer, acceptedAt: now, started: started, accepting: accepting)
+        pending: pending, peer: peer, origin: origin, acceptedAt: now, started: started, accepting: accepting)
       return (.held, ended)
     }
     log(ended)
@@ -360,9 +375,10 @@ final class SessionStore: Sendable {
 
   // MARK: Frames
 
-  /// Takes one frame: the finish of a pending session, or a frame of an open one. A session that has to end as the
-  /// frame arrives is ended first, and answered with a close when it is open.
-  func receive(_ frame: Data) throws(SessionRefusal) -> FrameOutcome {
+  /// Takes one frame from `origin`: the finish of a pending session, or a frame of an open one. A session that has to
+  /// end as the frame arrives is ended first, and answered with a close when it is open. A frame naming a session held
+  /// for another origin is answered as one naming none: it ends, sweeps and marks nothing.
+  func receive(_ frame: Data, from origin: RequestOrigin) throws(SessionRefusal) -> FrameOutcome {
     let id = try sessionID(of: frame)
     let now = self.now
     let trust = roster()
@@ -373,13 +389,14 @@ final class SessionStore: Sendable {
     }
     let (found, ended) = state.withLock { state -> (Found, [Ended]) in
       if let pending = state.pending[id] {
+        guard pending.origin == origin else { return (.none, []) }
         if let reason = closure(of: pending, at: now, under: trust) {
           state.pending[id] = nil
           return (.none, [Ended(id, pending, reason)])
         }
         return (.pending(pending), [])
       }
-      guard let open = state.open[id] else { return (.none, []) }
+      guard let open = state.open[id], open.origin == origin else { return (.none, []) }
       if let reason = closure(of: open, at: now, under: trust) {
         state.open[id] = nil
         return (.open(open, ending: reason), [])
@@ -403,11 +420,11 @@ final class SessionStore: Sendable {
     }
   }
 
-  /// Refuses a frame, from its header alone, unless it names a session held: what a transport asks before reading the
-  /// rest, so a frame of no session costs only its header.
-  func screen(_ header: Data) throws(SessionRefusal) {
+  /// Refuses a frame from `origin`, from its header alone, unless it names a session held for that origin: what a
+  /// transport asks before reading the rest, so a frame of no session costs only its header.
+  func screen(_ header: Data, from origin: RequestOrigin) throws(SessionRefusal) {
     let id = try sessionID(of: header)
-    guard state.withLock({ $0.pending[id] != nil || $0.open[id] != nil }) else {
+    guard state.withLock({ ($0.pending[id]?.origin ?? $0.open[id]?.origin) == origin }) else {
       countUnknown()
       throw .unknown
     }
@@ -443,7 +460,7 @@ final class SessionStore: Sendable {
     let opened = state.withLock { state -> Bool in
       guard let removed = state.pending.removeValue(forKey: id) else { return false }
       state.open[id] = Open(
-        session: session, peer: pending.peer, openedAt: now, lastFrameAt: now,
+        session: session, peer: pending.peer, origin: pending.origin, openedAt: now, lastFrameAt: now,
         lastFrameElapsed: pending.accepting, framesIn: 1, refusalLogged: removed.refusalLogged)
       return true
     }
@@ -493,7 +510,8 @@ final class SessionStore: Sendable {
         return .request(
           request,
           SessionExchange(
-            sessionID: id, peer: open.peer.id, recent: recent, withdrawal: withdrawal, session: open.session))
+            sessionID: id, peer: open.peer.id, recent: recent, origin: open.origin, withdrawal: withdrawal,
+            session: open.session))
       }
     } catch {
       switch error {

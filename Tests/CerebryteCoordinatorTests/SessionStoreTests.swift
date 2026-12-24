@@ -16,7 +16,8 @@ import Testing
 private func store(
   _ scene: SessionScene, _ settings: SessionSettings = SessionSettings(), log: CapturedLog,
   replayStore: any ReplayStore = InMemoryReplayStore(),
-  interleaving: SessionStore.Interleaving = SessionStore.Interleaving()
+  interleaving: SessionStore.Interleaving = SessionStore.Interleaving(),
+  elapsed: (@Sendable () -> Duration)? = nil
 ) -> SessionStore {
   let roster = scene.roster
   let logger = Logger(label: "test") { _ in log }
@@ -24,7 +25,8 @@ private func store(
   return SessionStore(
     settings: settings, clock: scene.clock, signingClock: scene.clock, roster: { roster.current },
     replayStore: replayStore,
-    metrics: instruments.metrics, alerts: instruments.alerts, logger: logger, interleaving: interleaving)
+    metrics: instruments.metrics, alerts: instruments.alerts, logger: logger, elapsed: elapsed,
+    interleaving: interleaving)
 }
 
 /// A whole handshake by `id` through `store`: the client's open session.
@@ -32,14 +34,17 @@ private func openSession(
   _ store: SessionStore, _ scene: SessionScene, as id: String = Fleet.laptop
 ) throws -> InitiatorSession {
   let handshake = try scene.initiator(as: id)
-  let (session, finish) = try handshake.accept(try store.open(handshake.hello, as: scene.identity))
-  guard case .opened = try store.receive(finish) else { throw SessionSceneError.unexpected("not opened") }
+  let (session, finish) = try handshake.accept(
+    try store.open(handshake.hello, as: scene.identity, from: .direct))
+  guard case .opened = try store.receive(finish, from: .direct) else {
+    throw SessionSceneError.unexpected("not opened")
+  }
   return session
 }
 
 /// One exchange of a read, answered `status` by the store: what the client opened.
 private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws -> InitiatorEvent {
-  switch try store.receive(try session.seal(SessionRequest(method: "GET", path: "/jobs"))) {
+  switch try store.receive(try session.seal(SessionRequest(method: "GET", path: "/jobs")), from: .direct) {
   case .request(let request, let exchange):
     #expect(request == SessionRequest(method: "GET", path: "/jobs"))
     let answer = try store.respond(
@@ -65,7 +70,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   #expect(opened["roster_version"]?.description == "2")
   #expect(opened["handshake_ms"] != nil)
 
-  guard case .closed = try sessions.receive(try #require(session.close())) else {
+  guard case .closed = try sessions.receive(try #require(session.close()), from: .direct) else {
     throw SessionSceneError.unexpected("not closed")
   }
   let closed = try #require(log.lines("session_closed").first)
@@ -82,10 +87,10 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   let log = CapturedLog()
   let replay = InMemoryReplayStore()
   let handshake = try scene.initiator()
-  _ = try store(scene, log: log, replayStore: replay).open(handshake.hello, as: scene.identity)
+  _ = try store(scene, log: log, replayStore: replay).open(handshake.hello, as: scene.identity, from: .direct)
   for sessions in [store(scene, log: log, replayStore: replay), store(scene, log: log, replayStore: replay)] {
     #expect(throws: SessionRefusal.handshake(.object(.replayed))) {
-      try sessions.open(handshake.hello, as: scene.identity)
+      try sessions.open(handshake.hello, as: scene.identity, from: .direct)
     }
   }
   #expect(log.lines("session_refused").map { $0["reason"]?.description } == ["replayed", "replayed"])
@@ -97,7 +102,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   let handshake = try scene.initiator()
   let other = SessionIdentity(id: Fleet.mac, key: scene.fleet.key(Fleet.mac))
   #expect(throws: SessionRefusal.handshake(.responderMismatch)) {
-    try store(scene, log: log).open(handshake.hello, as: other)
+    try store(scene, log: log).open(handshake.hello, as: other, from: .direct)
   }
   #expect(log.lines("session_refused").first?["reason"]?.description == "responder_mismatch")
   #expect(log.lines("session_refused").first?["peer"]?.description == Fleet.laptop)
@@ -113,7 +118,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
     replayStore: InMemoryReplayStore(),
     metrics: instruments.metrics, alerts: instruments.alerts, logger: logger)
   #expect(throws: SessionRefusal.rosterUnavailable) {
-    try sessions.open(try scene.initiator().hello, as: scene.identity)
+    try sessions.open(try scene.initiator().hello, as: scene.identity, from: .direct)
   }
 }
 
@@ -123,11 +128,14 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   let log = CapturedLog()
   let sessions = store(scene, log: log)
   let handshake = try scene.initiator()
-  let (_, finish) = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity))
+  let (_, finish) = try handshake.accept(
+    try sessions.open(handshake.hello, as: scene.identity, from: .direct))
   var altered = finish
   altered[altered.count - 1] ^= 1
-  #expect(throws: SessionRefusal.handshake(.frame(.unsealFailed))) { try sessions.receive(altered) }
-  #expect(throws: SessionRefusal.unknown) { try sessions.receive(finish) }
+  #expect(throws: SessionRefusal.handshake(.frame(.unsealFailed))) {
+    try sessions.receive(altered, from: .direct)
+  }
+  #expect(throws: SessionRefusal.unknown) { try sessions.receive(finish, from: .direct) }
   let refused = try #require(log.lines("session_refused").first)
   #expect(refused["reason"]?.description == "frame_unseal_failed")
   #expect(refused["peer"]?.description == Fleet.laptop)
@@ -139,8 +147,8 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   let other = store(scene, log: log)
   let session = try openSession(other, scene)
   let frame = try session.seal(SessionRequest(method: "GET", path: "/jobs"))
-  #expect(throws: SessionRefusal.unknown) { try store(scene, log: log).receive(frame) }
-  #expect(throws: SessionRefusal.frame(.malformed)) { try other.receive(Data([0, 1])) }
+  #expect(throws: SessionRefusal.unknown) { try store(scene, log: log).receive(frame, from: .direct) }
+  #expect(throws: SessionRefusal.frame(.malformed)) { try other.receive(Data([0, 1]), from: .direct) }
 }
 
 // MARK: Lifetimes
@@ -152,12 +160,15 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   let sessions = store(scene, log: log)
   let onTime = try scene.initiator()
   let late = try scene.initiator()
-  let (_, onTimeFinish) = try onTime.accept(try sessions.open(onTime.hello, as: scene.identity))
-  let (_, lateFinish) = try late.accept(try sessions.open(late.hello, as: scene.identity))
+  let (_, onTimeFinish) = try onTime.accept(
+    try sessions.open(onTime.hello, as: scene.identity, from: .direct))
+  let (_, lateFinish) = try late.accept(try sessions.open(late.hello, as: scene.identity, from: .direct))
   scene.clock.advance(by: 30)
-  guard case .opened = try sessions.receive(onTimeFinish) else { throw SessionSceneError.unexpected("") }
+  guard case .opened = try sessions.receive(onTimeFinish, from: .direct) else {
+    throw SessionSceneError.unexpected("")
+  }
   scene.clock.advance(by: 1)
-  #expect(throws: SessionRefusal.unknown) { try sessions.receive(lateFinish) }
+  #expect(throws: SessionRefusal.unknown) { try sessions.receive(lateFinish, from: .direct) }
   #expect(log.closeReasons == ["pending_expired"])
 }
 
@@ -167,7 +178,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   var settings = SessionSettings()
   settings.pendingSeconds = 5
   let sessions = store(scene, settings, log: log)
-  _ = try sessions.open(try scene.initiator().hello, as: scene.identity)
+  _ = try sessions.open(try scene.initiator().hello, as: scene.identity, from: .direct)
   scene.clock.advance(by: 5)
   sessions.sweep()
   #expect(log.closeReasons.isEmpty)
@@ -227,7 +238,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   }
   #expect(log.closeReasons == ["idle"])
   #expect(throws: SessionRefusal.unknown) {
-    try sessions.receive(try idle.seal(SessionRequest(method: "GET", path: "/")))
+    try sessions.receive(try idle.seal(SessionRequest(method: "GET", path: "/")), from: .direct)
   }
   scene.clock.advance(by: 51)
   sessions.sweep()
@@ -250,7 +261,7 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   sessions.sweep()
   #expect(log.closeReasons == ["roster_entry_changed", "roster_entry_changed"])
   #expect(throws: SessionRefusal.unknown) {
-    try sessions.receive(try atSweep.seal(SessionRequest(method: "GET", path: "/jobs")))
+    try sessions.receive(try atSweep.seal(SessionRequest(method: "GET", path: "/jobs")), from: .direct)
   }
   // Another identity's session goes on: its entry did not change.
   #expect(try exchange(sessions, agents) == .response(SessionResponse(status: 200)))
@@ -277,10 +288,10 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   let sessions = store(scene, log: log)
   let session = try openSession(sessions, scene)
   let pending = try scene.initiator(as: Fleet.agent)
-  let (_, finish) = try pending.accept(try sessions.open(pending.hello, as: scene.identity))
+  let (_, finish) = try pending.accept(try sessions.open(pending.hello, as: scene.identity, from: .direct))
   try scene.adopt { $0.epoch += 1 }
   #expect(try exchange(sessions, session) == .closed)
-  #expect(throws: SessionRefusal.unknown) { try sessions.receive(finish) }
+  #expect(throws: SessionRefusal.unknown) { try sessions.receive(finish, from: .direct) }
   #expect(log.closeReasons == ["epoch_changed", "epoch_changed"])
 }
 
@@ -307,11 +318,11 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   let frame = try session.seal(SessionRequest(method: "GET", path: "/jobs"))
   var altered = frame
   altered[altered.count - 1] ^= 1
-  #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(altered) }
-  #expect(throws: SessionRefusal.frame(.malformed)) { try sessions.receive(frame.dropLast()) }
+  #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(altered, from: .direct) }
+  #expect(throws: SessionRefusal.frame(.malformed)) { try sessions.receive(frame.dropLast(), from: .direct) }
   #expect(log.closeReasons.isEmpty)
   #expect(sessions.activeCount == 1)
-  guard case .request(_, let inFlight) = try sessions.receive(frame) else {
+  guard case .request(_, let inFlight) = try sessions.receive(frame, from: .direct) else {
     Issue.record("the genuine frame did not open")
     return
   }
@@ -334,10 +345,10 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   altered[altered.count - 1] ^= 1
   for _ in 0..<2 {
     scene.clock.advance(by: 30)
-    #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(altered) }
+    #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(altered, from: .direct) }
   }
   scene.clock.advance(by: 1)
-  guard case .ending(let close) = try sessions.receive(altered) else {
+  guard case .ending(let close) = try sessions.receive(altered, from: .direct) else {
     Issue.record("the session was not ended as idle")
     return
   }
@@ -353,14 +364,14 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   let sessions = store(scene, log: log)
   let session = try openSession(sessions, scene)
   let notARequest = try session.channel.withLock { channel in try channel.seal(.request, Data([0xFF])) }
-  #expect(throws: SessionRefusal.frame(.invalidMessage)) { try sessions.receive(notARequest) }
+  #expect(throws: SessionRefusal.frame(.invalidMessage)) { try sessions.receive(notARequest, from: .direct) }
   #expect(log.closeReasons == ["frame_rejected"])
   #expect(sessions.activeCount == 0)
   #expect(throws: SessionRefusal.unknown) {
     try sessions.receive(
       try session.channel.withLock { channel in
         try channel.seal(.request, #require(SessionRequest(method: "GET", path: "/jobs").encoded))
-      })
+      }, from: .direct)
   }
 }
 
@@ -385,7 +396,9 @@ private func brokenPadding(_ session: InitiatorSession) throws -> Data {
   let log = CapturedLog()
   let sessions = store(scene, log: log)
   let session = try openSession(sessions, scene)
-  #expect(throws: SessionRefusal.frame(.invalidPadding)) { try sessions.receive(try brokenPadding(session)) }
+  #expect(throws: SessionRefusal.frame(.invalidPadding)) {
+    try sessions.receive(try brokenPadding(session), from: .direct)
+  }
   #expect(log.closeReasons == ["frame_rejected"])
   #expect(sessions.activeCount == 0)
 }
@@ -405,11 +418,13 @@ private func brokenPadding(_ session: InitiatorSession) throws -> Data {
   var altered = try third.seal(SessionRequest(method: "GET", path: "/jobs"))
   altered[altered.count - 1] ^= 1
   for _ in 0..<10 {
-    #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(altered) }
+    #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(altered, from: .direct) }
   }
   let notARequest = try other.channel.withLock { channel in try channel.seal(.request, Data([0xFF])) }
-  #expect(throws: SessionRefusal.frame(.invalidMessage)) { try sessions.receive(notARequest) }
-  #expect(throws: SessionRefusal.frame(.invalidPadding)) { try sessions.receive(try brokenPadding(session)) }
+  #expect(throws: SessionRefusal.frame(.invalidMessage)) { try sessions.receive(notARequest, from: .direct) }
+  #expect(throws: SessionRefusal.frame(.invalidPadding)) {
+    try sessions.receive(try brokenPadding(session), from: .direct)
+  }
   let raised = log.alerts("session_frame_rejected")
   #expect(
     raised.map { $0["reason"]?.description } == ["frame_unseal_failed", "invalid_message", "invalid_padding"])
@@ -417,7 +432,7 @@ private func brokenPadding(_ session: InitiatorSession) throws -> Data {
   #expect(raised.map { $0["suppressed"]?.description } == ["0", nil, nil])
 
   scene.clock.advance(by: 60)
-  #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(altered) }
+  #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(altered, from: .direct) }
   #expect(log.alerts("session_frame_rejected").last?["suppressed"]?.description == "9")
 }
 
@@ -428,7 +443,7 @@ private func brokenPadding(_ session: InitiatorSession) throws -> Data {
   let session = try openSession(sessions, scene)
   guard
     case .request(_, let inFlight) = try sessions.receive(
-      try session.seal(SessionRequest(method: "GET", path: "/")))
+      try session.seal(SessionRequest(method: "GET", path: "/")), from: .direct)
   else { throw SessionSceneError.unexpected("no request") }
   let huge = SessionResponse(status: 200, contentType: "application/json", body: Data(count: 4 << 20))
   let answer = try sessions.respond(huge, to: inFlight, fallback: SessionResponse(status: 500))
@@ -453,7 +468,7 @@ private func brokenPadding(_ session: InitiatorSession) throws -> Data {
   _ = try openSession(sessions, scene)
   #expect(log.closeReasons == ["evicted"])
   #expect(throws: SessionRefusal.unknown) {
-    try sessions.receive(try oldest.seal(SessionRequest(method: "GET", path: "/jobs")))
+    try sessions.receive(try oldest.seal(SessionRequest(method: "GET", path: "/jobs")), from: .direct)
   }
   #expect(try exchange(sessions, used) == .response(SessionResponse(status: 200)))
   // Another identity is not held to the laptop's limit.
@@ -473,23 +488,25 @@ private func brokenPadding(_ session: InitiatorSession) throws -> Data {
   let sessions = store(scene, settings, log: log)
   // The total limit alone: eight open and eight pending, with room for more pending.
   for _ in 0..<8 { _ = try openSession(sessions, scene) }
-  for _ in 0..<8 { _ = try sessions.open(try scene.initiator(as: Fleet.agent).hello, as: scene.identity) }
+  for _ in 0..<8 {
+    _ = try sessions.open(try scene.initiator(as: Fleet.agent).hello, as: scene.identity, from: .direct)
+  }
   #expect(throws: SessionRefusal.capacity) {
-    try sessions.open(try scene.initiator(as: Fleet.otherAgent).hello, as: scene.identity)
+    try sessions.open(try scene.initiator(as: Fleet.otherAgent).hello, as: scene.identity, from: .direct)
   }
   #expect(log.lines("session_capacity_reached").map { $0["limit"]?.description } == ["sessions_total"])
   // Once the pending ones lapse, there is room again.
   scene.clock.advance(by: 31)
-  _ = try sessions.open(try scene.initiator(as: Fleet.otherAgent).hello, as: scene.identity)
+  _ = try sessions.open(try scene.initiator(as: Fleet.otherAgent).hello, as: scene.identity, from: .direct)
 
   // The pending limit alone, with room in the total.
   let pendingLog = CapturedLog()
   settings.total = 256
   settings.pending = 8
   let pendingOnly = store(scene, settings, log: pendingLog)
-  for _ in 0..<8 { _ = try pendingOnly.open(try scene.initiator().hello, as: scene.identity) }
+  for _ in 0..<8 { _ = try pendingOnly.open(try scene.initiator().hello, as: scene.identity, from: .direct) }
   #expect(throws: SessionRefusal.capacity) {
-    try pendingOnly.open(try scene.initiator(as: Fleet.phone).hello, as: scene.identity)
+    try pendingOnly.open(try scene.initiator(as: Fleet.phone).hello, as: scene.identity, from: .direct)
   }
   #expect(
     pendingLog.lines("session_capacity_reached").map { $0["limit"]?.description } == ["sessions_pending"])
@@ -503,11 +520,11 @@ private func brokenPadding(_ session: InitiatorSession) throws -> Data {
   let log = CapturedLog()
   let sessions = store(scene, log: log)
   let open = try openSession(sessions, scene)
-  _ = try sessions.open(try scene.initiator().hello, as: scene.identity)
+  _ = try sessions.open(try scene.initiator().hello, as: scene.identity, from: .direct)
   sessions.closeAll(.shutdown)
   #expect(log.closeReasons == ["shutdown", "shutdown"])
   #expect(throws: SessionRefusal.unknown) {
-    try sessions.receive(try open.seal(SessionRequest(method: "GET", path: "/jobs")))
+    try sessions.receive(try open.seal(SessionRequest(method: "GET", path: "/jobs")), from: .direct)
   }
 }
 
@@ -542,16 +559,19 @@ extension CapturedLog {
   #expect(sessions.metrics.series(MetricCatalog.handshakesTotal).isEmpty)
   #expect(sessions.activeCount == 0)
   let handshake = try scene.initiator()
-  let (session, finish) = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity))
+  let (session, finish) = try handshake.accept(
+    try sessions.open(handshake.hello, as: scene.identity, from: .direct))
   #expect(sessions.activeCount == 0)
-  _ = try sessions.receive(finish)
+  _ = try sessions.receive(finish, from: .direct)
   _ = try openSession(sessions, scene, as: Fleet.agent)
   #expect(sessions.activeCount == 2)
-  #expect(throws: SessionRefusal.self) { try sessions.open(handshake.hello, as: scene.identity) }
-  #expect(throws: SessionRefusal.self) { try sessions.receive(Data([1, 2, 3])) }
+  #expect(throws: SessionRefusal.self) {
+    try sessions.open(handshake.hello, as: scene.identity, from: .direct)
+  }
+  #expect(throws: SessionRefusal.self) { try sessions.receive(Data([1, 2, 3]), from: .direct) }
   var altered = try session.seal(SessionRequest(method: "GET", path: "/jobs"))
   altered[altered.count - 1] ^= 1
-  #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(altered) }
+  #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(altered, from: .direct) }
   #expect(sessions.activeCount == 2)
 
   let metrics = sessions.metrics
@@ -576,15 +596,15 @@ extension CapturedLog {
   let sessions = store(scene, settings, log: log)
   let session = try openSession(sessions, scene)
   let other = try openSession(sessions, scene, as: Fleet.agent)
-  #expect(throws: SessionRefusal.self) { try sessions.receive(Data([1, 2, 3])) }
+  #expect(throws: SessionRefusal.self) { try sessions.receive(Data([1, 2, 3]), from: .direct) }
   #expect(log.alerts("session_frame_rejected").isEmpty)
   var altered = try session.seal(SessionRequest(method: "GET", path: "/jobs"))
   altered[altered.count - 1] ^= 1
   var otherAltered = try other.seal(SessionRequest(method: "GET", path: "/jobs"))
   otherAltered[otherAltered.count - 1] ^= 1
   for _ in 0..<50 {
-    #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(altered) }
-    #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(otherAltered) }
+    #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(altered, from: .direct) }
+    #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(otherAltered, from: .direct) }
   }
   let raised = try #require(log.alerts("session_frame_rejected").first)
   #expect(raised["session_id"]?.description == session.sessionID.description)
@@ -598,10 +618,10 @@ extension CapturedLog {
       == [["reason": "malformed_frame"]: 1, ["reason": "frame_unseal_failed"]: 100])
 
   scene.clock.advance(by: 59)
-  #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(otherAltered) }
+  #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(otherAltered, from: .direct) }
   #expect(log.alerts("session_frame_rejected").count == 1)
   scene.clock.advance(by: 1)
-  #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(otherAltered) }
+  #expect(throws: SessionRefusal.frame(.unsealFailed)) { try sessions.receive(otherAltered, from: .direct) }
   let next = try #require(log.alerts("session_frame_rejected").last)
   #expect(next["peer"]?.description == Fleet.agent)
   #expect(next["suppressed"]?.description == "100")
@@ -620,7 +640,9 @@ extension CapturedLog {
   let sessions = store(scene, settings, log: log)
   func refuse(_ count: Int) {
     for _ in 0..<count {
-      #expect(throws: SessionRefusal.self) { try sessions.open(Data("hello".utf8), as: scene.identity) }
+      #expect(throws: SessionRefusal.self) {
+        try sessions.open(Data("hello".utf8), as: scene.identity, from: .direct)
+      }
     }
   }
   refuse(5)
@@ -653,10 +675,10 @@ extension CapturedLog {
   settings.pending = 8
   settings.perIdentity = 16
   let sessions = store(scene, settings, log: log)
-  for _ in 0..<8 { _ = try sessions.open(try scene.initiator().hello, as: scene.identity) }
+  for _ in 0..<8 { _ = try sessions.open(try scene.initiator().hello, as: scene.identity, from: .direct) }
   for _ in 0..<3 {
     #expect(throws: SessionRefusal.capacity) {
-      try sessions.open(try scene.initiator().hello, as: scene.identity)
+      try sessions.open(try scene.initiator().hello, as: scene.identity, from: .direct)
     }
   }
   let raised = try #require(log.alerts("session_capacity_reached").first)
@@ -665,10 +687,10 @@ extension CapturedLog {
   #expect(log.alerts("session_capacity_reached").count == 1)
   scene.clock.advance(by: 31)
   sessions.sweep()
-  _ = try sessions.open(try scene.initiator().hello, as: scene.identity)
-  for _ in 0..<7 { _ = try sessions.open(try scene.initiator().hello, as: scene.identity) }
+  _ = try sessions.open(try scene.initiator().hello, as: scene.identity, from: .direct)
+  for _ in 0..<7 { _ = try sessions.open(try scene.initiator().hello, as: scene.identity, from: .direct) }
   #expect(throws: SessionRefusal.capacity) {
-    try sessions.open(try scene.initiator().hello, as: scene.identity)
+    try sessions.open(try scene.initiator().hello, as: scene.identity, from: .direct)
   }
   #expect(log.alerts("session_capacity_reached").count == 2)
 }
@@ -718,8 +740,10 @@ extension CapturedLog {
   let sessions = store(scene, log: log)
   let session = try openSession(sessions, scene)
   _ = try exchange(sessions, session)
-  _ = try sessions.receive(try #require(session.close()))
-  #expect(throws: SessionRefusal.self) { try sessions.open(Data("hello".utf8), as: scene.identity) }
+  _ = try sessions.receive(try #require(session.close()), from: .direct)
+  #expect(throws: SessionRefusal.self) {
+    try sessions.open(Data("hello".utf8), as: scene.identity, from: .direct)
+  }
   let fields: [String: Set<String>] = [
     "session_opened": ["session_id", "peer", "kind", "roster_version", "handshake_ms"],
     "session_closed": ["session_id", "peer", "reason", "frames_in", "frames_out", "age_seconds"],
@@ -756,10 +780,10 @@ extension CapturedLog {
   let sessions = store(scene, settings, log: log)
   let laptop = try openSession(sessions, scene)
   for id in [Fleet.agent, Fleet.otherAgent] {
-    _ = try sessions.open(try scene.initiator(as: id).hello, as: scene.identity)
+    _ = try sessions.open(try scene.initiator(as: id).hello, as: scene.identity, from: .direct)
   }
   #expect(throws: SessionRefusal.capacity) {
-    try sessions.open(try scene.initiator().hello, as: scene.identity)
+    try sessions.open(try scene.initiator().hello, as: scene.identity, from: .direct)
   }
   #expect(log.closeReasons.isEmpty)
   #expect(try exchange(sessions, laptop) == .response(SessionResponse(status: 200)))
@@ -777,12 +801,14 @@ private final class ForgetfulReplayStore: ReplayStore {
   let log = CapturedLog()
   let sessions = store(scene, log: log, replayStore: ForgetfulReplayStore())
   let handshake = try scene.initiator()
-  let accept = try sessions.open(handshake.hello, as: scene.identity)
+  let accept = try sessions.open(handshake.hello, as: scene.identity, from: .direct)
   #expect(throws: SessionRefusal.handshake(.object(.replayed))) {
-    try sessions.open(handshake.hello, as: scene.identity)
+    try sessions.open(handshake.hello, as: scene.identity, from: .direct)
   }
   let (session, finish) = try handshake.accept(accept)
-  guard case .opened = try sessions.receive(finish) else { throw SessionSceneError.unexpected("not opened") }
+  guard case .opened = try sessions.receive(finish, from: .direct) else {
+    throw SessionSceneError.unexpected("not opened")
+  }
   #expect(try exchange(sessions, session) == .response(SessionResponse(status: 200)))
 }
 
@@ -799,7 +825,7 @@ private final class ForgetfulReplayStore: ReplayStore {
     }))
   _ = try openSession(sessions, scene, as: Fleet.agent)
   suspendAgent.withLock { $0 = true }
-  _ = try sessions.open(try scene.initiator().hello, as: scene.identity)
+  _ = try sessions.open(try scene.initiator().hello, as: scene.identity, from: .direct)
   #expect(log.closeReasons == ["roster_entry_changed"])
   #expect(log.lines("session_closed").first?["peer"]?.description == Fleet.agent)
 }
@@ -820,18 +846,19 @@ private final class ForgetfulReplayStore: ReplayStore {
         if ending == "closeAll" {
           sessions.closeAll(.shutdown)
         } else {
-          _ = try? sessions.open(try scene.initiator().hello, as: scene.identity)
+          _ = try? sessions.open(try scene.initiator().hello, as: scene.identity, from: .direct)
         }
       }))
     held.withLock { $0 = sessions }
     let handshake = try scene.initiator()
-    let (session, finish) = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity))
-    #expect(throws: SessionRefusal.unknown, "\(ending)") { try sessions.receive(finish) }
+    let (session, finish) = try handshake.accept(
+      try sessions.open(handshake.hello, as: scene.identity, from: .direct))
+    #expect(throws: SessionRefusal.unknown, "\(ending)") { try sessions.receive(finish, from: .direct) }
     #expect(sessions.activeCount == 0, "\(ending)")
     #expect(log.lines("session_opened").isEmpty, "\(ending)")
     #expect(log.closeReasons == [ending == "closeAll" ? "shutdown" : "evicted"], "\(ending)")
     #expect(throws: SessionRefusal.unknown, "\(ending)") {
-      try sessions.receive(try session.seal(SessionRequest(method: "GET", path: "/jobs")))
+      try sessions.receive(try session.seal(SessionRequest(method: "GET", path: "/jobs")), from: .direct)
     }
   }
 }
@@ -842,16 +869,18 @@ private final class ForgetfulReplayStore: ReplayStore {
   let sessions = store(scene, log: CapturedLog())
   let other = try openSession(store(scene, log: CapturedLog()), scene)
   let frame = try other.seal(SessionRequest(method: "GET", path: "/jobs"))
-  #expect(throws: SessionRefusal.unknown) { try sessions.screen(Data(frame.prefix(Frame.headerCount))) }
-  #expect(throws: SessionRefusal.unknown) { try sessions.receive(frame) }
-  #expect(throws: SessionRefusal.frame(.malformed)) { try sessions.screen(Data([0, 1])) }
+  #expect(throws: SessionRefusal.unknown) {
+    try sessions.screen(Data(frame.prefix(Frame.headerCount)), from: .direct)
+  }
+  #expect(throws: SessionRefusal.unknown) { try sessions.receive(frame, from: .direct) }
+  #expect(throws: SessionRefusal.frame(.malformed)) { try sessions.screen(Data([0, 1]), from: .direct) }
   #expect(
     sessions.metrics.series(MetricCatalog.envelopeRejectsTotal) == [
       ["reason": "session_unknown"]: 2, ["reason": "malformed_frame"]: 1,
     ])
   // A frame of a session held passes.
   let held = try openSession(sessions, scene)
-  try sessions.screen(try held.seal(SessionRequest(method: "GET", path: "/jobs")))
+  try sessions.screen(try held.seal(SessionRequest(method: "GET", path: "/jobs")), from: .direct)
 }
 
 /// Refusals anyone can cause, before a signature verifies, are logged once per reason per refusal window, with the
@@ -861,19 +890,25 @@ private final class ForgetfulReplayStore: ReplayStore {
   let log = CapturedLog()
   let sessions = store(scene, log: log)
   for _ in 0..<5 {
-    #expect(throws: SessionRefusal.self) { try sessions.open(Data("hello".utf8), as: scene.identity) }
+    #expect(throws: SessionRefusal.self) {
+      try sessions.open(Data("hello".utf8), as: scene.identity, from: .direct)
+    }
   }
   #expect(log.lines("session_refused").map { $0["suppressed"]?.description } == ["0"])
   scene.clock.advance(by: 60)
-  #expect(throws: SessionRefusal.self) { try sessions.open(Data("hello".utf8), as: scene.identity) }
+  #expect(throws: SessionRefusal.self) {
+    try sessions.open(Data("hello".utf8), as: scene.identity, from: .direct)
+  }
   #expect(log.lines("session_refused").map { $0["suppressed"]?.description } == ["0", "4"])
   #expect(sessions.metrics.value(MetricCatalog.envelopeRejectsTotal, ["reason": "malformed"]) == 6)
 
   // A replayed hello verified its signature first, and its session is held: logged once, with its signer.
   let handshake = try scene.initiator()
-  _ = try sessions.open(handshake.hello, as: scene.identity)
+  _ = try sessions.open(handshake.hello, as: scene.identity, from: .direct)
   for _ in 0..<3 {
-    #expect(throws: SessionRefusal.self) { try sessions.open(handshake.hello, as: scene.identity) }
+    #expect(throws: SessionRefusal.self) {
+      try sessions.open(handshake.hello, as: scene.identity, from: .direct)
+    }
   }
   let replayed = log.lines("session_refused").filter { $0["reason"]?.description == "replayed" }
   #expect(replayed.map { $0["peer"]?.description } == [Fleet.laptop])
@@ -885,7 +920,7 @@ private func resend(
   _ hello: Data, to sessions: SessionStore, as identity: SessionIdentity, times count: Int = 1
 ) {
   for _ in 0..<count {
-    #expect(throws: SessionRefusal.self) { try sessions.open(hello, as: identity) }
+    #expect(throws: SessionRefusal.self) { try sessions.open(hello, as: identity, from: .direct) }
   }
 }
 
@@ -896,7 +931,7 @@ private func resend(
   let log = CapturedLog()
   let replay = InMemoryReplayStore()
   let handshake = try scene.initiator()
-  _ = try store(scene, log: log, replayStore: replay).open(handshake.hello, as: scene.identity)
+  _ = try store(scene, log: log, replayStore: replay).open(handshake.hello, as: scene.identity, from: .direct)
   // A store that holds no session of this hello, as after its session ended.
   let sessions = store(scene, log: log, replayStore: replay)
   resend(handshake.hello, to: sessions, as: scene.identity, times: 100)
@@ -922,7 +957,7 @@ private func resend(
   // Refused for naming another responder before it is recorded, so each copy is refused for that again.
   let misaddressed = try scene.initiator()
   let first = store(scene, log: log, replayStore: replay)
-  for hello in [laptop.hello, phone.hello] { _ = try first.open(hello, as: scene.identity) }
+  for hello in [laptop.hello, phone.hello] { _ = try first.open(hello, as: scene.identity, from: .direct) }
   let sessions = store(scene, log: log, replayStore: replay)
   let other = SessionIdentity(id: Fleet.mac, key: scene.fleet.key(Fleet.mac))
   for _ in 0..<3 {
@@ -949,9 +984,12 @@ private func resend(
   let log = CapturedLog()
   let sessions = store(scene, log: log)
   let handshake = try scene.initiator()
-  let (session, finish) = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity))
+  let (session, finish) = try handshake.accept(
+    try sessions.open(handshake.hello, as: scene.identity, from: .direct))
   resend(handshake.hello, to: sessions, as: scene.identity, times: 3)
-  guard case .opened = try sessions.receive(finish) else { throw SessionSceneError.unexpected("not opened") }
+  guard case .opened = try sessions.receive(finish, from: .direct) else {
+    throw SessionSceneError.unexpected("not opened")
+  }
   scene.clock.advance(by: 60)
   resend(handshake.hello, to: sessions, as: scene.identity, times: 3)
   let lines = {
@@ -960,7 +998,7 @@ private func resend(
   #expect(lines() == [[Fleet.laptop, nil]])
   #expect(sessions.metrics.value(MetricCatalog.replayRejectsTotal) == 6)
 
-  guard case .closed = try sessions.receive(try #require(session.close())) else {
+  guard case .closed = try sessions.receive(try #require(session.close()), from: .direct) else {
     throw SessionSceneError.unexpected("not closed")
   }
   resend(handshake.hello, to: sessions, as: scene.identity, times: 3)
@@ -978,12 +1016,15 @@ private func resend(
     scene, log: log,
     interleaving: SessionStore.Interleaving(afterFinishOpened: {
       guard let (sessions, hello) = copying.withLock({ $0 }) else { return }
-      _ = try? sessions.open(hello, as: scene.identity)
+      _ = try? sessions.open(hello, as: scene.identity, from: .direct)
     }))
   let handshake = try scene.initiator()
-  let (_, finish) = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity))
+  let (_, finish) = try handshake.accept(
+    try sessions.open(handshake.hello, as: scene.identity, from: .direct))
   copying.withLock { $0 = (sessions, handshake.hello) }
-  guard case .opened = try sessions.receive(finish) else { throw SessionSceneError.unexpected("not opened") }
+  guard case .opened = try sessions.receive(finish, from: .direct) else {
+    throw SessionSceneError.unexpected("not opened")
+  }
   copying.withLock { $0 = nil }
   scene.clock.advance(by: 60)
   resend(handshake.hello, to: sessions, as: scene.identity, times: 2)
@@ -999,7 +1040,7 @@ private func resend(
   var forged = try scene.initiator().hello
   forged[forged.count - 1] ^= 1
   #expect(throws: SessionRefusal.handshake(.object(.invalidSignature))) {
-    try sessions.open(forged, as: scene.identity)
+    try sessions.open(forged, as: scene.identity, from: .direct)
   }
   let line = try #require(log.lines("session_refused").first)
   #expect(line["reason"]?.description == "invalid_signature")
@@ -1013,7 +1054,7 @@ private func resend(
   let log = CapturedLog()
   let replay = InMemoryReplayStore()
   let handshake = try scene.initiator()
-  _ = try store(scene, log: log, replayStore: replay).open(handshake.hello, as: scene.identity)
+  _ = try store(scene, log: log, replayStore: replay).open(handshake.hello, as: scene.identity, from: .direct)
   let sessions = store(scene, log: log, replayStore: replay)
   resend(handshake.hello, to: sessions, as: scene.identity)
   scene.clock.advance(by: 1)
@@ -1024,7 +1065,7 @@ private func resend(
       identity: SessionIdentity(id: "forged-\(index)", key: key), responder: SessionScene.coordinatorID,
       roster: trust.roster, highestEpochSeen: trust.highestEpochSeen, clock: scene.clock)
     #expect(throws: SessionRefusal.handshake(.object(.unknownSigner))) {
-      try sessions.open(forged.hello, as: scene.identity)
+      try sessions.open(forged.hello, as: scene.identity, from: .direct)
     }
   }
   resend(handshake.hello, to: sessions, as: scene.identity)
@@ -1052,7 +1093,7 @@ private struct UnusableKey: CompositeSigningKey {
     id: SessionScene.coordinatorID, key: UnusableKey(publicKey: scene.identity.key.publicKey))
   for _ in 0..<3 {
     #expect(throws: SessionRefusal.handshake(.signingFailed)) {
-      try sessions.open(try scene.initiator().hello, as: unusable)
+      try sessions.open(try scene.initiator().hello, as: unusable, from: .direct)
     }
   }
   #expect(
@@ -1068,9 +1109,10 @@ private struct UnusableKey: CompositeSigningKey {
   let sessions = store(scene, log: log)
   for _ in 0..<3 {
     let handshake = try scene.initiator()
-    var (_, finish) = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity))
+    var (_, finish) = try handshake.accept(
+      try sessions.open(handshake.hello, as: scene.identity, from: .direct))
     finish[finish.count - 1] ^= 1
-    #expect(throws: SessionRefusal.self) { try sessions.receive(finish) }
+    #expect(throws: SessionRefusal.self) { try sessions.receive(finish, from: .direct) }
   }
   let refused = log.lines("session_refused").filter { $0["reason"]?.description == "frame_unseal_failed" }
   #expect(refused.count == 1)
@@ -1085,11 +1127,115 @@ private struct UnusableKey: CompositeSigningKey {
   let log = CapturedLog()
   let handshake = try scene.initiator()
   let first = store(scene, log: log)
-  let (_, finish) = try handshake.accept(try first.open(handshake.hello, as: scene.identity))
-  guard case .opened = try first.receive(finish) else { throw SessionSceneError.unexpected("not opened") }
+  let (_, finish) = try handshake.accept(try first.open(handshake.hello, as: scene.identity, from: .direct))
+  guard case .opened = try first.receive(finish, from: .direct) else {
+    throw SessionSceneError.unexpected("not opened")
+  }
 
   let afterReset = store(scene, log: log)
-  _ = try afterReset.open(handshake.hello, as: scene.identity)
-  #expect(throws: SessionRefusal.handshake(.frame(.unsealFailed))) { try afterReset.receive(finish) }
+  _ = try afterReset.open(handshake.hello, as: scene.identity, from: .direct)
+  #expect(throws: SessionRefusal.handshake(.frame(.unsealFailed))) {
+    try afterReset.receive(finish, from: .direct)
+  }
   #expect(log.lines("session_opened").count == 1)
+}
+
+/// A monotonic clock a test moves.
+private final class Elapsed: Sendable {
+  private let now = Mutex(Duration.zero)
+  @Sendable func read() -> Duration { now.withLock { $0 } }
+  func advance(by duration: Duration) { now.withLock { $0 += duration } }
+}
+
+/// A session is held as the origin's its hello arrived on. A finish or a frame from another origin, the session's own
+/// peer's included, finds no session: refused as `session_unknown` exactly as a frame naming no session is, counted
+/// as one, and ending, sweeping or marking nothing. The session goes on on its own origin: its turn, its counters
+/// and the time of its previous frame are as before, so the very frame refused is then taken there, and is no recent
+/// frame once that time has passed.
+@Test(.timeLimit(.minutes(1)), arguments: [RequestOrigin.direct, .relay])
+func aFrameFromAnotherOriginFindsNoSessionAndMovesNothing(opened origin: RequestOrigin) throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let elapsed = Elapsed()
+  let sessions = store(scene, log: log, elapsed: elapsed.read)
+  let unknown = {
+    sessions.metrics.value(MetricCatalog.envelopeRejectsTotal, ["reason": "session_unknown"]) ?? 0
+  }
+  let elsewhere = other(than: origin)
+  let handshake = try scene.initiator()
+  let (session, finish) = try handshake.accept(
+    try sessions.open(handshake.hello, as: scene.identity, from: origin))
+
+  // The finish, from elsewhere, finds no pending session, as a finish of no session does.
+  #expect(throws: SessionRefusal.unknown) { try sessions.screen(ofNoSession(finish), from: elsewhere) }
+  #expect(throws: SessionRefusal.unknown) { try sessions.receive(ofNoSession(finish), from: elsewhere) }
+  #expect(unknown() == 2)
+  #expect(throws: SessionRefusal.unknown) { try sessions.screen(finish, from: elsewhere) }
+  #expect(throws: SessionRefusal.unknown) { try sessions.receive(finish, from: elsewhere) }
+  #expect(unknown() == 4)
+  try sessions.screen(finish, from: origin)
+  guard case .opened = try sessions.receive(finish, from: origin) else {
+    throw SessionSceneError.unexpected("not opened")
+  }
+
+  // Past the freshness of the session's previous frame, the peer's next request, from elsewhere.
+  let request = SessionRequest(method: "GET", path: "/jobs")
+  let frame = try session.seal(request)
+  elapsed.advance(by: JobQueue.heartbeatFreshness + .seconds(1))
+  #expect(throws: SessionRefusal.unknown) { try sessions.screen(ofNoSession(frame), from: elsewhere) }
+  #expect(throws: SessionRefusal.unknown) { try sessions.receive(ofNoSession(frame), from: elsewhere) }
+  #expect(throws: SessionRefusal.unknown) { try sessions.screen(frame, from: elsewhere) }
+  #expect(throws: SessionRefusal.unknown) { try sessions.receive(frame, from: elsewhere) }
+  #expect(unknown() == 8)
+  #expect(sessions.activeCount == 1)
+  #expect(log.lines("session_closed").isEmpty)
+  #expect(log.lines("session_refused").isEmpty)
+
+  // The same frame on the session's own origin: taken, and not recent, as nothing moved the time of the one before.
+  try sessions.screen(frame, from: origin)
+  guard case .request(let taken, let exchange) = try sessions.receive(frame, from: origin) else {
+    throw SessionSceneError.unexpected("no request")
+  }
+  #expect(taken == request)
+  #expect(exchange.origin == origin)
+  #expect(!exchange.recent)
+  let answer = try sessions.respond(
+    SessionResponse(status: 200), to: exchange, fallback: SessionResponse(status: 500))
+  #expect(try session.open(answer) == .response(SessionResponse(status: 200)))
+  guard case .closed = try sessions.receive(try #require(session.close()), from: origin) else {
+    throw SessionSceneError.unexpected("not closed")
+  }
+  let closed = try #require(log.lines("session_closed").first)
+  #expect(closed["reason"]?.description == "peer_closed")
+  #expect(closed["frames_in"]?.description == "3")
+  #expect(closed["frames_out"]?.description == "1")
+  #expect(unknown() == 8)
+}
+
+/// A frame is evidence that its peer was alive only when it is recent and the direct listener took its session: a
+/// relayed session's frames never are, recent or not.
+@Test(.timeLimit(.minutes(1))) func onlyARecentFrameOfADirectSessionIsLivenessEvidence() throws {
+  let scene = try SessionScene()
+  let elapsed = Elapsed()
+  let sessions = store(scene, log: CapturedLog(), elapsed: elapsed.read)
+  func evidence(from origin: RequestOrigin, after wait: Duration) throws -> (recent: Bool, evidence: String?)
+  {
+    let handshake = try scene.initiator()
+    let (session, finish) = try handshake.accept(
+      try sessions.open(handshake.hello, as: scene.identity, from: origin))
+    _ = try sessions.receive(finish, from: origin)
+    elapsed.advance(by: wait)
+    guard
+      case .request(_, let exchange) = try sessions.receive(
+        try session.seal(SessionRequest(method: "GET", path: "/jobs")), from: origin)
+    else { throw SessionSceneError.unexpected("no request") }
+    _ = try sessions.respond(
+      SessionResponse(status: 200), to: exchange, fallback: SessionResponse(status: 500))
+    return (exchange.recent, exchange.livenessEvidence)
+  }
+  let fresh = JobQueue.heartbeatFreshness
+  #expect(try evidence(from: .direct, after: fresh) == (true, Fleet.laptop))
+  #expect(try evidence(from: .direct, after: fresh + .seconds(1)) == (false, nil))
+  #expect(try evidence(from: .relay, after: fresh) == (true, nil))
+  #expect(try evidence(from: .relay, after: fresh + .seconds(1)) == (false, nil))
 }

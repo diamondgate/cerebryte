@@ -6,7 +6,9 @@ import Synchronization
 /// Reads and signed requests travel in a session (docs/spec/session.md, "Use"): each operation that must is refused
 /// `session_required` outside one, from its operation, before its body is read and before the clock is looked at, so
 /// nothing of it is read, verified or charged. Only the operations a session may carry but need not (`optional`) and
-/// those it never carries are answered outside one. The rule never depends on the caller's address. A refusal is
+/// those it never carries are answered outside one; through a relay neither an `optional` one nor a `direct` one is
+/// (``transportRefusal(of:)``). The rule depends on the listener a request arrived on, never on the caller's address
+/// or anything the request claims. A `session_required` refusal is
 /// counted every time, and logged at most once a minute per operation: anyone can send one, as often as they like.
 final class SessionRequirement: Sendable {
   /// Seconds between two `session_required` lines of one operation.
@@ -43,5 +45,20 @@ final class SessionRequirement: Sendable {
         "session_required", metadata: ["operation": "\(operation.rawValue)", "suppressed": "\(suppressed)"])
     }
     return .sessionRequired
+  }
+
+  /// Every operation by its name, with how it travels.
+  private static let routes: [String: SessionRoute] = Dictionary(
+    uniqueKeysWithValues: RecordedHandlers.routes.values.map { ($0.operation, $0) })
+
+  /// `transport_not_allowed` for a request for `operation` that its origin may not ask, inside a session or outside
+  /// one (``SessionRoute/admits(from:inSession:)``): checked before ``refusal(of:)``, from the operation alone, so
+  /// nothing of the request is read. An operation with no route is refused too. Nil when it is answered.
+  static func transportRefusal(of operation: OperationLabel) -> APIProblem? {
+    guard
+      let route = routes[operation.rawValue],
+      route.admits(from: RequestOrigin.effective, inSession: RequestPrincipal.current != nil)
+    else { return .transportNotAllowed }
+    return nil
   }
 }

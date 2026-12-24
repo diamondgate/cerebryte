@@ -143,6 +143,8 @@ public enum CoordinatorServer {
       handlers: handlers,
       logger: logger)
     let router = Router()
+    // First, so every request this listener takes, and every session its hellos open, is the direct listener's.
+    router.add(middleware: DirectListenerMiddleware())
     router.add(middleware: FrameConnectionMiddleware(path: framesPath))
     // Requests the generated code cannot decode (wrong media type, missing or malformed parameters) get
     // their 4xx status instead of a 500. Each handler is also recorded, for a session's requests.
@@ -200,6 +202,16 @@ struct SessionShutdown: Service {
   func run() async {
     try? await gracefulShutdown()
     sessions.store.closeAll(.shutdown)
+  }
+}
+
+/// Answers each request the coordinator's own listener takes as one from the direct listener (``RequestOrigin``): the
+/// one place that origin is given to a request over HTTP. A request nothing gave an origin is answered as a relay's.
+struct DirectListenerMiddleware<Context: RequestContext>: RouterMiddleware {
+  func handle(
+    _ request: Request, context: Context, next: (Request, Context) async throws -> Response
+  ) async throws -> Response {
+    try await RequestOrigin.$current.withValue(.direct) { try await next(request, context) }
   }
 }
 
