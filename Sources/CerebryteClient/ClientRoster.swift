@@ -48,6 +48,8 @@ public final class ClientRoster: SessionRoster {
   /// The roster and checkpoint held now.
   public var held: HeldRoster { current.withLock { $0 } }
 
+  public func heldRoster() async -> HeldRoster? { held }
+
   /// Whether a checkpoint for the roster held is within the bound at `now`.
   public func isFresh(at now: Int64) -> Bool { held.staleness.permits(Self.boundingWork, at: now) }
 

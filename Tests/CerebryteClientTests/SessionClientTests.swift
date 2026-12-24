@@ -32,11 +32,13 @@ private struct Connected {
   ///   - onSessionOpened: the hook the client hands each session it opens.
   ///   - resends: whether the client sends a request again in a new session itself.
   ///   - onSessionEnded: the hook the client hands why each session ended.
+  ///   - staleRosterEndsSession: whether a roster that stays past the bound ends the open session; nil for the
+  ///     client's default, which the command-line client takes.
   init(
     scene: ClientFleet? = nil, coordinatorRoster: VerifiedRoster? = nil,
     coordinatorClockAhead: TimeInterval = 0, acceptTakes: Duration = .zero,
     onSessionOpened: (@Sendable (OpenedSession) -> Void)? = nil, resends: Bool = true,
-    onSessionEnded: (@Sendable (ClientSessionEnd) -> Void)? = nil
+    onSessionEnded: (@Sendable (ClientSessionEnd) -> Void)? = nil, staleRosterEndsSession: Bool? = nil
   ) throws {
     let scene = try scene ?? ClientFleet()
     let published = coordinatorRoster ?? scene.roster
@@ -54,11 +56,22 @@ private struct Connected {
         DeliveredRosters(
           rosters: [], rosterVersion: 2, checkpoint: try scene.fleet.checkpoint(of: scene.roster)))
     }
-    client = SessionClient(
-      identity: try ClientIdentity.load(stateDirectory: scene.directory.path, database: scene.database),
-      roster: roster, carrier: coordinator, clock: scene.clock, signingClock: scene.clock, logger: log.logger,
-      monotonic: monotonic, resends: resends, onSessionOpened: onSessionOpened, onSessionEnded: onSessionEnded
-    )
+    let identity = try ClientIdentity.load(stateDirectory: scene.directory.path, database: scene.database)
+    client =
+      if let staleRosterEndsSession {
+        SessionClient(
+          identity: identity, roster: roster, carrier: coordinator, clock: scene.clock,
+          signingClock: scene.clock,
+          logger: log.logger, monotonic: monotonic, resends: resends,
+          staleRosterEndsSession: staleRosterEndsSession,
+          onSessionOpened: onSessionOpened, onSessionEnded: onSessionEnded)
+      } else {
+        SessionClient(
+          identity: identity, roster: roster, carrier: coordinator, clock: scene.clock,
+          signingClock: scene.clock,
+          logger: log.logger, monotonic: monotonic, resends: resends, onSessionOpened: onSessionOpened,
+          onSessionEnded: onSessionEnded)
+      }
   }
 
   /// The generated API client, carried inside the session.
@@ -515,8 +528,8 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
   #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["roster_entry_changed"])
 }
 
-/// With a session open, a roster still past the bound after asking the directory ends the session: the client
-/// carries nothing more on a roster it cannot keep current.
+/// With a session open, a roster still past the bound after asking the directory ends the session, by default and so
+/// for the command-line client: the client carries nothing more on a roster it cannot keep current.
 @Test(.timeLimit(.minutes(1))) func anOpenSessionEndsWhenTheRosterCannotBeRefreshed() async throws {
   let connected = try Connected()
   #expect(try await connected.client.send(listing).status == 200)
@@ -525,6 +538,41 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
   #expect(connected.coordinator.closes == 1)
   #expect(connected.coordinator.requests.count == 1)
   #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["client_roster_stale"])
+}
+
+/// A client made to keep its open session past the bound, as the worker is, carries on in it with a roster the
+/// directory cannot refresh, but opens no new one once the coordinator loses it.
+@Test(.timeLimit(.minutes(1))) func aSessionKeptPastTheBoundCarriesOnButNoneOpens() async throws {
+  let connected = try Connected(staleRosterEndsSession: false)
+  #expect(try await connected.client.send(listing).status == 200)
+  connected.scene.clock.advance(by: TimeInterval(RosterStaleness.otherWorkBound + 1))
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.closes == 0)
+  #expect(connected.coordinator.requests.count == 2)
+  connected.coordinator.restart()
+  await #expect(throws: ClientFailure.outcomeUnknown(.rosterStale)) {
+    try await connected.client.send(listing)
+  }
+  await #expect(throws: ClientFailure.rosterStale) { try await connected.client.send(listing) }
+  #expect(connected.coordinator.hellos.count == 1)
+  #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["session_unknown"])
+}
+
+/// A session kept past the bound is judged against the roster held, stale or not: one the directory delivers that
+/// suspends the coordinator, with no checkpoint to make it fresh, closes the session, and none opens after it.
+@Test(.timeLimit(.minutes(1))) func aSessionKeptPastTheBoundClosesForTheRosterHeld() async throws {
+  let scene = try ClientFleet()
+  let connected = try Connected(scene: scene, staleRosterEndsSession: false)
+  #expect(try await connected.client.send(listing).status == 200)
+  scene.clock.advance(by: TimeInterval(RosterStaleness.otherWorkBound + 1))
+  let suspended = try scene.changingCoordinator(of: scene.roster) { $0.status = .suspended }
+  connected.coordinator.adopt(suspended, checkpoint: nil)
+  await #expect(throws: ClientFailure.rosterStale) { try await connected.client.send(listing) }
+  #expect(connected.roster.held.head.rosterVersion == 3)
+  #expect(connected.coordinator.closes == 1)
+  #expect(connected.coordinator.requests.count == 1)
+  #expect(connected.coordinator.hellos.count == 1)
+  #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["roster_entry_changed"])
 }
 
 /// A roster change that leaves the coordinator's entry and the epoch as they were keeps the session.

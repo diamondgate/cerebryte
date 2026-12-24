@@ -64,6 +64,7 @@ public actor SessionClient {
   private let logger: Logger
   private let monotonic: any Clock<Duration>
   private let resends: Bool
+  private let staleRosterEndsSession: Bool
   private let onSessionOpened: (@Sendable (OpenedSession) -> Void)?
   private let onSessionEnded: (@Sendable (ClientSessionEnd) -> Void)?
   private var current: OpenSession?
@@ -94,11 +95,15 @@ public actor SessionClient {
   ///     docs/spec/session.md, "The client", lists. When not, the session still ends, the failure is answered as it
   ///     would be after a second attempt, and the next request opens a new session: what to send again is the
   ///     caller's.
+  ///   - staleRosterEndsSession: whether the open session ends, as `client_roster_stale`, when the roster stays past
+  ///     the bound after asking the directory. When not, it carries on, judged against the roster held, until it ends
+  ///     for another reason. Either way no session opens past the bound.
   ///   - onSessionEnded: handed why each session ended, as it ends.
   public init(
     identity: SessionIdentity, roster: any SessionRoster, carrier: any SessionCarrier,
     clock: any VerifyingClock, signingClock: any SigningClock, logger: Logger,
     monotonic: any Clock<Duration> = ContinuousClock(), resends: Bool = true,
+    staleRosterEndsSession: Bool = true,
     onSessionOpened: (@Sendable (OpenedSession) -> Void)? = nil,
     onSessionEnded: (@Sendable (ClientSessionEnd) -> Void)? = nil
   ) {
@@ -110,6 +115,7 @@ public actor SessionClient {
     self.logger = logger
     self.monotonic = monotonic
     self.resends = resends
+    self.staleRosterEndsSession = staleRosterEndsSession
     self.onSessionOpened = onSessionOpened
     self.onSessionEnded = onSessionEnded
   }
@@ -165,15 +171,18 @@ public actor SessionClient {
 
   /// The open session, closed first when the roster moved under it; a new one when none is open. A roster past the
   /// bound is refreshed first, so the session is checked against a current one, and ends the session if it stays
-  /// past it.
+  /// past it, unless the session is kept past the bound: then it is checked against the roster held.
   private func openSession() async throws(ClientFailure) -> OpenSession {
     if let current {
       let held: HeldRoster
       switch await freshRoster() {
       case .success(let fresh): held = fresh
       case .failure(let error):
-        await end(current, .rosterStale, sendingClose: true)
-        throw error
+        guard !staleRosterEndsSession, let stale = await roster.heldRoster() else {
+          await end(current, .rosterStale, sendingClose: true)
+          throw error
+        }
+        held = stale
       }
       guard let change = change(under: held, of: current) else { return current }
       await end(current, change, sendingClose: true)
