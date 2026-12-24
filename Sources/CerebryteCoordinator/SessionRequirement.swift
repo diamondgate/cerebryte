@@ -3,21 +3,20 @@ import CerebryteMetrics
 import Logging
 import Synchronization
 
-/// Signed requests travel in a session (docs/spec/session.md, "Use"): each operation that must is refused
-/// `session_required` outside one, from its operation alone, before its body is read, so nothing of it is read,
-/// verified or charged. Only the operations a session may carry but need not (`optional`) and those it never carries
-/// are answered outside one. The rule never depends on the caller's address. A refusal is counted every time, and
-/// logged at most once a minute per operation: anyone can send one, as often as they like.
+/// Reads and signed requests travel in a session (docs/spec/session.md, "Use"): each operation that must is refused
+/// `session_required` outside one, from its operation, before its body is read and before the clock is looked at, so
+/// nothing of it is read, verified or charged. Only the operations a session may carry but need not (`optional`) and
+/// those it never carries are answered outside one. The rule never depends on the caller's address. A refusal is
+/// counted every time, and logged at most once a minute per operation: anyone can send one, as often as they like.
 final class SessionRequirement: Sendable {
   /// Seconds between two `session_required` lines of one operation.
   static let windowSeconds: Int64 = 60
 
-  /// The operations refused outside a session from their operation alone: every signed one that must travel in a
-  /// session, by its name, so one with no label of its own is refused all the same. A read that must is refused by
-  /// its handler instead, for want of a reader (``RequestPrincipal``): it has no body to leave unread.
+  /// The operations refused outside a session from their operation: every one that must travel in a session, by its
+  /// name, so one with no label of its own is refused all the same. A read's handler refuses it again, for want of a
+  /// reader (``RequestPrincipal``), so it fails closed whatever comes first.
   static let refusedOutsideSessions: Set<String> = Set(
-    RecordedHandlers.routes.filter { $0.key.method != .get && $0.value.use == .required }.map(
-      \.value.operation))
+    RecordedHandlers.routes.values.filter { $0.use == .required }.map(\.operation))
 
   private let lines = Mutex(EventWindow(seconds: SessionRequirement.windowSeconds))
   /// Monotonic time, which a step of the system clock does not move.

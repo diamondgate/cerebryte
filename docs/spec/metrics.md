@@ -73,7 +73,7 @@ flowchart TD
   C -- "text, on a schedule" --> F["File-based collector"]
 ```
 
-Every read is counted: `metrics_reads_total{operation,result}` for the three session reads, by `accepted` or `refused`, and `metrics_scrapes_total{result}` for every request to a scrape listener ([operations.md](../operations.md#scraping-the-metrics)).
+Every read is counted: `metrics_reads_total{operation,result}` for the three session reads inside a session, by `accepted` or `refused`; `session_required_total{operation}` for one outside a session, refused before its body is read; and `metrics_scrapes_total{result}` for every request to a scrape listener ([operations.md](../operations.md#scraping-the-metrics)).
 
 ## Worker reports
 

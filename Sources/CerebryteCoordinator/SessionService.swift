@@ -129,7 +129,8 @@ struct SessionDispatcher: Sendable {
     } else {
       response = await answer(request, method: method, to: match, from: exchange.peer)
     }
-    if match.route.use == .required {
+    // A read is an operation only a session carries that is not signed: a GET.
+    if method == .get, match.route.use == .required {
       var metadata: Logger.Metadata = [
         "session_id": "\(exchange.sessionID)", "peer": "\(exchange.peer)",
         "operation": "\(match.route.operation)",

@@ -15,9 +15,9 @@ import Testing
 @testable import CerebryteCoordinator
 @testable import CerebryteQueue
 
-// Sessions are always required (docs/spec/session.md, "Use"): each signed operation but four is refused outside a
-// session, from its operation alone, before anything of its body is read; reads are refused for want of a reader. The
-// four exceptions, the session operations, enrollment and the health check are answered outside a session.
+// Sessions are always required (docs/spec/session.md, "Use"): each read, and each signed operation but four, is refused
+// outside a session from its operation, before its body is read. The four exceptions, the session operations,
+// enrollment and the health check are answered outside a session.
 
 /// The signed operations answered outside a session as well as inside one: the directory read, and the authority's
 /// roster, roster checkpoint and clock reset.
@@ -25,13 +25,13 @@ private let answeredOutside: Set<String> = [
   "readDirectory", "publishRoster", "publishRosterCheckpoint", "publishClockReset",
 ]
 
-/// The signed operations refused outside a session, from their operation alone.
+/// The signed operations refused outside a session, from their operation.
 private let refusedOutside: Set<String> = [
   "submitJob", "cancelJob", "claimJob", "startAttempt", "reportAttemptResult", "reportHeartbeat",
   "reportNodeMetrics", "setSchedulingTuning", "publishPrekey",
 ]
 
-/// The reads, refused outside a session by their handler, for want of a reader.
+/// The reads, refused outside a session from their operation, and again by their handler for want of a reader.
 private let reads: Set<String> = [
   "listJobs", "getJob", "getSchedulingTuning", "getMetrics", "getMetricsText", "getNodeMetricsReport",
 ]
@@ -128,8 +128,7 @@ func outsideASessionEachSignedOperationThatMustTravelInOneIsRefusedBeforeItsBody
   #expect(limits.verifications.take(.readDirectory))
   defer { limits.verifications.give() }
   var refused: Set<String> = []
-  for (route, rule) in RecordedHandlers.routes
-  where SessionRequirement.refusedOutsideSessions.contains(rule.operation) {
+  for (route, rule) in RecordedHandlers.routes where refusedOutside.contains(rule.operation) {
     let signed = try object(for: rule.operation, fleet)
     let observed = ObservedBody(signed)
     let concrete = path(route.path)
@@ -163,15 +162,15 @@ func outsideASessionEachSignedOperationThatMustTravelInOneIsRefusedBeforeItsBody
 }
 
 /// The operations answered outside a session are exactly those decided: the session operations, enrollment, the
-/// health check and the four signed exceptions. Every other is refused `session_required` outside one, a signed
-/// operation from its route, a read by its handler. What the spec says of each is what the coordinator compiles in
+/// health check and the four signed exceptions. Every other is refused `session_required` outside one, from its
+/// route. What the spec says of each is what the coordinator compiles in
 /// (`theCompiledSessionRulesAreTheSpecs`), so an annotation that moved moves this too.
 @Test(.timeLimit(.minutes(1))) func theOperationsAnsweredOutsideASessionAreTheDecidedOnes() async throws {
   let routes = RecordedHandlers.routes.values
   #expect(Set(routes.filter { $0.use == .never }.map(\.operation)) == neverInASession)
   #expect(Set(routes.filter { $0.use == .optional }.map(\.operation)) == answeredOutside)
   #expect(Set(routes.filter { $0.use == .required }.map(\.operation)) == refusedOutside.union(reads))
-  #expect(SessionRequirement.refusedOutsideSessions == refusedOutside)
+  #expect(SessionRequirement.refusedOutsideSessions == refusedOutside.union(reads))
 
   let coordinator = try Coordinator()
   let handlers = RecordedHandlers()

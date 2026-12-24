@@ -5,8 +5,8 @@ import Synchronization
 /// How an operation travels in a session: its `x-cerebryte-authz` `session` (docs/permissions.md).
 enum SessionUse: String, Sendable {
   /// Only inside a session: a read, which the session's peer asks, and every signed request but the ``optional``
-  /// ones. Outside a session a signed one is refused from its route alone (``SessionRequirement``), and a read for
-  /// want of a reader (``RequestPrincipal``).
+  /// ones. Outside a session each is refused from its route, before its body is read (``SessionRequirement``); a read
+  /// is refused again for want of a reader (``RequestPrincipal``).
   case required
   /// Inside a session or outside it: the four signed requests a client sends before it can hold a session, or whose
   /// signer can hold none: the directory read, and the authority's roster, roster checkpoint and clock reset. Each

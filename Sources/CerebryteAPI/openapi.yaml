@@ -31,9 +31,9 @@ info:
     a signed request is checked on its own signature. Each operation's
     `session` says how it travels. `required`: only inside a session. That is
     every read, and every signed request but four, the claim long-poll among
-    them; outside a session a read is 401 `session_required`, and a signed
-    request is too, from its operation alone, before its body is read, so
-    nothing of it is checked or charged. `optional`: inside a session or
+    them; outside a session each is 401 `session_required`, before its body
+    is read and ahead of any refusal for the clock, so nothing of it is
+    checked or charged. `optional`: inside a session or
     outside it. These are the four exceptions, each a signed request that
     authenticates itself either way: `readDirectory`, which a client needs
     before it can check a handshake, and `publishRoster`,

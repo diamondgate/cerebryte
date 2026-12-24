@@ -304,6 +304,38 @@ func whileTheClockRefusesWorkEveryOperationButHealthIsUnavailable(state: ClockSt
   #expect(metrics.value(MetricCatalog.clockWorkRefusedTotal, ["operation": "getMetrics"]) == 1)
 }
 
+/// Outside a session, while the clock refuses new work, every operation that must travel in a session, a read or a
+/// signed request, is still refused `session_required` from its operation, ahead of the clock: what it may never be
+/// answered outside a session does not depend on the clock. Only the others answer for the clock.
+@Test(.timeLimit(.minutes(1)))
+func whileTheClockRefusesWorkAnOperationOnlyASessionCarriesIsRefusedForItsSessionOutsideOne() async throws {
+  let coordinator = try refusing(.behind)
+  let operations = try routedOperations()
+  let required = Set(RecordedHandlers.routes.values.filter { $0.use == .required }.map(\.operation))
+  #expect(required.isSuperset(of: ["listJobs", "getJob", "getMetrics", "reportHeartbeat", "claimJob"]))
+  try await coordinator.application().test(.router) { client in
+    for operation in operations where operation.id != "getHealth" {
+      let response = try await client.execute(
+        uri: operation.uri, method: operation.method,
+        headers: operation.mediaType.map { [.contentType: $0] } ?? [:],
+        body: operation.mediaType.map { _ in ByteBuffer(string: "x") })
+      if required.contains(operation.id) {
+        #expect(response.status == .unauthorized, "\(operation.id)")
+        #expect(response.problem?.reason == "session_required", "\(operation.id)")
+      } else {
+        #expect(response.status == .serviceUnavailable, "\(operation.id)")
+        #expect(response.problem?.reason == ClockState.behind.refusalReason, "\(operation.id)")
+      }
+    }
+  }
+  let metrics = coordinator.queue.metrics
+  let refusedForTheClock = Set(
+    metrics.series(MetricCatalog.clockWorkRefusedTotal).keys.compactMap { $0["operation"] })
+  #expect(refusedForTheClock.isDisjoint(with: required))
+  #expect(metrics.value(MetricCatalog.sessionRequiredTotal, ["operation": "listJobs"]) == 1)
+  #expect(metrics.series(MetricCatalog.metricsReadsTotal).isEmpty)
+}
+
 /// A coordinator behind its mark takes work again by itself once its clock is back.
 @Test(.timeLimit(.minutes(1))) func aCoordinatorBehindItsMarkAnswersAgainOnceItsClockIsBack() async throws {
   let coordinator = try refusing(.behind)

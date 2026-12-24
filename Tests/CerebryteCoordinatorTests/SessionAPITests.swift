@@ -99,7 +99,7 @@ extension TestClientProtocol {
     }
   }
 
-  fileprivate func read(_ path: String, in session: InitiatorSession) async throws -> SessionResponse? {
+  func read(_ path: String, in session: InitiatorSession) async throws -> SessionResponse? {
     try await send(SessionRequest(method: "GET", path: path), in: session)
   }
 }
@@ -229,7 +229,7 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
 }
 
 /// The metrics answer only inside a session, for a peer holding `metrics.read`: the registry as JSON or as text. Each
-/// read is counted, those refused too.
+/// read in a session is counted, those refused too; one outside a session is counted as refused for want of one.
 @Test(.timeLimit(.minutes(1))) func theMetricsAreReadInsideASessionWithMetricsRead() async throws {
   let scene = try await ServedScene()
   try await scene.application().test(.router) { client in
@@ -269,7 +269,12 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
     #expect(
       scene.coordinator.queue.metrics.series(MetricCatalog.metricsReadsTotal) == [
         read("getMetrics", "accepted"): 1, read("getMetricsText", "accepted"): 1,
-        read("getMetrics", "refused"): 2, read("getMetricsText", "refused"): 2,
+        read("getMetrics", "refused"): 1, read("getMetricsText", "refused"): 1,
+      ])
+    // A read outside a session is refused from its operation, as no read: it is counted as needing a session.
+    #expect(
+      scene.coordinator.queue.metrics.series(MetricCatalog.sessionRequiredTotal) == [
+        ["operation": "getMetrics"]: 1, ["operation": "getMetricsText"]: 1,
       ])
   }
 }
@@ -291,7 +296,8 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
 }
 
 /// A node's report is read inside a session only, by a peer holding `metrics.read`: as the node signed it, for the
-/// client to verify. The reports held are listed in the JSON and carried in the text. Each read is counted.
+/// client to verify. The reports held are listed in the JSON and carried in the text. Each read is counted: in a session
+/// as a read, outside one as refused for want of one.
 @Test(.timeLimit(.minutes(1))) func aNodesReportIsReadAsSignedInsideASession() async throws {
   let scene = try await ServedScene()
   let report = try scene.fleet.nodeMetrics(
@@ -327,10 +333,13 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
     #expect(
       scene.coordinator.queue.metrics.series(MetricCatalog.metricsReadsTotal) == [
         ["operation": "getNodeMetricsReport", "result": "accepted"]: 1,
-        ["operation": "getNodeMetricsReport", "result": "refused"]: 3,
+        ["operation": "getNodeMetricsReport", "result": "refused"]: 2,
         ["operation": "getMetrics", "result": "accepted"]: 1,
         ["operation": "getMetricsText", "result": "accepted"]: 1,
       ])
+    #expect(
+      scene.coordinator.queue.metrics.value(
+        MetricCatalog.sessionRequiredTotal, ["operation": "getNodeMetricsReport"]) == 1)
   }
 }
 

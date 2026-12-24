@@ -428,8 +428,12 @@ private final class EndToEnd {
   /// until the worker adopts it from a heartbeat's reply: it then holds a roster no checkpoint names, past every
   /// staleness bound, with its session open.
   func goStale() async throws {
-    // The scenario waits only for the roster the directory delivers, which comes before the first handshake.
-    try await until { try counted("worker_sessions_opened_total", ["result": "opened"]) >= 1 }
+    // The scenario waits only for the roster the directory delivers, which comes before the first handshake. Both
+    // sessions open first: a handshake under the roster published here would catch up through the directory.
+    try await until {
+      try counted("worker_sessions_opened_total", ["session": "control", "result": "opened"]) >= 1
+        && counted("worker_sessions_opened_total", ["session": "claim", "result": "opened"]) >= 1
+    }
     try await publishNext(checkpointed: false) { document in
       for index in document.identities.indices where document.identities[index].id == Fleet.agent {
         document.identities[index].bindings = [RoleBinding(role: "agent", scope: nil, expires: nil)]

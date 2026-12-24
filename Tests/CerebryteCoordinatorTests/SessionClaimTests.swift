@@ -38,6 +38,25 @@ import Testing
   }
 }
 
+/// Only reads are logged as `session_read`: a heartbeat and a claim in a session, signed requests, write none, while a
+/// read in the same session does.
+@Test(.timeLimit(.minutes(1))) func signedRequestsInASessionAreNotLoggedAsReads() async throws {
+  let scene = try await ServedScene()
+  let fleet = scene.fleet
+  let log = CapturedLog()
+  try await scene.application(log: log).test(.router) { client in
+    let session = try await client.openSession(try scene.initiator(as: Fleet.mac))
+    #expect(
+      try await client.send(signed("POST", "/nodes/heartbeat", try fleet.heartbeat()), in: session)?.status
+        == 200)
+    await scene.coordinator.queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
+    let claimed = try await client.send(signed("POST", "/attempts/claim", try fleet.claim()), in: session)
+    #expect(claimed?.status == 204)
+    #expect(try await client.read("/jobs", in: session) != nil)
+  }
+  #expect(log.lines("session_read").map { $0["operation"]?.description } == ["listJobs"])
+}
+
 /// The answer to a frame carrying a claim says the connection closes with it, since watching the connection for the
 /// claim reads it on past the request: a client sends its next frame on a new one. The answer to any other frame
 /// keeps its connection.
