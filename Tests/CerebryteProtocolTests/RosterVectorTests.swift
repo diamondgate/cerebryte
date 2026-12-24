@@ -470,6 +470,9 @@ struct RosterVectorGenerator {
     }
     func label(_ letter: String, _ count: Int) -> String { String(repeating: letter, count: count) }
     let relayGenesis = try signed(genesis(), rosterVersion: 0)
+    let genesisWithRelay = try signed(
+      genesis { $0.relay = RosterRelay(id: relayID, origins: ["https://relay.example.com"]) },
+      rosterVersion: 0)
     let genesisWithNode = try signed(
       genesis { $0.identities.append(identity(relayID, .node, fleet.worker)) }, rosterVersion: 0)
     // Three 63-byte labels, one of `last` bytes and `.example`: 200 + `last` bytes.
@@ -591,6 +594,22 @@ struct RosterVectorGenerator {
               }, rosterVersion: 1),
             "invalid_relay"),
         ]),
+      VectorCase(
+        name: "relay-id-taken-by-a-later-identity",
+        description: [
+          "Version 1 has a relay record; version 2 drops it and adds a node whose id is the relay id."
+        ].joined(separator: " "),
+        steps: [
+          try objects.step("relay-genesis-with-relay", genesisWithRelay, "accepted"),
+          try objects.step(
+            "relay-id-taken-by-a-later-identity",
+            try signed(
+              try next(after: genesisWithRelay) {
+                $0.identities.append(identity(relayID, .node, fleet.worker))
+              },
+              rosterVersion: 1),
+            "invalid_relay"),
+        ]),
     ] + markCases(objects, relayID: relayID)
   }
 
@@ -642,6 +661,22 @@ struct RosterVectorGenerator {
         $0.identities.append(identity("laptop", .operatorDevice, fleet.operatorKey, relay: [.route]))
       },
       marked("relay-push-on-console", "The console marked push.") { $0.identities[1].relay = [.push] },
+      marked(
+        "relay-mark-and-binding-faults",
+        "A node marked client and bound to a role the roster does not define: its bindings are checked first.",
+        expect: "unknown_role"
+      ) {
+        var node = identity("worker-1", .node, fleet.worker, relay: [.client])
+        node.bindings = [RoleBinding(role: "ghost", scope: nil, expires: nil)]
+        $0.identities.append(node)
+      },
+      marked(
+        "relay-mark-and-key-faults",
+        [
+          "A node marked client whose identity key is the vault node's: its mark is checked before its keys, so",
+          "before the relay record and anything after the identities.",
+        ].joined(separator: " ")
+      ) { $0.identities.append(identity("worker-1", .node, fleet.vaultNode, relay: [.client])) },
     ]
   }
 
