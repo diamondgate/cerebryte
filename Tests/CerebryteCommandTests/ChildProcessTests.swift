@@ -753,6 +753,25 @@ private let leaders: [pid_t] = [pid_t.max - 1, pid_t.max - 2]
   #expect(recorder.sent == [.group(leaders[0], SIGKILL), .group(leaders[1], SIGKILL)])
 }
 
+/// A child that exits on its own, whose group the client's ending kills before its run is over, is reaped as the run
+/// ends, as its group can no longer be parked: nothing else would reap it. The signal is only recorded.
+@Test(.timeLimit(.minutes(1))) func childWhoseGroupTheEndingKilledIsReapedAsItsRunEnds() throws {
+  let recorder = SignalRecorder()
+  let groups = ChildGroups(signals: recorder.signals)
+  let child = try #require(RunningChild(groups: groups))
+  let leader = try spawnInThisGroup(["/usr/bin/true"])
+  defer { killAndReap(leader) }
+  child.started(leader)
+  try #require(waitUntilExited(leader))
+
+  #expect(!child.exited())
+  groups.killAll()
+  child.finished()
+
+  #expect(recorder.sent == [.group(leader, SIGKILL)])
+  #expect(!isUnreaped(leader))
+}
+
 /// A group the ending has killed already is not parked, so that its leader is reaped by the run; nor is a slot that
 /// holds no group.
 @Test(.timeLimit(.minutes(1))) func onlyAHeldGroupIsParked() throws {
