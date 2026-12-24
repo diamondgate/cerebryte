@@ -12,44 +12,64 @@ import Testing
 @testable import CerebryteCoordinator
 @testable import CerebryteQueue
 
-// A claim inside a session (docs/spec/session.md, "Use"): it waits for work as outside one, and a claim whose
-// connection closes is withdrawn as outside one; its session, left with a request that has no response, ends. Every
-// other request a frame carries runs to completion whether or not its connection stays open.
+// A claim, which travels in a session only (docs/spec/session.md, "Use"): it waits for work, and a claim whose
+// connection closes is withdrawn; its session, left with a request that has no response, ends. Every other request a
+// frame carries runs to completion whether or not its connection stays open.
 
-/// A signed object as a session's request carries it.
-private func signed(_ method: String, _ path: String, _ object: Data) -> SessionRequest {
-  SessionRequest(method: method, path: path, contentType: signedObjectMediaType, body: object)
-}
-
-/// A claim in a session waits for work, as outside one, and is answered in the session with its offer. The sleeper
+/// A claim in a session waits for work and is answered in the session with its offer. The sleeper
 /// never moves, so only the job submitted meanwhile ends the wait.
 @Test(.timeLimit(.minutes(1))) func aClaimInASessionWaitsAndIsAnsweredWithAnOffer() async throws {
   let scene = try await ServedScene()
   let fleet = scene.fleet
   try await scene.application().test(.router) { client in
-    #expect(try await client.post("/nodes/heartbeat", try fleet.heartbeat()).status == .ok)
-    await scene.coordinator.queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
     let session = try await client.openSession(try scene.initiator(as: Fleet.mac))
+    #expect(
+      try await client.send(signed("POST", "/nodes/heartbeat", try fleet.heartbeat()), in: session)?.status
+        == 200)
+    await scene.coordinator.queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
     let claim = try fleet.claim(waitSeconds: 20)
     let claimed = Task { try await client.send(signed("POST", "/attempts/claim", claim), in: session) }
     try await eventually { await scene.coordinator.queue.waitingClaims == 1 }
-    let submitted = try await client.post("/jobs", try fleet.jobSpec()).json(JobBody.self)
+    let submitted = try await inSession { try await client.post("/jobs", try fleet.jobSpec()) }.json(
+      JobBody.self)
     let response = try #require(try await value(of: claimed))
     #expect(response.status == 200)
     #expect(try JSONDecoder().decode(AssignmentBody.self, from: response.body).job_id == submitted.job_id)
   }
 }
 
-/// The answer to a frame carrying a claim says the connection closes with it, as a claim's does outside a session;
-/// the answer to any other frame keeps its connection.
+/// Only reads are logged as `session_read`: a heartbeat and a claim in a session, signed requests, write none, while a
+/// read in the same session does.
+@Test(.timeLimit(.minutes(1))) func signedRequestsInASessionAreNotLoggedAsReads() async throws {
+  let scene = try await ServedScene()
+  let fleet = scene.fleet
+  let log = CapturedLog()
+  try await scene.application(log: log).test(.router) { client in
+    let session = try await client.openSession(try scene.initiator(as: Fleet.mac))
+    #expect(
+      try await client.send(signed("POST", "/nodes/heartbeat", try fleet.heartbeat()), in: session)?.status
+        == 200)
+    await scene.coordinator.queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
+    let claimed = try await client.send(signed("POST", "/attempts/claim", try fleet.claim()), in: session)
+    #expect(claimed?.status == 204)
+    #expect(try await client.read("/jobs", in: session) != nil)
+  }
+  #expect(log.lines("session_read").map { $0["operation"]?.description } == ["listJobs"])
+}
+
+/// The answer to a frame carrying a claim says the connection closes with it, since watching the connection for the
+/// claim reads it on past the request: a client sends its next frame on a new one. The answer to any other frame
+/// keeps its connection.
 @Test(.timeLimit(.minutes(1))) func theAnswerToAClaimInASessionClosesItsConnection() async throws {
   let scene = try await ServedScene()
   let fleet = scene.fleet
   let key = fleet.key(SessionScene.coordinatorID)
   try await scene.coordinator.application(.init(port: 0), responderKey: { _ in key }).test(.live) { client in
-    #expect(try await client.post("/nodes/heartbeat", try fleet.heartbeat()).status == .ok)
-    await scene.coordinator.queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
     let session = try await client.openSession(try scene.initiator(as: Fleet.mac))
+    #expect(
+      try await client.send(signed("POST", "/nodes/heartbeat", try fleet.heartbeat()), in: session)?.status
+        == 200)
+    await scene.coordinator.queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
     let submitted = try await client.post(
       "/sessions/frames", try session.seal(signed("POST", "/jobs", try fleet.jobSpec())),
       mediaType: sessionFrameMediaType)
@@ -72,7 +92,7 @@ private func signed(_ method: String, _ path: String, _ object: Data) -> Session
   }
 }
 
-/// A claim in a session whose connection closes is withdrawn at once and never offered a job, as outside a session.
+/// A claim in a session whose connection closes is withdrawn at once and never offered a job.
 /// The claim has no response, so its session ends, `exchange_abandoned`, and a frame naming it is refused: the peer
 /// opens a new one, at any path the router takes for the frames'. The sleeper never moves, so only the disconnect can
 /// end the wait.
@@ -87,8 +107,10 @@ func closingTheConnectionWithdrawsAClaimInASessionAndEndsTheSession(path: String
   let key = fleet.key(SessionScene.coordinatorID)
   try await scene.coordinator.application(.init(port: 0), log: log, responderKey: { _ in key }).test(.live) {
     client in
-    #expect(try await client.post("/nodes/heartbeat", try fleet.heartbeat()).status == .ok)
     let session = try await client.openSession(try scene.initiator(as: Fleet.mac))
+    #expect(
+      try await client.send(signed("POST", "/nodes/heartbeat", try fleet.heartbeat()), in: session)?.status
+        == 200)
     let frame = try session.seal(signed("POST", "/attempts/claim", try fleet.claim(waitSeconds: 20)))
     let claimant = TestClient(
       host: "localhost", port: try #require(client.port), configuration: .init(timeout: .seconds(50)))

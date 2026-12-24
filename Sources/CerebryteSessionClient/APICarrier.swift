@@ -83,12 +83,23 @@ extension APICarrier where API == Client {
     self.init(address: address, configuration: .ephemeral, logger: logger)
   }
 
+  /// For a session whose claims wait for work: as ``init(address:logger:)``, each request outlasting
+  /// `claimWaitMaximumSeconds`, the longest claim wait the worker asks for.
+  public init(address: CoordinatorAddress, claimWaitMaximumSeconds: Int64, logger: Logger) {
+    self.init(
+      address: address, configuration: .ephemeral,
+      limits: Self.limits(claimWaitMaximumSeconds: claimWaitMaximumSeconds), logger: logger)
+  }
+
   /// - Parameter configuration: the base configuration, hardened before use.
-  init(address: CoordinatorAddress, configuration: URLSessionConfiguration, logger: Logger) {
+  init(
+    address: CoordinatorAddress, configuration: URLSessionConfiguration,
+    limits: URLSessionClientTransport.Limits = Self.limits, logger: Logger
+  ) {
     self.init(
       api: Client(
         serverURL: address.url,
-        transport: URLSessionClientTransport(configuration: configuration, limits: Self.limits)),
+        transport: URLSessionClientTransport(configuration: configuration, limits: limits)),
       logger: logger)
   }
 
@@ -98,6 +109,17 @@ extension APICarrier where API == Client {
     URLSessionClientTransport.Limits(
       requestBodyBytes: Frame.maximumCount, responseBodyBytes: 16 << 20, requestTimeout: 30,
       resourceTimeout: 60)
+  }
+
+  /// As ``limits``, but a request waits ``URLSessionClientTransport/requestTimeoutMargin`` beyond the longest claim
+  /// wait, so a claim is never cut short, and the whole of one up to
+  /// ``URLSessionClientTransport/resourceTimeout``.
+  static func limits(claimWaitMaximumSeconds: Int64) -> URLSessionClientTransport.Limits {
+    var limits = limits
+    limits.requestTimeout =
+      TimeInterval(claimWaitMaximumSeconds) + URLSessionClientTransport.requestTimeoutMargin
+    limits.resourceTimeout = URLSessionClientTransport.resourceTimeout
+    return limits
   }
 }
 

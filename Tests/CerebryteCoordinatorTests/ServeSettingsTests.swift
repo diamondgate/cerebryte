@@ -105,8 +105,20 @@ import Testing
       ("session-max-age-seconds", "43199"),
       ("sessions-per-identity", "5"), ("sessions-total", "257"), ("sessions-pending", "65"),
       ("session-refusal-alert-threshold", "21"), ("session-refusal-alert-window-seconds", "61"),
-      ("require-sessions", "on"),
     ])
+  }
+
+  /// The setting that turned sessions on is gone, as sessions are always required: `serve` given it, as one set up
+  /// before would be, refuses to start and says why, rather than run with it ignored.
+  @Test(.timeLimit(.minutes(1)), arguments: ["on", "off"])
+  func serveRefusesTheRemovedSessionsSetting(value: String) async throws {
+    let process = try launchServe(["--require-sessions", value])
+    #expect(try await process.exitStatus() == 64)
+    #expect(
+      process.output.contains(
+        "--require-sessions was removed: sessions are always required, so leave it out; see docs/operations.md, "
+          + "\"Going back to an older engine\""))
+    #expect(!process.output.contains("coordinator_setting_changed"))
   }
 
   @Test(.timeLimit(.minutes(1))) func serveHandsItsConnectionSettingsToTheListeners() async throws {

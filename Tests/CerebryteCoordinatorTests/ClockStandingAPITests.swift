@@ -100,7 +100,7 @@ private actor SkewedNode {
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
   let node = SkewedNode(fleet, ahead: 300)
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     #expect(try await client.post("/jobs", try fleet.jobSpec()).status == .created)
     let first = try await node.beat(client)
     #expect(first.clock_standing?.standing == "unmeasured")
@@ -128,7 +128,7 @@ private actor SkewedNode {
   let coordinator = try Coordinator(alerts: { alert in alerts.withLock { $0.append(alert) } })
   let fleet = coordinator.fleet
   let node = SkewedNode(fleet)
-  try await coordinator.application(log: log).test(.router) { client in
+  try await coordinator.application(log: log).testInSession { client in
     #expect(try await node.beat(client, until: "ok") == ["unmeasured", "ok"])
     let running = try await client.post("/jobs", try fleet.jobSpec()).json(JobBody.self)
     let offered = try await client.post("/attempts/claim", try fleet.claim()).json(AssignmentBody.self)
@@ -185,7 +185,7 @@ private actor SkewedNode {
   let fleet = coordinator.fleet
   let vault = SkewedNode(fleet, Fleet.vault, ahead: 2_500)
   let mac = SkewedNode(fleet, ahead: 2_500)
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     var vaultSeen: [String] = []
     var macSeen: [String] = []
     for _ in 1...4 {
@@ -208,7 +208,7 @@ private actor SkewedNode {
   let fleet = coordinator.fleet
   let members =
     #""capacity":{"memory_bytes":17179869184,"cpu_millis":8000,"gpus":1,"macos_vm_slots":2},"running":[]"#
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     for body in ["{\(members)}", #"{\#(members),"clock":{"state":"ok","high_water":1800000000}}"#] {
       let heartbeat = try fleet.sign(.heartbeat, body: Data(body.utf8), by: Fleet.mac)
       let answer = try await client.post("/nodes/heartbeat", heartbeat)

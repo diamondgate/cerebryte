@@ -18,7 +18,7 @@ import Testing
   let fleet = coordinator.fleet
   let newer = try fleet.nodeMetrics(sequence: 2)
   let older = try fleet.nodeMetrics(sequence: 1)
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     let taken = try await client.put("/nodes/metrics", newer)
     #expect(taken.status == .noContent)
     let stale = try await client.put("/nodes/metrics", older)
@@ -56,7 +56,7 @@ import Testing
         labels: ["result": "refused", "reason": String(repeating: "x", count: 200)], value: 1),
       count: NodeMetricsBody.maximumSamples))
   #expect(oversized.count > CoordinatorAPI.requestBodyLimit)
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     let refused = try await client.put("/nodes/metrics", oversized)
     #expect(refused.status == .contentTooLarge)
     #expect(refused.problem?.reason == "body_too_large")
@@ -67,7 +67,7 @@ import Testing
 /// Only a node reports: an operator's signed report is refused for its kind.
 @Test(.timeLimit(.minutes(1))) func aReportSignedByAnOperatorIsRefused() async throws {
   let coordinator = try Coordinator()
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     let refused = try await client.put("/nodes/metrics", try coordinator.fleet.nodeMetrics(by: Fleet.laptop))
     #expect(refused.status == .forbidden)
     #expect(refused.problem?.reason == "wrong_identity_kind")

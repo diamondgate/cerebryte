@@ -132,7 +132,7 @@ private struct RosterCarrier: Decodable {
       document.identities[index].status = .suspended
     }
   }
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     #expect(try await client.put("/roster", fleet.roster.encoded).status == .ok)
     let checkpoint = try fleet.checkpoint(of: fleet.roster)
     #expect(try await client.put("/roster/checkpoint", checkpoint).status == .ok)
@@ -175,7 +175,7 @@ private struct RosterCarrier: Decodable {
     return try fleet.sign(
       .heartbeat, body: body, by: Fleet.mac, issuedAt: issuedAt, epoch: 0, rosterVersion: 0)
   }
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     #expect(try await client.put("/roster", fleet.roster.encoded).status == .ok)
     let inTime = try await client.post("/nodes/heartbeat", try behind(now))
     #expect(inTime.status == .forbidden)

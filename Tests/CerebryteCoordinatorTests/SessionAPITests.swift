@@ -25,8 +25,9 @@ struct ServedScene {
   let coordinator: Coordinator
   var fleet: Fleet { coordinator.fleet }
 
-  init() async throws {
-    coordinator = try Coordinator(published: false)
+  /// - Parameter sleeper: what a claim waits on.
+  init(sleeper: any Clock<Duration> = ManualSleepClock()) async throws {
+    coordinator = try Coordinator(published: false, sleeper: sleeper)
     let fleet = coordinator.fleet
     _ = try await coordinator.queue.publishRoster(fleet.roster.encoded)
     _ = try await coordinator.queue.publishRoster(try SessionScene.routing(fleet).encoded)
@@ -98,7 +99,7 @@ extension TestClientProtocol {
     }
   }
 
-  fileprivate func read(_ path: String, in session: InitiatorSession) async throws -> SessionResponse? {
+  func read(_ path: String, in session: InitiatorSession) async throws -> SessionResponse? {
     try await send(SessionRequest(method: "GET", path: path), in: session)
   }
 }
@@ -112,7 +113,7 @@ extension SessionResponse {
 }
 
 /// A signed object as a session's request carries it.
-private func signed(_ method: String, _ path: String, _ object: Data) -> SessionRequest {
+func signed(_ method: String, _ path: String, _ object: Data) -> SessionRequest {
   SessionRequest(method: method, path: path, contentType: signedObjectMediaType, body: object)
 }
 
@@ -176,8 +177,12 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
   let fleet = scene.fleet
   let log = CapturedLog()
   try await scene.application(log: log).test(.router) { client in
-    let mine = try await client.post("/jobs", try fleet.jobSpec()).json(JobBody.self)
-    let theirs = try await client.post("/jobs", try fleet.jobSpec(by: Fleet.agent)).json(JobBody.self)
+    let (mine, theirs) = try await inSession {
+      (
+        try await client.post("/jobs", try fleet.jobSpec()).json(JobBody.self),
+        try await client.post("/jobs", try fleet.jobSpec(by: Fleet.agent)).json(JobBody.self)
+      )
+    }
     let laptop = try await client.openSession(try scene.initiator())
     let agent = try await client.openSession(try scene.initiator(as: Fleet.agent))
 
@@ -224,7 +229,7 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
 }
 
 /// The metrics answer only inside a session, for a peer holding `metrics.read`: the registry as JSON or as text. Each
-/// read is counted, those refused too.
+/// read in a session is counted, those refused too; one outside a session is counted as refused for want of one.
 @Test(.timeLimit(.minutes(1))) func theMetricsAreReadInsideASessionWithMetricsRead() async throws {
   let scene = try await ServedScene()
   try await scene.application().test(.router) { client in
@@ -264,7 +269,12 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
     #expect(
       scene.coordinator.queue.metrics.series(MetricCatalog.metricsReadsTotal) == [
         read("getMetrics", "accepted"): 1, read("getMetricsText", "accepted"): 1,
-        read("getMetrics", "refused"): 2, read("getMetricsText", "refused"): 2,
+        read("getMetrics", "refused"): 1, read("getMetricsText", "refused"): 1,
+      ])
+    // A read outside a session is refused from its operation, as no read: it is counted as needing a session.
+    #expect(
+      scene.coordinator.queue.metrics.series(MetricCatalog.sessionRequiredTotal) == [
+        ["operation": "getMetrics"]: 1, ["operation": "getMetricsText"]: 1,
       ])
   }
 }
@@ -286,7 +296,8 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
 }
 
 /// A node's report is read inside a session only, by a peer holding `metrics.read`: as the node signed it, for the
-/// client to verify. The reports held are listed in the JSON and carried in the text. Each read is counted.
+/// client to verify. The reports held are listed in the JSON and carried in the text. Each read is counted: in a session
+/// as a read, outside one as refused for want of one.
 @Test(.timeLimit(.minutes(1))) func aNodesReportIsReadAsSignedInsideASession() async throws {
   let scene = try await ServedScene()
   let report = try scene.fleet.nodeMetrics(
@@ -322,43 +333,51 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
     #expect(
       scene.coordinator.queue.metrics.series(MetricCatalog.metricsReadsTotal) == [
         ["operation": "getNodeMetricsReport", "result": "accepted"]: 1,
-        ["operation": "getNodeMetricsReport", "result": "refused"]: 3,
+        ["operation": "getNodeMetricsReport", "result": "refused"]: 2,
         ["operation": "getMetrics", "result": "accepted"]: 1,
         ["operation": "getMetricsText", "result": "accepted"]: 1,
       ])
+    #expect(
+      scene.coordinator.queue.metrics.value(
+        MetricCatalog.sessionRequiredTotal, ["operation": "getNodeMetricsReport"]) == 1)
   }
 }
 
-/// A signed request inside a session is checked on its own signature, as outside: a session adds nothing to it.
 private func decision(_ permission: String, _ result: String, _ reason: String) -> [String: String] {
   ["verifier": "coordinator", "permission": permission, "result": result, "reason": reason]
 }
 
-@Test(.timeLimit(.minutes(1))) func aSignedRequestInsideASessionIsCheckedAsOutsideOne() async throws {
+/// A signed request inside a session is checked on its own signature, as in its signer's own session: the session's
+/// peer adds nothing to it.
+@Test(.timeLimit(.minutes(1))) func aSignedRequestInsideASessionIsCheckedOnItsOwnSignature() async throws {
   let scene = try await ServedScene()
   let fleet = scene.fleet
   try await scene.application().test(.router) { client in
     let laptop = try await client.openSession(try scene.initiator())
+    let agent = try await client.openSession(try scene.initiator(as: Fleet.agent))
     // The agent's job, carried in the laptop's session, is the agent's.
     let submitted = try #require(
       try await client.send(signed("POST", "/jobs", try fleet.jobSpec(by: Fleet.agent)), in: laptop))
     #expect(submitted.status == 201)
     let job = try submitted.json(JobBody.self)
     #expect(job.submitter == Fleet.agent)
-    // The laptop cannot cancel it by carrying the agent's job in its session; and it is refused as outside.
+    // The laptop cannot cancel it by carrying the agent's job in its session; the laptop's own cancel is refused in
+    // the agent's session as in the laptop's.
     let cancel = try fleet.cancel(job.job_id)
-    let inside = try #require(
+    let carried = try #require(
       try await client.send(signed("POST", "/jobs/\(job.job_id)/cancel", cancel), in: laptop))
-    let outside = try await client.post("/jobs/\(job.job_id)/cancel", cancel)
-    #expect(inside.status == 404)
-    #expect(inside.status == Int(outside.status.code))
-    #expect(inside.body == Data(buffer: outside.body))
+    let own = try #require(
+      try await client.send(
+        signed("POST", "/jobs/\(job.job_id)/cancel", try fleet.cancel(job.job_id)), in: agent))
+    #expect(carried.status == 404)
+    #expect(carried.status == own.status)
+    #expect(carried.body == own.body)
     var forged = try fleet.jobSpec()
     forged[forged.count - 1] ^= 1
     let refused = try #require(try await client.send(signed("POST", "/jobs", forged), in: laptop))
-    let refusedOutside = try await client.post("/jobs", forged)
-    #expect(refused.status == Int(refusedOutside.status.code))
-    #expect(refused.reason == refusedOutside.problem?.reason)
+    let refusedInAgents = try #require(try await client.send(signed("POST", "/jobs", forged), in: agent))
+    #expect(refused.status == refusedInAgents.status)
+    #expect(refused.reason == refusedInAgents.reason)
     #expect(refused.reason == "invalid_signature")
   }
 }

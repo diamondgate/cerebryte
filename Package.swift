@@ -338,7 +338,8 @@ var targets: [Target] = [
       dependencies: [
         "CerebryteWorker", "CerebryteAPI", "CerebryteCoordinator", "CerebryteCore",
         "CerebryteDeviceEnrollment", "CerebryteEnrollment", "CerebryteJobs", "CerebryteMetrics",
-        "CerebryteProtocol", "CerebryteQueue", "CerebryteScrape", "CerebryteSessionClient",
+        "CerebryteProtocol", "CerebryteQueue", "CerebryteScrape", "CerebryteSession",
+        "CerebryteSessionClient",
         "CerebryteStorage", "CerebryteTestSupport",
         .product(name: "HTTPTypes", package: "swift-http-types"),
         .product(name: "Hummingbird", package: "hummingbird"),

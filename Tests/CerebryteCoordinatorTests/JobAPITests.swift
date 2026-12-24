@@ -1,6 +1,7 @@
 import CerebryteAPI
 import CerebryteJobs
 import CerebryteProtocol
+import CerebryteSession
 import CerebryteTestSupport
 import Foundation
 import Hummingbird
@@ -15,7 +16,7 @@ import Testing
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
   let spec = try fleet.jobSpec()
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     let submitted = try await client.post("/jobs", spec)
     #expect(submitted.status == .created)
     let job = try submitted.json(JobBody.self)
@@ -57,7 +58,7 @@ import Testing
 @Test(.timeLimit(.minutes(1))) func cancelAndHeartbeatStopsGoThroughTheAPI() async throws {
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     let job = try await client.post("/jobs", try fleet.jobSpec()).json(JobBody.self)
     _ = try await client.post("/nodes/heartbeat", try fleet.heartbeat())
     await coordinator.queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
@@ -80,7 +81,7 @@ import Testing
 
 @Test(.timeLimit(.minutes(1))) func aClaimWithNoWorkAnswersNoContent() async throws {
   let coordinator = try Coordinator()
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     _ = try await client.post("/nodes/heartbeat", try coordinator.fleet.heartbeat())
     let claimed = try await client.post("/attempts/claim", try coordinator.fleet.claim())
     #expect(claimed.status == .noContent)
@@ -90,7 +91,7 @@ import Testing
 @Test(.timeLimit(.minutes(1))) func aLongPollIsAnsweredWhenWorkArrives() async throws {
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     _ = try await client.post("/nodes/heartbeat", try fleet.heartbeat())
     await coordinator.queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
     let claim = try fleet.claim(waitSeconds: 25)
@@ -109,7 +110,7 @@ import Testing
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
   let jobID = String(repeating: "a", count: 64)
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     let cases: [(String, Data, HTTPResponse.Status, String)] = [
       ("/jobs", Data("junk".utf8), .badRequest, "malformed"),
       ("/jobs", try fleet.jobSpec(by: Fleet.mac), .forbidden, "wrong_identity_kind"),
@@ -145,7 +146,7 @@ import Testing
 
 @Test(.timeLimit(.minutes(1))) func anAgentOverItsQueuedLimitIsTooManyRequests() async throws {
   let coordinator = try Coordinator()
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     for _ in 0..<20 { _ = try await client.post("/jobs", try coordinator.fleet.jobSpec(by: Fleet.agent)) }
     let refused = try await client.post("/jobs", try coordinator.fleet.jobSpec(by: Fleet.agent))
     #expect(refused.status == .tooManyRequests)
@@ -155,7 +156,7 @@ import Testing
 
 @Test(.timeLimit(.minutes(1))) func withoutARosterSignedRequestsAreUnavailableWithRetryAfter() async throws {
   let coordinator = try Coordinator(roster: RosterHolder(fleet: try Fleet().fleetTrust))
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     let response = try await client.post("/jobs", try coordinator.fleet.jobSpec())
     #expect(response.status == .serviceUnavailable)
     #expect(response.problem?.reason == "roster_unavailable")
@@ -165,7 +166,7 @@ import Testing
 
 @Test(.timeLimit(.minutes(1))) func bodiesOverTheLimitAreRefusedBeforeVerification() async throws {
   let coordinator = try Coordinator()
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     let large = try await client.post("/jobs", Data(repeating: 0, count: (1 << 20) + 1))
     #expect(large.status == .contentTooLarge)
     #expect(large.problem?.reason == "body_too_large")
@@ -194,7 +195,8 @@ import Testing
 @Test(.timeLimit(.minutes(1))) func readsWithoutASessionAreRefused() async throws {
   let coordinator = try Coordinator()
   try await coordinator.application().test(.router) { client in
-    let job = try await client.post("/jobs", try coordinator.fleet.jobSpec()).json(JobBody.self)
+    let job = try await inSession { try await client.post("/jobs", try coordinator.fleet.jobSpec()) }
+      .json(JobBody.self)
     for uri in ["/jobs/\(job.job_id)", "/jobs", "/scheduling/tuning"] {
       let response = try await client.execute(uri: uri, method: .get)
       #expect(response.status == .unauthorized)
@@ -246,7 +248,7 @@ import Testing
 @Test(.timeLimit(.minutes(1))) func aRequestTheGrantsDoNotAllowIsForbiddenWithTheDenialReason() async throws {
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     let created = try await client.post("/jobs", try fleet.jobSpec())
     let job = try created.json(JobBody.self)
     let withoutCancel = try fleet.successor(of: fleet.roster) { document in
@@ -272,7 +274,7 @@ import Testing
   settings.offerTimeoutSeconds = 90
   settings.retryBackoffSeconds = [10, 60]
   let object = try fleet.tuning(settings)
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     let tuned = try await client.put("/scheduling/tuning", object)
     #expect(tuned.status == .ok)
     let policy = try tuned.json(SchedulingPolicyBody.self)
@@ -310,7 +312,7 @@ import Testing
   let unbounded = settings
   settings.offerTimeoutSeconds = 301
   let tooLong = settings
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     let notTunable = try await client.put("/scheduling/tuning", try fleet.tuning(unbounded))
     #expect(notTunable.status == .badRequest)
     #expect(notTunable.problem == Problem(reason: "setting_not_tunable", detail: "offer_timeout_seconds"))
@@ -443,20 +445,25 @@ enum CoordinatorTestError: Error {
 
 // MARK: Live server
 
+/// A claim in a session waits on its connection past the idle timeout, which still closes an idle connection.
 @Test(.timeLimit(.minutes(1))) func aLongPollOutlastsTheIdleTimeout() async throws {
-  let coordinator = try Coordinator(sleeper: ContinuousClock())
+  let scene = try await ServedScene(sleeper: ContinuousClock())
+  let fleet = scene.fleet
   // Signed before the connection opens: the idle timeout runs from the heartbeat's answer, and signing between the
   // two can outlast it on a loaded runner, closing the connection before the claim is sent.
-  let heartbeat = try coordinator.fleet.heartbeat()
-  let claim = try coordinator.fleet.claim(waitSeconds: 6)
+  let initiator = try scene.initiator(as: Fleet.mac)
+  let heartbeat = signed("POST", "/nodes/heartbeat", try fleet.heartbeat(rosterVersion: 2))
+  let claim = signed("POST", "/attempts/claim", try fleet.claim(waitSeconds: 6))
   var settings = ConnectionSettings()
   settings.idleSeconds = 3
-  let app = try coordinator.application(.init(port: 0), connectionSettings: settings)
+  let key = fleet.key(SessionScene.coordinatorID)
+  let app = try scene.coordinator.application(
+    .init(port: 0), connectionSettings: settings, responderKey: { _ in key })
   try await app.test(.live) { client in
-    _ = try await client.post("/nodes/heartbeat", heartbeat)
+    let session = try await client.openSession(initiator)
+    #expect(try await client.send(heartbeat, in: session)?.status == 200)
     let started = ContinuousClock.now
-    let claimed = try await client.post("/attempts/claim", claim)
-    #expect(claimed.status == .noContent)
+    #expect(try await client.send(claim, in: session)?.status == 204)
     #expect(ContinuousClock.now - started >= .seconds(6))
     // An idle connection is still closed.
     try await Task.sleep(for: .milliseconds(4500))
@@ -464,79 +471,42 @@ enum CoordinatorTestError: Error {
   }
 }
 
-/// A claim waiting for work when the coordinator is stopped is answered with no work at once, so the coordinator
-/// stops without waiting out the claim. The sleeper never moves, so nothing else could end the claim.
+/// A claim waiting for work in a session when the coordinator is stopped is answered at once, so the coordinator
+/// stops without waiting out the claim: with no work, or with no response when the stop ends its session first. The
+/// sleeper never moves, so nothing else could end the claim.
 @Test(.timeLimit(.minutes(1))) func stoppingTheCoordinatorEndsWaitingClaimsAtOnce() async throws {
-  let coordinator = try Coordinator()
-  let claim = try coordinator.fleet.claim(waitSeconds: 20)
+  let scene = try await ServedScene()
+  let fleet = scene.fleet
+  let key = fleet.key(SessionScene.coordinatorID)
   // Its own client: the test's client is shut down before the coordinator is stopped.
-  let waiting = try await coordinator.application(.init(port: 0)).test(.live) { client in
-    _ = try await client.post("/nodes/heartbeat", try coordinator.fleet.heartbeat())
+  let waiting = try await scene.coordinator.application(.init(port: 0), responderKey: { _ in key }).test(
+    .live
+  ) {
+    client in
+    let session = try await client.openSession(try scene.initiator(as: Fleet.mac))
+    let heartbeat = signed("POST", "/nodes/heartbeat", try fleet.heartbeat(rosterVersion: 2))
+    #expect(try await client.send(heartbeat, in: session)?.status == 200)
+    let frame = try session.seal(signed("POST", "/attempts/claim", try fleet.claim(waitSeconds: 20)))
     let claimant = TestClient(
       host: "localhost", port: try #require(client.port), configuration: .init(timeout: .seconds(50)))
     claimant.connect()
     let answer = Task {
       try await claimant.post(
-        "/attempts/claim", headers: [.contentType: signedObjectMediaType], body: ByteBuffer(bytes: claim))
+        "/sessions/frames", headers: [.contentType: sessionFrameMediaType], body: ByteBuffer(bytes: frame))
     }
-    try await eventually { await coordinator.queue.waitingClaims == 1 }
-    return (claimant, answer)
+    try await eventually { await scene.coordinator.queue.waitingClaims == 1 }
+    return (claimant, answer, session)
   }
   // The coordinator has stopped.
-  #expect(try await waiting.1.value.head.status == .noContent)
+  let answered = try await waiting.1.value
+  switch answered.head.status {
+  case .ok:
+    guard case .response(let response) = try waiting.2.open(Data(buffer: try #require(answered.body))) else {
+      throw SessionSceneError.unexpected("closed")
+    }
+    #expect(response.status == 204)
+  default:
+    #expect(answered.head.status == .unauthorized)
+  }
   try await waiting.0.shutdown()
-}
-
-/// A claim's answer says the connection closes with it, since watching the connection for the claim reads it on past
-/// the request: a client sends its next request on a new one. Other answers keep their connection.
-@Test(.timeLimit(.minutes(1))) func aClaimsAnswerClosesItsConnection() async throws {
-  let coordinator = try Coordinator()
-  let fleet = coordinator.fleet
-  try await coordinator.application(.init(port: 0)).test(.live) { client in
-    let heartbeat = try await client.post("/nodes/heartbeat", try fleet.heartbeat())
-    #expect(heartbeat.status == .ok)
-    #expect(heartbeat.headers[.connection] == nil)
-    await coordinator.queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
-    _ = try await coordinator.queue.submit(try fleet.jobSpec())
-    let claimant = TestClient(
-      host: "localhost", port: try #require(client.port), configuration: .init(timeout: .seconds(50)))
-    claimant.connect()
-    let claimed = try await claimant.post(
-      "/attempts/claim", headers: [.contentType: signedObjectMediaType],
-      body: ByteBuffer(bytes: try fleet.claim()))
-    #expect(claimed.status == .ok)
-    #expect(claimed.headers[.connection] == "close")
-    try await claimant.shutdown()
-  }
-}
-
-/// A claim whose connection has closed is withdrawn at once and is never given an offer, at any path the router takes
-/// for the claim's. The sleeper never moves, so only the disconnect can end the wait.
-@Test(
-  .timeLimit(.minutes(1)),
-  arguments: ["/attempts/claim", "/attempts/claim/", "//attempts/claim", "/attempts//claim"])
-func aClaimWhoseConnectionClosedIsWithdrawnAndNeverOffered(path: String) async throws {
-  let coordinator = try Coordinator()
-  let fleet = coordinator.fleet
-  try await coordinator.application(.init(port: 0)).test(.live) { client in
-    _ = try await client.post("/nodes/heartbeat", try fleet.heartbeat())
-    let claimant = TestClient(
-      host: "localhost", port: try #require(client.port), configuration: .init(timeout: .seconds(50)))
-    claimant.connect()
-    let answer = Task {
-      try await claimant.post(
-        path, headers: [.contentType: signedObjectMediaType],
-        body: ByteBuffer(bytes: try fleet.claim(waitSeconds: 20)))
-    }
-    try await eventually { await coordinator.queue.waitingClaims == 1 }
-
-    try await claimant.shutdown()
-    answer.cancel()
-    try await eventually { await coordinator.queue.waitingClaims == 0 }
-
-    guard case .created(let job) = try await coordinator.queue.submit(try fleet.jobSpec()) else {
-      throw CoordinatorTestError.notCreated
-    }
-    #expect(try await coordinator.queue.job(job.jobID, for: Fleet.laptop).state == .queued)
-  }
 }

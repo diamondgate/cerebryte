@@ -34,7 +34,7 @@ public struct CoordinatorAPI: APIProtocol {
   /// Each identity's budgets and the cap on verifications, held here rather than through ``sessions``, so a signed
   /// request outside a session is bounded whether or not anything serves sessions.
   let limits: SignedRequestLimits
-  /// Whether the operations a session may carry are refused outside one.
+  /// Refuses outside a session each signed operation that must travel in one.
   let sessionRequirement: SessionRequirement
   let logger: Logger
 
@@ -55,11 +55,9 @@ public struct CoordinatorAPI: APIProtocol {
       logger: logger)
   }
 
-  /// - Parameter requiresSessions: whether the operations a session may carry are refused outside one, but for those
-  ///   answered outside a session whatever the setting (``SessionRequirement``).
   init(
     queue: JobQueue, clock: CoordinatorClock, sessions: SessionService?, limits: SignedRequestLimits,
-    requiresSessions: Bool = false, logger: Logger
+    logger: Logger
   ) {
     self.queue = queue
     self.clock = clock
@@ -67,7 +65,7 @@ public struct CoordinatorAPI: APIProtocol {
     self.limits = limits
     let clockGuard = clock.clockGuard
     sessionRequirement = SessionRequirement(
-      isRequired: requiresSessions, elapsed: { clockGuard.elapsed }, metrics: queue.metrics, logger: logger)
+      elapsed: { clockGuard.elapsed }, metrics: queue.metrics, logger: logger)
     self.logger = logger
   }
 
@@ -702,7 +700,8 @@ extension CoordinatorAPI {
     _ operation: OperationLabel, or problem: (Int, Components.Responses.Problem) -> Output,
     gatedByClock: Bool = true, _ body: () async throws(APIProblem) -> Output
   ) async -> Output {
-    // From the operation alone, before anything of the request is read.
+    // From the operation, before its body is read, and before the clock: outside a session, what only a session
+    // carries is never answered, whatever the clock.
     if let refusal = sessionRequirement.refusal(of: operation) {
       return problem(refusal.status, refusal.response)
     }

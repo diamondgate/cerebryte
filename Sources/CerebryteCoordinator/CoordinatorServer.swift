@@ -43,9 +43,7 @@ public enum CoordinatorServer {
     }
   }
 
-  /// The long-poll claim's path, from the API description.
-  private static let claimPath = "/attempts/claim"
-  /// The frames' path, from the API description: a frame may carry a claim.
+  /// The frames' path, from the API description: a frame may carry a claim, which travels in a session only.
   private static let framesPath = "/sessions/frames"
 
   /// The coordinator's HTTP application over `queue`, running `services` beside the server and the queue's sweep.
@@ -62,8 +60,6 @@ public enum CoordinatorServer {
   ///     process's descriptors before it opens anything (``ConnectionSettings/checkDescriptors(scrape:limit:)``).
   ///   - rateLimitSettings: each identity's request and handshake budgets, refused and logged as the session
   ///     settings are.
-  ///   - requireSessions: whether the operations a session may carry are refused outside one, but for those answered
-  ///     outside a session whatever the setting; logged as `coordinator_setting_changed` when on.
   ///   - alerts: where the sessions' alerts go: the sink the queue's go to as well.
   ///   - responderKey: loads the coordinator's key, to answer sessions as its pinned identity once it is enrolled;
   ///     with none, the session operations answer `session_unavailable`.
@@ -75,7 +71,7 @@ public enum CoordinatorServer {
     configuration: Configuration = Configuration(),
     sessionSettings: SessionSettings = SessionSettings(),
     connectionSettings: ConnectionSettings = ConnectionSettings(),
-    rateLimitSettings: RateLimitSettings = RateLimitSettings(), requireSessions: Bool = false,
+    rateLimitSettings: RateLimitSettings = RateLimitSettings(),
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil,
     scrape: ScrapeListener.Configuration? = nil,
     clockResetRefusalLogWindow: Int64 = CoordinatorServer.defaultClockResetRefusalLogWindow,
@@ -92,7 +88,7 @@ public enum CoordinatorServer {
       limits: SignedRequestLimits(
         settings: rateLimitSettings, elapsed: { clockGuard.elapsed }, metrics: queue.metrics, alerts: alerts,
         logger: logger),
-      requireSessions: requireSessions, responderKey: responderKey, scrape: scrape,
+      responderKey: responderKey, scrape: scrape,
       clockResetRefusalLogWindow: clockResetRefusalLogWindow,
       logger: logger, services: services, onServerRunning: onServerRunning,
       onScrapeListening: onScrapeListening)
@@ -104,7 +100,7 @@ public enum CoordinatorServer {
     queue: JobQueue, clockGuard: ClockGuard, alerts: AlertSink, configuration: Configuration,
     sessionSettings: SessionSettings, connectionSettings: ConnectionSettings,
     rateLimitSettings: RateLimitSettings,
-    limits: SignedRequestLimits, requireSessions: Bool = false,
+    limits: SignedRequestLimits,
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)?,
     scrape: ScrapeListener.Configuration?, clockResetRefusalLogWindow: Int64, logger: Logger,
     services: [any Service], onServerRunning: @escaping @Sendable (Int?) async -> Void,
@@ -117,7 +113,6 @@ public enum CoordinatorServer {
     warnOfChangedSettings(sessionSettings.values, logger: logger)
     warnOfChangedSettings(connectionSettings.values, logger: logger)
     warnOfChangedSettings(rateLimitSettings.values, logger: logger)
-    warnOfChangedSettings([("require_sessions", requireSessions ? "on" : "off", "off")], logger: logger)
     warnOfChangedSettings(
       [
         (
@@ -147,7 +142,6 @@ public enum CoordinatorServer {
       handlers: handlers,
       logger: logger)
     let router = Router()
-    router.add(middleware: WithdrawOnDisconnectMiddleware(path: claimPath))
     router.add(middleware: FrameConnectionMiddleware(path: framesPath))
     // Requests the generated code cannot decode (wrong media type, missing or malformed parameters) get
     // their 4xx status instead of a 500. Each handler is also recorded, for a session's requests.
@@ -156,8 +150,7 @@ public enum CoordinatorServer {
       resetRefusalLogWindow: clockResetRefusalLogWindow,
       resetAgreementMilliseconds: queue.clockOffsetLimits.refuseMilliseconds)
     try CoordinatorAPI(
-      queue: queue, clock: coordinatorClock, sessions: sessions, limits: limits,
-      requiresSessions: requireSessions, logger: logger
+      queue: queue, clock: coordinatorClock, sessions: sessions, limits: limits, logger: logger
     )
     .registerHandlers(
       on: RecordingTransport(transport: router, recorded: handlers),
@@ -206,37 +199,10 @@ struct SessionShutdown: Service {
   }
 }
 
-/// The server does not cancel a handler when its client disconnects. For the long-poll `path`, this cancels the
-/// handler as soon as the connection's inbound side closes, so a claim that can no longer be answered is
-/// withdrawn instead of being offered a job. `path` is compared with the route the router matched, never the
-/// request's own path, so every spelling the router takes for it is watched.
-struct WithdrawOnDisconnectMiddleware<Context: RequestContext>: RouterMiddleware {
-  let path: String
-
-  func handle(
-    _ request: Request, context: Context, next: (Request, Context) async throws -> Response
-  ) async throws -> Response {
-    guard context.endpointPath == path else { return try await next(request, context) }
-    var response: Response
-    do {
-      response = try await request.body.consumeWithCancellationOnInboundClose { body in
-        var request = request
-        request.body = body
-        return try await next(request, context)
-      }
-    } catch is CancellationError {
-      // The peer has gone: nothing reads this answer, and the server need not log the cancellation as a failure.
-      response = Response(status: .noContent)
-    }
-    // Watching the connection read it on past the request, so the server closes it once this is answered.
-    response.headers[.connection] = "close"
-    return response
-  }
-}
-
 /// For the frames' `path`, holds the connection a frame came on for as long as its request is answered, so a claim the
-/// frame carries is withdrawn once the connection's inbound side closes, as a claim outside a session is
-/// (``FrameConnection``). `path` is compared with the route the router matched, as for the long-poll's.
+/// frame carries is withdrawn once the connection's inbound side closes, rather than offered a job nothing can answer
+/// (``FrameConnection``). The server does not cancel a handler when its client disconnects. `path` is compared with
+/// the route the router matched, never the request's own path, so every spelling the router takes for it is watched.
 struct FrameConnectionMiddleware<Context: RequestContext>: RouterMiddleware {
   let path: String
 
@@ -256,7 +222,7 @@ struct FrameConnectionMiddleware<Context: RequestContext>: RouterMiddleware {
 
 /// The connection a session's frame came on. A claim the frame carries watches it, and is canceled once its inbound
 /// side closes. Nothing else does: watching reads the connection on past its request, so the server closes the
-/// connection once the request is answered, as it closes a claim's outside a session.
+/// connection once the request is answered.
 ///
 /// Watching needs the body of a request the server read from a connection: on a body made from a buffer, as a relay
 /// or a carrier inside the process would hand over, the server's watch traps. Such a carrier must bring its own

@@ -47,7 +47,7 @@ private func behind(_ fleet: Fleet, _ highWater: Int64 = futureMark, at issuedAt
   let fleet = coordinator.fleet
   let log = CapturedLog()
   let reset = try fleet.clockReset(for: Fleet.mac, replaces: futureMark)
-  try await coordinator.application(log: log).test(.router) { client in
+  try await coordinator.application(log: log).testInSession { client in
     let first = try await client.post("/nodes/heartbeat", try fleet.heartbeat(clock: behind(fleet)))
     #expect(first.status == .ok)
     #expect(try first.json(CarriedReset.self).reset == nil)
@@ -204,7 +204,7 @@ private func behind(_ fleet: Fleet, _ highWater: Int64 = futureMark, at issuedAt
   fleet.clock.advance(by: -3_600)
   let claim = try fleet.claim(by: Fleet.mac, issuedAt: heard)
   let heartbeat = try fleet.heartbeat(by: Fleet.mac, issuedAt: heard)
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     let applied = try await client.put(
       "/nodes/\(Fleet.otherMac)/clock-reset", try fleet.clockReset(for: Fleet.otherMac, replaces: futureMark))
     #expect(applied.status == .ok)
@@ -367,7 +367,7 @@ func aResetOfTheCoordinatorsMarkMustAgreeWithItsClockWithinItsRefuseLimit(refuse
   let fleet = coordinator.fleet
   let ahead = Fleet.start + 100
   let reset = try fleet.clockReset(for: Fleet.mac, replaces: ahead, issuedAt: Fleet.start + 2)
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     #expect(try await client.post("/nodes/heartbeat", try fleet.heartbeat(issuedAt: ahead)).status == .ok)
     let corrected = try fleet.heartbeat(
       issuedAt: Fleet.start + 1, clock: behind(fleet, ahead, at: Fleet.start + 1))

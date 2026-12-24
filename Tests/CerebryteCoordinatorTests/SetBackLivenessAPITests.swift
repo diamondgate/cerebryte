@@ -28,7 +28,7 @@ private struct Refused: Decodable {
 {
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     let taken = try fleet.heartbeat(
       issuedAt: Fleet.start, clock: fleet.heartbeatClock(.ok, highWater: Fleet.start, at: Fleet.start))
     #expect(try await client.post("/nodes/heartbeat", taken).status == .ok)

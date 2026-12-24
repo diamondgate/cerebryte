@@ -75,7 +75,7 @@ private struct Scene {
   static func outcome(of operation: String, grants: [Grant]) async throws -> Outcome {
     let coordinator = try Coordinator()
     let fleet = coordinator.fleet
-    return try await coordinator.application().test(.router) { client in
+    return try await coordinator.application().testInSession { client in
       let running = try await client.post("/jobs", try fleet.jobSpec()).json(JobBody.self).job_id
       _ = try await client.post("/nodes/heartbeat", try fleet.heartbeat())
       await coordinator.queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)

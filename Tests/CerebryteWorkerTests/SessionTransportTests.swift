@@ -4,6 +4,7 @@ import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteTestSupport
 import Foundation
+import Logging
 import OpenAPIRuntime
 import Synchronization
 import Testing
@@ -39,11 +40,7 @@ import Testing
   let engine = try await setup.readyEngine()
   let carrier = StallingCarrier()
   defer { carrier.releaseAll() }
-  let transport = SessionCoordinatorTransport(
-    outside: HTTPCoordinatorTransport(
-      address: try CoordinatorAddress("http://127.0.0.1:9"), claimWaitMaximumSeconds: 1,
-      logger: setup.log.logger),
-    carrier: carrier, serverURL: URL(string: "http://127.0.0.1:9")!, logger: setup.log.logger)
+  let transport = try sessionTransport(control: carrier, logger: setup.log.logger)
   transport.serve(engine)
   let reference = AttemptReference(jobID: "job", attempt: 1)
   // Each request's turn opens the session first, which stalls at the carrier until let go.
@@ -106,11 +103,7 @@ import Testing
   let setup = try EngineSetup()
   let engine = try await setup.readyEngine()
   let carrier = DirectoryOnlyCarrier(DeliveredRosters(rosters: [], rosterVersion: 1, checkpoint: nil))
-  let transport = SessionCoordinatorTransport(
-    outside: HTTPCoordinatorTransport(
-      address: try CoordinatorAddress("http://127.0.0.1:9"), claimWaitMaximumSeconds: 1,
-      logger: setup.log.logger),
-    carrier: carrier, serverURL: URL(string: "http://127.0.0.1:9")!, logger: setup.log.logger)
+  let transport = try sessionTransport(control: carrier, logger: setup.log.logger)
   transport.serve(engine)
   let answers = { () async throws -> [CoordinatorAnswer] in
     let heartbeat = try await transport.send(making: { (CoordinatorRequest.heartbeat(Data()), ()) }).0
@@ -129,11 +122,7 @@ import Testing
 @Test(.timeLimit(.minutes(1))) func aWorkerWithNoRosterIsNotHeldBack() async throws {
   let setup = try EngineSetup()
   let carrier = DirectoryOnlyCarrier(DeliveredRosters(rosters: [], rosterVersion: 0, checkpoint: nil))
-  let transport = SessionCoordinatorTransport(
-    outside: HTTPCoordinatorTransport(
-      address: try CoordinatorAddress("http://127.0.0.1:9"), claimWaitMaximumSeconds: 1,
-      logger: setup.log.logger),
-    carrier: carrier, serverURL: URL(string: "http://127.0.0.1:9")!, logger: setup.log.logger)
+  let transport = try sessionTransport(control: carrier, logger: setup.log.logger)
   let engine = try setup.engine(transport: transport)
   #expect(await transport.send(.reportMetrics(Data())) == .notSent)
   #expect(try await transport.send(making: { (CoordinatorRequest.heartbeat(Data()), ()) }).0 == .notSent)
@@ -167,15 +156,67 @@ import Testing
   for error in mayHaveLeft { #expect(!SessionCoordinatorTransport.neverLeft(error), "\(error)") }
 }
 
-/// Every request travels in the session but the claim, which waits for work and would hold the session as long.
-@Test(.timeLimit(.minutes(1))) func everyRequestButTheClaimTravelsInTheSession() {
+/// A claim travels in the claim session, and every other request in the control session: a claim waiting there holds
+/// no other request back, and takes no turn of the control session's.
+@Test(.timeLimit(.minutes(1))) func aClaimTravelsInItsOwnSessionAndHoldsNoTurn() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let (control, claim) = (StallingCarrier(), StallingCarrier())
+  defer {
+    control.releaseAll()
+    claim.releaseAll()
+  }
+  let transport = try sessionTransport(control: control, claim: claim, logger: setup.log.logger)
+  transport.serve(engine)
+  let claimed = Task { await transport.send(.claim(Data())) }
+  try await eventually { claim.stalled == 1 }
   let reference = AttemptReference(jobID: "job", attempt: 1)
-  let inSession: [CoordinatorRequest] = [
+  let others: [CoordinatorRequest] = [
     .heartbeat(Data()), .start(Data(), reference), .result(Data(), reference), .publishPrekey(Data()),
     .reportMetrics(Data()),
   ]
-  for request in inSession { #expect(request.travelsInSession, "\(request)") }
-  #expect(!CoordinatorRequest.claim(Data()).travelsInSession)
+  for (index, request) in others.enumerated() {
+    let sent = Task { await transport.send(request) }
+    try await eventually { control.stalled == 1 && control.calls == index + 1 }
+    #expect(await transport.turnsWaiting == 0)
+    control.release()
+    #expect(await sent.value == .notSent, "\(request)")
+  }
+  #expect(claim.calls == 1)
+  claim.release()
+  #expect(await claimed.value == .notSent)
+  #expect(control.calls == others.count)
+}
+
+/// A claim made in the control session's turn, as a heartbeat is, leaves the turn before it is sent, in the claim
+/// session: a request waiting for the turn goes while the claim waits.
+@Test(.timeLimit(.minutes(1))) func aClaimMadeInATurnLeavesTheTurnForItsOwnSession() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let claim = StallingCarrier()
+  defer { claim.releaseAll() }
+  let transport = try sessionTransport(
+    control: DirectoryOnlyCarrier(DeliveredRosters(rosters: [], rosterVersion: 0, checkpoint: nil)),
+    claim: claim,
+    logger: setup.log.logger)
+  transport.serve(engine)
+  let claimed = Task { try await transport.send(making: { (CoordinatorRequest.claim(Data()), ()) }) }
+  try await eventually { claim.stalled == 1 }
+  let reported = Mutex<CoordinatorAnswer?>(nil)
+  let report = Task {
+    let answer = await transport.send(.reportMetrics(Data()))
+    reported.withLock { $0 = answer }
+  }
+  try await eventually { reported.withLock { $0 } != nil }
+  #expect(reported.withLock { $0 } == .notSent)
+  await report.value
+  claim.release()
+  #expect(try await claimed.value.0 == .notSent)
+}
+
+/// Each session's openings and reopenings are counted under its own label, from a set the catalog bounds.
+@Test(.timeLimit(.minutes(1))) func theSessionsAreTheControlAndTheClaimSessions() {
+  #expect(WorkerSessionLabel.allCases.map(\.rawValue) == ["control", "claim"])
 }
 
 /// Every way a session ends is a reopen reason the worker can count, and every reason counted is one: the label is
@@ -185,6 +226,39 @@ import Testing
 }
 
 private struct UndecodableResponse: Error {}
+
+/// The worker's transport over `control`, and `claim` for its claim session: by default one never reached.
+private func sessionTransport(
+  control: any SessionCarrier, claim: any SessionCarrier = UnreachableCarrier(), logger: Logger
+) throws -> SessionCoordinatorTransport {
+  SessionCoordinatorTransport(
+    control: EnrollingCarrier(control), claim: claim,
+    serverURL: try CoordinatorAddress("http://127.0.0.1:9").url,
+    logger: logger)
+}
+
+/// `carrier`, which no test enrolls through.
+private struct EnrollingCarrier: SessionCarrier, EnrollmentTransport {
+  let carrier: any SessionCarrier
+
+  init(_ carrier: any SessionCarrier) { self.carrier = carrier }
+
+  func directory(_ request: Data) async throws -> CarrierAnswer<DeliveredRosters> {
+    try await carrier.directory(request)
+  }
+  func responder() async throws -> CarrierAnswer<ResponderHint> { try await carrier.responder() }
+  func open(_ hello: Data) async throws -> CarrierAnswer<Data> { try await carrier.open(hello) }
+  func exchange(_ frame: Data) async throws -> CarrierAnswer<Data?> { try await carrier.exchange(frame) }
+  func send(_ call: EnrollmentCall) async -> EnrollmentAnswer { .unreachable }
+}
+
+/// A carrier whose every connection is refused.
+private struct UnreachableCarrier: SessionCarrier {
+  func directory(_ request: Data) async throws -> CarrierAnswer<DeliveredRosters> { throw RequestNotSent() }
+  func responder() async throws -> CarrierAnswer<ResponderHint> { throw RequestNotSent() }
+  func open(_ hello: Data) async throws -> CarrierAnswer<Data> { throw RequestNotSent() }
+  func exchange(_ frame: Data) async throws -> CarrierAnswer<Data?> { throw RequestNotSent() }
+}
 
 /// `error` as the generated client throws it.
 private func wrapped(_ error: any Error) -> ClientError {

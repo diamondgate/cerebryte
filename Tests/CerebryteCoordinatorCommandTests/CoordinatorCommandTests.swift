@@ -271,13 +271,22 @@ func aClockOffsetRestartDriftOutOfRangeIsRefused(drift: Int64) {
   #expect(help.contains("--metrics-export-node-reports"))
 }
 
-/// Whether sessions are required is on or off, nothing else, and off unless given.
-@Test(.timeLimit(.minutes(1))) func requiringSessionsIsOnOrOffAndOffByDefault() throws {
-  #expect(try Serve.parse(stateDir).requireSessions == .off)
-  #expect(try Serve.parse(stateDir + ["--require-sessions", "on"]).requireSessions == .on)
-  #expect(try Serve.parse(stateDir + ["--require-sessions", "off"]).requireSessions == .off)
-  #expect(throws: (any Error).self) { try Serve.parse(stateDir + ["--require-sessions", "yes"]) }
-  #expect(Serve.helpMessage(columns: 400).contains("--require-sessions"))
+/// Sessions are always required, so the setting that turned them on is gone: given any value, as a coordinator set up
+/// before would give it, the command is refused with what became of it, never run with the option ignored. The help
+/// no longer shows it.
+@Test(.timeLimit(.minutes(1)), arguments: ["on", "off", "yes"])
+func theRemovedSessionsSettingIsRefusedWithWhatBecameOfIt(value: String) {
+  let message =
+    "--require-sessions was removed: sessions are always required, so leave it out; see docs/operations.md, "
+    + "\"Going back to an older engine\""
+  for arguments in [["--require-sessions", value], ["--require-sessions=\(value)"]] {
+    #expect {
+      try Serve.parse(stateDir + arguments)
+    } throws: { error in
+      Serve.message(for: error) == message
+    }
+  }
+  #expect(!Serve.helpMessage(columns: 400).contains("require-sessions"))
 }
 
 /// A worker may hold a session for its claim beside one for its other requests, so one session per identity is
