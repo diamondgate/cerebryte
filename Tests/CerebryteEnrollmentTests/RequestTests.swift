@@ -189,6 +189,10 @@ private func claimWithAuthorityHash(_ hash: Data, from sent: EncodedClaim) -> En
   #expect(throws: EnrollmentRequestRejection.grantMismatch) {
     try fixture.check(fixture.envelope(fixture.request(fixture.claim(kind: .agent))))
   }
+  // Claiming another id inside a box sealed as the token's identity's request.
+  #expect(throws: EnrollmentRequestRejection.grantMismatch) {
+    try fixture.check(fixture.envelope(fixture.request(fixture.claim(id: "mac-10"))))
+  }
   // Naming a superseded id the token does not name.
   let claim = try fixture.claim(supersedes: Fleet.otherMac)
   let request = try fixture.request(

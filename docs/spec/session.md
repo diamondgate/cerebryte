@@ -2,7 +2,7 @@
 
 Status: the library is implemented in `CerebryteSession` (the handshake, the two contexts, frames and their messages, and both sides' state), with test vectors in [`spec/vectors/session.json`](../../spec/vectors/session.json). The coordinator answers handshakes and serves sessions over its API ([Over the API](#over-the-api)). The initiator's side is built in the `CerebryteSessionClient` library ([The client](#the-client)), and the `cerebryte` command-line client uses it ([cli.md](../cli.md)), carrying it over the API to a coordinator on the same Mac.
 
-A session carries API requests and their responses between an initiator (a client, such as an operator's device) and a responder (the coordinator), encrypted end to end. A relay between them sees a session id, a counter and bucketed sizes. The session is opened by a signed three-message handshake and carried in two HPKE ([RFC 9180](https://www.rfc-editor.org/rfc/rfc9180)) contexts, one in each direction.
+A session carries API requests and their responses between an initiator (a client, such as an operator's device) and a responder (the coordinator), encrypted end to end. The session is opened by a signed three-message handshake and carried in two HPKE ([RFC 9180](https://www.rfc-editor.org/rfc/rfc9180)) contexts, one in each direction.
 
 ```mermaid
 %%{init: {"sequence": {"diagramMarginX": 160}}}%%
@@ -19,6 +19,13 @@ sequenceDiagram
   R->>I: response frame
   I->>R: close frame
 ```
+
+What stays in the clear, and to whom:
+
+- **A relay**, not yet built, is to carry the handshake and the sessions it opens, and never enrollment or the directory read outside a session: a client that reaches the coordinator through a relay is to read rosters inside a session. It sees each frame's session id, counter and bucketed size, and the hello and the accept, which are signed but not encrypted: so it reads the fleet id and the roster ids of both parties. As designed, it is also to hold the `relay-admission` record, which lists the roster id, identity key and uses of every identity marked for the relay, connected or not, and to see each `relay-sign-in` with its signer's id and use. It sees each frame's type byte, the responder hint, the hello and accept header fields (roster version, epoch, times and suite), the Problem reason of a refused hello or frame (`signer_not_active` shows that an identity is suspended), and a catch-up hello's object type, which tells it the device's roster is behind.
+- **On a direct connection** the API is plain HTTP, so whoever can see that traffic reads everything sent outside a session: the hello and the accept; the directory read's answer, and the rosters, checkpoints and clock resets published ([Use](#use)), which hold every identity's id, kind, owner, device class, labels, role bindings, status, expiry, capacity caps and public keys, every node's prekeys, and each clock reset's node and reason; and what enrollment sends in the clear: its token and request ids, the authority's prekey, which from a vault names the vault node and its console, and the `enrollment-response` box's header, which names the id the device asked for to anyone who reads the response under its request id, before any roster lists that id ([enrollment.md](enrollment.md#routing), [sealed-box.md](sealed-box.md)). The rosters also carry each key's protection record and each identity's presence key. The scrape listeners, off unless given a loopback address, serve each node's id as a `node="<id>"` label over plain HTTP ([metrics.md](metrics.md)). For now the coordinator listens on a loopback address only, so that is whoever can watch its Mac's loopback traffic. The coordinator itself, and anyone who reads its database, holds all of the rosters too.
+
+None of that gives anyone control, which the signatures and the session keys keep. But it is readable, so a roster id should tell nothing about its device or whose it is: the enrollment tooling draws random ids ([enrollment.md](enrollment.md#token)). An identity's owner, device class and labels travel with it in every roster, so they are as readable as its id wherever rosters travel in the clear.
 
 Conventions (integers, `short`, `long`, tokens, `||`) are those of [signed-object.md](signed-object.md#conventions). No cryptography is first-party: HPKE, X-Wing, AES-GCM and SHA-256 come from CryptoKit on Apple platforms and swift-crypto (BoringSSL) elsewhere. First-party code frames bytes, pads, binds and keeps counters.
 

@@ -268,6 +268,8 @@ extension DevelopmentFleet {
   struct RefusedRequest: Equatable {
     let requestID: UUID?
     let reason: String
+    /// The id the request's token was issued for, when the ledger holds that token.
+    let tokenGrantID: String?
   }
 
   /// Takes in the requests in `answer`, the JSON `POST /enrollment/requests/pending` answers, other than those the
@@ -280,7 +282,8 @@ extension DevelopmentFleet {
     return try withAuthority(fleetDirectory: fleetDirectory, clock: clock) { restored in
       var refused: [RefusedRequest] = []
       for envelope in envelopes {
-        let requestID = try? EnrollmentEnvelope(parsing: envelope).requestID
+        let parsed = try? EnrollmentEnvelope(parsing: envelope)
+        let requestID = parsed?.requestID
         if let requestID, restored.authority.holds(requestID) { continue }
         let result = Result { () throws(EnrollmentAuthorityError) in
           try restored.authority.receive(envelope, chain: restored.chain)
@@ -291,8 +294,11 @@ extension DevelopmentFleet {
           try restored.record("request_received", received(pending))
         case .failure(let error):
           let id = requestID?.uuidString.lowercased() ?? "none"
-          try restored.record("request_refused", ["request_id": id, "reason": error.reason])
-          refused.append(RefusedRequest(requestID: requestID, reason: error.reason))
+          let grantID = parsed.flatMap { restored.authority.grant(ofToken: $0.tokenID)?.id }
+          var line = ["request_id": id, "reason": error.reason]
+          line["id"] = grantID
+          try restored.record("request_refused", line)
+          refused.append(RefusedRequest(requestID: requestID, reason: error.reason, tokenGrantID: grantID))
         }
       }
       return (refused, restored.authority.pendingApprovals)
