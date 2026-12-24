@@ -230,8 +230,10 @@ private func servingLarge(
   }
 #endif
 
-/// A client that stops reading partway through a large answer, with no other request sent, is closed at the bound,
-/// long before the idle bound.
+/// A client that stops reading partway through a large answer, with no other request sent, is closed by the bound,
+/// long before the idle bound, and the closing is counted. There is no lower bound on when: the last progress the
+/// listener sees can come before the client stops, as the client goes on reading what its own buffer holds.
+/// `bytesWaitingWithNoneSentCloseTheirConnectionAtTheBound` pins the bound itself, on virtual time.
 @Test(.timeLimit(.minutes(1))) func aReaderThatStopsPartwayIsClosedAtTheBound() async throws {
   let closings = Closings(seconds: 1)
   try await servingLarge(closings) { port in
@@ -239,11 +241,9 @@ private func servingLarge(
     #expect(try await connection.write("GET /large HTTP/1.1\r\nHost: localhost\r\n\r\n"))
     let partway = try await connection.receive(within: testWaitLimit) { $0.count >= 100 << 10 }
     #expect(partway.ending == .open)
-    let stopped = ContinuousClock.now
     try await eventually(timeout: .seconds(10)) {
       closings.metrics.value(MetricCatalog.listenerConnections, ["listener": "scrape"]) == 0
     }
-    #expect(ContinuousClock.now - stopped >= .seconds(closings.stalls.seconds))
   }
   #expect(closings.closed == 1)
 }
