@@ -542,6 +542,17 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
   #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["client_roster_stale"])
 }
 
+/// A roster that goes past the bound while the responder hint comes back opens no session: the client sends no hello
+/// under it.
+@Test(.timeLimit(.minutes(1))) func aRosterPastTheBoundByTheHintSendsNoHello() async throws {
+  let connected = try Connected()
+  connected.scene.clock.advance(by: TimeInterval(RosterStaleness.otherWorkBound - 30))
+  connected.coordinator.state.withLock { $0.responderTakes = 60 }
+  await #expect(throws: ClientFailure.rosterStale) { try await connected.client.send(listing) }
+  #expect(connected.coordinator.hellos.isEmpty)
+  #expect(connected.coordinator.requests.isEmpty)
+}
+
 /// A client made to keep its open session past the bound, as the worker is, carries on in it with a roster the
 /// directory cannot refresh, but opens no new one once the coordinator loses it.
 @Test(.timeLimit(.minutes(1))) func aSessionKeptPastTheBoundCarriesOnButNoneOpens() async throws {
@@ -560,13 +571,14 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
   #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["session_unknown"])
 }
 
-/// A session kept past the bound is kept up to its maximum age, timed from the hello on the client's monotonic clock
-/// and not on the coordinator's word: once older it ends as `client_session_aged`, and none opens after it.
+/// A session kept past the bound is kept up to its maximum age, timed from before the hello on the client's monotonic
+/// clock and not on the coordinator's word: once older it ends as `client_session_aged`, and none opens after it.
 @Test(.timeLimit(.minutes(1))) func aSessionKeptPastTheBoundEndsOnceOlderThanItsMaximumAge() async throws {
-  let connected = try Connected(staleRosterSessionMaximumAge: .seconds(300))
+  // The 10 s the accept takes count toward the session's age.
+  let connected = try Connected(acceptTakes: .seconds(10), staleRosterSessionMaximumAge: .seconds(300))
   #expect(try await connected.client.send(listing).status == 200)
   connected.scene.clock.advance(by: TimeInterval(RosterStaleness.otherWorkBound + 1))
-  connected.monotonic.advance(by: .seconds(300))
+  connected.monotonic.advance(by: .seconds(290))
   #expect(try await connected.client.send(listing).status == 200)
   connected.monotonic.advance(by: .milliseconds(1))
   await #expect(throws: ClientFailure.rosterStale) { try await connected.client.send(listing) }

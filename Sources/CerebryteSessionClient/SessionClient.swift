@@ -295,7 +295,7 @@ public actor SessionClient {
   }
 
   /// The responder the hint names, once `held` lists it as routing; otherwise after asking the directory once for a
-  /// newer roster that does, which must be fresh too.
+  /// newer roster that does. Either way the roster must still be fresh once the hint is back.
   private func routingResponder(
     under held: HeldRoster
   ) async throws(ClientFailure) -> (responder: String, held: HeldRoster) {
@@ -305,11 +305,14 @@ public actor SessionClient {
     case .answer(let named): hint = named
     case .refused(let problem): throw .refused(problem)
     }
-    if isRouting(hint.id, under: held) { return (hint.id, held) }
-    let refreshed = try await roster.refresh(through: carrier)
-    guard isRouting(hint.id, under: refreshed) else { throw .responderNotRouting(hint.id) }
+    var routing = held
+    if !isRouting(hint.id, under: held) {
+      routing = try await roster.refresh(through: carrier)
+      guard isRouting(hint.id, under: routing) else { throw .responderNotRouting(hint.id) }
+    }
+    // The hint, and a refresh, can take as long as a call may: the roster may have gone past the bound meanwhile.
     guard roster.isFresh(at: now) else { throw .rosterStale }
-    return (hint.id, refreshed)
+    return (hint.id, routing)
   }
 
   /// Whether `id` holds `node.route` in `held` now: an active, unexpired node with a live binding to a role that
