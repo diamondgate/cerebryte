@@ -170,6 +170,22 @@ import Testing
   #expect(await isGone(pids.child, within: .seconds(20)))
 }
 
+/// A run ends at its timeout too while such a sleeper holds the child's output open. The sleeper sleeps past the
+/// test's limit, so a run that waited for the end of that output would fail the test.
+@Test(.timeLimit(.minutes(1))) func childTimeoutEndsWhileALeftProcessHoldsItsOutput() async throws {
+  let tree = try ForkingChild(leavingTheSleeper: true, sleeperInAGroupOfItsOwn: true, sleeping: 120)
+  defer { tree.killLeftovers() }
+
+  // Long enough that the sleeper is left before the timeout, even on a loaded machine.
+  await #expect(throws: ChildProcessFailure.timedOut) {
+    try await ChildProcess.run("/bin/sh", tree.arguments, environment: [:], timeout: .seconds(5))
+  }
+
+  let pids = try #require(tree.pids)
+  #expect(isRunning(pids.sleeper, as: "/bin/sleep"))
+  #expect(await isGone(pids.child, within: .seconds(20)))
+}
+
 /// A detached process that keeps the child's group, started by a double fork, is killed with the group, and so is
 /// the process below it: neither is below the child once the middle process has exited. Both ignore SIGHUP, as a
 /// detached process would, so that only the kill ends them, and sleep long enough that a test resumed late on a
@@ -428,11 +444,12 @@ import Testing
   #expect(recorder.sent.isEmpty)
 }
 
-/// Only the child's own tree is killed: a process this one started beside it keeps running.
+/// Only the child's own tree is killed: a process this one started beside it keeps running. It sleeps past the
+/// test's limit, so that a test resumed late on a loaded runner still finds it running unless it was killed.
 @Test(.timeLimit(.minutes(1))) func childTimeoutLeavesOtherProcessesAlone() async throws {
   let bystander = Process()
   bystander.executableURL = URL(fileURLWithPath: "/bin/sleep")
-  bystander.arguments = ["30"]
+  bystander.arguments = ["120"]
   try bystander.run()
   defer { bystander.terminate() }
 
