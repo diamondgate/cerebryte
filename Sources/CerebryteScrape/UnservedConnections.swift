@@ -23,9 +23,13 @@ where Base.Value == NIOAsyncChannel<HTTPRequestPart, HTTPResponsePart> {
   let unserved: UnservedConnections
 
   func setup(channel: any Channel, logger: Logger) -> EventLoopFuture<AcceptedConnection> {
-    base.setup(channel: channel, logger: logger).map { [unserved] in
+    let setUp = base.setup(channel: channel, logger: logger).map { [unserved] in
       AcceptedConnection($0, unserved: unserved)
     }
+    // The server neither makes active nor closes a connection that could not be set up: closed here, it is not left
+    // open with no one to close it.
+    setUp.whenFailure { _ in channel.close(promise: nil) }
+    return setUp
   }
 
   func handle(value: AcceptedConnection, logger: Logger) async {

@@ -7,6 +7,7 @@ import HummingbirdTesting
 import Logging
 import NIOCore
 import NIOEmbedded
+import NIOHTTPTypes
 import NIOPosix
 import ServiceLifecycle
 import Synchronization
@@ -235,4 +236,51 @@ private final class HeldListener: Sendable {
   }
   #expect(log.lines("listener_connection_unserved").isEmpty)
   #expect(metrics.value(MetricCatalog.listenerConnectionsUnservedTotal, ["listener": "api"]) == nil)
+}
+
+/// A child channel whose setup fails, as one can on a connection already closed.
+private struct FailingSetup: ServerChildChannel {
+  struct Failed: Error {}
+
+  func setup(
+    channel: any Channel, logger: Logger
+  ) -> EventLoopFuture<NIOAsyncChannel<HTTPRequestPart, HTTPResponsePart>> {
+    channel.eventLoop.makeFailedFuture(Failed())
+  }
+
+  func handle(value: NIOAsyncChannel<HTTPRequestPart, HTTPResponsePart>, logger: Logger) async {}
+}
+
+/// A connection that could not be set up is closed: the server neither makes it active nor closes it. It was never
+/// accepted whole, so it is not counted or logged as one let go unserved.
+@Test(.timeLimit(.minutes(1))) func aConnectionThatCouldNotBeSetUpIsClosed() {
+  let log = CapturedLog()
+  let metrics = MetricRegistry(role: .coordinator, nodeID: nil, startedAt: 1_700_000_000)
+  let logger = Logger(label: "test") { _ in log }
+  let connections = ClosingUnservedConnections(
+    base: FailingSetup(),
+    unserved: UnservedConnections(
+      listener: .api, metrics: metrics, clock: ManualClock(1_700_000_000), logger: logger))
+  let channel = EmbeddedChannel()
+  var closed = false
+  channel.closeFuture.assumeIsolated().whenComplete { _ in closed = true }
+  _ = connections.setup(channel: channel, logger: logger)
+  channel.embeddedEventLoop.run()
+  #expect(closed)
+  #expect(metrics.value(MetricCatalog.listenerConnectionsUnservedTotal, ["listener": "api"]) == nil)
+  #expect(log.lines("listener_connection_unserved").isEmpty)
+}
+
+/// Whether `application`'s server sets its connections up through ``ClosingUnservedConnections``. Building the server
+/// binds nothing.
+private func closesConnectionsLetGoUnserved(_ application: some ApplicationProtocol) throws -> Bool {
+  let server = try application.server.buildServer(
+    configuration: .init(), eventLoopGroup: application.eventLoopGroup, logger: Logger(label: "test"),
+    responder: { _, _, _ in })
+  return server is Server<ClosingUnservedConnections<HTTP1Channel>>
+}
+
+/// The scrape listener, the coordinator's and the worker's alike, closes a connection it lets go unserved.
+@Test(.timeLimit(.minutes(1))) func theScrapeListenerClosesConnectionsLetGoUnserved() throws {
+  #expect(try closesConnectionsLetGoUnserved(try Scene().application()))
 }
