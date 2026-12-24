@@ -11,6 +11,8 @@ private let state = ["--state-dir", "/nonexistent"]
 
 /// Command lines refused with the key in them, and the command each refusal names.
 private let refused: [(arguments: [String], command: String)] = [
+  (["preflight", key], "cerebryte-worker preflight"),
+  (["preflight", "--\(key)"], "cerebryte-worker preflight"),
   ([key], "cerebryte-worker"),
   (["--\(key)"], "cerebryte-worker"),
   (["--generate-completion-script", key], "cerebryte-worker"),
@@ -39,7 +41,7 @@ func aRefusedCommandLineIsNotRepeated(arguments: [String], command: String) asyn
 @Test(.timeLimit(.minutes(1)))
 func aRefusedCommandLineNamesTheSubcommands() async throws {
   let ran = try await LaunchedExecutable.ran("cerebryte-worker", [key])
-  #expect(ran.output.contains("Subcommands: enroll, run, clock-reset."), "\(ran.output)")
+  #expect(ran.output.contains("Subcommands: preflight, enroll, run, clock-reset."), "\(ran.output)")
 }
 
 /// A command's own refusals, and a missing value or argument, quote nothing, so they are shown as they were.

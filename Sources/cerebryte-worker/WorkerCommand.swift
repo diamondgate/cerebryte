@@ -3,6 +3,7 @@ import CerebryteCommandLine
 import CerebryteCore
 import CerebryteDeviceEnrollment
 import CerebryteEnrollment
+import CerebrytePreflight
 import CerebryteProtocol
 import CerebryteScrape
 import CerebryteStorage
@@ -17,7 +18,7 @@ struct WorkerCommand: AsyncParsableCommand {
     commandName: "cerebryte-worker",
     abstract: "Run a Cerebryte worker agent.",
     version: CerebryteVersion.current,
-    subcommands: [Enroll.self, Run.self, HandOverClockReset.self]
+    subcommands: [Preflight.self, Enroll.self, Run.self, HandOverClockReset.self]
   )
 
   static func main() async { await mainQuotingNothing() }
@@ -48,7 +49,7 @@ struct Enroll: AsyncParsableCommand {
       authority shows the same first six, then type the last six there to approve. The worker logs \
       enrollment_completed once it adopts the answer, or enrollment_failed (docs/spec/worker.md, "Enrollment"). \
       The bundle holds a single-use token: pass - to read it from standard input, since a value on the command \
-      line is visible to other users' process listings.
+      line is visible to other users' process listings. \(PreflightHelp.enroll)
       """)
 
   @OptionGroup var state: StateDirectoryOption
@@ -76,12 +77,27 @@ struct Enroll: AsyncParsableCommand {
   @Option(help: "How long to wait for the worker service to send the request.")
   var waitSeconds: Int64 = 120
 
+  @OptionGroup var server: TimeServerOption
+
+  @Flag(help: ArgumentHelp(PreflightHelp.acceptClockRisk))
+  var acceptClockRisk = false
+
   func validate() throws {
     guard Token.isValid(nodeID) else { throw ValidationError("--node-id must be a roster name.") }
     guard waitSeconds > 0 else { throw ValidationError("--wait-seconds must be positive.") }
   }
 
   func run() async throws {
+    try await run(
+      preflight: .machine, logger: Logger(label: "cerebryte-worker"),
+      standardError: { FileHandle.standardError.write(Data($0.utf8)) })
+  }
+
+  /// The enrollment, once preflight on `system` has passed, or failed only as `--accept-clock-risk` accepts.
+  func run(preflight system: PreflightSystem, logger: Logger, standardError: (String) -> Void) async throws {
+    try await NodePreflight.beforeEnrolling(
+      on: system, timeServer: server.timeServer, acceptingClockRisk: acceptClockRisk, logger: logger,
+      write: standardError)
     let line = bundle == "-" ? readLine(strippingNewline: true) ?? "" : bundle
     do {
       _ = try EnrollmentBundle(parsing: line.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -209,6 +225,36 @@ enum HandOverClockResetError: Error, CustomStringConvertible {
     passes by itself, such as no roster held yet, tries it again at each check until it expires; one that cannot \
     read the file logs clock_reset_handoff_unreadable. The worker's log says which
     """
+  }
+}
+
+/// The time server option `preflight` and `enroll` take.
+struct TimeServerOption: ParsableArguments {
+  @Option(help: ArgumentHelp(PreflightHelp.timeServer, valueName: "host"), transform: Self.timeServer)
+  var timeServer: TimeServer?
+
+  private static func timeServer(_ text: String) throws -> TimeServer {
+    guard let server = TimeServer(text) else { throw ValidationError(PreflightHelp.timeServerRefused) }
+    return server
+  }
+}
+
+struct Preflight: AsyncParsableCommand {
+  static let configuration = CommandConfiguration(
+    abstract: PreflightHelp.abstract, discussion: PreflightHelp.discussion)
+
+  @OptionGroup var server: TimeServerOption
+
+  @Flag(help: ArgumentHelp(PreflightHelp.json))
+  var json = false
+
+  func run() async throws { try await run(on: .machine, print: { Swift.print($0, terminator: "") }) }
+
+  /// Prints the report of preflight on `system`, and exits 1 when a check failed.
+  func run(on system: PreflightSystem, print: (String) -> Void) async throws {
+    let report = await NodePreflight.run(on: system, timeServer: server.timeServer)
+    print(json ? try report.json() + "\n" : report.text)
+    guard report.exitCode == 0 else { throw ExitCode(report.exitCode) }
   }
 }
 
