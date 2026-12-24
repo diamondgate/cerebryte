@@ -9,19 +9,22 @@ public final class PreflightMac: Sendable {
   public static let administratorRefusal = "You need administrator access to run this tool... exiting!\n"
 
   public let version: MacOSVersion
+  public let administrator: Bool
   private let answers: [String: [String: ProgramResult]]
   private let runs = Mutex<[[String]]>([])
 
-  /// `networkTime` is what `systemsetup -getusingnetworktime` prints, `timeServer` what `-getnetworktimeserver`
-  /// prints, and `sntp` what sntp answers; nil for a program that cannot be run.
+  /// `administrator` is whether preflight runs with administrator rights, `networkTime` what
+  /// `systemsetup -getusingnetworktime` prints, `timeServer` what `-getnetworktimeserver` prints, and `sntp` what
+  /// sntp answers; nil for a program that cannot be run.
   public init(
-    version: MacOSVersion = MacOSVersion(major: 26, minor: 1, patch: 0),
+    version: MacOSVersion = MacOSVersion(major: 26, minor: 1, patch: 0), administrator: Bool = true,
     networkTime: String? = "Network Time: On\n",
     timeServer: String? = "Network Time Server: time.example.org\n",
     sntp: ProgramResult? = ProgramResult(
       status: 0, output: "+0.000581 +/- 0.059368 time.example.org 192.0.2.1\n")
   ) {
     self.version = version
+    self.administrator = administrator
     var systemsetup: [String: ProgramResult] = [:]
     systemsetup["-getusingnetworktime"] = networkTime.map { ProgramResult(status: 0, output: $0) }
     systemsetup["-getnetworktimeserver"] = timeServer.map { ProgramResult(status: 0, output: $0) }
@@ -38,7 +41,8 @@ public final class PreflightMac: Sendable {
 
   public var system: PreflightSystem {
     PreflightSystem(
-      macOSVersion: { self.version }, run: { program, arguments in self.run(program, arguments) })
+      macOSVersion: { self.version }, isAdministrator: { self.administrator },
+      run: { program, arguments in self.run(program, arguments) })
   }
 
   /// Each program run, as its path and then its arguments, in order.

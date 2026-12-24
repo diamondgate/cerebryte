@@ -12,7 +12,8 @@ private func gate(_ mac: PreflightMac, acceptingClockRisk: Bool) async -> (
   let written = Written()
   do throws(PreflightRefusal) {
     try await NodePreflight.beforeEnrolling(
-      on: mac.system, timeServer: nil, acceptingClockRisk: acceptingClockRisk, logger: log.logger,
+      "cerebryte-worker", on: mac.system, timeServer: nil, acceptingClockRisk: acceptingClockRisk,
+      logger: log.logger,
       write: written.write)
     return (nil, log, written.all)
   } catch {
@@ -64,7 +65,7 @@ func theOverrideLetsAFailedClockCheckThroughLoggedAndSaid(mac: PreflightMac) asy
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
-    PreflightMac(), PreflightMac(networkTime: PreflightMac.administratorRefusal),
+    PreflightMac(), PreflightMac(administrator: false),
     PreflightMac(sntp: ProgramResult(status: 69, output: "")),
     PreflightMac(sntpOffsetMilliseconds: warnMilliseconds + 100),
   ])

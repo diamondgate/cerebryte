@@ -89,6 +89,9 @@ public enum NetworkTimeSetting: Equatable, Sendable {
 /// Whether network time is on: off fails, and a setting not read is unknown.
 public struct NetworkTimeCheck: Equatable, Sendable {
   public let setting: NetworkTimeSetting
+  /// The executable whose `enroll` runs the check, which never has the rights to read the setting; nil for
+  /// `preflight`.
+  public let enrolling: String?
 
   public var status: PreflightStatus {
     switch setting {
@@ -105,7 +108,15 @@ public struct NetworkTimeCheck: Equatable, Sendable {
       """
       network time is off: in System Settings, General, Date & Time, turn on "Set time and date automatically"
       """
-    case .needsAdministrator: "reading the setting needs administrator rights; rerun with sudo to check it"
+    case .needsAdministrator:
+      if let enrolling {
+        """
+        reading the setting needs administrator rights, which enroll does not run with; check it with \
+        `sudo \(enrolling) preflight`
+        """
+      } else {
+        "reading the setting needs administrator rights; rerun with sudo to check it"
+      }
     case .unreadable:
       "systemsetup -getusingnetworktime gave no answer understood; check the setting in System Settings"
     }

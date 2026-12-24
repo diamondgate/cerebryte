@@ -48,22 +48,31 @@ func networkTimeIsReadFromSystemsetup(output: String, setting: NetworkTimeSettin
   #expect(report.networkTime.status == .unknown)
 }
 
-/// Without administrator rights the setting is unknown, neither passed nor failed, and the offset is measured all
-/// the same.
+/// Without administrator rights systemsetup is not run: the setting is unknown, neither passed nor failed, the
+/// clock is measured against the default server, and measured all the same.
 @Test(.timeLimit(.minutes(1))) func withoutAdministratorRightsNetworkTimeIsUnknownAndTheOffsetStillRuns()
   async
 {
-  let mac = PreflightMac(
-    networkTime: PreflightMac.administratorRefusal,
-    timeServer: PreflightMac.administratorRefusal)
+  let mac = PreflightMac(administrator: false)
   let report = await NodePreflight.run(on: mac.system, timeServer: nil)
+  #expect(report.networkTime.setting == .needsAdministrator)
   #expect(report.networkTime.status == .unknown)
   #expect(report.networkTime.message.contains("rerun with sudo"))
   #expect(report.status == .unknown)
   #expect(report.exitCode == 0)
+  #expect(report.clockOffset.origin == .standard)
   #expect(report.clockOffset.measurement != nil)
   #expect(report.clockOffset.status == .pass)
-  #expect(mac.ran.contains { $0.first == PreflightMac.sntp })
+  #expect(mac.ran == [[PreflightMac.sntp, "-t", "2", "time.apple.com"]])
+}
+
+/// Within `enroll`, which never has the rights, the advice is to check the setting with `preflight` under sudo,
+/// never to rerun `enroll` so.
+@Test(.timeLimit(.minutes(1))) func withinEnrollTheAdviceIsToCheckWithPreflightUnderSudo() async {
+  let report = await NodePreflight.run(
+    on: PreflightMac(administrator: false).system, timeServer: nil, enrolling: "cerebryte-worker")
+  #expect(report.networkTime.message.contains("check it with `sudo cerebryte-worker preflight`"))
+  #expect(!report.networkTime.message.contains("rerun"))
 }
 
 // MARK: - the clock offset

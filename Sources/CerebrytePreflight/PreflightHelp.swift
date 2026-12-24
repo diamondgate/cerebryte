@@ -26,12 +26,13 @@ public enum PreflightHelp {
   /// What `enroll`'s discussion adds.
   public static let enroll = """
     It runs `preflight` first, writing its report on standard error: a check that fails stops it before the bundle \
-    is read or anything is created, unless --accept-clock-risk.
+    is read or anything is created, unless --accept-clock-risk. Run as the node's own user, as it must be, it \
+    cannot read the network time setting and reports it unknown: check that first, with `preflight` run with sudo.
     """
 
   public static let acceptClockRisk = """
-    Enroll even though preflight's clock checks fail: network time off, or this Mac's clock certainly beyond the \
-    coordinator's refuse limit. Logged as preflight_overridden. A Mac below the macOS version floor is never \
-    enrolled.
+    Enroll even though preflight's clock checks fail, as when this Mac's clock is certainly beyond the \
+    coordinator's refuse limit or too uncertain to show within it. Logged as preflight_overridden. A Mac below \
+    the macOS version floor is never enrolled.
     """
 }

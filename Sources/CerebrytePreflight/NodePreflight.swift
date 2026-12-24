@@ -12,18 +12,21 @@ public struct ProgramResult: Equatable, Sendable {
   }
 }
 
-/// What preflight reads of a Mac: its macOS version, and the programs it runs to read the network time setting
-/// and measure the clock, each given as a path and its arguments, answering nil when it could not be run to its
-/// end.
+/// What preflight reads of a Mac: its macOS version, whether it runs with administrator rights, and the programs
+/// it runs to read the network time setting and measure the clock, each given as a path and its arguments,
+/// answering nil when it could not be run to its end.
 public struct PreflightSystem: Sendable {
   public let macOSVersion: @Sendable () -> MacOSVersion
+  /// Whether systemsetup can read the settings: without administrator rights it is not run.
+  public let isAdministrator: @Sendable () -> Bool
   public let run: @Sendable (_ program: String, _ arguments: [String]) async -> ProgramResult?
 
   public init(
-    macOSVersion: @escaping @Sendable () -> MacOSVersion,
+    macOSVersion: @escaping @Sendable () -> MacOSVersion, isAdministrator: @escaping @Sendable () -> Bool,
     run: @escaping @Sendable (_ program: String, _ arguments: [String]) async -> ProgramResult?
   ) {
     self.macOSVersion = macOSVersion
+    self.isAdministrator = isAdministrator
     self.run = run
   }
 }
@@ -38,18 +41,25 @@ public enum NodePreflight {
 
   /// Runs every check on `system`, measuring the clock against `timeServer`, or without one against the server this
   /// Mac is set to use, or ``TimeServer/standard`` when that cannot be read. The offset is measured whatever the
-  /// network time setting reads.
-  public static func run(on system: PreflightSystem, timeServer: TimeServer?) async -> PreflightReport {
+  /// network time setting reads. `enrolling` names the executable whose `enroll` runs it, for the advice on a
+  /// setting it cannot read.
+  public static func run(
+    on system: PreflightSystem, timeServer: TimeServer?, enrolling: String? = nil
+  ) async -> PreflightReport {
     let version = MacOSVersionCheck(version: system.macOSVersion())
-    let networkTime = NetworkTimeCheck(
-      setting: NetworkTimeSetting(
-        systemsetup: await system.run(systemsetup, ["-getusingnetworktime"])?.output))
+    let administrator = system.isAdministrator()
+    let setting =
+      administrator
+      ? NetworkTimeSetting(systemsetup: await system.run(systemsetup, ["-getusingnetworktime"])?.output)
+      : .needsAdministrator
+    let networkTime = NetworkTimeCheck(setting: setting, enrolling: enrolling)
     let server: TimeServer
     let origin: TimeServerOrigin
     if let timeServer {
       (server, origin) = (timeServer, .option)
-    } else if let configured = TimeServer.systemsetup(
-      await system.run(systemsetup, ["-getnetworktimeserver"])?.output)
+    } else if administrator,
+      let configured = TimeServer.systemsetup(
+        await system.run(systemsetup, ["-getnetworktimeserver"])?.output)
     {
       (server, origin) = (configured, .system)
     } else {
@@ -68,14 +78,14 @@ public enum NodePreflight {
   /// enrolled.
   public static let clockChecks: Set<PreflightCheckName> = [.networkTime, .clockOffset]
 
-  /// Preflight before an enrollment creates anything: writes the report with `write`, then refuses when a check
-  /// failed, unless `acceptingClockRisk` and every failed check is a clock check. Then it logs
+  /// Preflight before `executable`'s enrollment creates anything: writes the report with `write`, then refuses
+  /// when a check failed, unless `acceptingClockRisk` and every failed check is a clock check. Then it logs
   /// `preflight_overridden`, a warning, and writes that it goes on.
   public static func beforeEnrolling(
-    on system: PreflightSystem, timeServer: TimeServer?, acceptingClockRisk: Bool, logger: Logger,
-    write: (String) -> Void
+    _ executable: String, on system: PreflightSystem, timeServer: TimeServer?, acceptingClockRisk: Bool,
+    logger: Logger, write: (String) -> Void
   ) async throws(PreflightRefusal) {
-    let report = await run(on: system, timeServer: timeServer)
+    let report = await run(on: system, timeServer: timeServer, enrolling: executable)
     write(report.text)
     let failed = report.failed
     guard !failed.isEmpty else { return }

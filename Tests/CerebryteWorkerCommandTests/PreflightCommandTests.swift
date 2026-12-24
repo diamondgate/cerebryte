@@ -30,7 +30,7 @@ private let networkTimeOff = PreflightMac(networkTime: "Network Time: Off\n")
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
-    (PreflightMac(), Int32?.none), (PreflightMac(networkTime: PreflightMac.administratorRefusal), nil),
+    (PreflightMac(), Int32?.none), (PreflightMac(administrator: false), nil),
     (PreflightMac(sntp: ProgramResult(status: 69, output: "")), nil), (networkTimeOff, Int32(1)),
   ])
 func preflightPrintsTheReportAndExitsOneOnlyWhenACheckFails(mac: PreflightMac, exitCode: Int32?) async throws
@@ -99,9 +99,13 @@ func enrollRunsPreflightFirstAndAFailureCreatesNothing(mac: PreflightMac) async 
   #expect(log.all.isEmpty)
 }
 
-/// Once preflight passes, or fails only in a clock check `--accept-clock-risk` accepts, which is logged and said,
-/// `enroll` hands the bundle over; with no service on the directory to take it up, it stops waiting.
-@Test(.timeLimit(.minutes(1)), arguments: [(PreflightMac(), false), (networkTimeOff, true)])
+/// Once preflight passes, or leaves network time unknown, as `enroll` without administrator rights always does,
+/// or fails only in a clock check `--accept-clock-risk` accepts, which is logged and said, `enroll` hands the bundle
+/// over; with no service on the directory to take it up, it stops waiting. The setting unread, it says to check
+/// it with `preflight` under sudo, not to rerun `enroll` so.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [(PreflightMac(), false), (PreflightMac(administrator: false), false), (networkTimeOff, true)])
 func enrollHandsTheBundleOverOncePreflightLetsIt(mac: PreflightMac, overridden: Bool) async throws {
   let directory = try TemporaryDirectory()
   let enroll = try Enroll.parse(try enrollArguments(directory) + (overridden ? ["--accept-clock-risk"] : []))
@@ -113,4 +117,6 @@ func enrollHandsTheBundleOverOncePreflightLetsIt(mac: PreflightMac, overridden: 
   #expect(try contents(ofDirectory: directory.path).keys.contains(EnrollmentFiles.handoffName))
   #expect(log.messages == (overridden ? ["preflight_overridden"] : []))
   #expect(written.all.contains("going on as --accept-clock-risk asks") == overridden)
+  #expect(written.all.contains("check it with `sudo cerebryte-worker preflight`") == !mac.administrator)
+  #expect(!written.all.contains("rerun with sudo"))
 }

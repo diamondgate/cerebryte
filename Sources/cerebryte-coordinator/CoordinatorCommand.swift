@@ -623,7 +623,8 @@ struct Enroll: AsyncParsableCommand {
   /// The enrollment, once preflight on `system` has passed, or failed only as `--accept-clock-risk` accepts.
   func run(preflight system: PreflightSystem, logger: Logger, standardError: (String) -> Void) async throws {
     try await NodePreflight.beforeEnrolling(
-      on: system, timeServer: server.timeServer, acceptingClockRisk: acceptClockRisk, logger: logger,
+      "cerebryte-coordinator", on: system, timeServer: server.timeServer, acceptingClockRisk: acceptClockRisk,
+      logger: logger,
       write: standardError)
     let line = bundle == "-" ? readLine(strippingNewline: true) ?? "" : bundle
     let files = EnrollmentFiles(stateDirectory: state.stateDir)
@@ -676,14 +677,16 @@ enum EnrollError: Error, CustomStringConvertible {
   }
 }
 
-/// The time server option `preflight` and `enroll` take.
+/// The time server option `preflight` and `enroll` take, refused when it is not a host name or an address.
 struct TimeServerOption: ParsableArguments {
-  @Option(help: ArgumentHelp(PreflightHelp.timeServer, valueName: "host"), transform: Self.timeServer)
-  var timeServer: TimeServer?
+  @Option(name: .customLong("time-server"), help: ArgumentHelp(PreflightHelp.timeServer, valueName: "host"))
+  var host: String?
 
-  private static func timeServer(_ text: String) throws -> TimeServer {
-    guard let server = TimeServer(text) else { throw ValidationError(PreflightHelp.timeServerRefused) }
-    return server
+  var timeServer: TimeServer? { host.flatMap(TimeServer.init) }
+
+  func validate() throws {
+    // Refused here rather than as the value is parsed, so the reason is shown: it quotes nothing given.
+    if let host, TimeServer(host) == nil { throw ValidationError(PreflightHelp.timeServerRefused) }
   }
 }
 
