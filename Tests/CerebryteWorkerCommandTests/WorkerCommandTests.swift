@@ -248,6 +248,57 @@ func aStartAtAClockOffsetUnderAnyOtherTrustCreatesNoState(trust: Fleet.Trust?) a
   #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == before)
 }
 
+@Test(.timeLimit(.minutes(1))) func theClockOffsetFileIsHiddenAndTakenUnderADevelopmentFleet() throws {
+  let help = Run.helpMessage(columns: 400)
+  #expect(!help.contains("clock-offset-file"))
+  #expect(try Run.parse(stateDir).clockGuard.systemClockOffsetFile == nil)
+  let directory = try TemporaryDirectory()
+  try Fleet(trust: .development).writeTrustFile(in: directory.path)
+  let file = directory.path + "/clock-offset"
+  try Data("-600000".utf8).write(to: URL(fileURLWithPath: file))
+  let parsed = try Run.parse(["--state-dir", directory.path, "--clock-offset-file", file])
+  #expect(parsed.clockGuard.systemClockOffsetFile == file)
+  let raw = wholeSeconds(try parsed.clocks.system.now()) - wholeSeconds(Date())
+  #expect((-601...(-599)).contains(raw))
+  let log = CapturedLog()
+  parsed.clockGuard.warnOfSystemClockOffset(logger: log.logger)
+  #expect(
+    log.entries("worker_setting_changed").map(\.metadata) == [
+      ["setting": "clock_offset_file", "value": "set", "default": "none"]
+    ])
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [Fleet.Trust.production, nil])
+func theClockOffsetFileIsRefusedUnlessTheTrustIsADevelopmentFleets(trust: Fleet.Trust?) throws {
+  let directory = try TemporaryDirectory()
+  if let trust { try Fleet(trust: trust).writeTrustFile(in: directory.path) }
+  let parsed = try Run.parse(
+    ["--state-dir", directory.path, "--clock-offset-file", directory.path + "/clock-offset"])
+  #expect {
+    try parsed.clocks
+  } throws: { error in
+    Run.message(for: error).hasPrefix("--clock-offset-file is for development fleets only")
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func theClockOffsetFileAndSecondsCannotBothBeGiven() {
+  #expect {
+    try Run.parse(stateDir + ["--clock-offset-seconds", "5", "--clock-offset-file", "/tmp/clock-offset"])
+  } throws: { error in
+    Run.message(for: error) == "clock_offset_file and clock_offset_seconds cannot both be given"
+  }
+}
+
+/// Each new reading of the file is logged: the offset it gives at info, a file that gives none as a warning.
+@Test(.timeLimit(.minutes(1))) func eachReadingOfTheClockOffsetFileIsLogged() {
+  let log = CapturedLog()
+  ClockGuardOptions.logSystemClockOffsetFile(.offset(milliseconds: -600_000), to: log.logger)
+  ClockGuardOptions.logSystemClockOffsetFile(.refused(.notANumber), to: log.logger)
+  #expect(log.all.map(\.message) == ["clock_offset_file_read", "clock_offset_file_refused"])
+  #expect(log.all.map(\.level) == [.info, .warning])
+  #expect(log.all.map(\.metadata) == [["offset_milliseconds": "-600000"], ["reason": "not_a_number"]])
+}
+
 @Test(.timeLimit(.minutes(1))) func noClockOffsetIsNeitherCheckedNorLogged() throws {
   let directory = try TemporaryDirectory()
   let parsed = try Run.parse(["--state-dir", directory.path])

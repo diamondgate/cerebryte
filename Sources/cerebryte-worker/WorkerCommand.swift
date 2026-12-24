@@ -242,6 +242,18 @@ struct ClockGuardOptions: ParsableArguments {
         either way. Refused unless the node trusts a development fleet.
         """, visibility: .hidden))
     var systemClockOffsetSeconds: Int64 = 0
+
+    /// **Development only**, hidden, and in debug builds alone: a file holding the offset in milliseconds, read
+    /// again while the worker runs, to step a running worker's clock without changing the machine's.
+    @Option(
+      name: .customLong("clock-offset-file"), parsing: .unconditional,
+      help: ArgumentHelp(
+        """
+        Development only: read the system clock at the offset this file holds, in milliseconds, ahead or behind \
+        when negative, read again at most once a second while the worker runs. Refused unless the node trusts a \
+        development fleet.
+        """, visibility: .hidden))
+    var systemClockOffsetFile: String?
   #endif
 
   /// The settings as given.
@@ -266,16 +278,35 @@ struct ClockGuardOptions: ParsableArguments {
           "clock_offset_seconds is \(systemClockOffsetSeconds); it must be from \(range.lowerBound) to \(range.upperBound)"
         )
       }
+      if systemClockOffsetFile != nil, systemClockOffsetSeconds != 0 {
+        throw ValidationError("clock_offset_file and clock_offset_seconds cannot both be given")
+      }
     #endif
   }
 
   #if DEBUG
     /// Warns of an offset other than 0, as of every setting not at its default.
     func warnOfSystemClockOffset(logger: Logger) {
+      if systemClockOffsetFile != nil {
+        // The path is the operator's own; the line says only that the offset comes from a file.
+        logger.warning(
+          "worker_setting_changed",
+          metadata: ["setting": "clock_offset_file", "value": "set", "default": "none"])
+      }
       guard systemClockOffsetSeconds != 0 else { return }
       logger.warning(
         "worker_setting_changed",
         metadata: ["setting": "clock_offset_seconds", "value": "\(systemClockOffsetSeconds)", "default": "0"])
+    }
+
+    /// Logs a new reading of the offset file: the offset it puts the clock at, or why it gives none.
+    static func logSystemClockOffsetFile(_ reading: SystemClockOffsetFileReading, to logger: Logger) {
+      switch reading {
+      case .offset(let milliseconds):
+        logger.info("clock_offset_file_read", metadata: ["offset_milliseconds": "\(milliseconds)"])
+      case .refused(let problem):
+        logger.warning("clock_offset_file_refused", metadata: ["reason": "\(problem.rawValue)"])
+      }
     }
   #endif
 }
@@ -352,6 +383,18 @@ struct Run: AsyncParsableCommand {
   var clocks: NodeClocks {
     get throws {
       #if DEBUG
+        if let file = clockGuard.systemClockOffsetFile {
+          do {
+            return try .machine(
+              settings: clockGuard.settings, markWriteInterval: ClockGuard.workerMarkWriteInterval,
+              systemClockOffsetFile: file, inStateDirectory: state.stateDir
+            ) { reading in
+              ClockGuardOptions.logSystemClockOffsetFile(reading, to: Logger(label: "cerebryte-worker"))
+            }
+          } catch {
+            throw ValidationError(error.description(of: "--clock-offset-file"))
+          }
+        }
         do {
           return try .machine(
             settings: clockGuard.settings, markWriteInterval: ClockGuard.workerMarkWriteInterval,
