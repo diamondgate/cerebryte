@@ -311,6 +311,26 @@ func aClaimIsNotSentAgainOnceTheRosterIsPastTheBound(answer: CoordinatorAnswer) 
   #expect(!setup.transport.hasPending(where: isClaim))
 }
 
+/// A claim is not sent again once a heartbeat during its back-off is refused for the node's standing.
+@Test(.timeLimit(.minutes(1))) func aClaimIsNotSentAgainOnceTheHeartbeatIsRefusedForStanding() async throws {
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: try setup.chain()))
+  let claim = Task { try await engine.claim() }
+  let isClaim = { (request: CoordinatorRequest) -> Bool in
+    if case .claim = request { return true }
+    return false
+  }
+  try await setup.transport.next(where: isClaim).answer(.unreachable)
+  try await eventually { setup.clock.sleeperCount == 1 }
+  try await refusedHeartbeat(engine, in: setup, reason: "signer_not_active")
+  let sent = setup.transport.sent
+  try await setup.advanceSleeper(by: .seconds(1))
+  #expect(try await value(of: claim) == .notClaiming)
+  #expect(setup.transport.sent == sent)
+  #expect(!setup.transport.hasPending(where: isClaim))
+}
+
 /// A node whose clock ran ahead with the coordinator's has every claim refused `signed_before_reset` until its clock
 /// passes its floor, so that refusal is logged once until a claim is answered otherwise, and any other refusal every
 /// time; the coordinator counts each one.
