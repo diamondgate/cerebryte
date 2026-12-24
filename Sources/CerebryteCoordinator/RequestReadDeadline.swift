@@ -13,13 +13,14 @@ import Synchronization
 ///
 /// - From a request's first byte, its head and body have `request_read_seconds` to arrive whole; past them it is
 ///   answered `408 Request Timeout` and the connection closed, counted in `listener_read_deadline_closed_total` and
-///   logged as `listener_read_deadline` at most once per window. Between requests, and while a request that has all
-///   arrived waits for its answer, as a claim does, only the idle timeout applies.
+///   logged as `listener_read_deadline` at most once per window. Between requests only the idle bound applies, and
+///   while a request that has all arrived waits for its answer, as a claim does, neither does.
 /// - A request answered before it has all arrived, such as one refused before its body is read, has its connection
 ///   closed once the answer is written, rather than read on. The answer carries `Connection: close`.
 /// - Either close shuts the connection's write side first and throws away what the client still sends, until it
-///   closes its own side or one more deadline passes. Closed with bytes of the request unread, the socket would be
-///   reset, and the reset can reach the client before it reads the answer.
+///   closes its own side or the request's deadline passes: for a 408, one more deadline; for an answer sent before
+///   the request arrived whole, the deadline it already had. Closed with bytes of the request unread, the socket
+///   would be reset, and the reset can reach the client before it reads the answer.
 ///
 /// It sits after the HTTP decoder, so it sees a request's parts as they are read from the socket, before the
 /// handler takes them.

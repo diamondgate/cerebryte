@@ -1,6 +1,6 @@
 import CerebryteScrape
 
-/// The control API listener's connection limit, its bounds on a connection's idle time and on how long its answers
+/// The control API listener's connection limits, overall and for each peer, its bounds on a connection's idle time and on how long its answers
 /// may stall, its deadline for reading a request, and the descriptors the coordinator holds back beside its listeners (docs/operations.md, "Connection limits"), each a `serve` setting with
 /// a range.
 public struct ConnectionSettings: Equatable, Sendable {
@@ -13,6 +13,10 @@ public struct ConnectionSettings: Equatable, Sendable {
 
   /// Connections the control API's listener holds open at most; past it, new ones wait until one closes.
   public var maximum: Int64 = 128
+  /// Connections the control API's listener holds open at most from one peer address other than a loopback one; past
+  /// it, the peer's new ones are closed unserved (``PeerConnectionLimit``). Loopback peers share one address, so the
+  /// listener's own limit bounds them.
+  public var perPeerMaximum: Int64 = 16
   /// Descriptors held back beside those open at the start and every listener's socket, connections and burst: for
   /// what the coordinator opens after its start, its database and the files it reads.
   public var descriptorsReserved: Int64 = 64
@@ -32,9 +36,10 @@ public struct ConnectionSettings: Equatable, Sendable {
 
   public init() {}
 
-  public static let settings: [Setting] = [connectionsLimit, reserve, requestRead, idle, writeStall]
+  public static let settings: [Setting] = [connectionsLimit, perPeer, reserve, requestRead, idle, writeStall]
 
   static let connectionsLimit = Setting(name: "connections_max", range: 16...4_096, keyPath: \.maximum)
+  static let perPeer = Setting(name: "connections_per_peer_max", range: 2...4_096, keyPath: \.perPeerMaximum)
   static let reserve = Setting(
     name: "descriptors_reserved", range: 32...1_024, keyPath: \.descriptorsReserved)
   static let requestRead = Setting(name: "request_read_seconds", range: 1...60, keyPath: \.requestReadSeconds)
