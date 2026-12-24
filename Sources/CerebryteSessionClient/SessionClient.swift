@@ -47,7 +47,7 @@ public actor SessionClient {
     /// The responder's entry and the epoch in the roster the accept was checked under.
     let entry: RosterIdentity?
     let epoch: UInt64
-    /// Its age on the client's monotonic clock, timed from its hello.
+    /// Its age on the client's monotonic clock, timed from before its hello was made.
     let age: @Sendable () -> Duration
   }
 
@@ -241,8 +241,10 @@ public actor SessionClient {
     var finishResent = false
     while true {
       let (responder, held) = try await routingResponder(under: try await roster.fresh(through: carrier))
-      let initiator = try initiator(to: responder, under: held)
+      // Read before the initiator is made, so this reading falls outside the two that time the handshake for the clock
+      // offset.
       let age = Self.stopwatch(monotonic)
+      let initiator = try initiator(to: responder, under: held)
       guard let answer = try? await carrier.open(initiator.hello) else { throw .unreachable }
       switch answer {
       case .refused(let problem):
