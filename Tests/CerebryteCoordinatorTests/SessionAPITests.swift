@@ -25,9 +25,14 @@ struct ServedScene {
   let coordinator: Coordinator
   var fleet: Fleet { coordinator.fleet }
 
-  /// - Parameter sleeper: what a claim waits on.
-  init(sleeper: any Clock<Duration> = ManualSleepClock()) async throws {
-    coordinator = try Coordinator(published: false, sleeper: sleeper)
+  /// - Parameters:
+  ///   - sleeper: what a claim waits on.
+  ///   - notices: where the queue's notices go.
+  init(
+    sleeper: any Clock<Duration> = ManualSleepClock(),
+    notices: @escaping @Sendable (QueueNotice) -> Void = { _ in }
+  ) async throws {
+    coordinator = try Coordinator(published: false, sleeper: sleeper, notices: notices)
     let fleet = coordinator.fleet
     _ = try await coordinator.queue.publishRoster(fleet.roster.encoded)
     _ = try await coordinator.queue.publishRoster(try SessionScene.routing(fleet).encoded)

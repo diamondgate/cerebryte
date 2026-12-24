@@ -6,6 +6,12 @@ package enum RequestPrincipal {
   /// `session_required`: it fails closed.
   @TaskLocal package static var current: String?
 
+  /// ``current`` when the frame carrying the request opened no later than ``JobQueue/heartbeatFreshness`` after its
+  /// session's previous frame, by the coordinator's monotonic clock; nil otherwise. Set by ``SessionDispatcher`` with
+  /// ``current``, it is evidence that the peer was alive that recently, and no authority: only a heartbeat's refusal
+  /// for its time reads it (docs/spec/session.md, "Liveness").
+  @TaskLocal package static var recentFrame: String?
+
   static func required() throws(APIProblem) -> String {
     guard let current else { throw .sessionRequired }
     return current

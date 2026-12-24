@@ -62,11 +62,22 @@ extension CoordinatorServer {
         logger.info(
           "node_heartbeat_credited",
           metadata: [
-            "node_id": "\(node)", "issued_at": "\(issuedAt)", "last_heartbeat_issued_at": "\(lastTaken)",
+            "node_id": "\(node)", "basis": "\(HeartbeatCreditBasis.mark.rawValue)",
+            "issued_at": "\(issuedAt)", "last_heartbeat_issued_at": "\(lastTaken)",
             "high_water": "\(highWater)",
+          ])
+      case .heartbeatCreditedInSession(let node, let issuedAt, let reason):
+        logger.info(
+          "node_heartbeat_credited",
+          metadata: [
+            "node_id": "\(node)", "basis": "\(HeartbeatCreditBasis.session.rawValue)",
+            "issued_at": "\(issuedAt)", "reason": "\(reason)",
           ])
       case .heartbeatCreditFailed(let node, let reason):
         logger.warning("heartbeat_credit_failed", metadata: ["node_id": "\(node)", "reason": "\(reason)"])
+      case .nodeLivenessCreditedCleared(let node, let reason):
+        logger.info(
+          "node_liveness_credited_cleared", metadata: ["node_id": "\(node)", "reason": "\(reason.rawValue)"])
       case .storeError(let kind, let code, let message, let suppressed):
         var metadata: Logger.Metadata = [
           "kind": "\(kind)", "message": "\(message)", "suppressed": "\(suppressed)",
@@ -109,6 +120,7 @@ extension QueueAlert {
     case .clockOffsetRefused: .clockOffsetRefused
     case .clockOffsetRefusedShare: .clockOffsetRefusedShare
     case .clockUnmeasuredNodes: .clockUnmeasuredNodes
+    case .nodeLivenessCredited: .nodeLivenessCredited
     }
   }
 
@@ -154,6 +166,11 @@ extension QueueAlert {
       ]
     case .clockUnmeasuredNodes(let nodes):
       ["nodes": "\(nodes)", "fix": .string(Self.unmeasuredFix)]
+    case .nodeLivenessCredited(let node, let silent, let lostAfter):
+      [
+        "node_id": "\(node)", "silent_seconds": "\(silent)", "lost_after_seconds": "\(lostAfter)",
+        "fix": .string(Self.livenessCreditedFix),
+      ]
     }
   }
 }
@@ -163,6 +180,11 @@ extension QueueAlert {
   fileprivate static let refusedShareFix =
     "most measured nodes are refused at once, so the coordinator's own clock may be the one wrong: check it "
     + "against a trusted time source first (docs/operations.md, \"Clock offset limits\", step 3)"
+
+  /// What `node_liveness_credited` tells the operator to do.
+  fileprivate static let livenessCreditedFix =
+    "the node's clock is likely set back or ahead, and it hears no stop or cancel meanwhile: check its clock against "
+    + "a trusted time source (docs/operations.md, \"Nodes alive on credits\")"
 
   /// What `clock_unmeasured_nodes` tells the operator to do.
   fileprivate static let unmeasuredFix =

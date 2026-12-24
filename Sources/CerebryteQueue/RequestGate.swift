@@ -31,13 +31,14 @@ struct RequestGate: Sendable {
   let replayStore: any ReplayStore
 
   /// Every check of docs/spec/signed-object.md except recording the object against replay, then the
-  /// identity-kind gate and the strict body decode. The audience and the longest lifetime are the job objects'
-  /// unless given.
+  /// identity-kind gate and the strict body decode, under `trust`, the roster held now unless given. The audience
+  /// and the longest lifetime are the job objects' unless given.
   func check<Body: Codable & Sendable>(
     _ encoded: Data, as type: ObjectType, from kinds: Set<IdentityKind>, body: Body.Type,
-    audience: String? = nil, maximumLifetimes: [ObjectType: Int64] = JobObjects.maximumLifetimes
+    audience: String? = nil, maximumLifetimes: [ObjectType: Int64] = JobObjects.maximumLifetimes,
+    under trust: RosterHolder.Trust? = nil
   ) throws(QueueRejection) -> CheckedRequest<Body> {
-    guard let trust = roster.current else { throw .rosterUnavailable }
+    guard let trust = trust ?? roster.current else { throw .rosterUnavailable }
     let document = trust.roster.document
     let verifier = SignedObjectVerifier(
       policy: VerifierPolicy(

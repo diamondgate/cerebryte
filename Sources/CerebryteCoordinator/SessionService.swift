@@ -92,7 +92,8 @@ final class SessionService: Sendable {
 
 /// Answers a session's request through the recorded handler of the operation it names, with the session's peer as
 /// the request's principal for as long as the handler runs. The handler makes every check of its operation; a signed
-/// request is checked on its own signature, and the session adds nothing to it.
+/// request is checked on its own signature, and the session adds nothing to it but, when its frame was recent, the
+/// evidence that its peer was alive (``RequestPrincipal/recentFrame``).
 ///
 /// A claim is withdrawn once the connection of its frame closes (``FrameConnection``), and
 /// once its session ends while it waits, whatever ends it (``Withdrawal``): it then has no response, and its session
@@ -116,7 +117,7 @@ struct SessionDispatcher: Sendable {
     if Self.withdrawnOnDisconnect.contains(match.route.operation) {
       let withdrawable = { @Sendable () async -> SessionResponse? in
         await withdrawing(exchange.withdrawal) {
-          await answer(request, method: method, to: match, from: exchange.peer)
+          await answer(request, method: method, to: match, in: exchange)
         }
       }
       if let connection = FrameConnection.current {
@@ -127,7 +128,7 @@ struct SessionDispatcher: Sendable {
         response = answered
       }
     } else {
-      response = await answer(request, method: method, to: match, from: exchange.peer)
+      response = await answer(request, method: method, to: match, in: exchange)
     }
     // A read is an operation only a session carries that is not signed: a GET.
     if method == .get, match.route.use == .required {
@@ -159,7 +160,8 @@ struct SessionDispatcher: Sendable {
   }
 
   private func answer(
-    _ request: SessionRequest, method: HTTPRequest.Method, to match: RecordedHandlers.Match, from peer: String
+    _ request: SessionRequest, method: HTTPRequest.Method, to match: RecordedHandlers.Match,
+    in exchange: SessionExchange
   ) async -> SessionResponse {
     var fields = HTTPFields()
     if let contentType = request.contentType { fields[.contentType] = contentType }
@@ -167,11 +169,15 @@ struct SessionDispatcher: Sendable {
       method: method, scheme: nil, authority: nil, path: request.path, headerFields: fields)
     let body = request.contentType.map { _ in HTTPBody(request.body) }
     do {
-      return try await RequestPrincipal.$current.withValue(peer) {
-        let (response, responseBody) = try await match.handler(http, body, match.metadata)
-        guard let bytes = try await Self.collect(responseBody) else { return Self.problem(.responseTooLarge) }
-        return SessionResponse(
-          status: response.status.code, contentType: response.headerFields[.contentType], body: bytes)
+      return try await RequestPrincipal.$current.withValue(exchange.peer) {
+        try await RequestPrincipal.$recentFrame.withValue(exchange.recent ? exchange.peer : nil) {
+          let (response, responseBody) = try await match.handler(http, body, match.metadata)
+          guard let bytes = try await Self.collect(responseBody) else {
+            return Self.problem(.responseTooLarge)
+          }
+          return SessionResponse(
+            status: response.status.code, contentType: response.headerFields[.contentType], body: bytes)
+        }
       }
     } catch {
       return Self.problem(.unrepresentable)
