@@ -275,44 +275,79 @@ import Testing
   #expect(isRunning(pids.sleeper, as: "/bin/sleep"))
 }
 
-/// What a child that exits leaves in its group is killed, and the child's answer is kept: here a sleeper whose
-/// parent exited, which holds the output open for 120 s. The run's timeout is longer than the test's limit, so a run
-/// that waited for the end of the output would fail the test.
-@Test(.timeLimit(.minutes(1))) func childThatExitsHasWhatItLeftInItsGroupKilled() async throws {
+/// What a child that exits on its own leaves in its group runs on, and the child's answer is kept: here a sleeper
+/// whose parent exited, which holds the output open for 120 s. The child is left unreaped, so that its group's id
+/// can be no other's, and a lookup meanwhile does not let go of a group that still has a member. The client's
+/// ending kills the sleeper and reaps the child. The run's timeout is longer than the test's limit, so a run that
+/// waited for the end of the output would fail the test.
+@Test(.timeLimit(.minutes(1))) func childThatExitsLeavesWhatItLeftRunningUntilTheEnding() async throws {
+  let groups = ChildGroups()
+  defer { groups.killAll() }
   let token = "fake-\(UUID().uuidString)"
   let tree = try ForkingChild(leavingTheSleeper: true, sleeping: 120, thenPrinting: token)
   defer { tree.killLeftovers() }
 
-  let ran = try await ChildProcess.run("/bin/sh", tree.arguments, environment: [:], timeout: .seconds(300))
+  let ran = try await ChildProcess.run(
+    "/bin/sh", tree.arguments, environment: [:], timeout: .seconds(300), groups: groups)
 
   #expect(ran.status == 0)
   #expect(ran.stdout == Data(token.utf8))
   let pids = try #require(tree.pids)
-  #expect(await areGone([pids.grandchild, pids.sleeper], within: .seconds(20)))
+  #expect(getpgid(pids.sleeper) == pids.child && isRunning(pids.sleeper, as: "/bin/sleep"))
+  #expect(isUnreaped(pids.child))
+  let lookup = try #require(groups.reserve())
+  groups.release(lookup)
+  #expect(isUnreaped(pids.child))
+  #expect(isRunning(pids.sleeper, as: "/bin/sleep"))
+
+  groups.killAll()
+
+  #expect(await isGone(pids.sleeper, within: .seconds(20)))
+  #expect(!isUnreaped(pids.child))
 }
 
-/// The group of a child that exits is killed once, while the child is a zombie not yet reaped, so that its id can be
-/// no other group's; and the client's ending, later, does not signal it again.
-@Test(.timeLimit(.minutes(1))) func childThatExitsHasItsGroupKilledOnceBeforeItIsReaped() async throws {
-  let directory = try TemporaryDirectory()
-  let noted = directory.file("child")
-  let recorder = SignalRecorder(holdingTheFirst: true)
-  // So that no thread is left waiting if the test stops early.
-  defer { recorder.releaseTheFirst() }
+/// A child that exits on its own has its group neither signaled nor let go when its run is over: the child stays
+/// unreaped, its group held. The client's ending kills the group, once, and reaps the child.
+@Test(.timeLimit(.minutes(1))) func childThatExitsIsKeptUnreapedForTheEnding() async throws {
+  let recorder = SignalRecorder()
   let groups = ChildGroups(signals: recorder.signals)
-  let running = Task {
-    try await ChildProcess.run(
-      "/bin/sh", ["-c", "/bin/echo $$ > '\(noted)'"], environment: [:], timeout: .seconds(50), groups: groups)
-  }
-  try #require(await Blocking.run { recorder.firstArrived(within: .seconds(45)) })
-  let child = try #require(pid(notedIn: noted))
 
+  let ran = try await ChildProcess.run(
+    "/bin/sh", ["-c", "/bin/echo $$"], environment: [:], timeout: .seconds(50), groups: groups)
+
+  let child = try #require(pid_t(String(decoding: ran.stdout.dropLast(), as: UTF8.self)))
+  #expect(recorder.sent.isEmpty)
   #expect(isUnreaped(child))
-  #expect(recorder.sent == [.group(child, SIGKILL)])
-  recorder.releaseTheFirst()
-  #expect(try await running.value.status == 0)
   groups.killAll()
   #expect(recorder.sent == [.group(child, SIGKILL)])
+  #expect(!isUnreaped(child))
+}
+
+/// A parked group is let go, and its leader reaped, at the first lookup after nothing is left in it: while its
+/// sleeper runs a lookup keeps it, and once the test has killed the sleeper, the next lets it go, and every slot is
+/// free again. The sleeper's output goes elsewhere, so the run ends as the child exits.
+@Test(.timeLimit(.minutes(1))) func exitedChildsGroupIsLetGoOnceNothingIsLeftInIt() async throws {
+  let groups = ChildGroups()
+  defer { groups.killAll() }
+  let ran = try await ChildProcess.run(
+    "/bin/sh", ["-c", "/bin/echo $$; /bin/sleep 120 >/dev/null 2>&1 & /bin/echo $!"], environment: [:],
+    timeout: .seconds(50), groups: groups)
+  let pids = String(decoding: ran.stdout, as: UTF8.self).split(separator: "\n").compactMap { pid_t($0) }
+  try #require(pids.count == 2)
+  let (child, sleeper) = (pids[0], pids[1])
+  defer { if getpgid(sleeper) == child, isRunning(sleeper, as: "/bin/sleep") { _ = kill(sleeper, SIGKILL) } }
+  try #require(getpgid(sleeper) == child && isRunning(sleeper, as: "/bin/sleep"))
+
+  let kept = try #require(groups.reserve())
+  groups.release(kept)
+  #expect(isUnreaped(child))
+  _ = kill(sleeper, SIGKILL)
+  try #require(await isGone(sleeper, within: .seconds(20)))
+  let lettingGo = try #require(groups.reserve())
+  groups.release(lettingGo)
+
+  #expect(!isUnreaped(child))
+  #expect((0..<ChildGroups.capacity).allSatisfy { _ in groups.reserve() != nil })
 }
 
 /// A child that prints an answer but does not exit by the deadline is killed, and its answer is never given.
@@ -369,7 +404,8 @@ import Testing
 }
 
 /// A child reaped elsewhere before the run sees it exit fails the wait, and its group, whose id may be another's by
-/// then, is never signaled. The first look for the exit is held until the test has reaped the child.
+/// then, is never signaled, not even by the client's ending. The first look for the exit is held until the test
+/// has reaped the child.
 @Test(.timeLimit(.minutes(1))) func childReapedBeforeItIsSeenToExitIsNeverSignaled() async throws {
   let recorder = SignalRecorder()
   let groups = ChildGroups(signals: recorder.signals)
@@ -388,6 +424,7 @@ import Testing
 
   let reapedHere = reaped.load(ordering: .relaxed)
   #expect(reapedHere)
+  groups.killAll()
   #expect(recorder.sent.isEmpty)
 }
 
@@ -545,28 +582,6 @@ import Testing
   #expect(isRunning(bystander, as: "/bin/sleep") && !isStopped(bystander))
 }
 
-/// A child reaped by another waiter fails the wait. The run is held as it kills the exited child's group, which it
-/// does before it reaps the child, while the test reaps it; the signal is only recorded.
-@Test(.timeLimit(.minutes(1))) func childReapedElsewhereFailsTheWait() async throws {
-  let directory = try TemporaryDirectory()
-  let noted = directory.file("child")
-  let recorder = SignalRecorder(holdingTheFirst: true)
-  // So that no thread is left waiting if the test stops early.
-  defer { recorder.releaseTheFirst() }
-  let groups = ChildGroups(signals: recorder.signals)
-  let running = Task {
-    try await ChildProcess.run(
-      "/bin/sh", ["-c", "/bin/echo $$ > '\(noted)'"], environment: [:], timeout: .seconds(50), groups: groups)
-  }
-  try #require(await Blocking.run { recorder.firstArrived(within: .seconds(45)) })
-  let child = try #require(pid(notedIn: noted))
-  var status: Int32 = 0
-  try #require(waitpid(child, &status, 0) == child)
-  recorder.releaseTheFirst()
-
-  await #expect(throws: ChildProcessFailure.cannotRead(ECHILD)) { try await running.value }
-}
-
 /// What the leftover cleanups kill: only children of this process.
 @Test(.timeLimit(.minutes(1))) func leftoverCheckFindsOnlyChildrenOfThisProcess() throws {
   let child = Process()
@@ -718,22 +733,38 @@ private let leaders: [pid_t] = [pid_t.max - 1, pid_t.max - 2]
   #expect(ending.wait(timeout: .now() + .seconds(45)) == .success)
 }
 
-/// A child that exits has what is left in its group killed, and is forgotten, before it is reaped, so that the
-/// client's ending never signals its group once the group's id may be another's. One still running is held.
-@Test(.timeLimit(.minutes(1))) func childIsForgottenBeforeItIsReaped() throws {
+/// A child that exits on its own is forgotten, so that no cancel signals it, but its group stays held, parked once
+/// its run is over, for the client's ending to kill. One still running is held too.
+@Test(.timeLimit(.minutes(1))) func childThatExitsIsParkedForTheEnding() throws {
   let recorder = SignalRecorder()
   let groups = ChildGroups(signals: recorder.signals)
   let exited = try #require(RunningChild(groups: groups))
   let running = try #require(RunningChild(groups: groups))
+  defer { running.finished() }
   exited.started(leaders[0])
   running.started(leaders[1])
 
-  exited.exited()
-  #expect(recorder.sent == [.group(leaders[0], SIGKILL)])
+  #expect(!exited.exited())
+  #expect(exited.isForgotten)
+  exited.finished()
+  #expect(recorder.sent.isEmpty)
   groups.killAll()
 
   #expect(recorder.sent == [.group(leaders[0], SIGKILL), .group(leaders[1], SIGKILL)])
-  for child in [exited, running] { child.finished() }
+}
+
+/// A group the ending has killed already is not parked, so that its leader is reaped by the run; nor is a slot that
+/// holds no group.
+@Test(.timeLimit(.minutes(1))) func onlyAHeldGroupIsParked() throws {
+  let groups = ChildGroups(signals: SignalRecorder().signals)
+  let killed = try #require(groups.reserve())
+  let empty = try #require(groups.reserve())
+  groups.hold(leaders[0], in: killed)
+
+  groups.killAll()
+
+  #expect(!groups.park(killed))
+  #expect(!groups.park(empty))
 }
 
 /// A child lost to a wait that failed is forgotten without a signal, as it may have been reaped elsewhere and its
@@ -752,53 +783,67 @@ private let leaders: [pid_t] = [pid_t.max - 1, pid_t.max - 2]
   #expect(child.isForgotten)
 }
 
-/// How a child's exit and the client's ending can fall: the ending before the child's group is held, after it is
-/// held, or after the child has exited.
+/// How a child's exit on its own and the client's ending can fall: the ending before the child's group is held,
+/// after it is held, after the child has exited, or after its run is over too.
 enum ExitAndEnding: CaseIterable, Sendable {
-  case endingBeforeTheHold, endingBeforeTheExit, exitBeforeTheEnding
+  case endingBeforeTheHold, endingBeforeTheExit, endingBeforeTheRunIsOver, endingAfterTheRun
 }
 
-/// A child's group is killed once, by its exit or by the client's ending, whichever comes first.
+/// A child's group is killed once by the client's ending, however its exit falls; the exit signals nothing, and nor
+/// does a second ending, as when the client exits after a terminating signal.
 @Test(.timeLimit(.minutes(1)), arguments: ExitAndEnding.allCases)
 func exitAndEndingKillAGroupOnce(_ order: ExitAndEnding) throws {
   let recorder = SignalRecorder()
   let groups = ChildGroups(signals: recorder.signals)
   let child = try #require(RunningChild(groups: groups))
-  defer { child.finished() }
 
   switch order {
   case .endingBeforeTheHold:
     groups.killAll()
     child.started(leaders[0])
-    child.exited()
+    _ = child.exited()
+    child.finished()
   case .endingBeforeTheExit:
     child.started(leaders[0])
     groups.killAll()
-    child.exited()
-  case .exitBeforeTheEnding:
+    _ = child.exited()
+    child.finished()
+  case .endingBeforeTheRunIsOver:
     child.started(leaders[0])
-    child.exited()
+    _ = child.exited()
+    groups.killAll()
+    child.finished()
+  case .endingAfterTheRun:
+    child.started(leaders[0])
+    _ = child.exited()
+    child.finished()
     groups.killAll()
   }
+  groups.killAll()
 
   #expect(recorder.sent == [.group(leaders[0], SIGKILL)])
 }
 
-/// A child's exit never signals a group that must not be signaled: launchd's, this process's own, or one that `kill`
-/// reads as every process or this process's group.
+/// A child's exit never signals a group that must not be signaled, nor reaps for it: launchd's, this process's
+/// own, or one that `kill` or `waitpid` reads as every process or this process's group. A child of this process
+/// that has exited, which such a reap would take, is still there to reap.
 @Test(.timeLimit(.minutes(1))) func exitSignalsNoGroupThatMustNotBe() throws {
   let recorder = SignalRecorder()
   let groups = ChildGroups(signals: recorder.signals)
+  let bystander = try spawnInThisGroup(["/usr/bin/true"])
+  defer { killAndReap(bystander) }
+  try #require(waitUntilExited(bystander))
 
   for spared in [-1, 0, 1, getpid(), getpgrp()] {
     let child = try #require(RunningChild(groups: groups))
     child.started(spared)
-    child.exited()
+    #expect(!child.exited())
     child.finished()
   }
   groups.killAll()
 
   #expect(recorder.sent.isEmpty)
+  #expect(isUnreaped(bystander))
 }
 
 /// The tui's terminal is taken over so that a terminating signal kills the helpers' groups before it ends the

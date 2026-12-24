@@ -263,22 +263,61 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
   #expect(await neverAppears(ant.directory.file("finished"), for: .seconds(2)))
 }
 
-/// An `ant` that exits with a token but leaves a process holding its output open gives that token, and the process
-/// is killed. The timeout is longer than the test's limit, so waiting for the end of the output, which comes only
-/// after the holder's 120 s sleep, would fail the test.
+/// An `ant` that exits with a token but leaves a process holding its output open gives that token. The process runs
+/// on until the client's ending kills it. The timeout is longer than the test's limit, so waiting for the end of the
+/// output, which comes only after the holder's 120 s sleep, would fail the test.
 @Test(.timeLimit(.minutes(1))) func antTokenIsUsedThoughAProcessItLeftHoldsItsOutput() async throws {
+  let groups = ChildGroups()
+  defer { groups.killAll() }
   let token = fakeToken()
   let ant = try FakeAnt(prints: token + "\n", leaving: .inItsGroup)
   defer { ant.killLeftovers() }
   let source = AntSource(
-    variables: ["PATH": ant.directory.path], timeout: .seconds(300), logger: CapturedLog().logger)
+    variables: ["PATH": ant.directory.path], timeout: .seconds(300), logger: CapturedLog().logger,
+    groups: groups)
 
   let credential = try #require(try await source.credential(for: "anthropic"))
 
   guard case .bearer(let value) = credential.kind else { return #expect(Bool(false), "not a bearer token") }
   #expect(value == token)
   let holder = try #require(ant.holders.first)
+  #expect(getpgid(holder.pid) == holder.group && isRunning(holder.pid, as: "/bin/sleep"))
+  groups.killAll()
   #expect(await isGone(holder.pid, within: .seconds(20)))
+}
+
+/// With every slot held by a group that what an earlier run left still runs in, `ant` is not started: the lookup
+/// fails as it would with no process to be had, and that is logged once, naming nothing. The sleepers' output goes
+/// elsewhere, so each run ends as its shell exits; the ending kills them.
+@Test(.timeLimit(.minutes(1))) func antNotStartedWhileEverySlotHoldsLeftoversIsLoggedOnce() async throws {
+  let groups = ChildGroups()
+  defer { groups.killAll() }
+  let directory = try TemporaryDirectory()
+  let noted = directory.file("sleepers")
+  for _ in 0..<ChildGroups.capacity {
+    let ran = try await ChildProcess.run(
+      "/bin/sh", ["-c", "/bin/sleep 120 >/dev/null 2>&1 & /bin/echo $! >> '\(noted)'"], environment: [:],
+      timeout: .seconds(50), groups: groups)
+    try #require(ran.status == 0)
+  }
+  let sleepers = try String(contentsOfFile: noted, encoding: .utf8).split(separator: "\n").compactMap {
+    pid_t($0)
+  }
+  try #require(sleepers.count == ChildGroups.capacity)
+  let ant = try FakeAnt(prints: fakeToken() + "\n")
+  let log = CapturedLog()
+  let source = AntSource(variables: ["PATH": ant.directory.path], logger: log.logger, groups: groups)
+
+  for _ in 0..<2 {
+    await #expect(throws: ChildProcessFailure.cannotStart(EAGAIN)) {
+      try await source.credential(for: "anthropic")
+    }
+  }
+
+  #expect(ant.runs == 0)
+  #expect(log.lines("tui_ant_not_started").map(\.isEmpty) == [true])
+  groups.killAll()
+  #expect(await areGone(sleepers, within: .seconds(20)))
 }
 
 /// An `ant` that leaves a process holding its output open, which nothing kills, is logged once, by a warning that

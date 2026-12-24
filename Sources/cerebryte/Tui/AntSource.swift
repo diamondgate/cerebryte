@@ -21,13 +21,19 @@ final class AntSource: CredentialSource {
   private let timeout: Duration
   private let logger: Logger
   private let token = Mutex<Credential?>(nil)
+  private let groups: ChildGroups
   private let timeoutLogged = Atomic(false)
   private let heldLogged = Atomic(false)
+  private let notStartedLogged = Atomic(false)
 
-  init(variables: [String: String], timeout: Duration = .seconds(10), logger: Logger) {
+  init(
+    variables: [String: String], timeout: Duration = .seconds(10), logger: Logger,
+    groups: ChildGroups = .running
+  ) {
     self.variables = variables.filter { Self.passedVariables.contains($0.key) }
     self.timeout = timeout
     self.logger = logger
+    self.groups = groups
   }
 
   /// The token, from memory once `ant` has given one. `nil` when `ant` is not on `PATH`, exits non-zero printing
@@ -39,9 +45,14 @@ final class AntSource: CredentialSource {
     guard let ant = Self.ant(onPath: variables["PATH"]) else { return nil }
     let ran: (status: Int32, stdout: Data, outputHeld: Bool)
     do throws(ChildProcessFailure) {
-      ran = try await ChildProcess.run(ant, Self.arguments, environment: variables, timeout: timeout)
+      ran = try await ChildProcess.run(
+        ant, Self.arguments, environment: variables, timeout: timeout, groups: groups)
     } catch {
       guard error != .canceled else { throw CancellationError() }
+      // Every slot held, as by what earlier runs left still running, or no process to be had.
+      if error == .cannotStart(EAGAIN), !notStartedLogged.exchange(true, ordering: .relaxed) {
+        logger.warning("tui_ant_not_started")
+      }
       guard error == .timedOut else { throw error }
       if !timeoutLogged.exchange(true, ordering: .relaxed) {
         logger.warning(
