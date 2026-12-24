@@ -55,9 +55,10 @@ public enum CoordinatorServer {
   ///     sweep writes its mark.
   ///   - sessionSettings: refused when one is outside its range; each one not at its default is logged as
   ///     `coordinator_setting_changed`.
-  ///   - connectionSettings: the API listener's connection limit, idle bound and request read deadline, and the
-  ///     descriptors held back, refused and logged as the session settings are. `serve` checks them against the
-  ///     process's descriptors before it opens anything (``ConnectionSettings/checkDescriptors(scrape:limit:)``).
+  ///   - connectionSettings: the API listener's connection limit, idle and write stall bounds and request read
+  ///     deadline, and the descriptors held back, refused and logged as the session settings are. `serve` checks
+  ///     them against the process's descriptors before it opens anything
+  ///     (``ConnectionSettings/checkDescriptors(scrape:limit:)``).
   ///   - rateLimitSettings: each identity's request and handshake budgets, refused and logged as the session
   ///     settings are.
   ///   - alerts: where the sessions' alerts go: the sink the queue's go to as well.
@@ -174,7 +175,10 @@ public enum CoordinatorServer {
           additionalChannelHandlers: [RequestReadDeadline(closings: readDeadlineClosings)],
           idleTimeout: .seconds(connectionSettings.idleSeconds)),
         closingUnserved: UnservedConnections(
-          listener: .api, metrics: queue.metrics, clock: clockGuard.rawClock, logger: logger)),
+          listener: .api, metrics: queue.metrics, clock: clockGuard.rawClock, logger: logger),
+        closingStalled: WriteStalls(
+          listener: .api, seconds: connectionSettings.writeStallSeconds, metrics: queue.metrics,
+          clock: clockGuard.rawClock, logger: logger)),
       configuration: .init(
         address: .hostname(configuration.host, port: configuration.port), serverName: "cerebryte-coordinator",
         availableConnectionsDelegate: ConnectionLimit(

@@ -86,3 +86,23 @@ public struct EnrollmentGrant: Codable, Equatable, Sendable {
     case supersedes
   }
 }
+
+extension EnrollmentGrant {
+  /// The characters of a ``randomID()``: the digits and the lowercase letters but i, l, o and u, so that none is
+  /// read as another.
+  public static let randomIDAlphabet = Array("0123456789abcdefghjkmnpqrstvwxyz")
+  /// 16 characters of 32: 80 bits, so that two ids drawn match only by a chance not worth weighing. The authority
+  /// refuses an id a roster held (`id_reused`), so even a match cannot make two devices one.
+  public static let randomIDLength = 16
+
+  /// A new id that tells nothing about the device: ``randomIDLength`` characters, each drawn uniformly from
+  /// ``randomIDAlphabet`` by the system's cryptographically secure generator. Session hellos carry roster ids in the
+  /// clear, so whoever sees one, such as a relay, reads them (docs/spec/session.md).
+  public static func randomID() -> String {
+    var generator = SystemRandomNumberGenerator()
+    return String(
+      (0..<randomIDLength).map { _ in
+        randomIDAlphabet[Int.random(in: randomIDAlphabet.indices, using: &generator)]
+      })
+  }
+}

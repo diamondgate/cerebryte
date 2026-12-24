@@ -91,6 +91,12 @@ private struct Authority {
   }
 }
 
+/// What `enrollment token` with `arguments`, which give `--id`, issues its token for.
+private func granted(_ arguments: [String]) throws -> EnrollmentGrant {
+  let token = try EnrollmentCommand.Token.parse(arguments)
+  return token.grant(id: try #require(token.id))
+}
+
 /// A token's bundle is shown and never written; its announcement and the prekey it is sealed to are, and what the
 /// authority keeps is owner-only.
 @Test(.timeLimit(.minutes(1))) func aTokenIsIssuedWithItsAnnouncementAndAPrekey() throws {
@@ -517,22 +523,22 @@ private final class RecordingReply: URLProtocol, @unchecked Sendable {
 /// operator-submit and has no caps. Caps are refused on anything but a node, and only a node or an operator device
 /// is issued a token.
 @Test(.timeLimit(.minutes(1))) func aTokenIsForANodeUnlessTheKindSaysAnOperatorDevice() throws {
-  let node = try EnrollmentCommand.Token.parse(["--dir", "/fleet", "--id", "mac-10"]).grant()
+  let node = try granted(["--dir", "/fleet", "--id", "mac-10"])
   #expect(node.kind == .node)
   #expect(node.bindings == [RoleBinding(role: "worker", scope: nil, expires: nil)])
   #expect(node.capacityCaps == CapacityCaps(memoryBytes: 64 * gib, cpuMillis: 16_000))
 
-  let device = try EnrollmentCommand.Token.parse([
+  let device = try granted([
     "--dir", "/fleet", "--id", "laptop-5", "--kind", "operator-device", "--device-class", "laptop",
-  ]).grant()
+  ])
   #expect(device.kind == .operatorDevice)
   #expect(device.deviceClass == "laptop")
   #expect(device.bindings == [RoleBinding(role: "operator-submit", scope: nil, expires: nil)])
   #expect(device.capacityCaps == nil)
 
-  let roles = try EnrollmentCommand.Token.parse([
+  let roles = try granted([
     "--dir", "/fleet", "--id", "laptop-5", "--kind", "operator-device", "--role", "client",
-  ]).grant()
+  ])
   #expect(roles.bindings == [RoleBinding(role: "client", scope: nil, expires: nil)])
 
   for invalid in [
@@ -551,9 +557,9 @@ private final class RecordingReply: URLProtocol, @unchecked Sendable {
 /// An operator device's token is issued by the development authority as any other, and recorded with its kind.
 @Test(.timeLimit(.minutes(1))) func anOperatorDevicesTokenIsIssued() throws {
   let authority = try Authority()
-  let grant = try EnrollmentCommand.Token.parse([
+  let grant = try granted([
     "--dir", authority.fleetDirectory, "--id", "laptop-5", "--kind", "operator-device",
-  ]).grant()
+  ])
   _ = try DevelopmentFleet.issueToken(
     fleetDirectory: authority.fleetDirectory, grant: grant, addressHint: "127.0.0.1:23732",
     clock: authority.clock)
@@ -586,10 +592,10 @@ private final class RecordingReply: URLProtocol, @unchecked Sendable {
 @Test(.timeLimit(.minutes(1))) func aSoftwareKeyOperatorDeviceHeldToAnAutoTierIsApproved() throws {
   for tiers in [["routine"], []] {
     let fleet = try Authority()
-    let grant = try EnrollmentCommand.Token.parse(
+    let grant = try granted(
       ["--dir", fleet.fleetDirectory, "--id", "laptop-5", "--kind", "operator-device"]
         + tiers.flatMap { ["--tier", $0] }
-    ).grant()
+    )
     let scope = tiers.isEmpty ? nil : GrantScope(tiers: tiers)
     #expect(grant.bindings == [RoleBinding(role: "operator-submit", scope: scope, expires: nil)])
     let issued = try DevelopmentFleet.issueToken(

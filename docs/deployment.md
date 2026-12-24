@@ -9,7 +9,7 @@ Status: M0 in progress. A fleet cannot be deployed yet.
 A Cerebryte installation has three parts:
 
 1. **This repository** (public): the engine you build or download.
-2. **Your Macs**: one or more Apple silicon Macs, each prepared with the [node bootstrap](operations.md) steps. One Mac may be coordinator, vault and worker at once.
+2. **Your Macs**: one or more Apple silicon Macs, each prepared as [section 3](#3-prepare-each-mac) describes. One Mac may be coordinator, vault and worker at once.
 3. **Your private ops repository**: the configuration your fleet is deployed from. It holds no secrets in plain text.
 
 Optional parts: a relay for reaching the fleet from outside your network, and a cloud-hosted coordinator. Both are later work and documented separately when they exist. The mobile app is distributed by its maintainers; building it from source is possible but not covered here.
@@ -36,15 +36,68 @@ Recommended repository settings: private visibility, a ruleset requiring pull re
 
 ## 3. Prepare each Mac
 
-*To be written.* The node bootstrap (macOS setup, FileVault, Touch ID keyboard, time sync, hardening, RDMA for cluster mode) is outlined in [Operations](operations.md).
+Take these steps on every Mac that will be a node. The System Settings steps need an administrator of that Mac. Steps for parts not built yet are marked *to be written*.
+
+### Install macOS
+
+Every node is an Apple silicon Mac on macOS 26 or later. Install macOS, or update it from System Settings, General, Software Update ([Apple's guide](https://support.apple.com/en-us/102662)). To see which version a Mac runs, choose About This Mac from the Apple menu, or run `sw_vers -productVersion` in Terminal. `preflight` checks it too ([below](#check-the-mac-with-preflight)).
 
 ### Time sync
 
-Keep network time on for every node: in System Settings, General, Date & Time, turn on "Set time and date automatically". Every signed object is judged against the verifier's clock within 120 s either way. The coordinator also gives no new work to a node whose clock is certainly more than `clock_offset_refuse_milliseconds` (5 s by default) off its own, and a worker takes none while its own estimate is that far off. So a node with network time off works until it drifts, and then sits idle until its clock is corrected.
+Keep network time on for every node: in System Settings, General, Date & Time, turn on "Set time and date automatically". To choose the time server it uses, click Set, enter the server, then click Done ([Apple's guide](https://support.apple.com/guide/mac-help/mchlp2996/26/mac/26)). Every signed object is judged against the verifier's clock within 120 s either way. The coordinator also gives no new work to a node whose clock is certainly more than `clock_offset_refuse_milliseconds` (5 s by default) off its own, and a worker takes none while its own estimate is that far off. So a node with network time off works until it drifts, and then sits idle until its clock is corrected.
 
 Where your time service offers authenticated time, Network Time Security ([RFC 8915](https://www.rfc-editor.org/rfc/rfc8915)), use it: it stops someone on the network from moving a node's clock. Cerebryte runs without it, because its own clock checks bound how far a moved clock can mislead a node.
 
-How the engine judges time, and what each clock state means, is in [Time sync](operations.md#time-sync) and [Clock offset limits](operations.md#clock-offset-limits). Node setup does not yet check that network time is on.
+How the engine judges time, and what each clock state means, is in [Time sync](operations.md#time-sync) and [Clock offset limits](operations.md#clock-offset-limits). `preflight` checks that network time is on and that the clock agrees with a time server ([below](#check-the-mac-with-preflight)).
+
+### Harden the Mac
+
+- **FileVault.** In System Settings, Privacy & Security, FileVault, click Turn on FileVault, then choose how the disk is unlocked if the password is forgotten ([Apple's guide](https://support.apple.com/guide/mac-help/mh11785/26/mac/26)). FileVault protects a Mac that is powered off ([vault.md](vault.md)). A recovery key, if you make one, belongs off the Mac and out of every repository.
+- **Firewall.** In System Settings, Network, Firewall, turn on Firewall ([Apple's guide](https://support.apple.com/guide/mac-help/mh34041/26/mac/26)). The engine needs no incoming connection allowed yet: the coordinator listens on a loopback address only ([section 4](#4-install-the-engine)).
+- **Automatic security updates.** In System Settings, General, Software Update, click the Info button next to Automatic Updates, turn on "Download new updates when available" and "Install Security Responses and system files", then click Done ([Apple's guide](https://support.apple.com/guide/mac-help/mchlpx1065/26/mac/26)). Leave "Install macOS updates" off and install those yourself, so you choose when each node is updated.
+- **A Touch ID keyboard of its own** on any Mac that may hold the deploy tier or be promoted to vault primary: connected to that Mac, not shared through a KVM, since Touch ID proves presence at the sensor only ([vault.md](vault.md#touch-id-rules)). Add a fingerprint in System Settings, Touch ID & Password, Add Fingerprint ([Apple's guide](https://support.apple.com/guide/mac-help/mchl16fbf90a/26/mac/26)).
+
+*The full guides for vault nodes and for the environment: to be written* ([Vault-node hardening](operations.md#vault-node-hardening), [Environment hardening](operations.md#environment-hardening)). For cluster mode, also turn on RDMA over Thunderbolt, as the [node bootstrap outline](operations.md#node-bootstrap-outline) describes.
+
+### Copy the engine to the Mac
+
+Build the engine on one Mac and copy it to the others, as [section 4](#4-install-the-engine) describes.
+
+### Check the Mac with preflight
+
+Before enrolling a Mac, check it with `preflight`, run as an administrator. This step is required: `enroll` runs the same checks, but it runs as the node's own user, so it cannot read the network time setting, and only this check can.
+
+```sh
+sudo <directory>/cerebryte-worker preflight
+```
+
+`sudo` runs the executable as root, so run it only from a copy that only root can change: the file, and every directory above it, owned by root and writable by no one else. A copy the node's user can write lets that user run anything as root. If you have no such copy, read the setting with Apple's own tool, `sudo /usr/sbin/systemsetup -getusingnetworktime`, and run `preflight` without `sudo` for the other checks.
+
+`cerebryte-coordinator preflight` runs the same checks. Each prints one line per check, `<check>: <status>: <what it found>`, and then `preflight: <status>`, the most severe of them:
+
+| Check | Passes | Warns | Fails |
+|---|---|---|---|
+| `macos_version` | macOS 26 or later | | older |
+| `network_time` | network time is on | | network time is off |
+| `clock_offset` | the clock certainly within `clock_offset_warn_milliseconds` (1 s by default) of a time server | not certainly within it, or no answer from the server | certainly beyond `clock_offset_refuse_milliseconds` (5 s), or too uncertain to show within it |
+
+Only an administrator can read the network time setting. Run as any other user, `preflight` does not read it: `network_time` is `unknown`, neither passed nor failed, and the other checks run all the same. The clock is measured with the system's `sntp` against the server the Mac is set to use, which also only an administrator can read, and otherwise against `time.apple.com`; `--time-server <host>` names another. The limits are the coordinator's defaults: a coordinator started with others judges by those. `preflight` exits 1 when a check fails, and 0 otherwise. It only reads: it changes no setting and never sets the clock. `--json` prints the report as JSON ([cli.md](cli.md#node-preflight)).
+
+Run only `preflight` with `sudo`. Start, enroll and run each node as its own user, never as root: `enroll` refuses a state directory its user does not own.
+
+### Run the engine
+
+Start the engine as the node's own user, before enrolling it: `enroll` hands its bundle to the running service, which, not yet enrolled, waits for one. Run `cerebryte-coordinator serve --state-dir <dir>` on the coordinator's Mac, and `cerebryte-worker run --state-dir <dir> --coordinator http://<ip>:<port>` for each worker, for now on the coordinator's Mac ([section 4](#4-install-the-engine)). Each runs in the foreground until stopped ([Getting started](getting-started.md#run-the-coordinator)).
+
+### Enroll the node
+
+With the engine running on it, enroll each node as [section 5](#5-initialize-the-vault-and-enroll-nodes) describes, as the node's own user. `cerebryte-worker enroll` and `cerebryte-coordinator enroll` run `preflight` first and write its report on standard error. A check that fails stops the enrollment before the bundle is read or anything is created. Run as the node's user, `enroll` cannot read the network time setting: it reports `network_time` as `unknown` and says to check it with `preflight` under `sudo`, as above, so network time off never stops it. With `--accept-clock-risk`, a failure of the clock checks alone does not stop it: the enrollment goes on, logs `preflight_overridden` and says so. The coordinator still gives no work to a node whose clock is past its refuse limit, so fix the clock before relying on the node. A Mac below macOS 26 is never enrolled. `enroll` takes `--time-server <host>` too.
+
+*Initializing the vault: to be written (M2).*
+
+*Service definitions that start the engine at boot, launchd property lists kept in your private ops repository ([section 2](#2-create-your-private-ops-repository)): to be written.* Until they exist, start the engine by hand after each restart.
+
+*GitHub JIT runners: to be written* ([Architecture](architecture.md#ci-runners)).
 
 ## 4. Install the engine
 
@@ -75,9 +128,9 @@ Every job is sealed by its submitter to the nodes that may run it, so a submitte
 
 *The vault: to be written (M2).*
 
-A worker joins the fleet by enrollment ([worker.md](spec/worker.md#enrollment)). Start `cerebryte-worker run` on its new, empty state directory; it waits for a bundle. The authority issues a single-use token for the node's id, roles, labels and capacity caps, and announces it to the coordinator. `cerebryte-worker enroll --bundle - --node-id <id>`, run as the worker's user on its Mac, hands the bundle to the worker and prints 12 words. The worker makes its node key in the Secure Enclave (`node-hardware-key`), or a software key with `--software-key`, and sends its request through the coordinator. The authority shows the request and the first six words; approve it only when they match, by typing the last six. The worker then writes `fleet-trust.json`, adopts the roster that lists it and starts. Until the vault exists, the authority is the development key: `cerebryte-dev enrollment` ([Getting started](getting-started.md#run-a-worker)). A worker's state directory is never moved to another id: to replace a node's key, enroll a new directory under a new id that supersedes the old ([Operations](operations.md#worker-state)).
+A worker joins the fleet by enrollment ([worker.md](spec/worker.md#enrollment)). Start `cerebryte-worker run` on its new, empty state directory; it waits for a bundle. The authority issues a single-use token for the node's id, roles, labels and capacity caps, and announces it to the coordinator. Give the node a random id, drawn with `cerebryte-dev enrollment random-id` and given both to the token's `--id` and to `enroll`'s `--node-id`, so that the bundle can be piped from the authority to the worker. A roster id is readable by others: session hellos show it to a relay, and rosters, which travel in the clear outside a session, show it to anyone who can see a direct connection's traffic, with each identity's owner, device class and labels ([session.md](spec/session.md)). An id that describes the node is for local development only ([enrollment.md](spec/enrollment.md#token)). `cerebryte-worker enroll --bundle - --node-id <id>`, run as the worker's user on its Mac, hands the bundle to the worker and prints 12 words. The worker makes its node key in the Secure Enclave (`node-hardware-key`), or a software key with `--software-key`, and sends its request through the coordinator. The authority shows the request and the first six words; approve it only when they match, by typing the last six. The worker then writes `fleet-trust.json`, adopts the roster that lists it and starts. Until the vault exists, the authority is the development key: `cerebryte-dev enrollment` ([Getting started](getting-started.md#run-a-worker)). A worker's state directory is never moved to another id: to replace a node's key, enroll a new directory under a new id that supersedes the old ([Operations](operations.md#worker-state)).
 
-The coordinator enrolls the same way, with `cerebryte-coordinator enroll`, bound to the `coordinator` role ([Operations](operations.md#the-coordinators-identity)). Clients need it: until it is enrolled, no session opens. An operator device enrolls with `cerebryte enroll --bundle - --id <id>`, run as the operator on their Mac, from a token for an `operator-device`, bound to the `operator-submit` role unless told otherwise ([cli.md](cli.md#enrollment)). Without `--coordinator` it sends to the coordinator address the bundle names, an IP address checked as `--coordinator` is, and says on standard error where it sends before it sends anything. Resumed without `--bundle`, it sends to the address it saved with its request, so it needs no `--coordinator`; a saved-address file that is not owner-only, or is a symbolic link, stops it as `state_directory_unusable` (exit code 4). Issue the token with the address the device reaches the coordinator at. Its key is made in the Secure Enclave unless given `--software-key`. A software key or words compared remotely keep the approval under the ceiling, so such a device's binding must be held to tiers whose ceremony is `auto` ([enrollment.md](spec/enrollment.md#ceiling)).
+The coordinator enrolls the same way, with `cerebryte-coordinator enroll`, bound to the `coordinator` role ([Operations](operations.md#the-coordinators-identity)). Clients need it: until it is enrolled, no session opens. An operator device enrolls with `cerebryte enroll --bundle - --id <id>`, given the id the token was issued for, run as the operator on their Mac, from a token for an `operator-device`, bound to the `operator-submit` role unless told otherwise ([cli.md](cli.md#enrollment)). Without `--coordinator` it sends to the coordinator address the bundle names, an IP address checked as `--coordinator` is, and says on standard error where it sends before it sends anything. Resumed without `--bundle`, it sends to the address it saved with its request, so it needs no `--coordinator`; a saved-address file that is not owner-only, or is a symbolic link, stops it as `state_directory_unusable` (exit code 4). Issue the token with the address the device reaches the coordinator at. Its key is made in the Secure Enclave unless given `--software-key`. A software key or words compared remotely keep the approval under the ceiling, so such a device's binding must be held to tiers whose ceremony is `auto` ([enrollment.md](spec/enrollment.md#ceiling)).
 
 ## 6. Verify the fleet
 

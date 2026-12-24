@@ -100,13 +100,17 @@ public final class UnservedConnections: Sendable {
 
 extension HTTPServerBuilder {
   /// HTTP/1.1 as `http1(configuration:)` serves it, with each connection accepted but never handed over to be served
-  /// closed and recorded in `unserved` (``ClosingUnservedConnections``).
+  /// closed and recorded in `unserved` (``ClosingUnservedConnections``), and each whose answers stall closed and
+  /// recorded in `stalls` (``ClosingStalledConnections``).
   public static func http1(
-    configuration: HTTP1Channel.Configuration, closingUnserved unserved: UnservedConnections
+    configuration: HTTP1Channel.Configuration, closingUnserved unserved: UnservedConnections,
+    closingStalled stalls: WriteStalls
   ) -> HTTPServerBuilder {
     .init { responder in
       ClosingUnservedConnections(
-        base: HTTP1Channel(responder: responder, configuration: configuration), unserved: unserved)
+        base: ClosingStalledConnections(
+          base: HTTP1Channel(responder: responder, configuration: configuration), stalls: stalls),
+        unserved: unserved)
     }
   }
 }

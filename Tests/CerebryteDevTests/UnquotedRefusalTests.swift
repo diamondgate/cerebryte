@@ -46,7 +46,9 @@ func aRefusedCommandLineNamesTheSubcommands() async throws {
   #expect(
     root.output.contains("Subcommands: fleet, roster, checkpoint, clock, enrollment."), "\(root.output)")
   let group = try await LaunchedExecutable.ran("cerebryte-dev", ["enrollment", key])
-  #expect(group.output.contains("Subcommands: prekey, token, pending, approve, deny."), "\(group.output)")
+  #expect(
+    group.output.contains("Subcommands: prekey, random-id, token, pending, approve, deny."), "\(group.output)"
+  )
 }
 
 /// A command's own refusals, and a missing value or argument, quote nothing, so they are shown as they were.

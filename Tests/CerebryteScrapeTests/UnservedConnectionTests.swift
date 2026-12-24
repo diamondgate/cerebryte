@@ -271,13 +271,13 @@ private struct FailingSetup: ServerChildChannel {
   #expect(log.lines("listener_connection_unserved").isEmpty)
 }
 
-/// Whether `application`'s server sets its connections up through ``ClosingUnservedConnections``. Building the server
-/// binds nothing.
+/// Whether `application`'s server sets its connections up through ``ClosingUnservedConnections``, with the bound on
+/// stalled answers inside it (``ClosingStalledConnections``). Building the server binds nothing.
 private func closesConnectionsLetGoUnserved(_ application: some ApplicationProtocol) throws -> Bool {
   let server = try application.server.buildServer(
     configuration: .init(), eventLoopGroup: application.eventLoopGroup, logger: Logger(label: "test"),
     responder: { _, _, _ in })
-  return server is Server<ClosingUnservedConnections<HTTP1Channel>>
+  return server is Server<ClosingUnservedConnections<ClosingStalledConnections<HTTP1Channel>>>
 }
 
 /// The scrape listener, the coordinator's and the worker's alike, closes a connection it lets go unserved.

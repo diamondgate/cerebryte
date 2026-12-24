@@ -358,10 +358,12 @@ func aSessionSettingOutOfRangeIsRefused(setting: SessionSettings.Setting) {
   #expect(try Serve.parse(stateDir).connectionSettings == ConnectionSettings())
   let defaults = ConnectionSettings()
   #expect(
-    [defaults.maximum, defaults.descriptorsReserved, defaults.requestReadSeconds, defaults.idleSeconds] == [
-      128, 64, 10, 30,
-    ])
+    [
+      defaults.maximum, defaults.descriptorsReserved, defaults.requestReadSeconds, defaults.idleSeconds,
+      defaults.writeStallSeconds,
+    ] == [128, 64, 10, 30, 30])
   #expect(ScrapeSettings().connectionsMaximum == 8)
+  #expect(ScrapeSettings().writeStallSeconds == 30)
 }
 
 /// Each connection setting is an option of its name in dashes, taken at each end of its range.
@@ -394,8 +396,9 @@ func aConnectionSettingOutOfRangeIsRefused(setting: ConnectionSettings.Setting) 
   #expect(
     ConnectionSettings.settings.map(\.name) == [
       "connections_max", "descriptors_reserved", "request_read_seconds", "connection_idle_seconds",
+      "write_stall_seconds",
     ])
-  #expect(ConnectionSettings.settings.map(\.range) == [16...4_096, 32...1_024, 1...60, 1...60])
+  #expect(ConnectionSettings.settings.map(\.range) == [16...4_096, 32...1_024, 1...60, 1...60, 1...60])
   #expect(ScrapeSettings.connectionsLimit.name == "metrics_scrape_connections_max")
   #expect(ScrapeSettings.connectionsLimit.range == 2...64)
 }
