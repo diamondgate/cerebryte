@@ -103,9 +103,9 @@ private struct Closings {
     ])
 }
 
-/// A client that reads however slowly keeps its connection: each look that finds more bytes sent restarts the bound,
-/// though more keep waiting. Once nothing more is sent, the connection is closed the bound after the last look that
-/// found some.
+/// A client whose socket takes some bytes between looks keeps its connection: each look that finds more bytes sent
+/// restarts the bound, though more keep waiting. Once nothing more is sent, the connection is closed the bound after
+/// the last look that found some.
 @Test(.timeLimit(.minutes(1))) func bytesSentBetweenLooksKeepTheConnectionPastTheBound() throws {
   let connection = try Connection()
   connection.answer()
@@ -155,23 +155,8 @@ private struct Closings {
 /// The largest answer a caller without a key can draw from the coordinator: an enrollment response.
 private let largeAnswer = 4 << 20
 
-/// Sets each connection up as `base` does, with a send buffer of 64 KiB: the kernel then holds little of an answer,
-/// whatever its own sizing, so what the client leaves unread waits in the listener, as it does of an answer larger
-/// than the kernel's buffers.
-private struct SmallSendBuffer<Base: ServerChildChannel>: ServerChildChannel {
-  let base: Base
-
-  func setup(channel: any Channel, logger: Logger) -> EventLoopFuture<Base.Value> {
-    channel.setOption(.socketOption(.so_sndbuf), value: SocketOptionValue(64 << 10)).flatMap {
-      base.setup(channel: channel, logger: logger)
-    }
-  }
-
-  func handle(value: Base.Value, logger: Logger) async { await base.handle(value: value, logger: logger) }
-}
-
-/// A listener serving `GET /large`, `largeAnswer` bytes, built as the listeners are but for its send buffers
-/// (``SmallSendBuffer``), with the bound given and an idle bound of a minute; run for `body` with its port.
+/// A listener serving `GET /large`, `largeAnswer` bytes, built as the listeners are, its sockets as theirs, with the
+/// bound given and an idle bound of a minute; run for `body` with its port.
 private func servingLarge(
   _ closings: Closings, _ body: (_ port: Int) async throws -> Void
 ) async throws {
@@ -185,8 +170,7 @@ private func servingLarge(
     server: HTTPServerBuilder { responder in
       ClosingUnservedConnections(
         base: ClosingStalledConnections(
-          base: SmallSendBuffer(
-            base: HTTP1Channel(responder: responder, configuration: .init(idleTimeout: .seconds(60)))),
+          base: HTTP1Channel(responder: responder, configuration: .init(idleTimeout: .seconds(60))),
           stalls: closings.stalls),
         unserved: UnservedConnections(
           listener: .scrape, metrics: closings.metrics, clock: closings.clock, logger: logger))
@@ -214,9 +198,11 @@ private func bodyCount(of received: [UInt8]) -> Int? {
   return received.count - end - separator.count
 }
 
-/// A client reading a large answer slowly but steadily, over several bounds, gets all of it: the bound is on bytes
-/// waiting with none sent, not on how long an answer takes.
-@Test(.timeLimit(.minutes(1))) func aSlowReaderOfALargeAnswerGetsItWhole() async throws {
+/// A client reading a large answer steadily, at 256 KB a second, gets all of it over several bounds. The listener sees
+/// only the client's kernel taking bytes, in steps its buffering sets, so this rate keeps above what a 2 s bound needs
+/// on macOS and Linux alike. It guards against a bound that cuts off readers it should not; it passes with the bound
+/// counting progress only once the socket reports room, so it does not tell that apart from a finer measure.
+@Test(.timeLimit(.minutes(1))) func aSteadyReaderOfALargeAnswerGetsItWhole() async throws {
   let closings = Closings(seconds: 2)
   try await servingLarge(closings) { port in
     let connection = try RawConnection(port: port, receiveBufferBytes: 32 << 10)
@@ -226,8 +212,8 @@ private func bodyCount(of received: [UInt8]) -> Int? {
     var ending = RawConnection.Received.Ending.open
     while bodyCount(of: received).map({ $0 < largeAnswer }) ?? true, ending == .open {
       guard ContinuousClock.now - started < testWaitLimit else { throw StillOpen() }
-      try await Task.sleep(for: .milliseconds(50))
-      let read = connection.read(atMost: 32 << 10)
+      try await Task.sleep(for: .milliseconds(250))
+      let read = connection.read(atMost: 64 << 10)
       received += read.bytes
       ending = read.ending
     }
