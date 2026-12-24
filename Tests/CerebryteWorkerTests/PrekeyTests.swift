@@ -93,6 +93,23 @@ private func verified(_ object: Data, by fleet: Fleet, under roster: VerifiedRos
   try await eventually { setup.log.entries("prekey_published").count == 1 }
 }
 
+/// A publication held back for a roster past the bound sends the same bytes again under the back-off, and is
+/// published once the coordinator holds it.
+@Test(.timeLimit(.minutes(1))) func aPublicationHeldBackIsSentAgain() async throws {
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  let stored = try #require(await engine.currentPrekey)
+  try await setup.heartbeatRound(
+    engine, reply: try setup.reply(rosters: try setup.chain(), prekeyID: .some(nil)))
+  let first = try await setup.transport.nextPublication()
+  first.answer(.heldBack)
+  try await setup.advanceSleeper(by: .seconds(60))
+  let again = try await setup.transport.nextPublication()
+  #expect(again.request.object == first.request.object)
+  again.answer(.prekeyHeld(stored.id))
+  try await eventually { setup.log.entries("prekey_published").count == 1 }
+}
+
 /// A retryable refusal sends the same bytes again under the back-off; a definitive one is logged, and the prekey is
 /// not sent again under the same roster.
 @Test(.timeLimit(.minutes(1))) func aRefusedPublicationIsRetriedOnlyWhenRetryable() async throws {

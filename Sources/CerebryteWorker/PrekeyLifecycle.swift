@@ -177,7 +177,7 @@ extension WorkerEngine {
           "prekey_publish_refused",
           metadata: ["prekey_id": "\(prekey.id.lowercased)", "reason": "\(problem.reason)"])
         return
-      case .unreachable, .notSent, .heartbeat, .offer, .noOffer, .accepted:
+      case .unreachable, .notSent, .heldBack, .heartbeat, .offer, .noOffer, .accepted:
         try await environment.clock.sleep(
           for: backoff.next(retryAfterSeconds: nil, random: environment.random))
       }

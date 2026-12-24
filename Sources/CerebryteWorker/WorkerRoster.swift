@@ -21,15 +21,15 @@ enum NodeStanding: Equatable, Sendable {
   var isOutOfService: Bool { self == .notActive || self == .notInRoster }
 }
 
-/// What the worker counted of the rosters delivered to it, until the metrics endpoint exports them as
-/// `roster_adoptions_total{source}`, `roster_rejections_total{source,reason}` and
-/// `roster_checkpoint_rejections_total{source,reason}`, all with source `heartbeat`.
+/// What the worker counted of the rosters delivered to it, by where they came from, until the metrics endpoint exports
+/// them as `roster_adoptions_total{source}`, `roster_rejections_total{source,reason}` and
+/// `roster_checkpoint_rejections_total{source,reason}`.
 struct RosterCounters: Equatable, Sendable {
-  var adoptions = 0
+  var adoptions: [WorkerRosterSource: Int] = [:]
   /// By reason.
-  var rejections: [String: Int] = [:]
+  var rejections: [WorkerRosterSource: [String: Int]] = [:]
   /// By reason.
-  var checkpointRejections: [String: Int] = [:]
+  var checkpointRejections: [WorkerRosterSource: [String: Int]] = [:]
 }
 
 /// The roster the worker checks everything the coordinator relays against, taken only from rosters and
@@ -73,21 +73,21 @@ struct WorkerRoster {
   }
 
   /// Adopts the rosters delivered, in order, stopping at the first refused, then the checkpoint once the worker
-  /// holds the roster it names. Whether the head moved.
-  mutating func receive(_ delivery: DeliveredRosters) -> Bool {
+  /// holds the roster it names, each counted and logged under `source`. Whether the head moved.
+  mutating func receive(_ delivery: DeliveredRosters, from source: WorkerRosterSource = .heartbeat) -> Bool {
     let before = held?.head.contentHash
     for encoded in delivery.rosters {
       do {
         let adoption = try store.adopt(encoded, onto: held)
         guard adoption.adopted, let adopted = adoption.held else { continue }
-        counters.adoptions += 1
-        logAdoption(of: adopted.head)
+        counters.adoptions[source, default: 0] += 1
+        logAdoption(of: adopted.head, from: source)
         hold(adopted)
       } catch .roster(let rejection) {
-        refused(rejection, of: encoded)
+        refused(rejection, of: encoded, from: source)
         break
       } catch {
-        logger.warning("roster_store_unavailable", metadata: ["source": "heartbeat"])
+        logger.warning("roster_store_unavailable", metadata: ["source": "\(source.rawValue)"])
         break
       }
     }
@@ -97,9 +97,9 @@ struct WorkerRoster {
       do {
         hold(try store.adoptCheckpoint(checkpoint, onto: current))
       } catch .checkpoint(let rejection) {
-        refused(rejection, of: checkpoint, checkpointOf: current.head)
+        refused(rejection, of: checkpoint, checkpointOf: current.head, from: source)
       } catch {
-        logger.warning("roster_store_unavailable", metadata: ["source": "heartbeat"])
+        logger.warning("roster_store_unavailable", metadata: ["source": "\(source.rawValue)"])
       }
     }
     return held?.head.contentHash != before
@@ -121,10 +121,11 @@ struct WorkerRoster {
   }
 
   /// Whether the worker may claim work: it stands active in a roster a checkpoint named within 24 hours.
-  func permitsClaims(at now: Int64) -> Bool {
-    guard let held, standing(at: now) == .active else { return false }
-    return held.staleness.permits(.other, at: now)
-  }
+  func permitsClaims(at now: Int64) -> Bool { standing(at: now) == .active && isFresh(at: now) }
+
+  /// Whether a checkpoint named the roster held within the bound the worker claims by, 24 hours, at `now`: the bound
+  /// its session with the coordinator is held to as well. False with no roster.
+  func isFresh(at now: Int64) -> Bool { held?.staleness.permits(.other, at: now) ?? false }
 
   /// Raises each staleness bound the roster has newly gone past; one the roster is back within can be raised
   /// again.
@@ -163,39 +164,42 @@ struct WorkerRoster {
     }
   }
 
-  private func logAdoption(of roster: VerifiedRoster) {
+  private func logAdoption(of roster: VerifiedRoster, from source: WorkerRosterSource) {
     logger.info(
       "roster_adopted",
       metadata: [
         "version": "\(roster.rosterVersion)", "epoch": "\(roster.document.epoch)",
-        "content_hash": "\(roster.contentHash.lowercaseHex)", "source": "heartbeat",
+        "content_hash": "\(roster.contentHash.lowercaseHex)", "source": "\(source.rawValue)",
         "development": "\(roster.acceptedUnderDevelopmentKey)",
       ])
   }
 
-  private mutating func refused(_ rejection: RosterRejection, of encoded: Data) {
-    counters.rejections[rejection.reason, default: 0] += 1
+  private mutating func refused(
+    _ rejection: RosterRejection, of encoded: Data, from source: WorkerRosterSource
+  ) {
+    counters.rejections[source, default: [:]][rejection.reason, default: 0] += 1
     logger.info(
-      "roster_delivery_refused", metadata: ["reason": "\(rejection.reason)", "source": "heartbeat"])
+      "roster_delivery_refused", metadata: ["reason": "\(rejection.reason)", "source": "\(source.rawValue)"])
     let assessment = store.assess(rejection, of: encoded, after: held?.head)
     let object = try? SignedObject(parsing: encoded)
     if assessment.raisesAlert, isFirstRaise(of: object) {
       let claimed = object.flatMap { try? JSONDecoder().decode(RosterDocument.self, from: $0.body) }
-      alerts(.rosterRefused(reason: rejection.reason, claimedVersion: claimed?.version))
+      alerts(.rosterRefused(reason: rejection.reason, claimedVersion: claimed?.version, source: source))
     }
     if let fork = assessment.fork { alerts(.rosterForkDetected(fork)) }
   }
 
   private mutating func refused(
-    _ rejection: RosterCheckpointRejection, of encoded: Data, checkpointOf head: VerifiedRoster
+    _ rejection: RosterCheckpointRejection, of encoded: Data, checkpointOf head: VerifiedRoster,
+    from source: WorkerRosterSource
   ) {
-    counters.checkpointRejections[rejection.reason, default: 0] += 1
+    counters.checkpointRejections[source, default: [:]][rejection.reason, default: 0] += 1
     logger.info(
       "roster_checkpoint_delivery_refused",
-      metadata: ["reason": "\(rejection.reason)", "source": "heartbeat"])
+      metadata: ["reason": "\(rejection.reason)", "source": "\(source.rawValue)"])
     let assessment = store.assess(rejection, of: encoded, checkpointOf: head)
     if assessment.raisesAlert, isFirstRaise(of: try? SignedObject(parsing: encoded)) {
-      alerts(.rosterCheckpointRefused(reason: rejection.reason, source: .heartbeat))
+      alerts(.rosterCheckpointRefused(reason: rejection.reason, source: source))
     }
     if let fork = assessment.fork { alerts(.rosterForkDetected(fork)) }
   }

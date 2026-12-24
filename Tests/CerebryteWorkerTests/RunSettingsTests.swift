@@ -85,6 +85,7 @@ private func expectRunHandsOver(_ settings: [(name: String, value: String)]) asy
     ("claim-wait-minimum-seconds", "2"), ("claim-wait-maximum-seconds", "26"),
     ("clock-skew-backoff-floor-seconds", "61"), ("clock-skew-backoff-cap-seconds", "901"),
     ("unknown-prekey-replacement-interval-seconds", "901"), ("metrics-report-interval-seconds", "61"),
+    ("stale-roster-session-maximum-age-seconds", "43199"),
     ("clock-offset-window", "9"), ("clock-offset-restart-floor-milliseconds", "6"),
     ("clock-offset-restart-drift-ppm", "501"), ("clock-offset-refuse-milliseconds", "5001"),
   ])

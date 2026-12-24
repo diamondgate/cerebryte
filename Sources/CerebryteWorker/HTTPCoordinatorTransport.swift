@@ -7,9 +7,10 @@ import Logging
 import OpenAPIRuntime
 import Synchronization
 
-/// The coordinator's control API, through the client generated from its OpenAPI description, over a loopback
-/// address. Sends each request once: anything but an answer the API defines is ``CoordinatorAnswer/unreachable``,
-/// or ``CoordinatorAnswer/notSent`` when the connection was never made, and the engine decides what to send again.
+/// The coordinator's control API outside a session, through the client generated from its OpenAPI description: the
+/// worker's claims and its enrollment (docs/spec/worker.md, "Sessions"). Sends each request once: anything but an
+/// answer the API defines is ``CoordinatorAnswer/unreachable``, or ``CoordinatorAnswer/notSent`` when the connection
+/// was never made, and the engine decides what to send again.
 public struct HTTPCoordinatorTransport: CoordinatorTransport {
   private let client: Client
   private let logger: Logger
@@ -38,7 +39,7 @@ public struct HTTPCoordinatorTransport: CoordinatorTransport {
 
   public func send(_ request: CoordinatorRequest) async -> CoordinatorAnswer {
     do {
-      let answer = try await answer(request)
+      let answer = try await Self.answer(request, from: client)
       outage.end()
       return answer
     } catch {
@@ -50,7 +51,11 @@ public struct HTTPCoordinatorTransport: CoordinatorTransport {
     }
   }
 
-  private func answer(_ request: CoordinatorRequest) async throws -> CoordinatorAnswer {
+  /// What `client` answers `request` with, as the API defines it: thrown for anything else. The same over HTTP and
+  /// inside a session.
+  static func answer(_ request: CoordinatorRequest, from client: some APIProtocol) async throws
+    -> CoordinatorAnswer
+  {
     let body = Components.RequestBodies.SignedObject
       .application_vnd_period_cerebryte_period_signed_hyphen_object(HTTPBody(request.object))
     switch request {
@@ -185,7 +190,7 @@ extension Operations.reportAttemptResult.Input.Path {
 }
 
 /// Whether the coordinator's last request went unanswered, shared by every request.
-private final class Outage: Sendable {
+final class Outage: Sendable {
   private let unanswered = Mutex(false)
 
   /// Marks a request unanswered; true for the first since the coordinator last answered.

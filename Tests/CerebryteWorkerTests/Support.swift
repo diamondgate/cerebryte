@@ -111,9 +111,40 @@ final class ScriptedTransport: CoordinatorTransport {
 
   private let pending = Mutex<[Pending]>([])
   private let sentCount = Mutex(0)
+  private let turn = Mutex<(held: Bool, waiting: [CheckedContinuation<Void, Never>])>((false, []))
 
   /// Every request sent so far.
   var sent: Int { sentCount.withLock { $0 } }
+
+  /// Holds back each request made in its turn, before it is made, until ``passTurn()``: as a request waits in a
+  /// session's turn behind another.
+  func holdTurn() { turn.withLock { $0.held = true } }
+
+  /// Lets every request held back be made, and holds back no more.
+  func passTurn() {
+    let waiting = turn.withLock { turn in
+      defer { turn = (false, []) }
+      return turn.waiting
+    }
+    for continuation in waiting { continuation.resume() }
+  }
+
+  /// Requests held back, waiting for their turn.
+  var turnsWaiting: Int { turn.withLock { $0.waiting.count } }
+
+  func send<Made: Sendable>(
+    making make: @Sendable () async throws -> (CoordinatorRequest, Made)
+  ) async throws -> (CoordinatorAnswer, Made) {
+    await withCheckedContinuation { continuation in
+      let waits = turn.withLock { turn in
+        if turn.held { turn.waiting.append(continuation) }
+        return turn.held
+      }
+      if !waits { continuation.resume() }
+    }
+    let (request, made) = try await make()
+    return (await send(request), made)
+  }
 
   func send(_ request: CoordinatorRequest) async -> CoordinatorAnswer {
     let id = UUID()

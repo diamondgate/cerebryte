@@ -32,6 +32,78 @@ import Testing
   try await value(of: Task { await running.value })
 }
 
+/// A heartbeat held back for a roster past the bound, since no session opens past it once the directory has answered
+/// with none fresher, says nothing of whether the coordinator can be reached: no outage is raised while the last
+/// heartbeat was held back, however long ago the coordinator last answered. One that goes unanswered with the roster
+/// stale raises it all the same.
+@Test(.timeLimit(.minutes(1))) func aHeartbeatWithheldForAStaleRosterRaisesNoOutage() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let threshold = WorkerAlertThresholds.standard.coordinatorUnreachableAfterSeconds
+  let raised = {
+    setup.alerts.all.filter { if case .coordinatorUnreachable = $0 { true } else { false } }
+  }
+  setup.fleet.clock.advance(by: TimeInterval(RosterStaleness.otherWorkBound + 1))
+  let round = Task { try await engine.heartbeat() }
+  try await setup.transport.nextHeartbeat().answer(.heldBack)
+  try await eventually { setup.clock.sleeperCount == 1 }
+  setup.clock.advance(by: .seconds(threshold + 1))
+  let unanswered = try await setup.transport.nextHeartbeat()
+  await engine.watch()
+  #expect(raised().isEmpty)
+  unanswered.answer(.unreachable)
+  try await eventually { setup.clock.sleeperCount == 1 }
+  await engine.watch()
+  #expect(raised() == [.coordinatorUnreachable(unansweredSeconds: threshold + 1)])
+  round.cancel()
+  await #expect(throws: CancellationError.self) { try await value(of: round) }
+}
+
+/// A worker that holds no roster raises the outage even for a heartbeat reported held back: with nothing held, no
+/// `roster_stale` would say why it goes quiet.
+@Test(.timeLimit(.minutes(1))) func aHeartbeatHeldBackWithNoRosterRaisesTheOutage() async throws {
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  let threshold = WorkerAlertThresholds.standard.coordinatorUnreachableAfterSeconds
+  let round = Task { try await engine.heartbeat() }
+  try await setup.transport.nextHeartbeat().answer(.heldBack)
+  try await eventually { setup.clock.sleeperCount == 1 }
+  setup.clock.advance(by: .seconds(threshold + 1))
+  let pending = try await setup.transport.nextHeartbeat()
+  await engine.watch()
+  #expect(setup.alerts.all == [.coordinatorUnreachable(unansweredSeconds: threshold + 1)])
+  pending.answer(.heldBack)
+  try await eventually { setup.clock.sleeperCount == 1 }
+  round.cancel()
+  await #expect(throws: CancellationError.self) { try await value(of: round) }
+}
+
+/// A heartbeat not sent for any other reason, such as a directory read or a handshake that got no answer, is an
+/// outage, with the roster stale or not: past the threshold it is raised. With the roster fresh, a heartbeat held back
+/// is one too, since only a roster past the bound holds one back.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [(true, .notSent), (false, .notSent), (false, .heldBack)] as [(Bool, CoordinatorAnswer)])
+func aHeartbeatNotSentForAnOutageRaisesIt(stale: Bool, answer: CoordinatorAnswer) async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let threshold = WorkerAlertThresholds.standard.coordinatorUnreachableAfterSeconds
+  if stale { setup.fleet.clock.advance(by: TimeInterval(RosterStaleness.otherWorkBound + 1)) }
+  let round = Task { try await engine.heartbeat() }
+  try await setup.transport.nextHeartbeat().answer(answer)
+  try await eventually { setup.clock.sleeperCount == 1 }
+  setup.clock.advance(by: .seconds(threshold + 1))
+  let pending = try await setup.transport.nextHeartbeat()
+  await engine.watch()
+  #expect(
+    setup.alerts.all.filter { if case .coordinatorUnreachable = $0 { true } else { false } }
+      == [.coordinatorUnreachable(unansweredSeconds: threshold + 1)])
+  pending.answer(answer)
+  try await eventually { setup.clock.sleeperCount == 1 }
+  round.cancel()
+  await #expect(throws: CancellationError.self) { try await value(of: round) }
+}
+
 /// `coordinator_unreachable` is raised once per outage, once no heartbeat has been answered for longer than the
 /// coordinator's suspect threshold; the outage's end is logged.
 @Test(

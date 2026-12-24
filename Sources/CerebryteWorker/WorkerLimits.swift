@@ -15,6 +15,8 @@ public struct WorkerLimits: Equatable, Sendable {
   public static let clockSkewBackoffCapRange: ClosedRange<Int64> = 60...3_600
   public static let unknownPrekeyReplacementIntervalRange: ClosedRange<Int64> = 60...86_400
   public static let metricsReportIntervalRange: ClosedRange<Int64> = 15...600
+  /// The coordinator's range for its `session_max_age_seconds`.
+  public static let staleRosterSessionMaximumAgeRange: ClosedRange<Int64> = 300...43_200
   public static let clockOffsetWindowRange = ClockOffsetEstimator.windowRange
   public static let clockOffsetRestartFloorRange = ClockOffsetTolerance.floorRange
   public static let clockOffsetRestartDriftRange = ClockOffsetTolerance.driftRange
@@ -40,6 +42,10 @@ public struct WorkerLimits: Equatable, Sendable {
   public let unknownPrekeyReplacementIntervalSeconds: Int64
   /// How often the worker sends the coordinator its metrics.
   public let metricsReportIntervalSeconds: Int64
+  /// How long after it opened the worker keeps its session while its roster is past the bound. The worker holds
+  /// the session to it itself: a coordinator a newer roster revoked, which the worker cannot learn of, need not
+  /// keep its own maximum age.
+  public let staleRosterSessionMaximumAgeSeconds: Int64
   /// The heartbeat exchanges the clock offset estimate is the narrowest of.
   public let clockOffsetWindow: Int64
   /// How far a sample's bounds may be from the estimate's, in milliseconds, plus parts per million of the time
@@ -55,6 +61,7 @@ public struct WorkerLimits: Equatable, Sendable {
     claimWaitMaximumSeconds: 25,
     clockSkewBackoffFloorSeconds: 60, clockSkewBackoffCapSeconds: 900,
     unknownPrekeyReplacementIntervalSeconds: 900, metricsReportIntervalSeconds: 60,
+    staleRosterSessionMaximumAgeSeconds: 43_200,
     clockOffsetWindow: ClockOffsetEstimator.defaultWindow,
     clockOffsetRestartFloorMilliseconds: ClockOffsetTolerance.defaultFloorMilliseconds,
     clockOffsetRestartDriftPpm: ClockOffsetTolerance.defaultDriftPartsPerMillion,
@@ -69,6 +76,7 @@ public struct WorkerLimits: Equatable, Sendable {
     clockSkewBackoffCapSeconds: Int64 = standard.clockSkewBackoffCapSeconds,
     unknownPrekeyReplacementIntervalSeconds: Int64 = standard.unknownPrekeyReplacementIntervalSeconds,
     metricsReportIntervalSeconds: Int64 = standard.metricsReportIntervalSeconds,
+    staleRosterSessionMaximumAgeSeconds: Int64 = standard.staleRosterSessionMaximumAgeSeconds,
     clockOffsetWindow: Int64 = standard.clockOffsetWindow,
     clockOffsetRestartFloorMilliseconds: Int64 = standard.clockOffsetRestartFloorMilliseconds,
     clockOffsetRestartDriftPpm: Int64 = standard.clockOffsetRestartDriftPpm,
@@ -91,6 +99,9 @@ public struct WorkerLimits: Equatable, Sendable {
       Self.unknownPrekeyReplacementIntervalRange)
     try Self.check(
       "metrics_report_interval_seconds", metricsReportIntervalSeconds, Self.metricsReportIntervalRange)
+    try Self.check(
+      "stale_roster_session_maximum_age_seconds", staleRosterSessionMaximumAgeSeconds,
+      Self.staleRosterSessionMaximumAgeRange)
     try Self.check("clock_offset_window", clockOffsetWindow, Self.clockOffsetWindowRange)
     try Self.check(
       "clock_offset_restart_floor_milliseconds", clockOffsetRestartFloorMilliseconds,
@@ -111,7 +122,9 @@ public struct WorkerLimits: Equatable, Sendable {
       clockSkewBackoffFloorSeconds: clockSkewBackoffFloorSeconds,
       clockSkewBackoffCapSeconds: clockSkewBackoffCapSeconds,
       unknownPrekeyReplacementIntervalSeconds: unknownPrekeyReplacementIntervalSeconds,
-      metricsReportIntervalSeconds: metricsReportIntervalSeconds, clockOffsetWindow: clockOffsetWindow,
+      metricsReportIntervalSeconds: metricsReportIntervalSeconds,
+      staleRosterSessionMaximumAgeSeconds: staleRosterSessionMaximumAgeSeconds,
+      clockOffsetWindow: clockOffsetWindow,
       clockOffsetRestartFloorMilliseconds: clockOffsetRestartFloorMilliseconds,
       clockOffsetRestartDriftPpm: clockOffsetRestartDriftPpm,
       clockOffsetRefuseMilliseconds: clockOffsetRefuseMilliseconds)
@@ -121,7 +134,8 @@ public struct WorkerLimits: Equatable, Sendable {
     unchecked retention: Int64, retryAfterCeilingSeconds: Int64, claimWaitMinimumSeconds: Int64,
     claimWaitMaximumSeconds: Int64, clockSkewBackoffFloorSeconds: Int64, clockSkewBackoffCapSeconds: Int64,
     unknownPrekeyReplacementIntervalSeconds: Int64, metricsReportIntervalSeconds: Int64,
-    clockOffsetWindow: Int64, clockOffsetRestartFloorMilliseconds: Int64, clockOffsetRestartDriftPpm: Int64,
+    staleRosterSessionMaximumAgeSeconds: Int64, clockOffsetWindow: Int64,
+    clockOffsetRestartFloorMilliseconds: Int64, clockOffsetRestartDriftPpm: Int64,
     clockOffsetRefuseMilliseconds: Int64
   ) {
     answeredResultRetentionSeconds = retention
@@ -132,6 +146,7 @@ public struct WorkerLimits: Equatable, Sendable {
     self.clockSkewBackoffCapSeconds = clockSkewBackoffCapSeconds
     self.unknownPrekeyReplacementIntervalSeconds = unknownPrekeyReplacementIntervalSeconds
     self.metricsReportIntervalSeconds = metricsReportIntervalSeconds
+    self.staleRosterSessionMaximumAgeSeconds = staleRosterSessionMaximumAgeSeconds
     self.clockOffsetWindow = clockOffsetWindow
     self.clockOffsetRestartFloorMilliseconds = clockOffsetRestartFloorMilliseconds
     self.clockOffsetRestartDriftPpm = clockOffsetRestartDriftPpm
@@ -155,6 +170,7 @@ public struct WorkerLimits: Equatable, Sendable {
       ("clock_skew_backoff_cap_seconds", clockSkewBackoffCapSeconds),
       ("unknown_prekey_replacement_interval_seconds", unknownPrekeyReplacementIntervalSeconds),
       ("metrics_report_interval_seconds", metricsReportIntervalSeconds),
+      ("stale_roster_session_maximum_age_seconds", staleRosterSessionMaximumAgeSeconds),
       ("clock_offset_window", clockOffsetWindow),
       ("clock_offset_restart_floor_milliseconds", clockOffsetRestartFloorMilliseconds),
       ("clock_offset_restart_drift_ppm", clockOffsetRestartDriftPpm),

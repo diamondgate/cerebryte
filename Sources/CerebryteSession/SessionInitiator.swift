@@ -31,15 +31,28 @@ public final class SessionInitiator: Sendable {
     identity: SessionIdentity, responder: String, roster: VerifiedRoster, highestEpochSeen: UInt64,
     clock: any VerifyingClock & SigningClock, monotonic: any Clock<Duration> = ContinuousClock()
   ) throws(SessionRejection) {
-    let start = HandshakeStart(clock: clock, monotonic: monotonic)
+    try self.init(
+      identity: identity, responder: responder, roster: roster, highestEpochSeen: highestEpochSeen,
+      clock: clock, signingClock: clock, monotonic: monotonic)
+  }
+
+  /// - Parameters:
+  ///   - clock: what the accept is judged by.
+  ///   - signingClock: what the hello and the finish are issued at, and the clock offset measured from.
+  public convenience init(
+    identity: SessionIdentity, responder: String, roster: VerifiedRoster, highestEpochSeen: UInt64,
+    clock: any VerifyingClock, signingClock: any SigningClock,
+    monotonic: any Clock<Duration> = ContinuousClock()
+  ) throws(SessionRejection) {
+    let start = HandshakeStart(clock: signingClock, monotonic: monotonic)
     let key = try generateEphemeralKey()
     let hello = try identity.sign(
       .sessionHello, body: SessionHelloBody(responder: responder, publicKey: key.publicKey.rawRepresentation),
-      audience: SessionHandshake.audience, roster: roster, clock: clock)
+      audience: SessionHandshake.audience, roster: roster, clock: signingClock)
     self.init(
       hello: hello, responder: responder, identity: identity,
       verifier: HandshakeVerifier(roster: roster, highestEpochSeen: highestEpochSeen, clock: clock),
-      signingClock: clock, start: start, ephemeral: key)
+      signingClock: signingClock, start: start, ephemeral: key)
   }
 
   /// From a hello already signed with `ephemeral`, made at `start`.

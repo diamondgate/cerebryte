@@ -55,7 +55,8 @@ public enum WorkerStartup {
   /// directory with no node id and no trust file enrolls first, from the bundle `enroll` hands over, which may take
   /// as long as the operator does. The engine judges time by the clock guard `clocks` makes on the worker's
   /// database, which a clock behind its mark still opens. Logs `worker_started`, or `roster_load_failed` when the
-  /// chain fails. The worker's metrics start here, once it is enrolled, stamped at raw time.
+  /// chain fails. The worker's metrics start here, once it is enrolled, stamped at raw time. Its heartbeats and
+  /// reports travel in a session with the coordinator, and its claims and enrollment outside it.
   public static func open(
     stateDirectory: String, coordinator: CoordinatorAddress, systemReserveBytes: Int64?,
     alertThresholds: WorkerAlertThresholds, limits: WorkerLimits, detector: some CapacityDetector,
@@ -63,7 +64,7 @@ public enum WorkerStartup {
   ) async throws(WorkerStartupError) -> WorkerEngine {
     try await open(
       stateDirectory: stateDirectory, coordinator: coordinator,
-      transport: HTTPCoordinatorTransport(
+      transport: SessionCoordinatorTransport(
         address: coordinator, claimWaitMaximumSeconds: limits.claimWaitMaximumSeconds, logger: logger),
       systemReserveBytes: systemReserveBytes, alertThresholds: alertThresholds, limits: limits,
       detector: detector, memory: memory, clocks: clocks, clock: clock, logger: logger)
@@ -198,9 +199,9 @@ extension WorkerAlert {
 
   var metadata: Logger.Metadata {
     switch self {
-    case .rosterRefused(let reason, let claimedVersion):
+    case .rosterRefused(let reason, let claimedVersion, let source):
       [
-        "reason": "\(reason)", "source": "\(WorkerRosterSource.heartbeat.rawValue)",
+        "reason": "\(reason)", "source": "\(source.rawValue)",
         "claimed_version": "\(claimedVersion.map(String.init) ?? "none")",
       ]
     case .rosterCheckpointRefused(let reason, let source):
