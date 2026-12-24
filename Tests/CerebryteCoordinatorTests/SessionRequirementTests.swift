@@ -230,7 +230,8 @@ func outsideASessionEachSignedOperationThatMustTravelInOneIsRefusedBeforeItsBody
 }
 
 /// On a listener bound beyond loopback, over HTTP, outside a session, every route but the decided ones is refused 401
-/// `session_required`, as on loopback: where the coordinator listens changes nothing it answers.
+/// `session_required`, as on loopback, and the decided ones are answered as the direct listener's, never refused as a
+/// relay's: where the coordinator listens changes nothing it answers.
 @Test(
   .timeLimit(.minutes(1)),
   .enabled(if: addressBeyondLoopback() != nil, "this host has no address beyond loopback to listen on"))
@@ -262,6 +263,8 @@ func onADirectListenerOnlyTheDecidedOperationsAreAnsweredOutsideASession() async
     if reason == "session_required" {
       #expect(response.status == .unauthorized, "\(rule.operation)")
     } else {
+      // Answered as the direct listener's: a request given no origin would be refused as a relay's.
+      #expect(reason != "transport_not_allowed", "\(rule.operation)")
       answered.insert(rule.operation)
     }
   }
