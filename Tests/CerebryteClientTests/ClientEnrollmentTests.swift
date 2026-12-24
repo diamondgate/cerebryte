@@ -213,7 +213,7 @@ private func enroll(
   #expect(entry.kind == .operatorDevice)
   #expect(entry.identityKey.protection == KeyProtection(mldsa: .software, ecdsa: .software))
   #expect(entry.presenceKey == nil)
-  #expect(NodeKey.storage(in: enrolling.directory.path) == .software)
+  #expect(try NodeKey.storage(in: enrolling.directory.path) == .software)
   #expect(enrolling.log.entries("enrollment_completed").count == 1)
   #expect(
     enrolling.log.entries("roster_adopted").map { $0.metadata["source"] } == ["enrollment", "enrollment"])
@@ -361,7 +361,7 @@ func anOperatorDeviceWithAHardwareKeyEnrollsAtItsConsoleAboveTheCeiling() async 
   try enrolling.approve(received)
   #expect(try await enrolling.settle(&enrollment) == .enrolled)
 
-  #expect(NodeKey.storage(in: enrolling.directory.path) == .hardware)
+  #expect(try NodeKey.storage(in: enrolling.directory.path) == .hardware)
   let client = try enrolling.client()
   let entry = try #require(client.roster.held.head.document.identities.first { $0.id == "laptop-5" })
   #expect(entry.identityKey.protection == KeyProtection(mldsa: .hardware, ecdsa: .hardware))

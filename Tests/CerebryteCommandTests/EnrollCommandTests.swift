@@ -272,7 +272,7 @@ func enrollPrintsTheWordsAndLeavesTheClientEnrolled() async throws {
   #expect(lines.contains("If the first six match, type the last six at the authority to approve."))
   #expect(lines.last == "Enrolled as laptop-5, an operator device, at roster version 2.")
   #expect(try enrolling.parent.mode(of: enrolling.state) == 0o700)
-  #expect(NodeKey.storage(in: enrolling.state) == .software)
+  #expect(try NodeKey.storage(in: enrolling.state) == .software)
 
   let again = await enrolling.run(
     ["enroll", "--bundle", "-", "--id", Enrolling.id], input: [enrolling.bundle.line])
@@ -406,7 +406,7 @@ func enrollMakesTheKeyInTheSecureEnclaveByDefault() async throws {
   _ = try await approved
   #expect(ran.status == 0)
   #expect(ran.output.hasSuffix("Enrolled as laptop-5, an operator device, at roster version 2.\n"))
-  #expect(NodeKey.storage(in: enrolling.state) == .hardware)
+  #expect(try NodeKey.storage(in: enrolling.state) == .hardware)
 }
 
 /// The bundle holds a single-use token: never a value on the command line, which other users can see; a file
