@@ -1,4 +1,5 @@
 import CerebryteCoordinator
+import CerebryteCore
 import CerebryteJobs
 import CerebryteMetrics
 import CerebryteTestSupport
@@ -25,7 +26,8 @@ import Testing
 // The coordinator listens on one IP address of its Mac, written literally: a loopback address, or one address beyond
 // loopback, by the rules a client names its coordinator by (docs/operations.md, "Coordinator settings").
 
-/// A loopback address keeps the listener to this Mac; the address of any one host beyond it is a direct listener.
+/// A loopback address keeps the listener to this Mac; the address of any one host beyond it is a direct listener,
+/// held by an interface of the Mac.
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
@@ -37,7 +39,8 @@ import Testing
     ("2001:DB8::10", .direct), ("fd00::1", .direct),
   ])
 func oneAddressOfOneHostIsListenedOn(host: String, scope: CoordinatorServer.ListenerHost.Scope) throws {
-  let listener = try CoordinatorServer.ListenerHost(host)
+  let held = InterfaceAddresses(held: [try #require(AddressLiteral(host))], broadcast: [])
+  let listener = try CoordinatorServer.ListenerHost(host, interfaces: held)
   #expect(listener.host == host)
   #expect(listener.scope == scope)
 }
@@ -69,6 +72,52 @@ func anythingButOneAddressOfOneHostIsRefused(host: String, reason: CoordinatorSe
   }
 }
 
+/// An address of one host is listened on only when an interface of the Mac holds it and it is no network's broadcast
+/// address: a listener bound to one it does not hold fails to start, and one bound to a broadcast address hears
+/// nothing meant for it.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    ("10.0.0.255", CoordinatorServer.RefusedHost.Reason.broadcast), ("10.0.0.9", .notHeld),
+    ("127.0.0.2", .notHeld), ("2001:db8::11", .notHeld), ("::1", .notHeld),
+  ])
+func anAddressNoInterfaceHoldsIsRefused(host: String, reason: CoordinatorServer.RefusedHost.Reason) throws {
+  let interfaces = InterfaceAddresses(
+    held: try ["10.0.0.8", "10.0.0.255", "127.0.0.1", "2001:db8::10"].map {
+      try #require(AddressLiteral($0))
+    },
+    broadcast: [try #require(AddressLiteral("10.0.0.255"))])
+  #expect(throws: CoordinatorServer.RefusedHost(host: host, reason: reason)) {
+    try CoordinatorServer.ListenerHost(host, interfaces: interfaces)
+  }
+  #expect(try CoordinatorServer.ListenerHost("10.0.0.8", interfaces: interfaces).scope == .direct)
+}
+
+/// This Mac's own interfaces, read as they are: its loopback address is held, a documentation address and a
+/// link-local address with no zone are not, and the broadcast address of a network it is on is refused as one.
+@Test(.timeLimit(.minutes(1))) func theMacsOwnInterfacesSayWhatIsHeld() throws {
+  #expect(try CoordinatorServer.ListenerHost("127.0.0.1").scope == .loopback)
+  for host in ["192.0.2.10", "fe80::1"] {
+    #expect(throws: CoordinatorServer.RefusedHost(host: host, reason: .notHeld)) {
+      try CoordinatorServer.ListenerHost(host)
+    }
+  }
+  if let direct = addressBeyondLoopback() {
+    #expect(try CoordinatorServer.ListenerHost(direct).scope == .direct)
+  }
+  // An interface's link-local address is bound only with its zone id, so none is taken as held.
+  let linkLocal = InterfaceAddresses.ofThisHost().held.filter { address in
+    guard case .ipv6(let bytes) = address else { return false }
+    return bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80
+  }
+  #expect(linkLocal.isEmpty)
+  if let broadcast = broadcastAddressOfThisHost() {
+    #expect(throws: CoordinatorServer.RefusedHost(host: broadcast, reason: .broadcast)) {
+      try CoordinatorServer.ListenerHost(broadcast)
+    }
+  }
+}
+
 /// Each refusal names the host it was given and says what the listener takes instead.
 @Test(
   .timeLimit(.minutes(1)),
@@ -96,23 +145,34 @@ func anythingButOneAddressOfOneHostIsRefused(host: String, reason: CoordinatorSe
       "--host is 224.0.0.1, which is not the address of one host: multicast and broadcast addresses, 0.0.0.0/8 "
         + "and IPv4 addresses written as IPv6 are refused"
     ),
-  ])
+    (
+      CoordinatorServer.RefusedHost(host: "10.0.0.255", reason: .broadcast),
+      "--host is 10.0.0.255, the broadcast address of a network of this Mac; give the Mac's own address on it"
+    ),
+    (
+      CoordinatorServer.RefusedHost(host: "192.0.2.10", reason: .notHeld),
+      "--host is 192.0.2.10, which no interface of this Mac holds: give the address of an interface that is up, "
+        + "other than a link-local one, which needs a zone id"
+    ),
+  ] as [(CoordinatorServer.RefusedHost, String)])
 func aRefusedHostSaysWhatTheListenerTakes(refusal: CoordinatorServer.RefusedHost, message: String) {
   #expect(refusal.description == message)
 }
 
-/// The application is made only for a host the listener takes, beyond loopback as on it; building it binds nothing.
+/// The application is made only for a host the listener takes, beyond loopback as on it, and held by an interface of
+/// this Mac; building it binds nothing.
 @Test(.timeLimit(.minutes(1)))
 func theApplicationIsMadeOnlyForAHostTheListenerTakes() throws {
   let coordinator = try Coordinator()
-  #expect(throws: CoordinatorServer.RefusedHost(host: "0.0.0.0", reason: .everyInterface)) {
-    _ = try coordinator.application(.init(host: "0.0.0.0"))
+  for refusal in [
+    CoordinatorServer.RefusedHost(host: "0.0.0.0", reason: .everyInterface),
+    CoordinatorServer.RefusedHost(host: "localhost", reason: .notAnAddressLiteral),
+    CoordinatorServer.RefusedHost(host: "192.0.2.10", reason: .notHeld),
+  ] {
+    #expect(throws: refusal) { _ = try coordinator.application(.init(host: refusal.host)) }
   }
-  #expect(throws: CoordinatorServer.RefusedHost(host: "localhost", reason: .notAnAddressLiteral)) {
-    _ = try coordinator.application(.init(host: "localhost"))
-  }
-  _ = try coordinator.application(.init(host: "::1"))
-  _ = try coordinator.application(.init(host: "192.0.2.10"))
+  _ = try coordinator.application(.init(host: "127.0.0.1"))
+  if let direct = addressBeyondLoopback() { _ = try coordinator.application(.init(host: direct)) }
 }
 
 /// Once it listens, the API's listener logs `listener_started` with its scope, and never its address or port.

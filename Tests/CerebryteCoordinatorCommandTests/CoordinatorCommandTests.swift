@@ -301,10 +301,10 @@ func theRemovedSessionsSettingIsRefusedWithWhatBecameOfIt(value: String) {
 
 // MARK: - listener
 
-/// `serve` listens on one IP address, loopback by default; one beyond loopback is taken as well.
+/// `serve` listens on one IP address of this Mac, loopback by default; one beyond loopback is taken as well.
 @Test(.timeLimit(.minutes(1))) func serveListensOnOneAddress() throws {
   #expect(try Serve.parse(stateDir).host == "127.0.0.1")
-  for host in ["::1", "192.168.1.10", "2001:db8::10"] {
+  for host in ["::1"] + [addressBeyondLoopback()].compactMap({ $0 }) {
     #expect(try Serve.parse(stateDir + ["--host", host]).host == host)
   }
 }
@@ -314,6 +314,7 @@ func theRemovedSessionsSettingIsRefusedWithWhatBecameOfIt(value: String) {
   .timeLimit(.minutes(1)),
   arguments: [
     "0.0.0.0", "::", "localhost", "coordinator.example", "224.0.0.1", "::ffff:192.168.1.10", "::1%lo0",
+    "192.0.2.10", "fe80::1",
   ])
 func serveRefusesAHostTheListenerRefuses(host: String) throws {
   let refusal = try #require(throws: CoordinatorServer.RefusedHost.self) {

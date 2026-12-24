@@ -5,8 +5,10 @@ extension CoordinatorServer {
   /// literally, by the rules a client names its coordinator by (``AddressLiteral``). A loopback address keeps the
   /// listener to this host; any other address of one host is a single interface beyond it. Nothing else is bound: no
   /// wildcard, which would listen on every interface, including ones nobody meant, and no name, which says nothing of
-  /// the interface it would be. Sessions are required wherever it listens, so where it listens changes who can reach
-  /// it, never what it answers outside a session, and nothing is judged by a caller's address.
+  /// the interface it would be. It must be an address an interface of this host that is up holds, and no network's
+  /// broadcast address, so a host the listener would bind to and hear nothing on is refused before anything starts.
+  /// Sessions are required wherever it listens, so where it listens changes who can reach it, never what it answers
+  /// outside a session, and nothing is judged by a caller's address.
   public struct ListenerHost: Equatable, Sendable {
     /// What a listener on the host reaches: `loopback`, this host alone, or `direct`, one interface beyond it. The
     /// `scope` of `listener_started`.
@@ -17,7 +19,8 @@ extension CoordinatorServer {
     public let host: String
     public let scope: Scope
 
-    public init(_ host: String) throws(RefusedHost) {
+    /// `host`, checked against the addresses `interfaces` hold: this host's, as they are now, unless told otherwise.
+    public init(_ host: String, interfaces: InterfaceAddresses = .ofThisHost()) throws(RefusedHost) {
       guard let literal = AddressLiteral(host) else {
         let unzoned = host.split(separator: "%", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
         let reason: RefusedHost.Reason =
@@ -26,6 +29,8 @@ extension CoordinatorServer {
       }
       guard !literal.isUnspecified else { throw RefusedHost(host: host, reason: .everyInterface) }
       guard literal.isOneHost else { throw RefusedHost(host: host, reason: .notOneHost) }
+      guard !interfaces.broadcast.contains(literal) else { throw RefusedHost(host: host, reason: .broadcast) }
+      guard interfaces.held.contains(literal) else { throw RefusedHost(host: host, reason: .notHeld) }
       self.host = host
       scope = literal.isLoopback ? .loopback : .direct
     }
@@ -43,6 +48,10 @@ extension CoordinatorServer {
       /// Not the address of one host: in 0.0.0.0/8, multicast, the IPv4 broadcast address, or an IPv4 address written
       /// as IPv6.
       case notOneHost
+      /// The broadcast address of one of this host's networks, which every host on it hears.
+      case broadcast
+      /// An address no interface of this host that is up holds, or a link-local one, which it holds only with a zone.
+      case notHeld
     }
 
     public let host: String
@@ -65,6 +74,11 @@ extension CoordinatorServer {
       case .notOneHost:
         "--host is \(host), which is not the address of one host: multicast and broadcast addresses, 0.0.0.0/8 "
           + "and IPv4 addresses written as IPv6 are refused"
+      case .broadcast:
+        "--host is \(host), the broadcast address of a network of this Mac; give the Mac's own address on it"
+      case .notHeld:
+        "--host is \(host), which no interface of this Mac holds: give the address of an interface that is up, "
+          + "other than a link-local one, which needs a zone id"
       }
     }
   }

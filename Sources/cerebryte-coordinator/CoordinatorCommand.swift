@@ -125,9 +125,10 @@ struct Serve: AsyncParsableCommand {
 
   @Option(
     help: """
-      The one address to listen on, an IP address of this Mac written out: a loopback address, in 127.0.0.0/8 or \
-      ::1, or one beyond loopback, such as 192.0.2.10 or 2001:db8::10. Names, localhost among them, wildcards \
-      (0.0.0.0, ::), multicast and broadcast addresses, IPv4 addresses written as IPv6, and zone ids are refused.
+      The one address to listen on, an IP address an interface of this Mac that is up holds, written out: a \
+      loopback address, such as 127.0.0.1 or ::1, or one beyond loopback, such as 192.0.2.10 or 2001:db8::10. \
+      Names, localhost among them, wildcards (0.0.0.0, ::), multicast and broadcast addresses, IPv4 addresses \
+      written as IPv6, zone ids, and addresses no interface holds, link-local ones among them, are refused.
       """)
   var host = CoordinatorServer.defaultHost
 
