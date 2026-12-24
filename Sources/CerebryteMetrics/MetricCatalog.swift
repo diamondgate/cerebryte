@@ -134,6 +134,12 @@ public enum MetricCatalog {
   public static let nodeClockRefusedShareFiring = MetricFamily(
     "node_clock_refused_share_firing", .gauge,
     "1 from a raise of clock_offset_refused_share until it clears, 0 otherwise.")
+  public static let nodeClockUnmeasuredNodes = MetricFamily(
+    "node_clock_unmeasured_nodes", .gauge,
+    "Alive nodes left unmeasured longer than clock_offset_unmeasured_after_seconds.")
+  public static let nodeClockUnmeasuredFiring = MetricFamily(
+    "node_clock_unmeasured_firing", .gauge,
+    "1 from a raise of clock_unmeasured_nodes until it clears, 0 otherwise.")
   public static let nodeClockOffsetWithheldTotal = MetricFamily(
     "node_clock_offset_withheld_total", .counter,
     "Claims and starts refused, and offers and waiting claims ended, for the node's clock standing.",
@@ -378,7 +384,8 @@ public enum MetricCatalog {
     nodeProtocolViolationsTotal, nodeCapacityMemoryBytes, nodeCapacityCpuMillis, nodeMetricsReportsTotal,
     nodeMetricsReportAgeSeconds, nodeMetricsSamplesDroppedTotal, nodeMetricsRunChangesTotal,
     nodeClockOffsetSeconds, nodeClockOffsetBoundSeconds, nodeClockSamplesTotal, nodeClockStanding,
-    nodeClockStandings, nodeClockRefusedShareFiring, nodeClockOffsetWithheldTotal,
+    nodeClockStandings, nodeClockRefusedShareFiring, nodeClockUnmeasuredNodes, nodeClockUnmeasuredFiring,
+    nodeClockOffsetWithheldTotal,
     nodeHeartbeatsCreditedTotal,
     nodeHeartbeatCreditFailuresTotal, storeErrorsTotal,
     authzDecisionsTotal, authzRosterVersion, authzRosterAgeSeconds, rosterEpoch, rosterChainLength,

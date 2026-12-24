@@ -216,6 +216,23 @@ func aClockOffsetRestartFloorInRangeIsTaken(floor: Int64) throws {
   }
 }
 
+@Test(.timeLimit(.minutes(1)), arguments: [30, 60, 3_600] as [Int64])
+func anUnmeasuredTimeInRangeIsTaken(seconds: Int64) throws {
+  #expect(try Serve.parse(stateDir).clockOffsetUnmeasuredAfterSeconds == 60)
+  let parsed = try Serve.parse(stateDir + ["--clock-offset-unmeasured-after-seconds", "\(seconds)"])
+  #expect(parsed.clockOffsetUnmeasuredAfterSeconds == seconds)
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [29, 3_601] as [Int64])
+func anUnmeasuredTimeOutOfRangeIsRefused(seconds: Int64) {
+  #expect {
+    try Serve.parse(stateDir + ["--clock-offset-unmeasured-after-seconds=\(seconds)"])
+  } throws: { error in
+    Serve.message(for: error)
+      == "clock_offset_unmeasured_after_seconds is \(seconds); it must be from 30 to 3600"
+  }
+}
+
 @Test(.timeLimit(.minutes(1)), arguments: [0, 1_001] as [Int64])
 func aClockOffsetRestartFloorOutOfRangeIsRefused(floor: Int64) {
   #expect {

@@ -36,6 +36,7 @@ private func queueAlert(_ token: AlertLabel) -> QueueAlert? {
   case .clockOffsetRefused: .clockOffsetRefused(node: Fleet.mac, figures: figures)
   case .clockOffsetRefusedShare:
     .clockOffsetRefusedShare(refused: 3, measured: 4, medianOffsetMilliseconds: 7_200)
+  case .clockUnmeasuredNodes: .clockUnmeasuredNodes(nodes: 2)
   case .coordinatorUnreachable, .attemptsFencedRepeatedly, .clockSkewSuspected, .identityKeyMismatch,
     .cancelRefused, .resultDeliveryUnconfirmed, .prekeyUnpublished, .prekeyChurn, .payloadUnsealFailed,
     .sessionFrameRejected, .sessionHandshakeRefusals, .sessionCapacityReached, .sessionSuiteBelowFloor,
@@ -70,7 +71,7 @@ private func registry() -> MetricRegistry { MetricRegistry(role: .coordinator, n
   for token in AlertLabel.allCases {
     if let alert = queueAlert(token) { #expect(alert.token == token) }
   }
-  #expect(everyQueueAlert.count == 15)
+  #expect(everyQueueAlert.count == 16)
 }
 
 /// The share alert says the coordinator's own clock may be the one wrong, and where to look, with the counts and the
@@ -150,5 +151,30 @@ func theRefusedShareAlertPointsAtTheCoordinatorsOwnClock(median: Int64?, logged:
         "roster_version": "3", "alert": "true",
       ],
       ["roster_version": "4", "alert": "true"],
+    ])
+}
+
+@Test(.timeLimit(.minutes(1))) func theUnmeasuredAlertCarriesItsCountAndWhatToDo() {
+  let log = CapturedLog()
+  sink(log, registry()).queueAlerts(.clockUnmeasuredNodes(nodes: 2))
+  #expect(log.all.first?.1 == "clock_unmeasured_nodes")
+  #expect(
+    log.all.first?.2.mapValues { "\($0)" } == [
+      "alert": "true", "nodes": "2",
+      "fix": "these nodes get no work: find each in the node_clock_unmeasured lines (docs/operations.md, "
+        + "\"Clock offset limits\")",
+    ])
+}
+
+@Test(.timeLimit(.minutes(1))) func theUnmeasuredNoticesAreLoggedUnderTheirTokens() {
+  let log = CapturedLog()
+  let notices = CoordinatorServer.noticeLogger(Logger(label: "test") { _ in log })
+  notices(.nodeClockUnmeasured(node: Fleet.mac, unmeasuredSeconds: 75, afterSeconds: 60))
+  notices(.clockUnmeasuredNodesCleared)
+  #expect(log.all.map(\.1) == ["node_clock_unmeasured", "clock_unmeasured_nodes_cleared"])
+  #expect(log.all.map(\.0) == [.warning, .info])
+  #expect(
+    log.all.first?.2.mapValues { "\($0)" } == [
+      "node_id": "\(Fleet.mac)", "unmeasured_seconds": "75", "after_seconds": "60",
     ])
 }

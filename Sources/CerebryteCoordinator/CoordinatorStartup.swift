@@ -40,8 +40,9 @@ extension CoordinatorServer {
   /// its mark still opens. An empty store starts with no roster, answering `roster_unavailable` until the first
   /// roster is published. `enrollmentLogWindow`, `nodeWithoutPrekeyAfter`, `clockRefusalsExclusionThreshold`,
   /// `nodeMetricsStaleAfter`, `exportsNodeReports`, `clockOffsetWindow`, `clockOffsetRestartFloor`,
-  /// `clockOffsetRestartDriftPPM` and `clockOffsetLimits` are passed to `JobQueue.init`, and each one not at its
-  /// default, as the queue takes it, or of the clock guard's settings, is logged as `coordinator_setting_changed`.
+  /// `clockOffsetRestartDriftPPM`, `clockOffsetLimits` and `clockUnmeasuredAfter` are passed to
+  /// `JobQueue.init`, and each one not at its default, as the queue takes it, or of the clock guard's
+  /// settings, is logged as `coordinator_setting_changed`.
   public static func openQueue(
     stateDirectory: String, clocks: NodeClocks, sleeper: any Clock<Duration>,
     alerts: @escaping @Sendable (QueueAlert) -> Void,
@@ -53,7 +54,8 @@ extension CoordinatorServer {
     clockOffsetWindow: Int64 = JobQueue.defaultClockOffsetWindow,
     clockOffsetRestartFloor: Int64 = JobQueue.defaultClockOffsetRestartFloor,
     clockOffsetRestartDriftPPM: Int64 = JobQueue.defaultClockOffsetRestartDriftPPM,
-    clockOffsetLimits: ClockOffsetLimitSettings = .defaults
+    clockOffsetLimits: ClockOffsetLimitSettings = .defaults,
+    clockUnmeasuredAfter: Int64 = JobQueue.defaultClockUnmeasuredAfter
   ) async throws(CoordinatorStartupError) -> OpenedQueue {
     let trust: FleetTrust
     let database: Database
@@ -85,6 +87,7 @@ extension CoordinatorServer {
       exportsNodeReports: exportsNodeReports, clockOffsetWindow: clockOffsetWindow,
       clockOffsetRestartFloor: clockOffsetRestartFloor,
       clockOffsetRestartDriftPPM: clockOffsetRestartDriftPPM, clockOffsetLimits: clockOffsetLimits,
+      clockUnmeasuredAfter: clockUnmeasuredAfter,
       elapsed: { clockGuard.elapsed },
       latestClockReset: { clockGuard.latestReset })
     warnOfChangedSettings(
@@ -104,6 +107,10 @@ extension CoordinatorServer {
         (
           "clock_offset_restart_drift_ppm", queue.clockOffsets.tolerance.driftPartsPerMillion,
           JobQueue.defaultClockOffsetRestartDriftPPM
+        ),
+        (
+          "clock_offset_unmeasured_after_seconds", queue.clockUnmeasuredAfter,
+          JobQueue.defaultClockUnmeasuredAfter
         ),
       ] + queue.clockOffsetLimits.values + clockGuard.settings.values, logger: logger)
     warnOfChangedSettings(
