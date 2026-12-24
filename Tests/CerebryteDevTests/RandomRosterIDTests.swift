@@ -43,7 +43,7 @@ private struct PrintedToken {
 
 /// The built `cerebryte-dev`, as an operator runs it: two tokens issued without `--id` print two random ids, which
 /// the record names too, and a node that requests under the first, with the bundle printed beside it, is approved
-/// into the next roster under that id.
+/// into the next roster under that id and adopts it.
 @Test(.timeLimit(.minutes(1))) func aTokenIssuedWithoutAnIDEnrollsUnderTheRandomIDItPrints() async throws {
   let root = try TemporaryDirectory()
   let coordinator = try TemporaryDirectory()
@@ -69,12 +69,13 @@ private struct PrintedToken {
     try Data(contentsOf: URL(fileURLWithPath: token.prekeyPath)),
     authorityKey: try DevelopmentFleet.loadKey(fleetDirectory: directory).publicKey.rawRepresentation,
     bundle: token.bundle, clock: clock)
+  let replyKey = try PrekeyPrivateKey()
   let pending = try PendingEnrollment(
     bundle: token.bundle, authority: authority, kind: .node, id: token.id,
     identityKey: EnrollmentKey(
       signer: try SoftwareCompositeSigningKey(), protection: KeyProtection(mldsa: .software, ecdsa: .software)
     ),
-    replyKey: try PrekeyPrivateKey(), confirmation: .remote)
+    replyKey: replyKey, confirmation: .remote)
   let received = try DevelopmentFleet.receiveRequests(
     fleetDirectory: directory,
     answer: try JSONSerialization.data(withJSONObject: [
@@ -84,10 +85,11 @@ private struct PrintedToken {
   let approved = try DevelopmentFleet.approve(
     fleetDirectory: directory, requestID: pending.requestID,
     typedWords: { pending.fingerprint.typedWords.joined(separator: " ") }, clock: clock)
-  let roster = try StrictJSONBody.decode(
-    RosterDocument.self,
-    from: SignedObject(parsing: Data(contentsOf: URL(fileURLWithPath: approved.roster))).body)
   #expect(approved.rosterVersion == 2)
+  let opened = try pending.open(
+    try Data(contentsOf: URL(fileURLWithPath: approved.response)), replyKey: replyKey, clock: clock)
+  let chain = try (1...2).map { try Data(contentsOf: URL(fileURLWithPath: "\(directory)/roster-\($0).cbo")) }
+  let roster = try #require(try opened.adopt(chain: chain, clock: clock).rosters.last?.document)
   #expect(roster.identities.first { $0.id == token.id }?.status == .active)
   #expect(!roster.identities.contains { $0.id == printed[1].id })
 }
