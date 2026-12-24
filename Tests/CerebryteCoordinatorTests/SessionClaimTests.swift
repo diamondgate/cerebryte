@@ -159,7 +159,8 @@ private struct SessionsServed {
     handlers = RecordedHandlers()
     sessions = SessionService(
       store: store,
-      responder: ResponderIdentity(queue: queue, loadKey: { _ in key }, clock: scene.fleet.clock),
+      responder: ResponderIdentity(
+        queue: queue, loadKey: { _ in key }, clock: scene.fleet.clock, logger: logger),
       handlers: handlers, logger: logger)
     router = Router()
     if let answered { router.add(middleware: CountingMiddleware(answered: answered)) }

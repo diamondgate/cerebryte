@@ -140,7 +140,8 @@ public enum CoordinatorServer {
       metrics: queue.metrics, alerts: alerts, logger: logger,
       rateLimits: limits.rateLimits, verifications: limits.verifications)
     let sessions = SessionService(
-      store: store, responder: ResponderIdentity(queue: queue, loadKey: responderKey, clock: clock),
+      store: store,
+      responder: ResponderIdentity(queue: queue, loadKey: responderKey, clock: clock, logger: logger),
       handlers: handlers,
       logger: logger)
     let router = Router()
