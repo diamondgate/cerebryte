@@ -6,6 +6,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      simulate_outage:
+        description: "Make the first attempt fail before it scans, as an outage would, to check the retry"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -32,8 +37,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
-          # Same version as the local hook (brew); bump both together.
-          GITLEAKS_VERSION: 8.30.1
+          # Same version as the local hook (brew); bump both together. A manual run that simulates an outage asks
+          # for a version that does not exist, so the download fails and no scan starts, as in a GitHub outage.
+          GITLEAKS_VERSION: ${{ inputs.simulate_outage && '0.0.0' || '8.30.1' }}
           # Findings stay in the job summary; no PR comments or SARIF artifact that could echo a secret.
           GITLEAKS_ENABLE_COMMENTS: "false"
           GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"

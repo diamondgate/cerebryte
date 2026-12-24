@@ -77,6 +77,14 @@ extension CoordinatorServer {
         logger.info(
           "clock_offset_refused_share_cleared",
           metadata: ["refused": "\(refused)", "measured": "\(measured)"])
+      case .nodeClockUnmeasured(let node, let unmeasured, let after):
+        logger.warning(
+          "node_clock_unmeasured",
+          metadata: [
+            "node_id": "\(node)", "unmeasured_seconds": "\(unmeasured)", "after_seconds": "\(after)",
+          ])
+      case .clockUnmeasuredNodesCleared:
+        logger.info("clock_unmeasured_nodes_cleared")
       }
     }
   }
@@ -100,6 +108,7 @@ extension QueueAlert {
     case .clockOffsetWarning: .clockOffsetWarning
     case .clockOffsetRefused: .clockOffsetRefused
     case .clockOffsetRefusedShare: .clockOffsetRefusedShare
+    case .clockUnmeasuredNodes: .clockUnmeasuredNodes
     }
   }
 
@@ -143,6 +152,8 @@ extension QueueAlert {
         "median_offset_milliseconds": "\(median.map(String.init) ?? "none")",
         "fix": .string(Self.refusedShareFix),
       ]
+    case .clockUnmeasuredNodes(let nodes):
+      ["nodes": "\(nodes)", "fix": .string(Self.unmeasuredFix)]
     }
   }
 }
@@ -152,6 +163,11 @@ extension QueueAlert {
   fileprivate static let refusedShareFix =
     "most measured nodes are refused at once, so the coordinator's own clock may be the one wrong: check it "
     + "against a trusted time source first (docs/operations.md, \"Clock offset limits\", step 3)"
+
+  /// What `clock_unmeasured_nodes` tells the operator to do.
+  fileprivate static let unmeasuredFix =
+    "these nodes get no work: find each in the node_clock_unmeasured lines (docs/operations.md, "
+    + "\"Clock offset limits\")"
 }
 
 extension ClockOffsetFigures {
