@@ -44,7 +44,7 @@ private func call(
 }
 
 /// The rules the coordinator compiles in are the spec's: every operation, its method, path, permission and session
-/// use.
+/// use, and where it may be asked from.
 @Test(.timeLimit(.minutes(1))) func theCompiledSessionRulesAreTheSpecs() throws {
   let specURL = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -59,13 +59,32 @@ private func call(
       }
       let authz = try #require(operation["x-cerebryte-authz"] as? [String: Any], "\(id)")
       let use = try #require(SessionUse(rawValue: authz["session"] as? String ?? ""), "\(id)")
+      let transport = try #require(OperationTransport(rawValue: authz["transport"] as? String ?? ""), "\(id)")
       let route = RecordedHandlers.Route(
         method: try #require(HTTPRequest.Method(method.uppercased())), path: path)
       declared[route] = SessionRoute(
-        operation: id, permission: try #require(authz["permission"] as? String), use: use)
+        operation: id, permission: try #require(authz["permission"] as? String), use: use,
+        transport: transport)
     }
   }
   #expect(declared == RecordedHandlers.routes)
+}
+
+/// No operation a relay may not carry travels in a session. A session does not yet record the origin it opened on, so
+/// the dispatcher could not tell a session opened through a relay from a direct one: such an operation allowed in a
+/// session could be asked through a relay. Until sessions are bound to their origin and the dispatcher refuses such an
+/// operation in a relayed one, each stays out of sessions altogether.
+@Test(.timeLimit(.minutes(1))) func noOperationARelayMayNotCarryTravelsInASession() {
+  let restricted = RecordedHandlers.routes.values.filter { $0.transport != .any }
+  #expect(!restricted.isEmpty)
+  for route in restricted {
+    #expect(
+      route.use == .never,
+      """
+      \(route.operation) is \(route.transport.rawValue) but may travel in a session; sessions are not bound to the \
+      origin they opened on, so it could be asked through a relay
+      """)
+  }
 }
 
 /// A recorded handler answers as the router does: the body, its media type, the path's parameters and the query are
