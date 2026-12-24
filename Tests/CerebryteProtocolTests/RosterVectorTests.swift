@@ -43,7 +43,7 @@ private let everyRosterRejection: [RosterRejection] = [
   .emptyScopeList, .invalidBuiltinRole, .malformedKey, .duplicateKey, .invalidVaultNode,
   .consoleOnlyPermissionBoundRemotely, .noActiveVaultNode, .noActiveConsole, .invalidScope, .scopeNotAllowed,
   .nodeOnlyPermissionBoundToNonNode, .missingCapacityCaps, .invalidCapacityCaps, .conditionNotAllowed,
-  .invalidSchedulingBounds, .invalidRelay,
+  .invalidSchedulingBounds, .invalidRelay, .invalidRelayUse,
 ]
 
 private func isRosterLevel(_ rejection: RosterRejection) -> Bool {
@@ -59,7 +59,7 @@ private func isRosterLevel(_ rejection: RosterRejection) -> Bool {
     .emptyScopeList, .invalidBuiltinRole, .malformedKey, .duplicateKey, .invalidVaultNode,
     .consoleOnlyPermissionBoundRemotely, .noActiveVaultNode, .noActiveConsole, .invalidScope,
     .scopeNotAllowed, .nodeOnlyPermissionBoundToNonNode, .missingCapacityCaps, .invalidCapacityCaps,
-    .conditionNotAllowed, .invalidSchedulingBounds, .invalidRelay:
+    .conditionNotAllowed, .invalidSchedulingBounds, .invalidRelay, .invalidRelayUse:
     true
   }
 }
@@ -452,7 +452,7 @@ struct RosterVectorGenerator {
     }
   }
 
-  /// The relay record: a group of its own.
+  /// The relay record and the identities' relay marks: a group of its own.
   private func relayCases(_ objects: VectorObjects) throws -> [VectorCase] {
     let relayID = "5f0c8e2a9b7d4c31a6e8f2b0d9c7a514"
     let genesisBody = try fleet.encode(genesis())
@@ -500,7 +500,7 @@ struct RosterVectorGenerator {
         "relay-id-collision", "The relay record's id is also the id of an identity in the roster.",
         try signed(
           genesis {
-            $0.identities.append(node(relayID, fleet.worker))
+            $0.identities.append(identity(relayID, .node, fleet.worker))
             $0.relay = RosterRelay(id: relayID, origins: ["https://relay.example.com"])
           }, rosterVersion: 0),
         "invalid_relay"),
@@ -528,18 +528,69 @@ struct RosterVectorGenerator {
         "relay-numeric-last-label", "An origin whose last label is all digits.", ["https://relay.example.123"]
       ),
       withRelay("relay-hex-last-label", "An origin whose last label is 0x7f.", ["https://relay.0x7f"]),
+    ] + markCases(objects, relayID: relayID)
+  }
+
+  /// The identities' relay marks, in the relay group.
+  private func markCases(_ objects: VectorObjects, relayID: String) throws -> [VectorCase] {
+    func marked(
+      _ name: String, _ description: String, expect: String = "invalid_relay_use",
+      _ change: (inout RosterDocument) -> Void
+    ) throws -> VectorCase {
+      VectorCase(
+        name: name, description: description,
+        steps: [try objects.step(name, try signed(genesis(change), rosterVersion: 0), expect)])
+    }
+    func worker(_ uses: [RelayUse]) -> (inout RosterDocument) -> Void {
+      { $0.identities.append(identity("worker-1", .node, fleet.worker, relay: uses)) }
+    }
+    return try [
+      marked(
+        "relay-uses-valid",
+        [
+          "Every use where it is allowed: route and push on a node, push on the vault node, and client on an",
+          "operator-device and a client-device, beside a relay record.",
+        ].joined(separator: " "), expect: "accepted"
+      ) {
+        $0.identities[0].relay = [.push]
+        $0.identities += [
+          identity("worker-1", .node, fleet.worker, relay: [.route, .push]),
+          identity("laptop", .operatorDevice, fleet.operatorKey, relay: [.client]),
+          identity("phone", .clientDevice, fleet.operatorPresence, relay: [.client]),
+        ]
+        $0.relay = RosterRelay(id: relayID, origins: ["https://relay.example.com"])
+      },
+      marked("relay-uses-empty", "A node whose relay mark is an empty list.", worker([])),
+      marked(
+        "relay-uses-out-of-order", "A node whose relay mark lists push before route.",
+        worker([.push, .route])),
+      marked("relay-uses-duplicate", "A node whose relay mark lists push twice.", worker([.push, .push])),
+      marked("relay-client-on-agent", "An agent marked client.") {
+        $0.identities.append(identity("agent-1", .agent, fleet.operatorKey, relay: [.client]))
+      },
+      marked("relay-client-on-node", "A node marked client.", worker([.client])),
+      marked("relay-route-on-vault-node", "The vault node marked route.") {
+        $0.identities[0].relay = [.route]
+      },
+      marked("relay-route-on-operator-device", "An operator-device marked route.") {
+        $0.identities.append(identity("laptop", .operatorDevice, fleet.operatorKey, relay: [.route]))
+      },
+      marked("relay-push-on-console", "The console marked push.") { $0.identities[1].relay = [.push] },
     ]
   }
 
-  /// A node identity, with the capacity caps every node needs.
-  private func node(_ id: String, _ key: SoftwareCompositeSigningKey) -> RosterIdentity {
+  /// An identity of `kind`, with the capacity caps a node needs.
+  private func identity(
+    _ id: String, _ kind: IdentityKind, _ key: SoftwareCompositeSigningKey, relay: [RelayUse]? = nil
+  ) -> RosterIdentity {
     RosterIdentity(
-      id: id, kind: .node, owner: "operator",
+      id: id, kind: kind, owner: "operator",
       identityKey: RosterPublicKey(
         publicKey: key.publicKey.rawRepresentation,
         protection: KeyProtection(mldsa: .hardware, ecdsa: .hardware)),
       presenceKey: nil, deviceClass: "mac", labels: [], bindings: [], status: .active, expires: nil,
-      capacityCaps: CapacityCaps(memoryBytes: 68_719_476_736, cpuMillis: 16_000))
+      capacityCaps: kind == .node ? CapacityCaps(memoryBytes: 68_719_476_736, cpuMillis: 16_000) : nil,
+      relay: relay)
   }
 
   /// Scheduling bounds: added after the file's other cases, so verified against an anchor of their own.

@@ -76,6 +76,8 @@ public enum RosterRejection: Error, Equatable, Sendable {
   /// The `relay` record's id is not 32 lowercase hex digits or is an identity's id, or its origins are not one to
   /// four distinct origins of the grammar in docs/spec/roster.md, "Relay".
   case invalidRelay
+  /// An identity's `relay` mark is empty, out of order or repeats a use, or has a use its kind may not have.
+  case invalidRelayUse
   /// No `vault_nodes` entry is an active identity, so no roster could follow this one.
   case noActiveVaultNode
   /// No `console` identity is active with a presence key, so no roster could follow this one.
@@ -122,6 +124,7 @@ public enum RosterRejection: Error, Equatable, Sendable {
     case .invalidCapacityCaps: "invalid_capacity_caps"
     case .invalidSchedulingBounds: "invalid_scheduling_bounds"
     case .invalidRelay: "invalid_relay"
+    case .invalidRelayUse: "invalid_relay_use"
     case .noActiveVaultNode: "no_active_vault_node"
     case .noActiveConsole: "no_active_console"
     }
@@ -510,6 +513,9 @@ public struct RosterVerifier: Sendable {
           throw .nodeOnlyPermissionBoundToNonNode
         }
       }
+      if let uses = identity.relay {
+        try check(uses, of: identity, isVaultNode: document.vaultNodes.contains(identity.id))
+      }
       entries[identity.id] = DirectoryEntry(
         identityKey: try keys.register(identity.identityKey.publicKey),
         presenceKey: try identity.presenceKey.map { key throws(RosterRejection) in
@@ -566,6 +572,15 @@ public struct RosterVerifier: Sendable {
     {
       throw .invalidSchedulingBounds
     }
+  }
+
+  /// Each use at most once and in order, and only the uses the identity's kind may have.
+  private func check(
+    _ uses: [RelayUse], of identity: RosterIdentity, isVaultNode: Bool
+  ) throws(RosterRejection) {
+    guard !uses.isEmpty, uses == RelayUse.allCases.filter(uses.contains),
+      uses.allSatisfy({ $0.isAllowed(on: identity.kind, isVaultNode: isVaultNode) })
+    else { throw .invalidRelayUse }
   }
 
   /// The record's grammar, on its bytes, then its id against every identity's: an id names either a relay or an
@@ -689,6 +704,18 @@ private struct KeyRegistry {
     }
     guard seen.insert(raw).inserted else { throw .duplicateKey }
     return key
+  }
+}
+
+extension RelayUse {
+  /// `client` on the devices people hold, `route` on a node that is not a vault node, and `push` on any node: a
+  /// vault node signs push requests but never connects to a relay. None on a console or an agent.
+  fileprivate func isAllowed(on kind: IdentityKind, isVaultNode: Bool) -> Bool {
+    switch self {
+    case .client: kind == .operatorDevice || kind == .clientDevice
+    case .route: kind == .node && !isVaultNode
+    case .push: kind == .node
+    }
   }
 }
 

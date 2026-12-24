@@ -281,12 +281,14 @@ public struct RosterIdentity: Codable, Equatable, Sendable {
   public var expires: Int64?
   /// Required on `node` identities, and allowed on no others.
   public var capacityCaps: CapacityCaps?
+  /// What the identity may use the fleet's relay for. Absent: nothing.
+  public var relay: [RelayUse]?
 
   public init(
     id: String, kind: IdentityKind, owner: String, identityKey: RosterPublicKey,
     presenceKey: RosterPublicKey?,
     deviceClass: String, labels: [String], bindings: [RoleBinding], status: IdentityStatus, expires: Int64?,
-    capacityCaps: CapacityCaps? = nil
+    capacityCaps: CapacityCaps? = nil, relay: [RelayUse]? = nil
   ) {
     self.id = id
     self.kind = kind
@@ -299,6 +301,7 @@ public struct RosterIdentity: Codable, Equatable, Sendable {
     self.status = status
     self.expires = expires
     self.capacityCaps = capacityCaps
+    self.relay = relay
   }
 
   enum CodingKeys: String, CodingKey {
@@ -308,7 +311,14 @@ public struct RosterIdentity: Codable, Equatable, Sendable {
     case deviceClass = "device_class"
     case labels, bindings, status, expires
     case capacityCaps = "capacity_caps"
+    case relay
   }
+}
+
+/// A use of the relay an identity's mark allows (docs/spec/roster.md, "Relay"). A mark lists each use at most
+/// once, in the order of these cases.
+public enum RelayUse: String, Codable, CaseIterable, Sendable {
+  case client, route, push
 }
 
 /// The most of each resource the coordinator assumes a node has, whatever it reports. Memory and CPU are

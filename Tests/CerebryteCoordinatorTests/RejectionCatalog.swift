@@ -16,7 +16,8 @@ let everyRosterRejection: [RosterRejection] = [
   .duplicateName, .unknownRole, .unknownTier, .invalidPattern, .emptyScopeList, .invalidScope,
   .scopeNotAllowed, .conditionNotAllowed, .invalidBuiltinRole, .malformedKey, .duplicateKey,
   .invalidVaultNode, .consoleOnlyPermissionBoundRemotely, .nodeOnlyPermissionBoundToNonNode,
-  .missingCapacityCaps, .invalidCapacityCaps, .invalidSchedulingBounds, .invalidRelay, .noActiveVaultNode,
+  .missingCapacityCaps, .invalidCapacityCaps, .invalidSchedulingBounds, .invalidRelay, .invalidRelayUse,
+  .noActiveVaultNode,
   .noActiveConsole,
 ]
 
@@ -162,6 +163,7 @@ func caseName(_ value: RosterRejection) -> String {
   case .invalidCapacityCaps: "invalidCapacityCaps"
   case .invalidSchedulingBounds: "invalidSchedulingBounds"
   case .invalidRelay: "invalidRelay"
+  case .invalidRelayUse: "invalidRelayUse"
   case .noActiveVaultNode: "noActiveVaultNode"
   case .noActiveConsole: "noActiveConsole"
   }

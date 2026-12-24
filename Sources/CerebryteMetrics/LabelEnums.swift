@@ -136,6 +136,7 @@ public enum Reason: String, MetricLabelEnum {
   case malformedKey = "malformed_key"
   case invalidSchedulingBounds = "invalid_scheduling_bounds"
   case invalidRelay = "invalid_relay"
+  case invalidRelayUse = "invalid_relay_use"
   case duplicateName = "duplicate_name"
   case rosterNotCurrent = "roster_not_current"
   case rosterMismatch = "roster_mismatch"

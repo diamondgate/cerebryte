@@ -814,6 +814,119 @@ func malformedRelayRecordsAreRefused(relay: String, expected: RosterRejection) t
   #expect(try verifyGenesis(genesis, fleet).document == genesis)
 }
 
+/// Which uses each kind may carry: the fixture's vault node (0), console (1), worker node (2) and operator device
+/// (3), the device given another kind where `kind` says so.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (2, nil, [RelayUse.route, .push], true), (2, nil, [.route], true), (2, nil, [.push], true),
+    (2, nil, [.client], false), (2, nil, [.client, .route, .push], false),
+    (0, nil, [.push], true), (0, nil, [.route], false), (0, nil, [.route, .push], false),
+    (0, nil, [.client], false),
+    (1, nil, [.client], false), (1, nil, [.route], false), (1, nil, [.push], false),
+    (3, nil, [.client], true), (3, nil, [.route], false), (3, nil, [.push], false),
+    (3, IdentityKind.clientDevice, [.client], true), (3, .clientDevice, [.route], false),
+    (3, .clientDevice, [.push], false), (3, .clientDevice, [.client, .push], false),
+    (3, .agent, [.client], false), (3, .agent, [.route], false), (3, .agent, [.push], false),
+  ] as [(Int, IdentityKind?, [RelayUse], Bool)])
+func relayUsesFollowTheIdentitysKind(index: Int, kind: IdentityKind?, uses: [RelayUse], accepted: Bool) throws
+{
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  if let kind { genesis.identities[index].kind = kind }
+  genesis.identities[index].relay = uses
+  if accepted {
+    #expect(try verifyGenesis(genesis, fleet).document.identities[index].relay == uses)
+  } else {
+    #expect(throws: RosterRejection.invalidRelayUse, "\(index) \(uses)") { try verifyGenesis(genesis, fleet) }
+  }
+}
+
+/// A mark lists each use at most once, in the order client, route, push, and is never empty.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    [RelayUse](), [.push, .route], [.route, .route], [.push, .push], [.route, .push, .push],
+    [.push, .route, .push],
+  ])
+func relayUsesAreOrderedUniqueAndNeverEmpty(uses: [RelayUse]) throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.identities[2].relay = uses
+  #expect(throws: RosterRejection.invalidRelayUse, "\(uses)") { try verifyGenesis(genesis, fleet) }
+}
+
+/// A mark has only known uses, and is absent rather than `null`.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    ("null", RosterRejection.unknownField), (#"["relay"]"#, .malformedBody), (#"["Route"]"#, .malformedBody),
+    (#"["route",null]"#, .malformedBody), (#"[1]"#, .malformedBody), (#""route""#, .malformedBody),
+    (#"{"route":true}"#, .malformedBody),
+  ])
+func malformedRelayMarksAreRefused(mark: String, expected: RosterRejection) throws {
+  let fleet = try RosterFixture()
+  var json = try #require(
+    try JSONSerialization.jsonObject(with: try fleet.encode(fleet.genesis())) as? [String: Any])
+  var identities = try #require(json["identities"] as? [[String: Any]])
+  identities[2]["relay"] = try JSONSerialization.jsonObject(with: Data(mark.utf8), options: .fragmentsAllowed)
+  json["identities"] = identities
+  let body = try JSONSerialization.data(withJSONObject: json)
+  #expect(throws: expected) {
+    try fleet.developmentVerifier().verify(
+      try fleet.signedByDevelopmentKey(body: body), current: nil, highestEpochSeen: 0)
+  }
+}
+
+/// Each identity's mark is checked in document order, after its caps and bindings and before its keys, so every
+/// mark is checked before the relay record.
+@Test(.timeLimit(.minutes(1))) func relayMarksAreCheckedAfterTheBindingsAndBeforeTheKeys() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.identities[2].relay = [.client]
+  var badRecord = genesis
+  badRecord.relay = RosterRelay(id: relayID, origins: ["https://relay.example.com:443"])
+  var badBounds = genesis
+  badBounds.scheduling = SchedulingBounds(queuedLimit: TuningBound(min: 5, max: 4))
+  var duplicateKey = genesis
+  duplicateKey.identities[2].identityKey.publicKey = genesis.identities[0].identityKey.publicKey
+  var laterBadLabel = genesis
+  laterBadLabel.identities[3].labels = ["two words"]
+  var unknownRole = genesis
+  unknownRole.identities[2].bindings[0].role = "missing"
+  var missingCaps = genesis
+  missingCaps.identities[2].capacityCaps = nil
+  var earlierBadLabel = genesis
+  earlierBadLabel.identities[0].labels = ["two words"]
+  for (document, expected) in [
+    (badRecord, RosterRejection.invalidRelayUse), (badBounds, .invalidRelayUse),
+    (duplicateKey, .invalidRelayUse),
+    (laterBadLabel, .invalidRelayUse), (unknownRole, .unknownRole), (missingCaps, .missingCapacityCaps),
+    (earlierBadLabel, .invalidName),
+  ] {
+    #expect(throws: expected) { try verifyGenesis(document, fleet) }
+  }
+}
+
+/// Marks round-trip, and an identity without one has no `relay` member, so every roster made before them is
+/// encoded as it was.
+@Test(.timeLimit(.minutes(1))) func relayMarksRoundTripAndAreOmittedWhenAbsent() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  let without = try #require(try JSONSerialization.jsonObject(with: fleet.encode(genesis)) as? [String: Any])
+  let identities = try #require(without["identities"] as? [[String: Any]])
+  #expect(identities.allSatisfy { $0["relay"] == nil })
+  genesis.identities[0].relay = [.push]
+  genesis.identities[2].relay = [.route, .push]
+  genesis.identities[3].relay = [.client]
+  let encoded = try fleet.encode(genesis)
+  let with = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+  let marked = try #require(with["identities"] as? [[String: Any]])
+  #expect(marked[2]["relay"] as? [String] == ["route", "push"])
+  #expect(try JSONDecoder().decode(RosterDocument.self, from: encoded) == genesis)
+  #expect(try verifyGenesis(genesis, fleet).document == genesis)
+}
+
 /// A repository scope entry is a repository name, `*`, or a prefix of one ending in `/` followed by `*`. A value no
 /// job could name is refused rather than matching nothing, and a prefix ending part way through a segment is
 /// refused since it also matches look-alike hosts, owners and names (docs/spec/roster.md, "Roles").
