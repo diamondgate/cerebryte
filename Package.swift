@@ -88,6 +88,13 @@ var targets: [Target] = [
     ],
     swiftSettings: strict
   ),
+  // A node's preflight: the macOS version floor, network time and the clock's offset from a time source, judged
+  // against the coordinator's clock offset limits. The programs it reads them with run on macOS only.
+  .target(
+    name: "CerebrytePreflight",
+    dependencies: ["CerebryteCore", "CerebryteQueue", .product(name: "Logging", package: "swift-log")],
+    swiftSettings: strict
+  ),
   // The terminal of a conversational client, starting with text that cannot drive it.
   .target(name: "CerebryteTerminal", swiftSettings: strict),
   // The model-agnostic core of a conversational client.
@@ -111,14 +118,22 @@ var targets: [Target] = [
   .target(
     name: "CerebryteTestSupport",
     dependencies: [
-      "CerebryteEnrollment", "CerebryteJobs", "CerebryteMetrics", "CerebryteProtocol", "CerebryteQueue",
-      "CerebryteStorage",
+      "CerebryteEnrollment", "CerebryteJobs", "CerebryteMetrics", "CerebrytePreflight", "CerebryteProtocol",
+      "CerebryteQueue", "CerebryteStorage",
       .product(name: "Crypto", package: "swift-crypto"),
     ],
     swiftSettings: strict
   ),
   .testTarget(name: "CerebryteCoreTests", dependencies: ["CerebryteCore"], swiftSettings: strict),
   .testTarget(name: "CerebryteTerminalTests", dependencies: ["CerebryteTerminal"], swiftSettings: strict),
+  .testTarget(
+    name: "CerebrytePreflightTests",
+    dependencies: [
+      "CerebrytePreflight", "CerebryteQueue", "CerebryteTestSupport",
+      .product(name: "Logging", package: "swift-log"),
+    ],
+    swiftSettings: strict
+  ),
   .testTarget(
     name: "CerebryteAgentTests",
     dependencies: ["CerebryteAgent", .product(name: "Crypto", package: "swift-crypto")],
@@ -315,8 +330,8 @@ var targets: [Target] = [
       name: "cerebryte-coordinator",
       dependencies: [
         "CerebryteCommandLine", "CerebryteCoordinator", "CerebryteCore", "CerebryteDeviceEnrollment",
-        "CerebryteEnrollment", "CerebryteMetrics", "CerebryteProtocol", "CerebryteQueue", "CerebryteScrape",
-        "CerebryteStorage",
+        "CerebryteEnrollment", "CerebryteMetrics", "CerebrytePreflight", "CerebryteProtocol",
+        "CerebryteQueue", "CerebryteScrape", "CerebryteStorage",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
         .product(name: "Logging", package: "swift-log"),
         .product(name: "ServiceLifecycle", package: "swift-service-lifecycle"),
@@ -327,7 +342,7 @@ var targets: [Target] = [
       name: "cerebryte-worker",
       dependencies: [
         "CerebryteCommandLine", "CerebryteCore", "CerebryteDeviceEnrollment", "CerebryteEnrollment",
-        "CerebryteProtocol", "CerebryteScrape", "CerebryteStorage", "CerebryteWorker",
+        "CerebrytePreflight", "CerebryteProtocol", "CerebryteScrape", "CerebryteStorage", "CerebryteWorker",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
         .product(name: "Logging", package: "swift-log"),
       ],
@@ -352,8 +367,8 @@ var targets: [Target] = [
     .testTarget(
       name: "CerebryteWorkerCommandTests",
       dependencies: [
-        "cerebryte-worker", "CerebryteDeviceEnrollment", "CerebryteScrape", "CerebryteStorage",
-        "CerebryteTestSupport", "CerebryteWorker",
+        "cerebryte-worker", "CerebryteDeviceEnrollment", "CerebrytePreflight", "CerebryteQueue",
+        "CerebryteScrape", "CerebryteStorage", "CerebryteTestSupport", "CerebryteWorker",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
         .product(name: "Logging", package: "swift-log"),
       ],
@@ -378,8 +393,8 @@ var targets: [Target] = [
       name: "CerebryteCoordinatorCommandTests",
       dependencies: [
         "cerebryte-coordinator", "CerebryteCoordinator", "CerebryteDeviceEnrollment", "CerebryteEnrollment",
-        "CerebryteMetrics", "CerebryteProtocol", "CerebryteQueue", "CerebryteScrape", "CerebryteStorage",
-        "CerebryteTestSupport",
+        "CerebryteMetrics", "CerebrytePreflight", "CerebryteProtocol", "CerebryteQueue", "CerebryteScrape",
+        "CerebryteStorage", "CerebryteTestSupport",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
         .product(name: "Logging", package: "swift-log"),
       ],

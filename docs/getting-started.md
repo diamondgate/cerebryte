@@ -143,7 +143,7 @@ swift run cerebryte-dev enrollment token --dir "$F" --id coordinator-1 --role co
   | swift run cerebryte-coordinator enroll --state-dir "$HOME/cerebryte-state" --bundle - --node-id coordinator-1
 ```
 
-The coordinator service makes its node key, in the Secure Enclave unless `enroll` is given `--software-key`, and sends the request to its own queue; `enroll` then prints the 12 words. Compare and approve them with `enrollment pending` and `enrollment approve`, as for a worker ([Run a worker](#run-a-worker)). The coordinator logs `enrollment_completed` and pins its id in its database, and at every start after that it logs `coordinator_identity` with the id. It holds that identity for good: a bundle handed to it later is refused (`already_enrolled`). The `coordinator` role holds no `node.jobs.run`, so the coordinator is never sent a job.
+`enroll` first runs `preflight` and writes its report on standard error, as `cerebryte-worker enroll` does too ([Deployment](deployment.md#check-the-mac-with-preflight)). `enroll` runs as your user, so it cannot read the network time setting: `network_time` is `unknown`, which does not stop it, and only `sudo … preflight` checks it; on a Mac that cannot reach `time.apple.com`, `clock_offset` warns after about 10 s, which does not stop it either. The coordinator service makes its node key, in the Secure Enclave unless `enroll` is given `--software-key`, and sends the request to its own queue; `enroll` then prints the 12 words. Compare and approve them with `enrollment pending` and `enrollment approve`, as for a worker ([Run a worker](#run-a-worker)). The coordinator logs `enrollment_completed` and pins its id in its database, and at every start after that it logs `coordinator_identity` with the id. It holds that identity for good: a bundle handed to it later is refused (`already_enrolled`). The `coordinator` role holds no `node.jobs.run`, so the coordinator is never sent a job.
 
 ## Run a worker
 
@@ -271,6 +271,7 @@ With an `ant` sign-in or `ANTHROPIC_API_KEY` set, skip the first command ([order
 | `Sources/CerebryteMetrics` | The metric registry, its closed catalog and the JSON and Prometheus text encoders. Linux-portable. |
 | `Sources/CerebryteScrape` | The metrics scrape listener: its loopback address, its token file and its answers. Linux-portable. |
 | `Sources/CerebryteCoordinator` | Coordinator API handlers and server. Linux-portable. |
+| `Sources/CerebrytePreflight` | A node's preflight: the macOS version floor, network time and the clock's offset from a time server, judged against the coordinator's limits. Linux-portable; the programs it reads them with run on macOS only. |
 | `Sources/cerebryte-coordinator` | Coordinator executable. macOS only. |
 | `Sources/CerebryteTestSupport` | Throwaway test fleets, clocks and fixtures, for tests only. |
 | `Sources/CerebryteDeviceEnrollment` | The device's side of enrollment, shared by the worker and the coordinator: the steps from bundle to adoption, and the node key. macOS only. |

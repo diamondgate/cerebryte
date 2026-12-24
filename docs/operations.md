@@ -14,15 +14,17 @@ Status: designed, not yet implemented. Sections marked "to be written" are not y
 
 ## Node bootstrap outline
 
-A step-by-step guide from first power-on to enrollment will be part of the public docs. Outline:
+From first power-on to a running node. The steps that can be taken today are written out in [Deployment](deployment.md#3-prepare-each-mac); the others are still to be written.
 
-1. Install macOS and confirm the version floor. To be written.
-2. Verify time sync; bootstrap checks it. To be written.
-3. Harden the node (see below). To be written in detail.
+1. Install macOS and confirm the version floor ([Install macOS](deployment.md#install-macos)).
+2. Turn network time on ([Time sync](deployment.md#time-sync)).
+3. Harden the node: FileVault, the firewall, automatic security updates, and a Touch ID keyboard of its own where it may hold the deploy tier or become vault primary ([Harden the Mac](deployment.md#harden-the-mac)). The full guides are to be written ([below](#vault-node-hardening)).
 4. For cluster mode, enable RDMA over Thunderbolt from macOS Recovery (macOS 26.2+, Apple silicon with Thunderbolt 5): in Recovery open Utilities → Terminal, run `rdma_ctl enable`, reboot, then confirm the interfaces with `ibv_devices`. Turn off Thunderbolt Bridge when Macs are cabled in a loop. Source: [Apple TN3205](https://developer.apple.com/documentation/technotes/tn3205-low-latency-communication-with-rdma-over-thunderbolt).
-5. Initialize the vault (vault init, seal/unseal, break-glass export). To be written.
-6. Enroll the node: single-use token from the vault console, fingerprint comparison, Touch ID approval (see [protocol.md](protocol.md)).
-7. Wire GitHub JIT runners. To be written.
+5. Copy the engine to the node ([Install the engine](deployment.md#4-install-the-engine)), and check the node with `sudo … preflight`: the version floor, network time and the clock's offset from a time server ([Check the Mac with preflight](deployment.md#check-the-mac-with-preflight)). This step is required: only it can check network time, which needs administrator rights.
+6. Start the engine as the node's own user ([Run the engine](deployment.md#run-the-engine)); not yet enrolled, it waits for a bundle. Service definitions that start it at boot: to be written.
+7. Initialize the vault (vault init, seal/unseal, break-glass export). To be written.
+8. Enroll the node, as its own user: single-use token from the vault console, fingerprint comparison, Touch ID approval (see [protocol.md](protocol.md), and [Enroll the node](deployment.md#enroll-the-node)). `enroll` runs `preflight` first, but without administrator rights it cannot check network time.
+9. Wire GitHub JIT runners. To be written.
 
 Production nodes run a release build of the engine, `swift build -c release`. A debug build, which plain `swift build` makes, is for development only: it has options a production node must not have, such as `--clock-offset-seconds` ([Clock faults in development](#clock-faults-in-development)).
 
@@ -944,6 +946,7 @@ The worker logs, while it enrolls, never a bundle, a token or a fingerprint word
 
 | Token | Level | Metadata |
 |---|---|---|
+| `preflight_overridden` | warning | `checks` (the failed checks, comma-separated: `network_time`, `clock_offset`), `flag` (`accept-clock-risk`); logged by `cerebryte-worker enroll`, not the worker service, when `--accept-clock-risk` lets it go on after `preflight` failed ([Deployment](deployment.md#enroll-the-node)) |
 | `awaiting_enrollment` | info | `state_dir`; a state directory with no node id and no trust file, waiting for `enroll`. Once until a bundle is taken up |
 | `enrollment_started` | info | `node_id`, `key_storage` (`hardware` or `software`), `confirmation` (`remote` or `at_console`); a bundle taken up |
 | `enrollment_clock_offset` | info, or warning when it ends the enrollment | `offset_milliseconds` (the coordinator's clock less the worker's), `bound_milliseconds`, `limit_milliseconds`; measured as it reads the authority, before it sends anything ([time.md](spec/time.md#enrollment)). Beyond the limit, the enrollment ends as `clock_offset_exceeded` |
@@ -959,7 +962,7 @@ And raises, logged with `alert` `true` as its other alerts:
 |---|---|---|
 | `enrollment_response_refused` | `request_id`, `reason` | a response that fails its signature, trust, request or chain checks; every time. The enrollment ends: suspect the coordinator, or an authority other than the bundle's |
 
-The coordinator logs the same tokens while it enrolls itself ([enrollment.md](spec/enrollment.md#the-coordinator)), with these differences: `awaiting_enrollment` while its queue has pinned no identity, beside the trust file it always holds; no `roster_adopted` for the adopted chain, which it already stores as published; `enrollment_completed` is not recorded as an event; and `enrollment_response_refused`, raised also for `fleet_trust_mismatch`, goes through the coordinator's alert sink, like its other alerts. It also logs:
+The coordinator logs the same tokens while it enrolls itself ([enrollment.md](spec/enrollment.md#the-coordinator)), with these differences: `awaiting_enrollment` while its queue has pinned no identity, beside the trust file it always holds; no `roster_adopted` for the adopted chain, which it already stores as published; `enrollment_completed` is not recorded as an event; `enrollment_response_refused`, raised also for `fleet_trust_mismatch`, goes through the coordinator's alert sink, like its other alerts; and `preflight_overridden` is logged by `cerebryte-coordinator enroll`, with the same metadata, not by the coordinator service. It also logs:
 
 | Token | Level | Metadata |
 |---|---|---|
