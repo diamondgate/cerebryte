@@ -246,9 +246,11 @@ extension SessionIdentity {
   }
 }
 
-func decodeBody<Body: Codable>(_ type: Body.Type, of object: SignedObject) throws(SessionRejection) -> Body {
+func decodeBody<Body: Codable>(
+  _ type: Body.Type, of object: SignedObject, unknownMembers: StrictJSONBody.UnknownMembers = .refused
+) throws(SessionRejection) -> Body {
   do {
-    return try StrictJSONBody.decode(type, from: object.body)
+    return try StrictJSONBody.decode(type, from: object.body, unknownMembers: unknownMembers)
   } catch {
     throw .body(error)
   }

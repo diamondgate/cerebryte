@@ -46,7 +46,8 @@ import Testing
   let handshake: [SessionRejection] = [
     .object(.replayed), .object(.expired), .object(.notYetValid), .object(.lifetimeTooLong),
     .object(.wrongAudience), .object(.unexpectedObjectType), .object(.unknownSigner), .object(.unknownSuite),
-    .object(.invalidSignature), .body(.unknownField), .signersNotAuthorized, .responderMismatch,
+    .object(.invalidSignature), .body(.unknownField), .body(.duplicateMemberName), .body(.malformedBody),
+    .signersNotAuthorized, .responderMismatch,
     .responderNotRouting,
     .initiatorMismatch, .transcriptMismatch, .invalidPublicKey, .invalidEncapsulation, .pendingEnded,
   ]
@@ -997,6 +998,20 @@ struct SessionVectorGenerator {
     }
     let otherHello = try hello(to: SessionFleet.responder)
     let toWorker = try hello(to: SessionFleet.worker)
+    // An accept that opens with Ki, written as JSON text, so its members can be other than the responder writes.
+    let opening = SessionAcceptBody(
+      helloHash: initiator.helloObject.contentHash, publicKey: key.publicKey.rawRepresentation,
+      encapsulation: try HPKE.Sender(
+        recipientKey: ki.publicKey, ciphersuite: SealedBox.ciphersuite,
+        info: Transcript.r2iInfo(
+          helloHash: initiator.helloObject.contentHash, responderKey: key.publicKey.rawRepresentation)
+      ).encapsulatedKey)
+    func written(_ name: String, _ body: Data) throws -> String {
+      add(
+        name,
+        try fleet.sign(
+          .sessionAccept, encoded: body, by: SessionFleet.responder, audience: SessionFleet.initiator))
+    }
     return [
       SessionVectorCase(
         "accept", "The handshake's accept.", .accept, [SessionVectorStep(accept, "accepted")]),
@@ -1028,6 +1043,26 @@ struct SessionVectorGenerator {
         "accept-with-presence", "Also signed with mac-2's presence key.",
         try signed("accept-with-presence", presenceKey: SessionFleet.responderPresenceKey),
         "signers_not_authorized"),
+      SessionVectorCase(
+        "accept-with-an-unknown-member", "The body also has a member advice, which the initiator ignores.",
+        .accept,
+        [
+          SessionVectorStep(
+            try written(
+              "accept-with-an-unknown-member",
+              acceptJSON(opening, extra: [#""advice":{"max_age_seconds":3600}"#])),
+            "accepted")
+        ]),
+      refused(
+        "accept-member-twice", "The body has hello_hash twice.",
+        try written(
+          "accept-member-twice",
+          acceptJSON(opening, extra: [#""hello_hash":"\#(opening.helloHash.base64EncodedString())""#])),
+        "duplicate_member_name"),
+      refused(
+        "accept-member-missing", "The body has no encapsulation.",
+        try written("accept-member-missing", acceptJSON(opening, dropping: ["encapsulation"])),
+        "malformed_body"),
     ]
   }
 

@@ -15,7 +15,19 @@ public enum StrictJSONBodyError: String, Error, Equatable, Sendable, CaseIterabl
 /// know, since an engine that ignored a newer sender's field could apply looser rules than intended. Value
 /// ranges are the model's own checks.
 public enum StrictJSONBody {
-  public static func decode<T: Codable>(_ type: T.Type, from body: Data) throws(StrictJSONBodyError) -> T {
+  /// What ``decode(_:from:unknownMembers:)`` does with a member the model does not define.
+  public enum UnknownMembers: Sendable {
+    /// Refused as `unknown_field`: every signed body but the session accept's.
+    case refused
+    /// Ignored, for a body whose spec makes every other member advisory (docs/spec/session.md, "The accept").
+    /// The scan still covers them. Only for a model whose members are all required: the comparison skipped here
+    /// is also what refuses a `null` in place of an omitted optional member.
+    case ignored
+  }
+
+  public static func decode<T: Codable>(
+    _ type: T.Type, from body: Data, unknownMembers: UnknownMembers = .refused
+  ) throws(StrictJSONBodyError) -> T {
     do {
       try StrictJSON.validate(body)
     } catch .duplicateMemberName {
@@ -33,6 +45,7 @@ public enum StrictJSONBody {
     } catch {
       throw .malformedBody
     }
+    if unknownMembers == .ignored { return value }
     // Codable ignores unknown keys; compare against what the model can represent.
     guard let original = try? JSONSerialization.jsonObject(with: body),
       let encoded = try? JSONEncoder().encode(value),
