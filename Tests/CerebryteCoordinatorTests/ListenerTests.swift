@@ -65,12 +65,13 @@ func bothListenersCloseConnectionsLetGoUnserved() throws {
   for listener in scrape { #expect(try closesConnectionsLetGoUnserved(listener)) }
 }
 
-/// Whether `application`'s server sets its connections up through ``ClosingUnservedConnections``.
+/// Whether `application`'s server sets its connections up through ``ClosingUnservedConnections``, with the bound on
+/// stalled answers inside it (``ClosingStalledConnections``).
 private func closesConnectionsLetGoUnserved(_ application: some ApplicationProtocol) throws -> Bool {
   let server = try application.server.buildServer(
     configuration: .init(), eventLoopGroup: application.eventLoopGroup, logger: Logger(label: "test"),
     responder: { _, _, _ in })
-  return server is Server<ClosingUnservedConnections<HTTP1Channel>>
+  return server is Server<ClosingUnservedConnections<ClosingStalledConnections<HTTP1Channel>>>
 }
 
 /// The scrape listener is a listener of its own: the API's never serves the scrape, whatever a request presents, and

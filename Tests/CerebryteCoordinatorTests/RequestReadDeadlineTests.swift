@@ -9,16 +9,9 @@ import Testing
 
 @testable import CerebryteCoordinator
 
-#if canImport(Darwin)
-  import Darwin
-#elseif canImport(Glibc)
-  import Glibc
-#elseif canImport(Musl)
-  import Musl
-#endif
-
-// The control API listener's bound on a connection's idle time, its deadline for reading a request whole, and the
-// connection closed when a request is answered before it has all arrived (docs/operations.md, "Connection limits").
+// The control API listener's bound on a connection's idle time, its deadline for reading a request whole, its bound on
+// answers that stall, and the connection closed when a request is answered before it has all arrived
+// (docs/operations.md, "Connection limits").
 
 /// A request whose body never arrives whole: `PUT /roster`, answered outside a session, reads its body before it
 /// answers.
@@ -45,11 +38,13 @@ private func servingAPI(
 
 private func settings(
   requestReadSeconds: Int64, idleSeconds: Int64 = ConnectionSettings().idleSeconds,
+  writeStallSeconds: Int64 = ConnectionSettings().writeStallSeconds,
   maximum: Int64 = ConnectionSettings().maximum
 ) -> ConnectionSettings {
   var settings = ConnectionSettings()
   settings.requestReadSeconds = requestReadSeconds
   settings.idleSeconds = idleSeconds
+  settings.writeStallSeconds = writeStallSeconds
   settings.maximum = maximum
   return settings
 }
@@ -209,6 +204,31 @@ func aRefusedBodyStillBeingSentGetsItsWholeAnswerThenAnOrderlyClose() async thro
   #expect(coordinator.queue.metrics.value(MetricCatalog.listenerReadDeadlineClosedTotal, api) == nil)
 }
 
+/// A client that sends requests back to back and reads none of the answers always has a request waiting for its
+/// answer, so neither the read deadline nor the idle bound closes its connection. Once its answers stop going out, the
+/// write stall bound does, though the client has read nothing. The closing is counted and logged.
+@Test(.timeLimit(.minutes(1))) func aClientThatPipelinesAndReadsNothingIsClosedOnceItsAnswersStall()
+  async throws
+{
+  let coordinator = try Coordinator()
+  let metrics = coordinator.queue.metrics
+  let log = CapturedLog()
+  try await servingAPI(
+    coordinator, settings(requestReadSeconds: 3, idleSeconds: 2, writeStallSeconds: 1), log: log
+  ) { port in
+    let connection = try RawConnection(port: port, receiveBufferBytes: 4 << 10)
+    let requests = String(repeating: "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n", count: 100_000)
+    _ = try await connection.sendWhileTaken(requests, untilStalledFor: .milliseconds(500))
+    try await eventually(timeout: .seconds(10)) { metrics.value(MetricCatalog.listenerConnections, api) == 0 }
+    #expect(metrics.value(MetricCatalog.listenerWriteStallClosedTotal, api) == 1)
+  }
+  #expect(metrics.value(MetricCatalog.listenerReadDeadlineClosedTotal, api) == nil)
+  #expect(
+    log.all.filter { $0.1 == "listener_write_stall" }.map { [$0.0.rawValue: $0.2] } == [
+      ["warning": ["listener": "api", "write_stall_seconds": "1", "suppressed": "0"]]
+    ])
+}
+
 /// A request answered early whose body had all arrived leaves its connection open for the next.
 @Test(.timeLimit(.minutes(1))) func aRequestAnsweredEarlyAfterItsBodyArrivedKeepsItsConnection() async throws
 {
@@ -293,144 +313,4 @@ private func trickle(_ connections: [RawConnection], sending piece: String = " "
     guard ContinuousClock.now - started < testWaitLimit else { throw StillOpen() }
     try await Task.sleep(for: .milliseconds(100))
   }
-}
-
-/// Connections the listener had not closed within the tests' bound.
-private struct StillOpen: Error {}
-
-/// Bytes the listener had not taken within the tests' bound.
-private struct Unsent: Error {}
-
-#if canImport(Glibc)
-  private let streamSocket = Int32(SOCK_STREAM.rawValue)
-  private let noSignal = Int32(MSG_NOSIGNAL)
-#else
-  private let streamSocket = SOCK_STREAM
-  private let noSignal: Int32 = 0
-#endif
-
-/// A connection to a loopback listener that sends exactly the bytes it is given, when it is given them, as no HTTP
-/// client would: a request trickled a byte at a time, or one left unfinished. Used by one task at a time.
-private final class RawConnection: Sendable {
-  private let descriptor: Int32
-
-  init(port: Int) throws { descriptor = try Self.connected(to: port) }
-
-  deinit { close(descriptor) }
-
-  /// A nonblocking socket connected to `port` on 127.0.0.1.
-  private static func connected(to port: Int) throws -> Int32 {
-    let descriptor = socket(AF_INET, streamSocket, 0)
-    guard descriptor >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
-    #if canImport(Darwin)
-      var on: Int32 = 1
-      setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
-    #endif
-    var address = sockaddr_in()
-    address.sin_family = sa_family_t(AF_INET)
-    address.sin_port = in_port_t(UInt16(port).bigEndian)
-    address.sin_addr.s_addr = inet_addr("127.0.0.1")
-    let connected = withUnsafePointer(to: &address) {
-      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-        connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-      }
-    }
-    guard connected == 0, fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK) == 0 else {
-      let code = errno
-      close(descriptor)
-      throw POSIXError(.init(rawValue: code) ?? .EIO)
-    }
-    return descriptor
-  }
-
-  /// Sends all of `text` as the socket takes it; false once the listener has closed the connection.
-  func write(_ text: String) async throws -> Bool {
-    let bytes = Array(text.utf8)
-    var sent = 0
-    let started = ContinuousClock.now
-    while sent < bytes.count {
-      let count = bytes[sent...].withUnsafeBytes { send(descriptor, $0.baseAddress, $0.count, noSignal) }
-      if count > 0 {
-        sent += count
-        continue
-      }
-      guard errno == EAGAIN || errno == EWOULDBLOCK else { return false }
-      guard ContinuousClock.now - started < testWaitLimit else { throw Unsent() }
-      try await Task.sleep(for: .milliseconds(1))
-    }
-    return true
-  }
-
-  /// One read of what has arrived, and how the connection stands. Nothing when nothing has arrived and it is open.
-  private func readOnce() -> Received {
-    var buffer = [UInt8](repeating: 0, count: 16 << 10)
-    let count = buffer.withUnsafeMutableBytes { recv(descriptor, $0.baseAddress, $0.count, 0) }
-    if count > 0 { return Received(bytes: Array(buffer.prefix(count)), ending: .open) }
-    if count == 0 { return Received(bytes: [], ending: .closed) }
-    if errno == EAGAIN || errno == EWOULDBLOCK { return Received(bytes: [], ending: .open) }
-    return Received(bytes: [], ending: .reset)
-  }
-
-  /// What has arrived so far, and how the connection stands.
-  func drain() -> Received {
-    var drained = Received(bytes: [], ending: .open)
-    while true {
-      let read = readOnce()
-      drained.bytes += read.bytes
-      drained.ending = read.ending
-      if read.ending != .open || read.bytes.isEmpty { return drained }
-    }
-  }
-
-  /// What arrives until `done` holds of it, the listener ends the connection, or `timeout` passes. It reads once more
-  /// after the timeout, so a stall past it is not taken for silence.
-  func receive(within timeout: Duration, until done: ([UInt8]) -> Bool) async throws -> Received {
-    var received = Received(bytes: [], ending: .open)
-    let started = ContinuousClock.now
-    while true {
-      let read = readOnce()
-      received.bytes += read.bytes
-      received.ending = read.ending
-      if read.ending != .open || done(received.bytes) { return received }
-      if read.bytes.isEmpty {
-        guard ContinuousClock.now - started < timeout else { return received }
-        try await Task.sleep(for: .milliseconds(1))
-      }
-    }
-  }
-
-  /// Sends `body` as fast as the listener takes it, as a client that does not read before it has sent would, reading
-  /// meanwhile, until the listener ends the connection. What is left of the body once it does is not sent. Fails past
-  /// the tests' bound.
-  func sendWhileReceiving(_ body: [UInt8]) async throws -> Received {
-    var received = Received(bytes: [], ending: .open)
-    var sent = 0
-    let started = ContinuousClock.now
-    while true {
-      var moved = false
-      if sent < body.count {
-        let count = body[sent...].withUnsafeBytes { send(descriptor, $0.baseAddress, $0.count, noSignal) }
-        if count > 0 {
-          sent += count
-          moved = true
-        }
-      }
-      let read = drain()
-      received.bytes += read.bytes
-      received.ending = read.ending
-      if read.ending != .open { return received }
-      if !moved && read.bytes.isEmpty {
-        guard ContinuousClock.now - started < testWaitLimit else { throw StillOpen() }
-        try await Task.sleep(for: .milliseconds(1))
-      }
-    }
-  }
-}
-
-/// What a connection received, and how it stands: open, closed by the listener in order, or reset.
-private struct Received {
-  enum Ending: Equatable { case open, closed, reset }
-
-  var bytes: [UInt8]
-  var ending: Ending
 }
