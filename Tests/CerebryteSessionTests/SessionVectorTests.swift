@@ -47,6 +47,7 @@ import Testing
     .object(.replayed), .object(.expired), .object(.notYetValid), .object(.lifetimeTooLong),
     .object(.wrongAudience), .object(.unexpectedObjectType), .object(.unknownSigner), .object(.unknownSuite),
     .object(.invalidSignature), .body(.unknownField), .body(.duplicateMemberName), .body(.malformedBody),
+    .body(.nonIntegerNumber), .body(.nonASCIIMemberName),
     .signersNotAuthorized, .responderMismatch,
     .responderNotRouting,
     .initiatorMismatch, .transcriptMismatch, .invalidPublicKey, .invalidEncapsulation, .pendingEnded,
@@ -1063,6 +1064,37 @@ struct SessionVectorGenerator {
         "accept-member-missing", "The body has no encapsulation.",
         try written("accept-member-missing", acceptJSON(opening, dropping: ["encapsulation"])),
         "malformed_body"),
+      // A member the initiator ignores is still scanned as strict I-JSON.
+      refused(
+        "accept-unknown-member-twice", "The body has the member advice twice.",
+        try written("accept-unknown-member-twice", acceptJSON(opening, extra: [#""advice":1,"advice":2"#])),
+        "duplicate_member_name"),
+      refused(
+        "accept-unknown-member-fraction", "The body has a member advice of 1.5.",
+        try written("accept-unknown-member-fraction", acceptJSON(opening, extra: [#""advice":1.5"#])),
+        "non_integer_number"),
+      refused(
+        "accept-unknown-member-exponent", "The body has a member advice holding 1e2.",
+        try written(
+          "accept-unknown-member-exponent", acceptJSON(opening, extra: [#""advice":{"depth":1e2}"#])),
+        "non_integer_number"),
+      refused(
+        "accept-unknown-member-name-not-ascii", "The body has a member whose name, escaped, is advic\\u00e9.",
+        try written("accept-unknown-member-name-not-ascii", acceptJSON(opening, extra: [#""advicé":1"#])),
+        "non_ascii_member_name"),
+      // The scan refuses fractions and exponents, never magnitudes, so the initiator takes an integer of any size
+      // in a member it ignores.
+      SessionVectorCase(
+        "accept-with-a-large-integer-member",
+        "The body also has a member advice holding a 4000-digit integer, which the initiator ignores.",
+        .accept,
+        [
+          SessionVectorStep(
+            try written(
+              "accept-with-a-large-integer-member",
+              acceptJSON(opening, extra: [#""advice":\#(String(repeating: "9", count: 4000))"#])),
+            "accepted")
+        ]),
     ]
   }
 

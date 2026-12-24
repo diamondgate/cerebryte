@@ -103,7 +103,9 @@ public final class SessionInitiator: Sendable {
     guard isRouting(responder) else { throw .responderNotRouting }
     // Any other member is advisory, so a later responder can add one. Its bytes are signed and in the accept hash
     // all the same; the signed-object checks above ran before any of the body was read.
-    let body = try decodeBody(SessionAcceptBody.self, of: accept, unknownMembers: .ignored)
+    let body = try decodeBody(
+      SessionAcceptBody.self, of: accept,
+      unknownMembers: .ignored(knownMembers: SessionAcceptBody.memberNames))
     guard body.helloHash == helloObject.contentHash else { throw .transcriptMismatch }
     return CheckedAccept(accept: accept, body: body, responderKey: try sealableKey(body.publicKey))
   }

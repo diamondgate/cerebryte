@@ -6,6 +6,14 @@ import Foundation
 /// otherwise read `1.0` or `1e0` as the integer 1. It validates only; values are decoded separately from the
 /// same bytes.
 enum StrictJSON {
+  /// A member of the top-level object: its name with escapes resolved, and the span of the scanned bytes from the
+  /// name's opening quote to the end of its value, exactly as they stand, so `{` + spans joined by `,` + `}` is
+  /// JSON text of those members alone.
+  struct Member: Equatable {
+    let name: [UInt8]
+    let span: Range<Int>
+  }
+
   enum Problem: Error, Equatable {
     /// Not JSON text: grammar, encoding (invalid UTF-8, unpaired surrogates, a byte-order mark) or nesting
     /// deeper than ``maximumDepth``.
@@ -19,17 +27,23 @@ enum StrictJSON {
 
   static let maximumDepth = 64
 
-  static func validate(_ data: Data) throws(Problem) {
+  /// Answers the top-level object's members in order, with spans into `[UInt8](data)`, or nil when the text is
+  /// not an object.
+  @discardableResult
+  static func validate(_ data: Data) throws(Problem) -> [Member]? {
     var scanner = Scanner(bytes: [UInt8](data))
     scanner.skipWhitespace()
     try scanner.value(depth: 0)
     scanner.skipWhitespace()
     guard scanner.isAtEnd else { throw .malformed }
+    return scanner.topLevelMembers
   }
 
   private struct Scanner {
     let bytes: [UInt8]
     var index = 0
+    /// Set once the top-level value is an object; ``object(depth:)`` is at depth 1 there alone.
+    var topLevelMembers: [Member]?
 
     init(bytes: [UInt8]) { self.bytes = bytes }
 
@@ -58,6 +72,7 @@ enum StrictJSON {
     private mutating func object(depth: Int) throws(Problem) {
       guard depth <= maximumDepth else { throw .malformed }
       index += 1
+      if depth == 1 { topLevelMembers = [] }
       skipWhitespace()
       if current == UInt8(ascii: "}") {
         index += 1
@@ -67,6 +82,7 @@ enum StrictJSON {
       while true {
         skipWhitespace()
         guard current == UInt8(ascii: "\"") else { throw .malformed }
+        let start = index
         let name = try string()
         guard name.allSatisfy({ $0 < 0x80 }) else { throw .nonASCIIMemberName }
         guard names.insert(name).inserted else { throw .duplicateMemberName }
@@ -74,6 +90,7 @@ enum StrictJSON {
         try expect(UInt8(ascii: ":"))
         skipWhitespace()
         try value(depth: depth)
+        if depth == 1 { topLevelMembers?.append(Member(name: name, span: start..<index)) }
         skipWhitespace()
         if current == UInt8(ascii: ",") {
           index += 1

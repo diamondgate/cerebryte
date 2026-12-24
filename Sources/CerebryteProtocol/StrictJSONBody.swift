@@ -11,25 +11,32 @@ public enum StrictJSONBodyError: String, Error, Equatable, Sendable, CaseIterabl
 }
 
 /// Decodes a signed body under the rules the roster set for signed JSON (docs/spec/roster.md): I-JSON checked
-/// on the exact bytes first, integer numbers only, ASCII member names, and no member the model does not
-/// know, since an engine that ignored a newer sender's field could apply looser rules than intended. Value
-/// ranges are the model's own checks.
+/// on the exact bytes first, integer numbers only, ASCII member names, and, for every signed body but the session
+/// accept, no member the model does not know, since an engine that ignored a newer sender's field could apply
+/// looser rules than intended. Value ranges are the model's own checks.
 public enum StrictJSONBody {
   /// What ``decode(_:from:unknownMembers:)`` does with a member the model does not define.
-  public enum UnknownMembers: Sendable {
+  package enum UnknownMembers: Sendable {
     /// Refused as `unknown_field`: every signed body but the session accept's.
     case refused
-    /// Ignored, for a body whose spec makes every other member advisory (docs/spec/session.md, "The accept").
-    /// The scan still covers them. Only for a model whose members are all required: the comparison skipped here
-    /// is also what refuses a `null` in place of an omitted optional member.
-    case ignored
+    /// A top-level member whose name is none of `knownMembers`, the model's own member names, is ignored, for a
+    /// body whose spec makes every such member advisory (docs/spec/session.md, "The accept"). The scan still
+    /// covers it, and it never reaches `JSONSerialization`, so an integer of any size in it is taken. A member of
+    /// those names, its name escaped or not, is compared as under ``refused``, so a `null` in place of an omitted
+    /// optional member, or a member nested in it that the model does not define, is still `unknown_field`.
+    case ignored(knownMembers: Set<String>)
   }
 
-  public static func decode<T: Codable>(
-    _ type: T.Type, from body: Data, unknownMembers: UnknownMembers = .refused
+  public static func decode<T: Codable>(_ type: T.Type, from body: Data) throws(StrictJSONBodyError) -> T {
+    try decode(type, from: body, unknownMembers: .refused)
+  }
+
+  package static func decode<T: Codable>(
+    _ type: T.Type, from body: Data, unknownMembers: UnknownMembers
   ) throws(StrictJSONBodyError) -> T {
+    let members: [StrictJSON.Member]?
     do {
-      try StrictJSON.validate(body)
+      members = try StrictJSON.validate(body)
     } catch .duplicateMemberName {
       throw .duplicateMemberName
     } catch .nonASCIIMemberName {
@@ -45,14 +52,30 @@ public enum StrictJSONBody {
     } catch {
       throw .malformedBody
     }
-    if unknownMembers == .ignored { return value }
     // Codable ignores unknown keys; compare against what the model can represent.
-    guard let original = try? JSONSerialization.jsonObject(with: body),
+    guard let original = try? JSONSerialization.jsonObject(with: compared(body, members, unknownMembers)),
       let encoded = try? JSONEncoder().encode(value),
       let known = try? JSONSerialization.jsonObject(with: encoded),
       keys(of: original, areWithin: known)
     else { throw .unknownField }
     return value
+  }
+
+  /// What is compared with the model: `body`, or under ``UnknownMembers/ignored(knownMembers:)`` an object of
+  /// only the members it names, cut from the body's own bytes by the scanner's spans.
+  private static func compared(
+    _ body: Data, _ members: [StrictJSON.Member]?, _ unknownMembers: UnknownMembers
+  ) -> Data {
+    guard case .ignored(let knownMembers) = unknownMembers, let members else { return body }
+    let bytes = [UInt8](body)
+    let kept = members.filter { knownMembers.contains(String(decoding: $0.name, as: UTF8.self)) }
+    var object: [UInt8] = [UInt8(ascii: "{")]
+    for (index, member) in kept.enumerated() {
+      if index > 0 { object.append(UInt8(ascii: ",")) }
+      object += bytes[member.span]
+    }
+    object.append(UInt8(ascii: "}"))
+    return Data(object)
   }
 }
 
