@@ -7,12 +7,14 @@
 # macos_test mirrors the steps of the macos-build and macos-shard jobs in .github/workflows/swift.yml: change them
 # together. linux_build mirrors the compile of the linux-build job. The Linux shards have no mirror: their tests run
 # only on Linux.
+# default-build mirrors no job: it shows whether your own, perhaps newer, `swift` still compiles the tests.
 # scripts/ci_toolchains_test.py fails when the commands this relies on leave those jobs.
 #
 # Usage:
 #   scripts/ci-toolchains.sh check                     # are swiftly, CI's two toolchains and their SDK installed?
 #   scripts/ci-toolchains.sh macos-test [--shard N/M]  # the macOS shard job: build and test, or test shard N of M
 #   scripts/ci-toolchains.sh linux-build               # build each target the Linux build job has, one at a time
+#   scripts/ci-toolchains.sh default-build             # optional: compile everything with your `swift`
 set -euo pipefail
 
 repo_root="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
@@ -186,6 +188,12 @@ linux_build() {
   say "built ${#targets[@]} targets"
 }
 
+# Not one of CI's toolchains, so it needs neither swiftly nor the pinned SDK.
+default_build() {
+  swift --version
+  swift build --build-tests --scratch-path "$scratch_root/default"
+}
+
 [[ $# -ge 1 ]] || usage
 command=$1
 shift
@@ -193,5 +201,6 @@ case $command in
   check) [[ $# -eq 0 ]] || usage; check ;;
   macos-test) macos_test "$@" ;;
   linux-build) linux_build "$@" ;;
+  default-build) [[ $# -eq 0 ]] || usage; default_build ;;
   *) usage ;;
 esac
