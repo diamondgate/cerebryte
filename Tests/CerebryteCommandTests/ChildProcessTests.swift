@@ -386,21 +386,28 @@ import Testing
 }
 
 /// What the child printed is read before the grace after its exit is looked at, however late the read comes to it.
-/// Here the grace is none, and the exit is seen before anything is read, as when a stalled run resumes past it. The
-/// read still ends at the end of the output, which nothing else holds.
-@Test(.timeLimit(.minutes(1))) func childOutputIsReadThoughTheGraceHasPassed() async throws {
+/// Here the grace is none, and the exit is seen before anything is read, as when a stalled run resumes past it. So
+/// is it when the output is still open then, as here when the child leaves a process holding it. Only then is it
+/// sure to be said held: without one it may be or not, as a child being spawned by another test holds a copy of
+/// this one's output until it execs.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func childOutputIsReadThoughTheGraceHasPassed(leftHeld: Bool) async throws {
+  let tree =
+    try leftHeld
+    ? ForkingChild(leavingTheSleeper: true, sleeping: 120, thenPrinting: "fake-token") : nil
+  defer { tree?.killLeftovers() }
   let first = Atomic(true)
   let reading = ChildReading(exitGrace: .zero) { pid in
     if first.exchange(false, ordering: .relaxed) { _ = waitUntilExited(pid) }
   }
 
   let ran = try await ChildProcess.run(
-    "/bin/sh", ["-c", "/usr/bin/printf fake-token"], environment: [:], timeout: .seconds(50), reading: reading
-  )
+    "/bin/sh", tree?.arguments ?? ["-c", "/usr/bin/printf fake-token"], environment: [:],
+    timeout: .seconds(50), reading: reading)
 
   #expect(ran.status == 0)
   #expect(ran.stdout == Data("fake-token".utf8))
-  #expect(!ran.outputHeld)
+  if leftHeld { #expect(ran.outputHeld) }
 }
 
 /// A child reaped elsewhere before the run sees it exit fails the wait, and its group, whose id may be another's by
