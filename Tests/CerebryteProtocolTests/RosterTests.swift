@@ -710,7 +710,8 @@ func relayIDsAre32LowercaseHexDigits(id: String, accepted: Bool) throws {
   }
 }
 
-/// No id the engine reserves can be a relay's id: none is 32 hex digits.
+/// `development_key`, `development-key` and `other` are ids with a meaning of their own (issue #197), and none of them
+/// is 32 hex digits, so none can be a relay's id.
 @Test(.timeLimit(.minutes(1)), arguments: ["development_key", "development-key", "other"])
 func noReservedIDCanBeARelayID(id: String) throws {
   let fleet = try RosterFixture()
