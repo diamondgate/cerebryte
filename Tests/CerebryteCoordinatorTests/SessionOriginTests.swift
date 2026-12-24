@@ -152,7 +152,8 @@ func aFrameFromAnotherOriginIsAnsweredAsOneOfNoSession(opened origin: RequestOri
 @Test(.timeLimit(.minutes(1)))
 func inARelayedSessionEachOperationARelayMayNotCarryIsRefusedAndTheSessionGoesOn() async throws {
   let scene = try await ServedScene()
-  let served = try ServedFromBothOrigins(scene)
+  let log = CapturedLog()
+  let served = try ServedFromBothOrigins(scene, log: log)
   let restricted = RecordedHandlers.routes.filter { $0.value.transport != .any }
   #expect(!restricted.isEmpty)
   try await served.test { client in
@@ -174,6 +175,15 @@ func inARelayedSessionEachOperationARelayMayNotCarryIsRefusedAndTheSessionGoesOn
       }
     }
   }
+  // Each refusal counted once, the relayed session's alone, and logged as made in a session.
+  #expect(
+    scene.coordinator.queue.metrics.series(MetricCatalog.transportRefusalsTotal)
+      == Dictionary(uniqueKeysWithValues: restricted.values.map { (["operation": $0.operation], 1.0) }))
+  let lines = log.lines("transport_not_allowed")
+  #expect(Set(lines.compactMap { $0["operation"]?.description }) == Set(restricted.values.map(\.operation)))
+  #expect(
+    lines.allSatisfy { $0["in_session"]?.description == "true" && $0["suppressed"]?.description == "0" })
+  #expect(lines.count == restricted.count)
 }
 
 /// A hello nothing gave an origin opens a relayed session: a frame of it from the direct listener finds no session,

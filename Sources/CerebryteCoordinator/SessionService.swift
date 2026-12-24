@@ -16,7 +16,10 @@ final class SessionService: Sendable {
   init(store: SessionStore, responder: ResponderIdentity, handlers: RecordedHandlers, logger: Logger) {
     self.store = store
     self.responder = responder
-    dispatcher = SessionDispatcher(handlers: handlers, logger: logger)
+    dispatcher = SessionDispatcher(
+      handlers: handlers,
+      transportRefusals: TransportRefusals(elapsed: store.elapsed, metrics: store.metrics, logger: logger),
+      logger: logger)
   }
 
   /// The identity sessions are answered as; `session_unavailable` while there is none. A frame is taken only while
@@ -103,6 +106,8 @@ final class SessionService: Sendable {
 /// is abandoned. Every other operation runs to completion and is answered, whether or not anything reads the answer.
 struct SessionDispatcher: Sendable {
   let handlers: RecordedHandlers
+  /// Where a request its session's origin may not ask is counted and logged.
+  let transportRefusals: TransportRefusals
   let logger: Logger
 
   /// The operations a closed connection or the end of their session withdraws: the claim long-poll.
@@ -117,7 +122,7 @@ struct SessionDispatcher: Sendable {
       return Self.problem(.queue(.notFound))
     }
     guard match.route.admits(from: exchange.origin, inSession: true) else {
-      return Self.problem(.transportNotAllowed)
+      return Self.problem(transportRefusals.refused(match.route.operation, inSession: true))
     }
     guard match.route.use != .never else { return Self.problem(.sessionNotAllowed) }
     let response: SessionResponse

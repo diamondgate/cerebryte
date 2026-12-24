@@ -1,4 +1,5 @@
 import CerebryteAPI
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteSession
 import CerebryteTestSupport
@@ -206,7 +207,17 @@ private func call(
       try session.seal(SessionRequest(method: "GET", path: "/jobs")), from: .direct)
   else { throw SessionSceneError.unexpected("no request") }
   let response = try #require(
-    await SessionDispatcher(handlers: handlers, logger: Logger(label: "test")).answer(request, in: exchange))
+    await dispatcher(handlers, metrics: instruments.metrics).answer(request, in: exchange))
   #expect(response.status == 500)
   #expect(try JSONDecoder().decode(Problem.self, from: response.body).reason == "response_too_large")
+}
+
+/// A dispatcher over `handlers`, counting into `metrics`.
+private func dispatcher(
+  _ handlers: RecordedHandlers, metrics: MetricRegistry, logger: Logger = Logger(label: "test")
+) -> SessionDispatcher {
+  SessionDispatcher(
+    handlers: handlers,
+    transportRefusals: TransportRefusals(elapsed: { .zero }, metrics: metrics, logger: logger), logger: logger
+  )
 }

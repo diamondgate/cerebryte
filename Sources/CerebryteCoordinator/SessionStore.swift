@@ -118,7 +118,7 @@ final class SessionStore: Sendable {
   let settings: SessionSettings
   private let clock: any VerifyingClock
   /// The coordinator's monotonic clock, which times each session's frames for liveness.
-  private let elapsed: @Sendable () -> Duration
+  let elapsed: @Sendable () -> Duration
   /// What accepts are issued at: the coordinator's clock as it reads, not the guarded time it judges by.
   private let signingClock: any SigningClock
   /// The roster requests are checked against now.

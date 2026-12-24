@@ -259,6 +259,9 @@ func outsideASessionEachSignedOperationThatMustTravelInOneIsRefusedBeforeItsBody
   }
   #expect(refusedForTransport == answeredOutside.union(directOnly))
   #expect(answered == neverInASession.subtracting(directOnly))
+  #expect(
+    coordinator.queue.metrics.series(MetricCatalog.transportRefusalsTotal)
+      == Dictionary(uniqueKeysWithValues: refusedForTransport.map { (["operation": $0], 1.0) }))
   #expect(coordinator.queue.metrics.series(MetricCatalog.queueRejectionsTotal).isEmpty)
   #expect(coordinator.queue.metrics.series(MetricCatalog.verificationBusyTotal).isEmpty)
 }
@@ -282,6 +285,38 @@ func outsideASessionEachSignedOperationThatMustTravelInOneIsRefusedBeforeItsBody
     refused.insert(rule.operation)
   }
   #expect(refused == directOnly.union(answeredOutside))
+}
+
+/// A refusal for the origin is counted every time and logged at most once a minute per operation, with the refusals
+/// not logged since: anyone who reaches a relay can send one, as often as they like.
+@Test(.timeLimit(.minutes(1))) func transportRefusalsAreLoggedOnceAMinutePerOperation() async throws {
+  let coordinator = try Coordinator()
+  let log = CapturedLog()
+  let handlers = RecordedHandlers()
+  try coordinator.api(logger: Logger(label: "test") { _ in log }).registerHandlers(
+    on: RecordingTransport(transport: Router(), recorded: handlers), middlewares: [ErrorHandlingMiddleware()])
+  let directory = RecordedHandlers.Route(method: .post, path: "/directory")
+  let roster = RecordedHandlers.Route(method: .put, path: "/roster")
+  var reasons: [String?] = []
+  for (route, operation) in [
+    (directory, "readDirectory"), (directory, "readDirectory"), (directory, "readDirectory"),
+    (roster, "publishRoster"),
+  ] {
+    reasons.append(try await answer(handlers, route, operation, from: .relay, body: HTTPBody()).reason)
+  }
+  coordinator.fleet.clock.advance(by: 60)
+  reasons.append(
+    try await answer(handlers, directory, "readDirectory", from: .relay, body: HTTPBody()).reason)
+  #expect(reasons == Array(repeating: "transport_not_allowed", count: 5))
+  #expect(
+    log.lines("transport_not_allowed").map {
+      [$0["operation"], $0["in_session"], $0["suppressed"]].map { $0?.description }
+    } == [
+      ["readDirectory", "false", "0"], ["publishRoster", "false", "0"], ["readDirectory", "false", "2"],
+    ])
+  let metrics = coordinator.queue.metrics
+  #expect(metrics.value(MetricCatalog.transportRefusalsTotal, ["operation": "readDirectory"]) == 4)
+  #expect(metrics.value(MetricCatalog.transportRefusalsTotal, ["operation": "publishRoster"]) == 1)
 }
 
 /// A request the coordinator's own listener takes arrives as the direct listener's, through the router the coordinator

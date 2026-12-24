@@ -705,7 +705,7 @@ extension CoordinatorAPI {
   ) async -> Output {
     // From the operation, before its body is read, and before the clock: what its origin may not ask is never
     // answered, and outside a session, what only a session carries is never answered, whatever the clock.
-    if let refusal = SessionRequirement.transportRefusal(of: operation) {
+    if let refusal = sessionRequirement.transportRefusal(of: operation) {
       return problem(refusal.status, refusal.response)
     }
     if let refusal = sessionRequirement.refusal(of: operation) {

@@ -241,6 +241,10 @@ public enum MetricCatalog {
     "session_required_total", .counter,
     "Signed requests refused outside a session as sessions are required, by operation.",
     labels: [.enumeration("operation", OperationLabel.self)])
+  public static let transportRefusalsTotal = MetricFamily(
+    "transport_refusals_total", .counter,
+    "Requests refused as their origin may not ask their operation, inside a session or outside one, by operation.",
+    labels: [.enumeration("operation", OperationLabel.self)])
   public static let coordinatorKeyLoadFailuresTotal = MetricFamily(
     "coordinator_key_load_failures_total", .counter,
     "Loads of the coordinator's key, to answer sessions, that failed, by whether the failure may pass.",
@@ -416,7 +420,8 @@ public enum MetricCatalog {
     prekeyAgeSeconds, prekeyPublicationsTotal, prekeysHeld, sealedPayloadRejectsTotal, sealRecipients,
     directoryRequestsTotal, sealingChecksFailedTotal,
     handshakesTotal, handshakeSeconds, sessionsActive, envelopeRejectsTotal, replayRejectsTotal,
-    rateLimitRefusalsTotal, verificationBusyTotal, sessionRequiredTotal, coordinatorKeyLoadFailuresTotal,
+    rateLimitRefusalsTotal, verificationBusyTotal, sessionRequiredTotal, transportRefusalsTotal,
+    coordinatorKeyLoadFailuresTotal,
     enrollmentAttemptsTotal, enrollmentPending,
     clockState, clockHighWaterTimestampSeconds, clockBehindSeconds, clockEventsTotal, clockWorkRefusedTotal,
     clockResetPublishedTotal, clockResetRefusedTotal, clockResetAppliedTotal, clockOffsetSeconds,
