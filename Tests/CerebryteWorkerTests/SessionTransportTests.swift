@@ -1,9 +1,11 @@
 import CerebryteDeviceEnrollment
 import CerebryteJobs
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteTestSupport
 import Foundation
 import OpenAPIRuntime
+import Synchronization
 import Testing
 
 @testable import CerebryteSessionClient
@@ -28,6 +30,45 @@ import Testing
   #expect(body.clock.sentAtMilliseconds == wholeMilliseconds(setup.fleet.clock.now()))
   heartbeat.answer(.heartbeat(try setup.reply()))
   try await value(of: round)
+}
+
+/// A heartbeat waiting for the session's turn takes the next one, ahead of requests that asked before it, so it waits
+/// behind no more than the exchange in flight; it is still signed only once that turn comes.
+@Test(.timeLimit(.minutes(1))) func aWaitingHeartbeatTakesTheNextTurn() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let carrier = StallingCarrier()
+  defer { carrier.releaseAll() }
+  let transport = SessionCoordinatorTransport(
+    outside: HTTPCoordinatorTransport(
+      address: try CoordinatorAddress("http://127.0.0.1:9"), claimWaitMaximumSeconds: 1,
+      logger: setup.log.logger),
+    carrier: carrier, serverURL: URL(string: "http://127.0.0.1:9")!, logger: setup.log.logger)
+  transport.serve(engine)
+  let reference = AttemptReference(jobID: "job", attempt: 1)
+  // Each request's turn opens the session first, which stalls at the carrier until let go.
+  let inFlight = Task { await transport.send(.result(Data(), reference)) }
+  try await eventually { carrier.stalled == 1 }
+  let queued = Task { await transport.send(.reportMetrics(Data())) }
+  try await eventually { await transport.turnsWaiting == 1 }
+  let signed = Mutex(0)
+  let heartbeat = Task {
+    try await transport.send(making: {
+      signed.withLock { $0 += 1 }
+      return (CoordinatorRequest.heartbeat(Data()), ())
+    })
+  }
+  try await eventually { await transport.turnsWaiting == 2 }
+  carrier.release()
+  try await eventually { carrier.stalled == 1 && carrier.calls == 2 }
+  #expect(signed.withLock { $0 } == 0)
+  carrier.release()
+  try await eventually { carrier.stalled == 1 && carrier.calls == 3 }
+  #expect(signed.withLock { $0 } == 1)
+  carrier.release()
+  #expect(await inFlight.value == .notSent)
+  #expect(try await heartbeat.value.0 == .notSent)
+  #expect(await queued.value == .notSent)
 }
 
 /// Only a failure before any request frame left is "not sent": a session that did not open, for any reason, or a
@@ -61,10 +102,56 @@ import Testing
   #expect(!CoordinatorRequest.claim(Data()).travelsInSession)
 }
 
+/// Every way a session ends is a reopen reason the worker can count, and every reason counted is one: the label is
+/// the session's end by its raw value, so the two lists must not drift apart.
+@Test(.timeLimit(.minutes(1))) func everySessionEndIsAReopenReason() {
+  #expect(Set(ClientSessionEnd.allCases.map(\.rawValue)) == Set(SessionEndLabel.allCases.map(\.rawValue)))
+}
+
 private struct UndecodableResponse: Error {}
 
 /// `error` as the generated client throws it.
 private func wrapped(_ error: any Error) -> ClientError {
   ClientError(
     operationID: "reportHeartbeat", operationInput: (), causeDescription: "", underlyingError: error)
+}
+
+/// A carrier on which every session opens stalls at the responder hint until the test lets it go, then fails as a
+/// connection never made.
+private final class StallingCarrier: SessionCarrier {
+  private struct State {
+    var calls = 0
+    var stalled: [CheckedContinuation<Void, Never>] = []
+  }
+
+  private let state = Mutex(State())
+
+  /// The responder hints asked for, and those still stalled.
+  var calls: Int { state.withLock { $0.calls } }
+  var stalled: Int { state.withLock { $0.stalled.count } }
+
+  /// Lets the oldest stalled call go.
+  func release() {
+    state.withLock { $0.stalled.isEmpty ? nil : $0.stalled.removeFirst() }?.resume()
+  }
+
+  func releaseAll() {
+    for call in state.withLock({ state in
+      defer { state.stalled = [] }; return state.stalled
+    }) { call.resume() }
+  }
+
+  func responder() async throws -> CarrierAnswer<ResponderHint> {
+    await withCheckedContinuation { call in
+      state.withLock {
+        $0.calls += 1
+        $0.stalled.append(call)
+      }
+    }
+    throw RequestNotSent()
+  }
+
+  func directory(_ request: Data) async throws -> CarrierAnswer<DeliveredRosters> { throw RequestNotSent() }
+  func open(_ hello: Data) async throws -> CarrierAnswer<Data> { throw RequestNotSent() }
+  func exchange(_ frame: Data) async throws -> CarrierAnswer<Data?> { throw RequestNotSent() }
 }

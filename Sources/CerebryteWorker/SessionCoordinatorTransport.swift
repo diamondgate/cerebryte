@@ -84,11 +84,12 @@ public final class SessionCoordinatorTransport: CoordinatorTransport, Enrollment
     return answer
   }
 
-  /// Takes the session's turn and opens it, if it is not open, before `make` signs the request.
+  /// Takes the session's next turn, ahead of requests already waiting, and opens the session, if it is not open,
+  /// before `make` signs the request: a heartbeat, which waits behind no more than the exchange in flight.
   public func send<Made: Sendable>(
     making make: @Sendable () async throws -> (CoordinatorRequest, Made)
   ) async throws -> (CoordinatorAnswer, Made) {
-    await turn.take()
+    await turn.take(ahead: true)
     let made: (CoordinatorRequest, Made)
     let opened = await open()
     do {
@@ -110,6 +111,9 @@ public final class SessionCoordinatorTransport: CoordinatorTransport, Enrollment
   }
 
   public func send(_ call: EnrollmentCall) async -> EnrollmentAnswer { await outside.send(call) }
+
+  /// The requests waiting for the session's turn.
+  var turnsWaiting: Int { get async { await turn.waiting } }
 
   // MARK: The control session
 
@@ -181,27 +185,32 @@ private struct ControlSession: Sendable {
   let metrics: MetricRegistry
 }
 
-/// The control session's turn: one exchange at a time, in the order they were asked for, so a request made inside its
-/// turn leaves at once.
+/// The control session's turn: one exchange at a time, in the order they were asked for but those taken `ahead`, which
+/// go first, so a request made inside its turn leaves at once.
 private actor ExchangeTurn {
   private var isBusy = false
-  private var waiting: [CheckedContinuation<Void, Never>] = []
+  private var ahead: [CheckedContinuation<Void, Never>] = []
+  private var queue: [CheckedContinuation<Void, Never>] = []
 
-  func take() async {
+  var waiting: Int { ahead.count + queue.count }
+
+  func take(ahead isAhead: Bool = false) async {
     guard isBusy else {
       isBusy = true
       return
     }
-    await withCheckedContinuation { waiting.append($0) }
+    await withCheckedContinuation { isAhead ? ahead.append($0) : queue.append($0) }
   }
 
-  /// Hands the turn to the oldest waiting, or frees it.
+  /// Hands the turn to the oldest waiting ahead, else the oldest waiting, or frees it.
   func pass() {
-    guard !waiting.isEmpty else {
+    if !ahead.isEmpty {
+      ahead.removeFirst().resume()
+    } else if !queue.isEmpty {
+      queue.removeFirst().resume()
+    } else {
       isBusy = false
-      return
     }
-    waiting.removeFirst().resume()
   }
 }
 
