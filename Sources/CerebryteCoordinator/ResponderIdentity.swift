@@ -1,3 +1,4 @@
+import CerebryteCore
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
@@ -19,7 +20,9 @@ struct SessionUnavailable: Error, Equatable {
 /// at most once a second until then, and the key is loaded by one session at a time, the others asking meanwhile
 /// taking its outcome. A key that cannot sign as the pin, for a definite reason (``KeyLoadFailure``), stays unusable
 /// until the coordinator restarts; one that failed to load for a reason that passes is loaded again at most once a
-/// second. Each failed load is counted in `coordinator_key_load_failures_total` and logged.
+/// second. Each failed load is counted in `coordinator_key_load_failures_total`, and logged once per cause per
+/// `failureLogWindow`, since anyone can cause one, with the number not logged since; a load that succeeds after
+/// failures is logged with their number.
 final class ResponderIdentity: Sendable {
   typealias KeyLoader = @Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey
 
@@ -45,18 +48,30 @@ final class ResponderIdentity: Sendable {
     case waiting(Task<Outcome, Never>)
   }
 
+  /// The loads that failed so far, and which of them were logged.
+  private struct Failures: Sendable {
+    var count = 0
+    var logged: EventWindow
+  }
+
   private let queue: JobQueue
   private let loadKey: KeyLoader?
   private let clock: any VerifyingClock
   private let logger: Logger
   private let held = Mutex(Held.unread)
+  private let failures: Mutex<Failures>
 
-  /// - Parameter loadKey: loads the key in the coordinator's state directory; nil for a coordinator that has none.
-  init(queue: JobQueue, loadKey: KeyLoader?, clock: any VerifyingClock, logger: Logger) {
+  /// - Parameters:
+  ///   - loadKey: loads the key in the coordinator's state directory; nil for a coordinator that has none.
+  ///   - failureLogWindow: seconds between two `coordinator_key_load_failed` lines of one cause.
+  init(
+    queue: JobQueue, loadKey: KeyLoader?, clock: any VerifyingClock, logger: Logger, failureLogWindow: Int64
+  ) {
     self.queue = queue
     self.loadKey = loadKey
     self.clock = clock
     self.logger = logger
+    failures = Mutex(Failures(logged: EventWindow(seconds: failureLogWindow)))
   }
 
   private var now: Int64 { wholeSeconds(clock.now()) }
@@ -118,26 +133,40 @@ final class ResponderIdentity: Sendable {
       key = try loadKey(pinned)
     } catch {
       let failure = (error as? any KeyLoadError)?.keyLoadFailure ?? .definite(cause: "other")
-      record(failure, of: pinned)
+      record(failure, of: pinned, at: now)
       return (
         .failure(unusable),
         failure.isTransient ? .refused(reason: unusable.reason, checkedAt: now) : .unusable
       )
     }
     guard key.publicKey.rawRepresentation == pinned.publicKey else {
-      record(.definite(cause: "key_not_pinned"), of: pinned)
+      record(.definite(cause: "key_not_pinned"), of: pinned, at: now)
       return (.failure(unusable), .unusable)
+    }
+    let failed = failures.withLock { $0.count }
+    if failed > 0 {
+      logger.info(
+        "coordinator_key_loaded", metadata: ["node_id": "\(pinned.nodeID)", "failures": "\(failed)"])
     }
     let loaded = Loaded(pinned: pinned, identity: SessionIdentity(id: pinned.nodeID, key: key))
     return (.success(loaded), .loaded(loaded))
   }
 
-  /// Counts and logs a failed load, by its kind and cause only: never a path or anything of the key.
-  private func record(_ failure: KeyLoadFailure, of pinned: CoordinatorIdentity) {
+  /// Counts a failed load, and logs it unless one of its cause was logged within the window: by its kind and cause
+  /// only, never a path or anything of the key.
+  private func record(_ failure: KeyLoadFailure, of pinned: CoordinatorIdentity, at now: Int64) {
     let kind: KeyLoadFailureKind = failure.isTransient ? .transient : .definite
     queue.metrics.increment(MetricCatalog.coordinatorKeyLoadFailuresTotal, labels: [LabelValue(kind)])
+    let suppressed = failures.withLock { failures in
+      failures.count += 1
+      return failures.logged.admit(failure.cause, at: now)
+    }
+    guard let suppressed else { return }
     logger.log(
       level: failure.isTransient ? .warning : .error, "coordinator_key_load_failed",
-      metadata: ["node_id": "\(pinned.nodeID)", "reason": "\(kind.rawValue)", "cause": "\(failure.cause)"])
+      metadata: [
+        "node_id": "\(pinned.nodeID)", "reason": "\(kind.rawValue)", "cause": "\(failure.cause)",
+        "suppressed": "\(suppressed)",
+      ])
   }
 }

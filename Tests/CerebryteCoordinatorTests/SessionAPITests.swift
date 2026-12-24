@@ -547,7 +547,8 @@ func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSetting
       replayStore: queue.replayStore, metrics: queue.metrics,
       alerts: alertSink(Logger(label: "test"), metrics: queue.metrics), logger: Logger(label: "test")),
     responder: ResponderIdentity(
-      queue: queue, loadKey: { _ in key }, clock: scene.fleet.clock, logger: Logger(label: "test")),
+      queue: queue, loadKey: { _ in key }, clock: scene.fleet.clock, logger: Logger(label: "test"),
+      failureLogWindow: SessionSettings().refusalAlertWindowSeconds),
     handlers: RecordedHandlers(),
     logger: Logger(label: "test"))
   let api = CoordinatorAPI(
@@ -573,7 +574,8 @@ func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSetting
   _ = try await coordinator.queue.publishRoster(try SessionScene.routing(fleet).encoded)
   let key = fleet.key(SessionScene.coordinatorID)
   let responder = ResponderIdentity(
-    queue: coordinator.queue, loadKey: { _ in key }, clock: fleet.clock, logger: Logger(label: "test"))
+    queue: coordinator.queue, loadKey: { _ in key }, clock: fleet.clock, logger: Logger(label: "test"),
+    failureLogWindow: SessionSettings().refusalAlertWindowSeconds)
   await #expect(throws: SessionUnavailable(reason: "not_enrolled")) { try await responder.current() }
   _ = try await coordinator.queue.pinCoordinatorIdentity(
     nodeID: SessionScene.coordinatorID, publicKey: key.publicKey, requestID: UUID())
@@ -593,7 +595,8 @@ func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSetting
     loadKey: { _ in
       loads.withLock { $0 += 1 }
       return wrong
-    }, clock: scene.fleet.clock, logger: Logger(label: "test"))
+    }, clock: scene.fleet.clock, logger: Logger(label: "test"),
+    failureLogWindow: SessionSettings().refusalAlertWindowSeconds)
   for _ in 0..<3 {
     await #expect(throws: SessionUnavailable(reason: "key_unusable")) { try await responder.current() }
   }

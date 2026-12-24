@@ -141,7 +141,9 @@ public enum CoordinatorServer {
       rateLimits: limits.rateLimits, verifications: limits.verifications)
     let sessions = SessionService(
       store: store,
-      responder: ResponderIdentity(queue: queue, loadKey: responderKey, clock: clock, logger: logger),
+      responder: ResponderIdentity(
+        queue: queue, loadKey: responderKey, clock: clock, logger: logger,
+        failureLogWindow: sessionSettings.refusalAlertWindowSeconds),
       handlers: handlers,
       logger: logger)
     let router = Router()

@@ -1,4 +1,3 @@
-import CerebryteCoordinator
 import CerebryteEnrollment
 import CerebryteMetrics
 import CerebryteProtocol
@@ -10,6 +9,7 @@ import Logging
 import Synchronization
 import Testing
 
+@testable import CerebryteCoordinator
 @testable import CerebryteDeviceEnrollment
 @testable import cerebryte_coordinator
 
@@ -612,6 +612,82 @@ private func otherTrust() throws -> FleetTrust {
   #expect(reported.map(\.level) == [.error])
   #expect(reported.map { $0.metadata["reason"] } == ["\(NodeIdentityError.keyFile(.malformed))"])
   #expect(enrolling.log.entries("coordinator_identity").isEmpty)
+}
+
+// MARK: - The key sessions are answered with
+
+/// A key directory as `serve` loads its key from for sessions, with `NodeKey.load(in:)`.
+enum ServeKeyDirectory: CaseIterable {
+  case malformed, missing, unsearchable
+
+  /// What a definite failure of this directory is logged with.
+  var cause: String {
+    switch self {
+    case .malformed: "malformed"
+    case .missing: "ENOENT"
+    case .unsearchable: "EACCES"
+    }
+  }
+
+  func make(in directory: String) throws {
+    switch self {
+    case .malformed:
+      let malformed = Data("cerebryte-node-key-v1\n".utf8) + Data(repeating: 7, count: 32)
+      guard
+        FileManager.default.createFile(
+          atPath: NodeKeyFile.path(in: directory), contents: malformed, attributes: [.posixPermissions: 0o600]
+        )
+      else { throw CocoaError(.fileWriteUnknown) }
+    case .missing: break
+    case .unsearchable: guard chmod(directory, 0o600) == 0 else { throw POSIXError(.EPERM) }
+    }
+  }
+}
+
+/// The responder over the enrolled queue, pinned as `Fleet.mac`, loading its key as `serve` does from `directory`.
+private func responder(
+  _ enrolling: CoordinatorEnrolling, keysIn directory: String
+) async throws -> (ResponderIdentity, OpenedQueue) {
+  let opened = try await enrolling.openQueue()
+  _ = try await opened.queue.pinCoordinatorIdentity(
+    nodeID: Fleet.mac, publicKey: enrolling.fleet.key(Fleet.mac).publicKey, requestID: UUID())
+  let responder = ResponderIdentity(
+    queue: opened.queue, loadKey: { _ in try NodeKey.load(in: directory) }, clock: opened.clockGuard.clock,
+    logger: enrolling.log.logger, failureLogWindow: SessionSettings().refusalAlertWindowSeconds)
+  return (responder, opened)
+}
+
+/// The key `serve` loads for sessions answers as the pinned identity.
+@Test(.timeLimit(.minutes(1))) func theNodeKeyServeLoadsAnswersSessionsAsThePin() async throws {
+  let enrolling = try await CoordinatorEnrolling()
+  let keys = try TemporaryDirectory()
+  try enrolling.fleet.key(Fleet.mac).writeAsNodeKey(in: keys.path)
+  let (responder, _) = try await responder(enrolling, keysIn: keys.path)
+  #expect(try await responder.current().id == Fleet.mac)
+  #expect(enrolling.log.entries("coordinator_key_load_failed").isEmpty)
+}
+
+/// A node key `serve` cannot load for a definite reason stays unusable, even once the right key is in place.
+@Test(.timeLimit(.minutes(1)), arguments: ServeKeyDirectory.allCases)
+func aNodeKeyServeCannotLoadForADefiniteReasonStaysUnusable(_ case: ServeKeyDirectory) async throws {
+  let enrolling = try await CoordinatorEnrolling()
+  let keys = try TemporaryDirectory()
+  defer { withExtendedLifetime(keys) { _ = chmod(keys.path, 0o700) } }
+  try `case`.make(in: keys.path)
+  let (responder, opened) = try await responder(enrolling, keysIn: keys.path)
+  let unusable = SessionUnavailable(reason: "key_unusable")
+  await #expect(throws: unusable) { try await responder.current() }
+  #expect(chmod(keys.path, 0o700) == 0)
+  try? FileManager.default.removeItem(atPath: NodeKeyFile.path(in: keys.path))
+  try enrolling.fleet.key(Fleet.mac).writeAsNodeKey(in: keys.path)
+  enrolling.fleet.clock.advance(by: 60)
+  await #expect(throws: unusable) { try await responder.current() }
+  #expect(
+    enrolling.log.entries("coordinator_key_load_failed").map(\.metadata) == [
+      ["node_id": "\(Fleet.mac)", "reason": "definite", "cause": "\(`case`.cause)", "suppressed": "0"]
+    ])
+  #expect(
+    opened.queue.metrics.series(MetricCatalog.coordinatorKeyLoadFailuresTotal) == [["reason": "definite"]: 1])
 }
 
 // MARK: - The service

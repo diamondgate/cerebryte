@@ -17,6 +17,8 @@ struct Coordinator {
   let fleet: Fleet
   let roster: RosterHolder
   let queue: JobQueue
+  /// The queue's database, for a test that makes it fail.
+  let database: Database
   /// The fleet's clock under a guard that follows it; the queue judges time by it.
   let clockGuard: ClockGuard
 
@@ -33,7 +35,7 @@ struct Coordinator {
   ) throws {
     fleet = try Fleet(trust: trust)
     self.roster = roster ?? (published ? fleet.rosterHolder() : RosterHolder(fleet: fleet.fleetTrust))
-    let database = try inMemoryCoordinatorDatabase()
+    database = try inMemoryCoordinatorDatabase()
     fleet.clock.advance(by: clockAheadOfMark)
     clockGuard = try NodeClocks.coordinator(following: fleet.clock).clockGuard(on: database)
     let clockGuard = clockGuard

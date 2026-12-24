@@ -1,5 +1,6 @@
 import CerebryteMetrics
 import CerebryteProtocol
+import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
 import Logging
@@ -62,7 +63,12 @@ private func responder(
 ) -> ResponderIdentity {
   ResponderIdentity(
     queue: scene.coordinator.queue, loadKey: loadKey, clock: clock ?? scene.fleet.clock,
-    logger: Logger(label: "test") { _ in log })
+    logger: Logger(label: "test") { _ in log }, failureLogWindow: SessionSettings().refusalAlertWindowSeconds)
+}
+
+/// The metadata of each `coordinator_key_load_failed` line, with its level.
+private func failureLines(_ log: CapturedLog) -> [(Logger.Level, [String: String])] {
+  log.all.filter { $0.1 == "coordinator_key_load_failed" }.map { ($0.0, $0.2.mapValues(\.description)) }
 }
 
 private func failures(_ scene: ServedScene) -> [[String: String]: Double] {
@@ -130,11 +136,11 @@ func aKeyThatFailedToLoadForAReasonThatPassesIsLoadedAgain(code: Int32) async th
   await #expect(throws: keyUnusable) { try await responder.current() }
   #expect(loads.withLock { $0 } == 1)
   #expect(failures(scene) == [["reason": "definite"]: 1])
-  let lines = log.all.filter { $0.1 == "coordinator_key_load_failed" }
+  let lines = failureLines(log)
   #expect(lines.map(\.0) == [.error])
   #expect(
-    lines.map { $0.2.mapValues(\.description) } == [
-      ["node_id": SessionScene.coordinatorID, "reason": "definite", "cause": "malformed"]
+    lines.map(\.1) == [
+      ["node_id": SessionScene.coordinatorID, "reason": "definite", "cause": "malformed", "suppressed": "0"]
     ])
   #expect(
     !log.all.contains { $0.1.contains(directory.path) || $0.2.values.contains { "\($0)".contains(path) } })
@@ -153,17 +159,110 @@ func aKeyThatFailedToLoadForAReasonThatPassesIsLoadedAgain(code: Int32) async th
   await #expect(throws: keyUnusable) { try await responder.current() }
   #expect(loader.count == 2)
   #expect(failures(scene) == [["reason": "transient"]: 1, ["reason": "definite"]: 1])
-  let lines = log.all.filter { $0.1 == "coordinator_key_load_failed" }
+  let lines = failureLines(log)
   #expect(lines.map(\.0) == [.warning, .error])
   #expect(
-    lines.map { $0.2.mapValues(\.description) } == [
-      ["node_id": SessionScene.coordinatorID, "reason": "transient", "cause": "EINTR"],
-      ["node_id": SessionScene.coordinatorID, "reason": "definite", "cause": "key_not_pinned"],
+    lines.map(\.1) == [
+      ["node_id": SessionScene.coordinatorID, "reason": "transient", "cause": "EINTR", "suppressed": "0"],
+      [
+        "node_id": SessionScene.coordinatorID, "reason": "definite", "cause": "key_not_pinned",
+        "suppressed": "0",
+      ],
+    ])
+  #expect(log.all.filter { $0.1 == "coordinator_key_loaded" }.isEmpty)
+}
+
+/// Anyone can ask for a session, so a failure that goes on is logged once per cause per window, with the number not
+/// logged since, though every one is counted; the load that ends it is logged once, with how many failed before it.
+@Test(.timeLimit(.minutes(1))) func failuresThatGoOnAreLoggedOncePerWindowAndTheirEndOnce() async throws {
+  let scene = try await ServedScene()
+  let log = CapturedLog()
+  let failing = Array(repeating: SigningKeyFileError.io(errno: EMFILE), count: 4) as [any Error]
+  let loader = ScriptedKeyLoader(scene.fleet.key(SessionScene.coordinatorID), failing: failing)
+  let responder = responder(scene, log: log) { _ in try loader.load() }
+  let window = SessionSettings().refusalAlertWindowSeconds
+  for step in [1, 1, window - 2] {
+    await #expect(throws: keyUnusable) { try await responder.current() }
+    scene.fleet.clock.advance(by: TimeInterval(step))
+  }
+  await #expect(throws: keyUnusable) { try await responder.current() }
+  scene.fleet.clock.advance(by: 1)
+  #expect(try await responder.current().id == SessionScene.coordinatorID)
+  #expect(try await responder.current().id == SessionScene.coordinatorID)
+  #expect(loader.count == 5)
+  #expect(failures(scene) == [["reason": "transient"]: 4])
+  #expect(
+    failureLines(log).map(\.1) == [
+      ["node_id": SessionScene.coordinatorID, "reason": "transient", "cause": "EMFILE", "suppressed": "0"],
+      ["node_id": SessionScene.coordinatorID, "reason": "transient", "cause": "EMFILE", "suppressed": "2"],
+    ])
+  let recovered = log.all.filter { $0.1 == "coordinator_key_loaded" }
+  #expect(recovered.map(\.0) == [.info])
+  #expect(
+    recovered.map { $0.2.mapValues(\.description) } == [
+      ["node_id": SessionScene.coordinatorID, "failures": "4"]
     ])
 }
 
-/// Sessions that ask while the first load runs wait for it and take its outcome, rather than each loading the key.
-/// Each reads the time as it decides, so once every one has, all are waiting on the one load.
+/// A pin the store could not read is not held against the next session: it reads the store again at once.
+@Test(.timeLimit(.minutes(1))) func aStoreThatCouldNotBeReadIsReadAgainByTheNextSession() async throws {
+  let scene = try await ServedScene()
+  let loader = ScriptedKeyLoader(scene.fleet.key(SessionScene.coordinatorID), failing: [])
+  let responder = responder(scene) { _ in try loader.load() }
+  try scene.coordinator.database.withConnection {
+    try $0.run("ALTER TABLE coordinator_identity RENAME TO coordinator_identity_unreadable")
+  }
+  await #expect(throws: SessionUnavailable(reason: "store_unavailable")) { try await responder.current() }
+  try scene.coordinator.database.withConnection {
+    try $0.run("ALTER TABLE coordinator_identity_unreadable RENAME TO coordinator_identity")
+  }
+  #expect(try await responder.current().id == SessionScene.coordinatorID)
+  #expect(loader.count == 1)
+  #expect(failures(scene).isEmpty)
+}
+
+/// Starts `sessions` sessions at once on `responder`, whose load waits on `release`, and lets the load go on only
+/// once every one has read `clock`. Each reads the time as it decides, so by then all are waiting on the one load.
+private func firstSessions(
+  _ sessions: Int, of responder: ResponderIdentity, reading clock: CountingClock, release: DispatchSemaphore
+) async throws -> [Result<String, SessionUnavailable>] {
+  try await withThrowingTaskGroup(of: Result<String, SessionUnavailable>.self) { group in
+    for _ in 0..<sessions {
+      group.addTask {
+        do throws(SessionUnavailable) {
+          return .success(try await responder.current().id)
+        } catch {
+          return .failure(error)
+        }
+      }
+    }
+    try await eventually { clock.count == sessions }
+    release.signal()
+    var outcomes: [Result<String, SessionUnavailable>] = []
+    for try await outcome in group { outcomes.append(outcome) }
+    return outcomes
+  }
+}
+
+/// Sessions that ask while the first load runs wait for it and take its key, rather than each loading it.
+@Test(.timeLimit(.minutes(1))) func concurrentFirstSessionsShareOneLoad() async throws {
+  let scene = try await ServedScene()
+  let clock = CountingClock(scene.fleet.clock)
+  let loads = Mutex(0)
+  let release = DispatchSemaphore(value: 0)
+  let key = scene.fleet.key(SessionScene.coordinatorID)
+  let responder = responder(scene, clock: clock) { _ in
+    loads.withLock { $0 += 1 }
+    #expect(release.wait(timeout: .now() + 20) == .success)
+    return key
+  }
+  let sessions = 8
+  let outcomes = try await firstSessions(sessions, of: responder, reading: clock, release: release)
+  #expect(outcomes == Array(repeating: .success(SessionScene.coordinatorID), count: sessions))
+  #expect(loads.withLock { $0 } == 1)
+}
+
+/// Sessions that ask while the first load runs take its failure, rather than each loading the key again.
 @Test(.timeLimit(.minutes(1))) func concurrentFirstSessionsShareOneLoadThatFails() async throws {
   let scene = try await ServedScene()
   let clock = CountingClock(scene.fleet.clock)
@@ -171,28 +270,12 @@ func aKeyThatFailedToLoadForAReasonThatPassesIsLoadedAgain(code: Int32) async th
   let release = DispatchSemaphore(value: 0)
   let responder = responder(scene, clock: clock) { _ in
     loads.withLock { $0 += 1 }
-    _ = release.wait(timeout: .now() + 20)
+    #expect(release.wait(timeout: .now() + 20) == .success)
     throw SigningKeyFileError.io(errno: EMFILE)
   }
   let sessions = 8
-  let refusals = try await withThrowingTaskGroup(of: SessionUnavailable?.self) { group in
-    for _ in 0..<sessions {
-      group.addTask {
-        do throws(SessionUnavailable) {
-          _ = try await responder.current()
-          return nil
-        } catch {
-          return error
-        }
-      }
-    }
-    try await eventually { clock.count == sessions }
-    release.signal()
-    var refusals: [SessionUnavailable?] = []
-    for try await refusal in group { refusals.append(refusal) }
-    return refusals
-  }
-  #expect(refusals == Array(repeating: keyUnusable, count: sessions))
+  let outcomes = try await firstSessions(sessions, of: responder, reading: clock, release: release)
+  #expect(outcomes == Array(repeating: .failure(keyUnusable), count: sessions))
   #expect(loads.withLock { $0 } == 1)
   #expect(failures(scene) == [["reason": "transient"]: 1])
 }
