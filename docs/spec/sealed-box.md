@@ -213,10 +213,10 @@ Run each case with that roster and its epoch as the highest epoch seen. Each ste
 
 The Swift tests regenerate both files with new throwaway keys, as described in [signed-object.md](signed-object.md#test-vectors). A file is left untouched while its cases are unchanged and still pass.
 
-[`spec/vectors/xwing.json`](../../spec/vectors/xwing.json) pins the KEM that boxes and sessions use, X-Wing as [draft-connolly-cfrg-xwing-kem-06](https://datatracker.ietf.org/doc/html/draft-connolly-cfrg-xwing-kem-06) defines it. Each case gives a 32-byte seed and the 1216-byte public key it expands to, and a 1120-byte ciphertext and the 32-byte shared secret it decapsulates to, `ss` as the draft names it. The cases are:
+[`spec/vectors/xwing.json`](../../spec/vectors/xwing.json) pins the KEM that boxes and sessions use, X-Wing as [draft-connolly-cfrg-xwing-kem-06](https://datatracker.ietf.org/doc/html/draft-connolly-cfrg-xwing-kem-06) defines it: the revision CryptoKit and swift-crypto document their `XWingMLKEM768X25519` as implementing. Each case gives a 32-byte seed and the 1216-byte public key it expands to, and a 1120-byte ciphertext and the 32-byte shared secret it decapsulates to, `ss` as the draft names it. The cases are:
 
 - the draft's three test vectors, byte for byte, each with its 64-byte encapsulation seed, so that an implementation that can fix its encapsulation randomness also checks what it encapsulates;
 - three made by the engine: a fresh key and an encapsulation to it, both by CryptoKit;
 - an implicit rejection: the first draft case's ciphertext with its first byte flipped, which decapsulates to the 32-byte secret given, not to an error.
 
-CryptoKit cannot fix its encapsulation randomness, so the engine checks each case by expanding the seed and decapsulating. The writer test needs the draft's `spec/test-vectors.json`, named by `CEREBRYTE_XWING_DRAFT_VECTORS`, and leaves the file untouched while its cases are unchanged and still pass.
+CryptoKit cannot fix its encapsulation randomness, so the engine checks each case by expanding the seed and decapsulating. Of each draft case it also checks the ciphertext's X25519 share, which the encapsulation seed's last 32 bytes give, and it checks the draft cases' bytes against a SHA-256 of the draft's own file. The writer test needs the draft's `spec/test-vectors.json`, named by `CEREBRYTE_XWING_DRAFT_VECTORS`, and leaves the file untouched while its cases are unchanged and still pass.
