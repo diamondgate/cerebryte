@@ -94,10 +94,11 @@ enum ChildProcess {
     var ends: [Int32] = [-1, -1]
     guard pipe(&ends) == 0 else { throw .cannotStart(errno) }
     let (readEnd, writeEnd) = (ends[0], ends[1])
-    // So that no other child this process spawns meanwhile holds the pipe open. Not set atomically with the pipe,
-    // as macOS has no `pipe2`, but a spawn of ours in that window passes nothing it did not name, by
-    // POSIX_SPAWN_CLOEXEC_DEFAULT. Only another kind of spawn could take the pipe, and then the deadline still
-    // ends the wait.
+    // So that no program another spawn starts keeps the pipe. Not set atomically with the pipe, as macOS has no
+    // `pipe2`, but a spawn of ours passes nothing it did not name, by POSIX_SPAWN_CLOEXEC_DEFAULT. Only another
+    // kind of spawn could pass the pipe on, and then the deadline still ends the wait. Whatever the flags, a child
+    // being spawned has a copy of the write end until it execs, so the output can stay open a few milliseconds
+    // past this child's exit, which the grace for reading it covers.
     _ = fcntl(readEnd, F_SETFD, FD_CLOEXEC)
     _ = fcntl(writeEnd, F_SETFD, FD_CLOEXEC)
     defer { close(readEnd) }

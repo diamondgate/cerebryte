@@ -5,6 +5,7 @@ import CerebryteCore
 import CerebryteDeviceEnrollment
 import CerebryteEnrollment
 import CerebryteMetrics
+import CerebrytePreflight
 import CerebryteProtocol
 import CerebryteQueue
 import CerebryteScrape
@@ -19,7 +20,7 @@ struct CoordinatorCommand: AsyncParsableCommand {
     commandName: "cerebryte-coordinator",
     abstract: "Run the Cerebryte coordinator (queue and scheduling).",
     version: CerebryteVersion.current,
-    subcommands: [Serve.self, Enroll.self, RestoreSnapshot.self],
+    subcommands: [Serve.self, Preflight.self, Enroll.self, RestoreSnapshot.self],
     defaultSubcommand: Serve.self
   )
 
@@ -579,7 +580,8 @@ struct Enroll: AsyncParsableCommand {
       prints 12 words: check that the authority shows the same first six, then type the last six there to \
       approve. The coordinator logs enrollment_completed once it adopts the answer, or enrollment_failed \
       (docs/spec/enrollment.md, "The coordinator"). The bundle holds a single-use token: pass - to read it from \
-      standard input, since a value on the command line is visible to other users' process listings.
+      standard input, since a value on the command line is visible to other users' process listings. \
+      \(PreflightHelp.enroll)
       """)
 
   @OptionGroup var state: StateDirectoryOption
@@ -607,6 +609,11 @@ struct Enroll: AsyncParsableCommand {
   @Option(help: "How long to wait for the coordinator service to send the request.")
   var waitSeconds: Int64 = 120
 
+  @OptionGroup var server: TimeServerOption
+
+  @Flag(help: ArgumentHelp(PreflightHelp.acceptClockRisk))
+  var acceptClockRisk = false
+
   func validate() throws {
     guard Token.isValid(nodeID) else { throw ValidationError("--node-id must be a roster name.") }
     guard waitSeconds > 0 else { throw ValidationError("--wait-seconds must be positive.") }
@@ -626,6 +633,17 @@ struct Enroll: AsyncParsableCommand {
   }
 
   func run() async throws {
+    try await run(
+      preflight: .machine, logger: Logger(label: "cerebryte-coordinator"),
+      standardError: { FileHandle.standardError.write(Data($0.utf8)) })
+  }
+
+  /// The enrollment, once preflight on `system` has passed, or failed only as `--accept-clock-risk` accepts.
+  func run(preflight system: PreflightSystem, logger: Logger, standardError: (String) -> Void) async throws {
+    try await NodePreflight.beforeEnrolling(
+      "cerebryte-coordinator", on: system, timeServer: server.timeServer, acceptingClockRisk: acceptClockRisk,
+      logger: logger,
+      write: standardError)
     let line = bundle == "-" ? readLine(strippingNewline: true) ?? "" : bundle
     let files = EnrollmentFiles(stateDirectory: state.stateDir)
     // The trust file is the coordinator's before it enrolls; the service refuses the bundle once it is enrolled.
@@ -674,6 +692,38 @@ enum EnrollError: Error, CustomStringConvertible {
       trying until the token closes
       """
     }
+  }
+}
+
+/// The time server option `preflight` and `enroll` take, refused when it is not a host name or an address.
+struct TimeServerOption: ParsableArguments {
+  @Option(name: .customLong("time-server"), help: ArgumentHelp(PreflightHelp.timeServer, valueName: "host"))
+  var host: String?
+
+  var timeServer: TimeServer? { host.flatMap(TimeServer.init) }
+
+  func validate() throws {
+    // Refused here rather than as the value is parsed, so the reason is shown: it quotes nothing given.
+    if let host, TimeServer(host) == nil { throw ValidationError(PreflightHelp.timeServerRefused) }
+  }
+}
+
+struct Preflight: AsyncParsableCommand {
+  static let configuration = CommandConfiguration(
+    abstract: PreflightHelp.abstract, discussion: PreflightHelp.discussion)
+
+  @OptionGroup var server: TimeServerOption
+
+  @Flag(help: ArgumentHelp(PreflightHelp.json))
+  var json = false
+
+  func run() async throws { try await run(on: .machine, print: { Swift.print($0, terminator: "") }) }
+
+  /// Prints the report of preflight on `system`, and exits 1 when a check failed.
+  func run(on system: PreflightSystem, print: (String) -> Void) async throws {
+    let report = await NodePreflight.run(on: system, timeServer: server.timeServer)
+    print(json ? try report.json() + "\n" : report.text)
+    guard report.exitCode == 0 else { throw ExitCode(report.exitCode) }
   }
 }
 

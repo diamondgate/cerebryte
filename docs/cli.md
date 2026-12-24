@@ -280,6 +280,50 @@ cerebryte: clock_offset: the coordinator's clock is <n> s from this one (bound <
 | `cerebryte-dev clock reset --dir <fleet> --node <id> --replaces <mark> --reason <why> --output <file>` | Development fleets only. Signs a reset with the development key, under the newest signed roster in the fleet directory, for a node it lists, a worker or the coordinator, valid for 300 s; an identity of any other kind keeps no mark and is refused. Never replaces `--output`. `--send` also publishes it with `PUT /nodes/<id>/clock-reset` to the coordinator on this Mac at `--coordinator` and prints the answer, exiting 1 if it is refused. A reason is 1 to 256 printable ASCII characters, and the mark is the node's exactly |
 | `cerebryte-worker clock-reset --state-dir <dir> --object <file or ->` | Hands a signed reset to the worker service on that state directory, for a worker no coordinator can relay it to. Checks only that it is a `clock-reset` object, at most 64 KiB (exit code 64 otherwise), leaves it as `clock-reset.object`, and waits up to `--wait-seconds` (60 by default) for the worker to take it up, removing the file once it has applied it or refused it for good: exit code 0 once it has, 1 if it has not, the reset still waiting, or if another handed over is still waiting. A reset still waits when no worker runs on the directory, when the worker cannot read the file (`clock_reset_handoff_unreadable`), or when it refused it for a reason that passes by itself, such as no roster held yet, which it tries again at each check until the reset expires. The worker's log says which, and whether it applied it |
 
+## Node preflight
+
+`cerebryte` runs no preflight: an operator device is not a node, and `cerebryte enroll` checks its clock against the coordinator's instead ([Enrollment](#enrollment)). The node executables check the Mac they run on ([Deployment](deployment.md#check-the-mac-with-preflight)):
+
+| Command | Does |
+|---|---|
+| `cerebryte-worker preflight [--time-server <host>] [--json]`, and `cerebryte-coordinator preflight` | Checks the macOS version floor, network time, and the clock's offset from a time server, and prints the report. Exit code 1 when a check fails, 0 otherwise, and 64 for a command line it refuses. Network time is checked only under `sudo`, and must be before a node enrolls: only `preflight` can check it ([Deployment](deployment.md#check-the-mac-with-preflight), which also says what to run it from) |
+| `cerebryte-worker enroll ... [--time-server <host>] [--accept-clock-risk]`, and `cerebryte-coordinator enroll` | Runs the same checks first and writes the report on standard error. A check that fails stops it with exit code 1, before the bundle is read or anything is created, unless every check that failed is a clock check, `network_time` or `clock_offset`, and `--accept-clock-risk` is given. It then logs `preflight_overridden`, a warning ([operations.md](operations.md#enrollment)), writes `preflight failed (<checks>); going on as --accept-clock-risk asks`, and goes on. A Mac below the version floor is never enrolled. It runs as the node's user, as it must, since it refuses a state directory that user does not own, so it cannot read the network time setting: `network_time` is always `unknown` there, and network time off never stops it |
+
+Each check passes, warns, fails, or is unknown, neither passed nor failed:
+
+| Check | Passes | Warns | Fails | Unknown |
+|---|---|---|---|---|
+| `macos_version` | macOS 26 or later | | older | |
+| `network_time` | on, as `systemsetup -getusingnetworktime` reports it | | off | the setting could not be read: it needs administrator rights, so `preflight` without them does not run systemsetup. Within `enroll`, which runs as the node's user and so always reports it unknown, the message says to check it with `sudo <executable> preflight` |
+| `clock_offset` | the clock certainly within `clock_offset_warn_milliseconds` of the server | not certainly within it, or no answer from the server | certainly beyond `clock_offset_refuse_milliseconds`, or too uncertain to show within it | |
+
+The text report is a line for each check, `<check>: <status>: <message>`, then `preflight: <status>`, the most severe status of the checks (`fail`, then `warn`, then `unknown`, then `pass`), with the checks that failed in parentheses.
+
+The limits are the coordinator's, at their defaults: 1 000 and 5 000 ms ([Coordinator settings](operations.md#coordinator-settings)). A vault node's tighter limits are not applied. The clock is measured with `/usr/bin/sntp -t 2 <host>`, which only queries the server: no option that sets the clock is ever given. Without `--time-server` it measures against the server the Mac is set to use (`systemsetup -getnetworktimeserver`, the first it names, which also needs administrator rights), and otherwise against `time.apple.com`. `--time-server` takes a host name or an IP address: 1 to 253 letters, digits, dots, hyphens and colons, starting with a letter, a digit or a colon. Preflight changes no setting.
+
+`--json` prints one object, on one line, with its keys sorted. Every key below is always present, null where it has no value. `schema_version` is raised for any change to the keys or to the values they take; `message` is text for a person, and may change in any release.
+
+| Key | Value |
+|---|---|
+| `schema_version` | `1` |
+| `status` | the report's status, as in the text |
+| `checks` | an array of the three checks, in the order above, each an object with `name`, `status` (`pass`, `warn`, `fail` or `unknown`), `message`, and its own keys below |
+
+| Check | Its own keys |
+|---|---|
+| `macos_version` | `version`, as `26.1.0`; `minimum_major_version`, `26` |
+| `network_time` | `setting`: `on`, `off`, or null when it could not be read |
+| `clock_offset` | `source`, the server's host; `source_from`: `option`, `system` or `default`; `offset_microseconds`, this Mac's clock less the server's, and `bound_microseconds`, how far the offset may be from that either way, each null when the server gave no answer; `warn_milliseconds` and `refuse_milliseconds`, the limits judged by |
+
+For example, run without `sudo` (wrapped here):
+
+```json
+{"checks":[{"message":"macOS 26.1.0, at least 26","minimum_major_version":26,"name":"macos_version","status":"pass","version":"26.1.0"},
+{"message":"reading the setting needs administrator rights; rerun with sudo to check it","name":"network_time","setting":null,"status":"unknown"},
+{"bound_microseconds":59359,"message":"this Mac's clock is -2.389 ms from time.apple.com's (the default, as this Mac's own time server could not be read), give or take 59.359 ms; within clock_offset_warn_milliseconds, 1000 ms","name":"clock_offset","offset_microseconds":-2389,"refuse_milliseconds":5000,"source":"time.apple.com","source_from":"default","status":"pass","warn_milliseconds":1000}],
+"schema_version":1,"status":"unknown"}
+```
+
 ## Logging
 
 With `--verbose`, the client logs to standard error, one event per line: `<level> <token> <key>=<value> ...`. Without it, only warnings and errors appear. The tokens are in [operations.md](operations.md#client-log). The client never logs a key, a frame's plaintext, a bundle or a fingerprint word.
