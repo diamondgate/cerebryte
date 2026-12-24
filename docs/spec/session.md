@@ -324,6 +324,8 @@ Each case has a `side`, which says what its steps are given to:
 
 Each step expects `accepted`, `opened` (with the message's encoding in hex and its fields), `closed`, `ended` when the session had already ended, or a reason above. Signing and encapsulation are randomized, so an implementation is checked by verifying and opening these, never by comparing what it makes; the `info` strings, hashes and message encodings are deterministic. The cases cover each refusal of the hello, the accept and the finish, the finish frame's counter, encapsulation and padding included; frames replayed, skipped, truncated, altered in the header or the tag, of another session or reflected, each followed by the frame that is next in order, which still opens; plaintexts of 1023 and 2047 bytes; nonzero padding, a payload that is no message and a close that holds a payload, each of which opens and so ends the session; a forged close; and a close each way. A second decoder written from this page alone checks the handshake and every frame the vectors expect opened or closed.
 
+The X-Wing KEM behind Ki and Kr has vectors of its own, in [`spec/vectors/xwing.json`](../../spec/vectors/xwing.json) ([sealed-box.md](sealed-box.md#test-vectors)).
+
 ## Properties
 
 The properties a formal model of the handshake and frames must show:
