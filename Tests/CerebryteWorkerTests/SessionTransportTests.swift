@@ -71,6 +71,34 @@ import Testing
   #expect(await queued.value == .notSent)
 }
 
+/// Past the bound, the worker asks the directory for a fresh roster once a heartbeat interval at most, however many
+/// requests ask for one, since each read is charged to its request budget; and at once when the roster goes past the
+/// bound again after it was fresh.
+@Test(.timeLimit(.minutes(1))) func aStaleRosterAsksTheDirectoryOnceAHeartbeatInterval() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let directory = CountingDirectory(DeliveredRosters(rosters: [], rosterVersion: 1, checkpoint: nil))
+  let stale = { () async throws -> Void in
+    await #expect(throws: ClientFailure.rosterStale) { try await engine.freshRoster(through: directory) }
+  }
+  setup.fleet.clock.advance(by: TimeInterval(RosterStaleness.otherWorkBound + 1))
+  for _ in 0..<3 { try await stale() }
+  #expect(directory.calls == 1)
+  setup.clock.advance(by: .seconds(JobObjects.heartbeatInterval - 1))
+  try await stale()
+  #expect(directory.calls == 1)
+  setup.clock.advance(by: .seconds(1))
+  try await stale()
+  #expect(directory.calls == 2)
+  directory.answer(try setup.chain())
+  setup.clock.advance(by: .seconds(JobObjects.heartbeatInterval))
+  #expect(try await engine.freshRoster(through: directory).head.rosterVersion == 1)
+  #expect(directory.calls == 3)
+  setup.fleet.clock.advance(by: TimeInterval(RosterStaleness.otherWorkBound + 1))
+  try await stale()
+  #expect(directory.calls == 4)
+}
+
 /// Only a failure before any request frame left is "not sent": a session that did not open, for any reason, or a
 /// frame that never left. Once a frame may have left, any failure is "no answer", whatever the generated client
 /// wraps it in, and whatever went wrong after: a response that did not decode followed a request that may have run.
@@ -154,4 +182,23 @@ private final class StallingCarrier: SessionCarrier {
   func directory(_ request: Data) async throws -> CarrierAnswer<DeliveredRosters> { throw RequestNotSent() }
   func open(_ hello: Data) async throws -> CarrierAnswer<Data> { throw RequestNotSent() }
   func exchange(_ frame: Data) async throws -> CarrierAnswer<Data?> { throw RequestNotSent() }
+}
+
+/// A directory that answers every read with the rosters it is given, and counts the reads.
+private final class CountingDirectory: DirectoryCarrier {
+  private let state: Mutex<(answer: DeliveredRosters, calls: Int)>
+
+  init(_ answer: DeliveredRosters) { state = Mutex((answer, 0)) }
+
+  var calls: Int { state.withLock { $0.calls } }
+
+  func answer(_ rosters: DeliveredRosters) { state.withLock { $0.answer = rosters } }
+
+  func directory(_ request: Data) async throws -> CarrierAnswer<DeliveredRosters> {
+    .answer(
+      state.withLock {
+        $0.calls += 1
+        return $0.answer
+      })
+  }
 }

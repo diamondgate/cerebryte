@@ -32,6 +32,32 @@ import Testing
   try await value(of: Task { await running.value })
 }
 
+/// A heartbeat withheld for a roster past the bound, since no session opens past it, says nothing of whether the
+/// coordinator can be reached: no outage is raised while the last heartbeat was withheld, however long ago the
+/// coordinator last answered. One that goes unanswered with the roster stale raises it all the same.
+@Test(.timeLimit(.minutes(1))) func aHeartbeatWithheldForAStaleRosterRaisesNoOutage() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let threshold = WorkerAlertThresholds.standard.coordinatorUnreachableAfterSeconds
+  let raised = {
+    setup.alerts.all.filter { if case .coordinatorUnreachable = $0 { true } else { false } }
+  }
+  setup.fleet.clock.advance(by: TimeInterval(RosterStaleness.otherWorkBound + 1))
+  let round = Task { try await engine.heartbeat() }
+  try await setup.transport.nextHeartbeat().answer(.notSent)
+  try await eventually { setup.clock.sleeperCount == 1 }
+  setup.clock.advance(by: .seconds(threshold + 1))
+  let unanswered = try await setup.transport.nextHeartbeat()
+  await engine.watch()
+  #expect(raised().isEmpty)
+  unanswered.answer(.unreachable)
+  try await eventually { setup.clock.sleeperCount == 1 }
+  await engine.watch()
+  #expect(raised() == [.coordinatorUnreachable(unansweredSeconds: threshold + 1)])
+  round.cancel()
+  await #expect(throws: CancellationError.self) { try await value(of: round) }
+}
+
 /// `coordinator_unreachable` is raised once per outage, once no heartbeat has been answered for longer than the
 /// coordinator's suspect threshold; the outage's end is logged.
 @Test(

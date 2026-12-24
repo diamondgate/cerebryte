@@ -62,6 +62,9 @@ public final class SessionCoordinatorTransport: CoordinatorTransport, Enrollment
       identity: SessionIdentity(id: environment.identity.nodeID, key: environment.identity.signingKey),
       roster: WorkerSessionRoster(engine: engine), carrier: carrier, clock: environment.clockGuard.clock,
       signingClock: environment.clockGuard.rawClock, logger: environment.logger, resends: false,
+      // A stalled checkpoint must not stall the fleet: the session opened under a fresh roster carries on until it
+      // ends for another reason, and no other opens past the bound.
+      staleRosterEndsSession: false,
       onSessionOpened: { _ in
         metrics.increment(
           MetricCatalog.workerSessionsOpenedTotal,
@@ -240,6 +243,8 @@ final class WorkerSessionRoster: SessionRoster {
   func isFresh(at now: Int64) -> Bool {
     answered.withLock { $0 }?.staleness.permits(.other, at: now) ?? false
   }
+
+  func heldRoster() async -> HeldRoster? { await engine?.heldRoster }
 
   func fresh(through carrier: any DirectoryCarrier) async throws(ClientFailure) -> HeldRoster {
     guard let engine else { throw .closed }

@@ -363,22 +363,54 @@ private final class EndToEnd {
   /// Appends `roster`, published by someone else, as the current one.
   func adopt(_ roster: VerifiedRoster) { rosters.append(roster) }
 
-  /// Publishes `roster` and its checkpoint, and pins the coordinator's identity, as its enrollment does, once a
-  /// roster lists it.
-  func publish(_ roster: VerifiedRoster) async throws {
+  /// Publishes `roster` and, when `checkpointed`, its checkpoint, and pins the coordinator's identity, as its
+  /// enrollment does, once a roster lists it.
+  func publish(_ roster: VerifiedRoster, checkpointed: Bool = true) async throws {
     #expect(try await send("PUT", "/roster", roster.encoded) == 200)
-    #expect(try await send("PUT", "/roster/checkpoint", fleet.checkpoint(of: roster)) == 200)
+    if checkpointed { try await publishCheckpoint(of: roster) }
     guard let queue, roster.document.identities.contains(where: { $0.id == Self.coordinator }) else { return }
     let pinning = try await queue.pinCoordinatorIdentity(
       nodeID: Self.coordinator, publicKey: coordinatorKey.publicKey, requestID: coordinatorEnrollment)
     guard case .pinned = pinning else { throw CoordinatorNotPinned() }
   }
 
-  /// Publishes the current roster's successor with `change` applied.
-  func publishNext(_ change: (inout RosterDocument) -> Void) async throws {
+  /// Publishes a checkpoint of `roster`, issued now.
+  func publishCheckpoint(of roster: VerifiedRoster) async throws {
+    #expect(try await send("PUT", "/roster/checkpoint", fleet.checkpoint(of: roster)) == 200)
+  }
+
+  /// Publishes the current roster's successor with `change` applied, and, when `checkpointed`, its checkpoint.
+  func publishNext(checkpointed: Bool = true, _ change: (inout RosterDocument) -> Void) async throws {
     let next = try fleet.successor(of: rosters[rosters.count - 1], change)
-    try await publish(next)
+    try await publish(next, checkpointed: checkpointed)
     rosters.append(next)
+  }
+
+  /// Publishes a successor that changes nothing of the worker's or the coordinator's, with no checkpoint, and waits
+  /// until the worker adopts it from a heartbeat's reply: it then holds a roster no checkpoint names, past every
+  /// staleness bound, with its session open.
+  func goStale() async throws {
+    // The scenario waits only for the roster the directory delivers, which comes before the first handshake.
+    try await until { try counted("worker_sessions_opened_total", ["result": "opened"]) >= 1 }
+    try await publishNext(checkpointed: false) { document in
+      for index in document.identities.indices where document.identities[index].id == Fleet.agent {
+        document.identities[index].bindings = [RoleBinding(role: "agent", scope: nil, expires: nil)]
+      }
+    }
+    try await until { await engine?.heldRosterVersion == rosterVersion }
+    let adopted = workerLog.entries("roster_adopted").filter {
+      $0.metadata["version"]?.description == "\(rosterVersion)"
+    }
+    #expect(adopted.map { $0.metadata["source"]?.description } == ["heartbeat"])
+  }
+
+  /// Restarts the coordinator, so it no longer holds the worker's session, and has the worker's next frame reach
+  /// the restarted one, which answers it `session_unknown`.
+  func restartCoordinator() async throws {
+    try await idle(running: false)
+    await stopCoordinator()
+    try await startCoordinator()
+    try #require(path).reconnect()
   }
 
   var rosterVersion: UInt64 { rosters[rosters.count - 1].rosterVersion }
@@ -1152,30 +1184,95 @@ private func approveEnrollment(
   }
 }
 
-/// A worker whose roster no checkpoint has named within the 24-hour bound, with nothing newer in the directory, ends
-/// its session and opens no other: it counts each try as `roster_stale`, and reports what it would have sent in the
-/// session as never sent. What a stale roster blocks is listed once, in `blocked`.
-@Test(.timeLimit(.minutes(1))) func aWorkerWhoseRosterIsStaleOpensNoSession() async throws {
-  let blocked = ["heartbeat"]
+/// How a session ends when the coordinator restarts under it: `session_unknown`, or `unreachable` when a request the
+/// worker sends in the background, such as a report, leaves while the coordinator is down. The restart test pins the
+/// first; the tests of a stale roster only need the session to have ended.
+private let restartEnds: Set<String> = ["session_unknown", "unreachable"]
+
+/// A worker whose roster goes past the bound with its session open keeps that session: its heartbeats and its
+/// result travel and are answered in it, it ends nothing as `client_roster_stale`, and it claims nothing. It raises
+/// `roster_stale`.
+@Test(.timeLimit(.minutes(1))) func aStaleRosterKeepsTheOpenSessionAndClaimsNothing() async throws {
+  let path = SessionPath()
+  try await EndToEnd.scenario(through: path) { pair in
+    let (answers, outside) = (try #require(pair.answers), try #require(pair.outside))
+    let job = try await pair.submit(runSeconds: 60)
+    try await pair.until { try await pair.isRunning(job) }
+    try await pair.goStale()
+    let claims = outside.operations.count
+    let heartbeats = answers.answers(to: "heartbeat").count
+    try await pair.until { try await pair.state(job) == .succeeded }
+    try await pair.answerRecorded(job)
+    // A claim sent before the roster went stale waits out its wait at the coordinator: once it is answered, the
+    // claim loop sleeps, and each round wakes it.
+    try await pair.idle(running: false)
+    for _ in 0..<5 {
+      try await pair.round()
+      try await pair.idle(running: false)
+    }
+    #expect(outside.operations.count == claims)
+    #expect(answers.answers(to: "result") == [.accepted])
+    let since = answers.answers(to: "heartbeat").dropFirst(heartbeats)
+    #expect(since.count >= 5)
+    #expect(since.allSatisfy { if case .heartbeat = $0 { true } else { false } }, "\(since)")
+    #expect(path.operations.filter { $0 == "openSession" }.count == 1)
+    #expect(pair.workerLog.entries("session_closed").isEmpty)
+    #expect(!pair.workerLog.entries("roster_stale").isEmpty)
+  }
+}
+
+/// Once the session a worker kept past the bound ends, here as the coordinator restarts, no other opens: every
+/// request that needs one is answered as never sent, and the directory is asked at most once a heartbeat interval.
+/// That the heartbeats withheld raise no `coordinator_unreachable` is in HealthTests, on clocks moved by hand.
+@Test(.timeLimit(.minutes(1))) func aSessionEndedWithTheRosterStaleIsNotReopened() async throws {
   let path = SessionPath()
   try await EndToEnd.scenario(through: path) { pair in
     let answers = try #require(pair.answers)
-    try await pair.until { path.operations.contains("openSession") }
-    try await pair.idle(running: false)
-    let before = blocked.map { answers.answers(to: $0).count }
-    pair.fleet.clock.advance(by: TimeInterval(RosterStaleness.otherWorkBound + 60))
-    try await pair.until {
-      zip(blocked, before).allSatisfy { answers.answers(to: $0).count >= $1 + 2 }
-    }
-    let closed = pair.workerLog.entries("session_closed").map { $0.metadata["reason"]?.description }
-    #expect(closed == ["client_roster_stale"])
-    #expect(try pair.reopenReasons().isEmpty)
-    #expect(try pair.counted("worker_sessions_opened_total", ["result": "roster_stale"]) >= 1)
+    try await pair.goStale()
+    // A heartbeat in the open session asks the directory, once, for a roster that is fresh.
+    try await pair.round()
+    try await pair.restartCoordinator()
+    let reads = { path.operations.filter { $0 == "readDirectory" }.count }
+    let heartbeats = answers.answers(to: "heartbeat").count
+    // Each round is a heartbeat interval and a second: the directory is asked once a round at most, however often
+    // the heartbeats withheld are tried again (the precise bound is in SessionTransportTests).
+    let readBefore = reads()
+    for _ in 0..<8 { try await pair.round() }
+    #expect((1...8).contains(reads() - readBefore), "\(reads() - readBefore)")
+    let since = answers.answers(to: "heartbeat").dropFirst(heartbeats)
+    // The frame the restarted coordinator answers `session_unknown` is a heartbeat's, or a report's that went first.
+    #expect(since.count >= 3)
+    #expect(since.dropFirst().allSatisfy { $0 == .notSent }, "\(since)")
+    #expect([.unreachable, .notSent].contains(since.first), "\(since)")
     #expect(path.operations.filter { $0 == "openSession" }.count == 1)
-    for (operation, count) in zip(blocked, before) {
-      let after = answers.answers(to: operation).dropFirst(count)
-      #expect(after.allSatisfy { $0 == .notSent }, "\(operation): \(after)")
-    }
+    #expect(try pair.counted("worker_sessions_opened_total", ["result": "roster_stale"]) >= 2)
+    let closed = pair.workerLog.entries("session_closed").compactMap { $0.metadata["reason"]?.description }
+    #expect(closed.count == 1 && closed.allSatisfy(restartEnds.contains), "\(closed)")
+    #expect(try pair.reopenReasons().isEmpty)
+  }
+}
+
+/// A checkpoint of the roster held, reaching the directory once the worker's session has ended past the bound, makes
+/// the roster fresh again: the worker opens a new session and claims as before.
+@Test(.timeLimit(.minutes(1))) func aFreshCheckpointReopensTheSessionAndClaimsResume() async throws {
+  let path = SessionPath()
+  try await EndToEnd.scenario(through: path) { pair in
+    let outside = try #require(pair.outside)
+    try await pair.goStale()
+    try await pair.round()
+    try await pair.restartCoordinator()
+    for _ in 0..<3 { try await pair.round() }
+    let claims = outside.operations.count
+    try await pair.publishCheckpoint(of: pair.rosters[pair.rosters.count - 1])
+    pair.fleet.clock.advance(by: TimeInterval(JobObjects.heartbeatInterval))
+    try await pair.until { path.operations.filter { $0 == "openSession" }.count == 2 }
+    let job = try await pair.submit(runSeconds: 5)
+    try await pair.until { try await pair.state(job) == .succeeded }
+    try await pair.answerRecorded(job)
+    #expect(outside.operations.count > claims)
+    let reasons = try pair.reopenReasons()
+    #expect(reasons.values.reduce(0, +) == 1 && reasons.keys.allSatisfy(restartEnds.contains), "\(reasons)")
+    #expect(try await pair.job(job).attempts.map(\.nodeID) == [pair.node])
   }
 }
 

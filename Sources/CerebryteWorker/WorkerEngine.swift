@@ -104,6 +104,11 @@ public actor WorkerEngine {
   /// start of any outage.
   private var lastAnsweredAt: Int64 = 0
   private var unreachableRaised = false
+  /// Whether the last heartbeat went unsent with the roster past the bound: withheld, since no session opens past
+  /// it, which says nothing of whether the coordinator can be reached.
+  private var heartbeatWithheld = false
+  /// When the directory was last asked for a fresh roster while the one held was past the bound, in uptime.
+  private var staleCatchUpAt: Int64?
   /// Why the coordinator last refused a heartbeat for the node's standing, until it accepts one: while set, the
   /// worker claims nothing.
   private(set) var standingRefusal: String?
@@ -564,9 +569,10 @@ public actor WorkerEngine {
     gaugeOutbox()
     let unanswered = uptime.seconds - lastAnsweredAt
     metrics.set(MetricCatalog.workerCoordinatorUnansweredSeconds, to: Double(unanswered))
-    // A node its roster takes out of service expects its heartbeats refused.
+    // A node its roster takes out of service expects its heartbeats refused, and one whose roster is past the bound
+    // withholds them.
     guard unanswered > environment.alertThresholds.coordinatorUnreachableAfterSeconds, !unreachableRaised,
-      !standing.isOutOfService
+      !standing.isOutOfService, !heartbeatWithheld
     else {
       return
     }
@@ -717,6 +723,7 @@ public actor WorkerEngine {
         try await self.signHeartbeat(again: again)
       })
       let answeredAt = environment.clockGuard.elapsed
+      heartbeatWithheld = answer == .notSent && !roster.isFresh(at: now)
       let (listed, signed, signedState) = (heartbeat.listed, heartbeat.signed, heartbeat.state)
       again = nil
       switch answer {
@@ -792,11 +799,19 @@ public actor WorkerEngine {
   // MARK: Directory
 
   /// The roster held, once fresh by the bound the worker claims by: as it is, or after catching up through the
-  /// directory. ``ClientFailure/rosterStale`` while it is past the bound even then, or none is held.
+  /// directory, which is asked once a heartbeat interval at most while the roster is past the bound.
+  /// ``ClientFailure/rosterStale`` while it is past the bound even then, or none is held.
   func freshRoster(through carrier: any DirectoryCarrier) async throws(ClientFailure) -> HeldRoster {
     if let held = roster.held, roster.isFresh(at: now) { return held }
+    // A session kept open past the bound asks before every request, and each directory read is charged to the
+    // worker's request budget.
+    if let asked = staleCatchUpAt, uptime.seconds - asked < JobObjects.heartbeatInterval {
+      throw .rosterStale
+    }
+    staleCatchUpAt = uptime.seconds
     let held = try await catchUp(through: carrier)
     guard roster.isFresh(at: now) else { throw .rosterStale }
+    staleCatchUpAt = nil
     return held
   }
 
