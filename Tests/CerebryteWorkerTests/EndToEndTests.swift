@@ -533,6 +533,7 @@ final class SessionPath: ClientTransport {
     var interference: Interference?
     var remaining = 0
     var interfered = 0
+    var refusesDirectory = false
   }
 
   private let carrier = Mutex(SessionPath.connection())
@@ -561,6 +562,9 @@ final class SessionPath: ClientTransport {
 
   func stop() { state.withLock { $0.remaining = 0 } }
 
+  /// Refuses the connection for every directory read from now on, as a coordinator gone from the network would.
+  func refuseDirectory() { state.withLock { $0.refusesDirectory = true } }
+
   func send(
     _ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String
   ) async throws -> (HTTPResponse, HTTPBody?) {
@@ -578,7 +582,11 @@ final class SessionPath: ClientTransport {
         return state.interference
       }
     }
-    state.withLock { $0.operations.append(operationID) }
+    let refused = state.withLock { state in
+      state.operations.append(operationID)
+      return state.refusesDirectory && operationID == "readDirectory"
+    }
+    if refused { throw RequestNotSent() }
     let carrier = carrier.withLock { $0 }
     switch interference {
     case nil:
@@ -1250,6 +1258,29 @@ private let restartEnds: Set<String> = ["session_unknown", "unreachable"]
     let closed = pair.workerLog.entries("session_closed").compactMap { $0.metadata["reason"]?.description }
     #expect(closed.count == 1 && closed.allSatisfy(restartEnds.contains), "\(closed)")
     #expect(try pair.reopenReasons().isEmpty)
+    #expect(!pair.workerLog.entries("roster_stale").isEmpty)
+  }
+}
+
+/// A session the worker kept past the bound that grows too old while the directory cannot be reached ends as aged,
+/// and what it kept from leaving is not sent, not held back: the worker cannot tell the roster is all that stops it,
+/// so it raises `coordinator_unreachable`.
+@Test(.timeLimit(.minutes(1))) func aSessionAgedWhileTheDirectoryIsUnreachableRaisesTheOutage() async throws {
+  let path = SessionPath()
+  try await EndToEnd.scenario(through: path) { pair in
+    let answers = try #require(pair.answers)
+    try await pair.goStale()
+    try await pair.round()
+    path.refuseDirectory()
+    let before = answers.answers.count
+    pair.workerClock.advance(by: .seconds(WorkerLimits.standard.staleRosterSessionMaximumAgeSeconds))
+    try await pair.until { !pair.workerLog.entries("coordinator_unreachable").isEmpty }
+    let closed = pair.workerLog.entries("session_closed").compactMap { $0.metadata["reason"]?.description }
+    #expect(closed == ["client_session_aged"])
+    let since = answers.answers.dropFirst(before).map(\.answer)
+    #expect(since.contains(.notSent), "\(since)")
+    #expect(!since.contains(.heldBack), "\(since)")
+    #expect(path.operations.filter { $0 == "openSession" }.count == 1)
   }
 }
 

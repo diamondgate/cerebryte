@@ -589,6 +589,20 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
   #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["client_session_aged"])
 }
 
+/// A session that grows too old while the directory cannot be reached ends as aged all the same, and the request
+/// fails as the directory read did, unreachable, not as a roster the directory answered for: that is an outage.
+@Test(.timeLimit(.minutes(1))) func aSessionAgedWithTheDirectoryUnreachableFailsAsUnreachable() async throws {
+  let connected = try Connected(staleRosterSessionMaximumAge: .seconds(300))
+  #expect(try await connected.client.send(listing).status == 200)
+  connected.scene.clock.advance(by: TimeInterval(RosterStaleness.otherWorkBound + 1))
+  connected.coordinator.directory.state.withLock { $0.unreachable = true }
+  connected.monotonic.advance(by: .seconds(301))
+  await #expect(throws: ClientFailure.unreachable) { try await connected.client.send(listing) }
+  #expect(connected.coordinator.closes == 1)
+  #expect(connected.coordinator.requests.count == 1)
+  #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["client_session_aged"])
+}
+
 /// The maximum age holds only while the roster is past the bound: with a fresh roster the session is the
 /// coordinator's to age, however long it has been open.
 @Test(.timeLimit(.minutes(1))) func aSessionUnderAFreshRosterIsKeptPastTheMaximumAge() async throws {
