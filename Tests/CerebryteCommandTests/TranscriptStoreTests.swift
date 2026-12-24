@@ -664,6 +664,34 @@ func newTranscriptIsRemovedWhenItsDirectoryCannotBeFlushed(replaced: Bool) async
     ])
 }
 
+/// Nor is the lock of a transcript whose making failed left to a copy of its descriptor. Its name is moved aside
+/// meanwhile, so that the file outlives the failure.
+@Test(.timeLimit(.minutes(1))) func transcriptThatFailedToBeMadeIsNotLeftLocked() async throws {
+  let state = try TemporaryDirectory()
+  let id = UUID().uuidString
+  let path = transcriptPath(id, in: state)
+  let aside = state.file("aside")
+  let copy = Mutex<Int32?>(nil)
+  let store = keeping(in: state) { _ in
+    do {
+      let held = try copyOfWriterDescriptor(of: path)
+      copy.withLock { $0 = held }
+      #expect(rename(path, aside) == 0)
+    } catch {
+      Issue.record(error)
+    }
+    return false
+  }
+  let writer = try store.writer(for: id)
+  writer.append(asked)
+  await writer.release()
+  let held = try #require(copy.withLock { $0 })
+  defer { close(held) }
+
+  try #require(rename(aside, path) == 0)
+  _ = try store.writer(for: id)
+}
+
 /// A transcript removed while its conversation goes on is not made again part way through.
 @Test(.timeLimit(.minutes(1))) func removedTranscriptIsGoneForItsWriter() async throws {
   let state = try TemporaryDirectory()
