@@ -386,7 +386,7 @@ final class TranscriptWriter: Sendable {
   /// Releases the transcript's lock.
   deinit {
     state.withLock { state in
-      if let held = state.held { close(held.descriptor) }
+      if let held = state.held { unlockAndClose(held.descriptor) }
     }
   }
 
@@ -446,7 +446,7 @@ final class TranscriptWriter: Sendable {
               destination.directory.release(
                 held, afterFailureOf: destination.fileName, flush: destination.flush)
             } else {
-              close(held.descriptor)
+              unlockAndClose(held.descriptor)
             }
           }
           state.held = nil
@@ -503,6 +503,13 @@ final class TranscriptWriter: Sendable {
       "tui_transcript_write_failed",
       metadata: ["conversation": "\(destination.conversationID)", "reason": "\(reason)"])
   }
+}
+
+/// Gives up the lock on a transcript, if `descriptor` holds it, then closes it. Closing alone would leave the lock
+/// held while a child being started still has its copy of the descriptor, which it does until it execs.
+private func unlockAndClose(_ descriptor: Int32) {
+  flock(descriptor, LOCK_UN)
+  close(descriptor)
 }
 
 /// Why the transcripts directory, or a file in it, cannot be used.
@@ -581,7 +588,7 @@ private struct TranscriptDirectory: Sendable {
       try check(info, subject, kind: S_IFREG, mode: 0o600)
       return (descriptor, info)
     } catch {
-      close(descriptor)
+      unlockAndClose(descriptor)
       throw error
     }
   }
@@ -604,7 +611,7 @@ private struct TranscriptDirectory: Sendable {
       }
       return TranscriptWriter.Held(descriptor: file.descriptor, made: false, answeredEnd: info.st_size)
     } catch {
-      close(file.descriptor)
+      unlockAndClose(file.descriptor)
       throw error
     }
   }
@@ -629,7 +636,7 @@ private struct TranscriptDirectory: Sendable {
       if TranscriptStore.isNamed(file.info, by: info(of: name, in: directory)) {
         unlinkat(directory, name, 0)
       }
-      close(file.descriptor)
+      unlockAndClose(file.descriptor)
       throw error
     }
   }
@@ -661,7 +668,7 @@ private struct TranscriptDirectory: Sendable {
   /// for their results, and releases it: cut back to its last answered end, or removed when this writer made it and
   /// kept nothing in it.
   func release(_ held: TranscriptWriter.Held, afterFailureOf name: String, flush: (Int32) -> Bool) {
-    defer { close(held.descriptor) }
+    defer { unlockAndClose(held.descriptor) }
     var info = stat()
     guard fstat(held.descriptor, &info) == 0 else { return }
     if held.made && held.answeredEnd == 0 {
@@ -717,7 +724,7 @@ private struct TranscriptDirectory: Sendable {
   ) -> Bool {
     let descriptor = openat(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
     guard descriptor >= 0 else { return false }
-    defer { close(descriptor) }
+    defer { unlockAndClose(descriptor) }
     var opened = stat()
     guard fstat(descriptor, &opened) == 0, opened.st_dev == info.st_dev, opened.st_ino == info.st_ino,
       flock(descriptor, LOCK_EX | LOCK_NB) == 0

@@ -879,6 +879,132 @@ private final class LosingCarrier: SessionCarrier, EnrollmentTransport {
   func send(_ call: EnrollmentCall) async -> EnrollmentAnswer { await inner.send(call) }
 }
 
+/// Carries every call to the coordinator, but sends a copy of one frame ahead of the frame itself, as someone on the
+/// path who saw the frame could, and drops the copy's answer. Counts the hellos it carries.
+private final class ReplayingCarrier: SessionCarrier, EnrollmentTransport {
+  final class Hellos: Sendable {
+    private let count = Mutex(0)
+
+    var sent: Int { count.withLock { $0 } }
+    func add() { count.withLock { $0 += 1 } }
+  }
+
+  private let inner: APICarrier<Client>
+  private let copied: Int
+  private let hellos: Hellos
+  private let exchanges = Mutex(0)
+
+  /// - Parameter copied: the exchange whose frame is sent twice, counted from 1.
+  init(_ address: CoordinatorAddress, copyingExchange copied: Int, hellos: Hellos) {
+    inner = APICarrier(address: address, logger: Logger(label: "test"))
+    self.copied = copied
+    self.hellos = hellos
+  }
+
+  func directory(_ request: Data) async throws -> CarrierAnswer<DeliveredRosters> {
+    try await inner.directory(request)
+  }
+
+  func responder() async throws -> CarrierAnswer<ResponderHint> { try await inner.responder() }
+
+  func open(_ hello: Data) async throws -> CarrierAnswer<Data> {
+    hellos.add()
+    return try await inner.open(hello)
+  }
+
+  func exchange(_ frame: Data) async throws -> CarrierAnswer<Data?> {
+    let number = exchanges.withLock { count in
+      count += 1
+      return count
+    }
+    if number == copied { _ = try await inner.exchange(frame) }
+    return try await inner.exchange(frame)
+  }
+
+  func send(_ call: EnrollmentCall) async -> EnrollmentAnswer { await inner.send(call) }
+}
+
+/// A copy of the submission's frame that reached the coordinator first was carried out, and the command's own frame
+/// is refused. The command sends the same signed bytes once more in a new session, which the coordinator answers with
+/// the job the copy queued: the job is submitted once, and the command says so.
+@Test(.timeLimit(.minutes(1)))
+func aSubmissionWhoseCopyRanFirstIsAnsweredWithItsJob() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    // The finish, the directory request, then the submission.
+    let hellos = ReplayingCarrier.Hellos()
+    let ran = await scene.run(
+      ["submit"], at: coordinator,
+      carrier: { address, _ in ReplayingCarrier(address, copyingExchange: 3, hellos: hellos) })
+    #expect(ran.status == 0, "\(ran.error)")
+    #expect(hellos.sent == 2)
+    let id = try jobID(in: ran.output)
+    let listed = await scene.run(["jobs"], at: coordinator)
+    #expect(listed.output.split(separator: "\n").count == 1)
+    #expect(listed.output.hasPrefix("\(id) "))
+  }
+}
+
+/// A read sent again after a copy of its frame ran first runs twice, which changes nothing, and is answered.
+@Test(.timeLimit(.minutes(1)))
+func aReadWhoseCopyRanFirstIsAnswered() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let id = try jobID(in: await scene.run(["submit"], at: coordinator).output)
+    // The finish, then the read.
+    let hellos = ReplayingCarrier.Hellos()
+    let read = await scene.run(
+      ["jobs"], at: coordinator,
+      carrier: { address, _ in ReplayingCarrier(address, copyingExchange: 2, hellos: hellos) })
+    #expect(read.status == 0, "\(read.error)")
+    #expect(read.output.hasPrefix("\(id) "))
+    #expect(hellos.sent == 2)
+  }
+}
+
+/// The signed directory read is answered `replayed` when sent again after a copy of its frame ran first. The first
+/// answer never came back, so the command says the outcome is unknown, not that the coordinator refused.
+@Test(.timeLimit(.minutes(1)))
+func aDirectoryReadSentAgainAndRefusedAsAReplayIsAnUnknownOutcome() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    // The finish, then the directory request.
+    let hellos = ReplayingCarrier.Hellos()
+    let ran = await scene.run(
+      ["submit"], at: coordinator,
+      carrier: { address, _ in ReplayingCarrier(address, copyingExchange: 2, hellos: hellos) })
+    #expect(ran.status == 5)
+    #expect(ran.output.isEmpty)
+    #expect(hellos.sent == 2)
+    #expect(
+      ran.error
+        == "cerebryte: outcome_unknown (replayed): the answer was lost; a read changes nothing, so ask again\n"
+    )
+    #expect(await scene.run(["jobs"], at: coordinator).output == "no jobs\n")
+  }
+}
+
+/// A cancel whose copy reached the coordinator first, and which is refused `roster_changed` when sent again in a new
+/// session, was recorded nowhere: the command sends the same bytes once more, as for any `roster_changed`, and the
+/// cancel is carried out.
+@Test(.timeLimit(.minutes(1)))
+func aCancelSentAgainAndRefusedForARosterChangeIsSentOnceMore() async throws {
+  let scene = try await CommandScene()
+  let changes = RosterChanges(refusing: 2)
+  try await serving(scene, making: .refusesCancelsAsRosterChanged(changes)) { coordinator in
+    let id = try jobID(in: await scene.run(["submit"], at: coordinator).output)
+    // The finish, then the cancel.
+    let hellos = ReplayingCarrier.Hellos()
+    let canceled = await scene.run(
+      ["cancel", id], at: coordinator,
+      carrier: { address, _ in ReplayingCarrier(address, copyingExchange: 2, hellos: hellos) })
+    #expect(canceled.status == 0, "\(canceled.error)")
+    #expect(changes.received == 3)
+    #expect(hellos.sent == 2)
+    #expect(await scene.run(["status", id], at: coordinator).output.contains("state: canceled"))
+  }
+}
+
 /// A submission whose answer was lost may have been carried out: the command says so, apart from both success and
 /// a coordinator never reached.
 @Test(.timeLimit(.minutes(1)))
