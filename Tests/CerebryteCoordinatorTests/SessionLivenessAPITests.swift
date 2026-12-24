@@ -311,8 +311,11 @@ func aFrameIsTimedOnlyForwardFromItsSessionsLast(opened: Int64, recent: Bool, la
   let monotonic = HandMonotonic()
   let store = timedStore(scene, monotonic)
   let handshake = try scene.initiator(as: Fleet.mac)
-  let (session, finish) = try handshake.accept(try store.open(handshake.hello, as: scene.identity))
-  guard case .opened = try store.receive(finish) else { throw SessionSceneError.unexpected("not opened") }
+  let (session, finish) = try handshake.accept(
+    try store.open(handshake.hello, as: scene.identity, from: .direct))
+  guard case .opened = try store.receive(finish, from: .direct) else {
+    throw SessionSceneError.unexpected("not opened")
+  }
   monotonic.advance(by: .seconds(100))
   #expect(try recent(store, session))
   // Back past the time its response was sealed at, as no monotonic clock goes, to open the next request before it.
