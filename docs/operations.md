@@ -739,6 +739,8 @@ The provider contacts only `https://api.anthropic.com`, with the credential in t
 | `tui_credential_source_failed` | warning | `provider`, `source` | a credential source could not give what it holds |
 | `tui_keychain_access_refused` | warning | `status` | access to the keychain item was refused at macOS's prompt; once per run |
 | `tui_ant_timed_out` | warning | `timeout_milliseconds` | `ant` did not answer in time; once per run |
+| `tui_ant_output_held` | warning | none | `ant` exited, but a process it left still held its output open 250 ms later, so the client stopped reading and took what `ant` had printed; once per run |
+| `tui_ant_not_started` | warning | none | `ant` was not started: the client holds 64 of its process groups, still running what earlier runs left, or the system had no process to give; once per run |
 | `tui_transcript_write_failed` | warning | `conversation`, `reason` | a transcript line could not be written; the conversation goes on unkept |
 | `tui_transcript_cut` | notice | `messages`, `changes_state` | a resumed transcript ended in calls with no results, and was cut back to before them |
 | `tui_transcripts_not_pruned` | warning | `reason` | old transcripts could not be deleted |

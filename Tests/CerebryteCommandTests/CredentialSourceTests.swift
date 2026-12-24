@@ -263,6 +263,84 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
   #expect(await neverAppears(ant.directory.file("finished"), for: .seconds(2)))
 }
 
+/// An `ant` that exits with a token but leaves a process holding its output open gives that token. The process runs
+/// on until the client's ending kills it. The timeout is longer than the test's limit, so waiting for the end of the
+/// output, which comes only after the holder's 120 s sleep, would fail the test.
+@Test(.timeLimit(.minutes(1))) func antTokenIsUsedThoughAProcessItLeftHoldsItsOutput() async throws {
+  let groups = ChildGroups()
+  defer { groups.killAll() }
+  let token = fakeToken()
+  let ant = try FakeAnt(prints: token + "\n", leaving: .inItsGroup)
+  defer { ant.killLeftovers() }
+  let source = AntSource(
+    variables: ["PATH": ant.directory.path], timeout: .seconds(300), logger: CapturedLog().logger,
+    groups: groups)
+
+  let credential = try #require(try await source.credential(for: "anthropic"))
+
+  guard case .bearer(let value) = credential.kind else { return #expect(Bool(false), "not a bearer token") }
+  #expect(value == token)
+  let holder = try #require(ant.holders.first)
+  #expect(getpgid(holder.pid) == holder.group && isRunning(holder.pid, as: "/bin/sleep"))
+  groups.killAll()
+  #expect(await isGone(holder.pid, within: .seconds(20)))
+}
+
+/// With every slot held by a group that what an earlier run left still runs in, `ant` is not started: the lookup
+/// fails as it would with no process to be had, and that is logged once, naming nothing. The sleepers' output goes
+/// elsewhere, so each run ends as its shell exits; the ending kills them.
+@Test(.timeLimit(.minutes(1))) func antNotStartedWhileEverySlotHoldsLeftoversIsLoggedOnce() async throws {
+  let groups = ChildGroups()
+  defer { groups.killAll() }
+  let directory = try TemporaryDirectory()
+  let noted = directory.file("sleepers")
+  for _ in 0..<ChildGroups.capacity {
+    let ran = try await ChildProcess.run(
+      "/bin/sh", ["-c", "/bin/sleep 120 >/dev/null 2>&1 & /bin/echo $! >> '\(noted)'"], environment: [:],
+      timeout: .seconds(50), groups: groups)
+    try #require(ran.status == 0)
+  }
+  let sleepers = try String(contentsOfFile: noted, encoding: .utf8).split(separator: "\n").compactMap {
+    pid_t($0)
+  }
+  try #require(sleepers.count == ChildGroups.capacity)
+  let ant = try FakeAnt(prints: fakeToken() + "\n")
+  let log = CapturedLog()
+  let source = AntSource(variables: ["PATH": ant.directory.path], logger: log.logger, groups: groups)
+
+  for _ in 0..<2 {
+    await #expect(throws: ChildProcessFailure.cannotStart(EAGAIN)) {
+      try await source.credential(for: "anthropic")
+    }
+  }
+
+  #expect(ant.runs == 0)
+  #expect(log.lines("tui_ant_not_started").map(\.isEmpty) == [true])
+  groups.killAll()
+  #expect(await areGone(sleepers, within: .seconds(20)))
+}
+
+/// An `ant` that leaves a process holding its output open, which nothing kills, is logged once, by a warning that
+/// names nothing of the process or what was printed; its token is used all the same.
+@Test(.timeLimit(.minutes(1))) func antOutputHeldIsLoggedOnce() async throws {
+  let token = fakeToken()
+  let ant = try FakeAnt(prints: token + "\n", leaving: .inAGroupOfItsOwn)
+  defer { ant.killLeftovers() }
+  let log = CapturedLog()
+  let source = AntSource(variables: ["PATH": ant.directory.path], timeout: .seconds(300), logger: log.logger)
+
+  _ = try #require(try await source.credential(for: "anthropic"))
+  await source.invalidate(for: "anthropic")
+  let credential = try #require(try await source.credential(for: "anthropic"))
+
+  guard case .bearer(let value) = credential.kind else { return #expect(Bool(false), "not a bearer token") }
+  #expect(value == token)
+  #expect(ant.runs == 2)
+  try #require(ant.holders.count == 2)
+  #expect(ant.holders.allSatisfy { getpgid($0.pid) == $0.group && $0.group == $0.pid })
+  #expect(log.lines("tui_ant_output_held").map(\.isEmpty) == [true])
+}
+
 // MARK: cerebryte tui credentials
 
 @Test(.timeLimit(.minutes(1))) func credentialsSetRefusesAnArgument() async throws {
@@ -480,11 +558,14 @@ private final class CredentialStore {
 
 /// An `ant` written into a temporary directory: it prints `prints` and exits with `exitStatus` when given
 /// `auth print-credentials --access-token`, and notes each run and the environment it got. One that `hangs` notes
-/// its pid, then sleeps for 30 s and notes that it finished.
+/// its pid, then sleeps for 30 s and notes that it finished. One `leaving` a holder starts a sleeper that holds its
+/// output open for 120 s, in its group or in a group of its own, and notes its pid and that group, before it exits.
 private final class FakeAnt {
   let directory: TemporaryDirectory
 
-  init(prints output: String, exitStatus: Int32 = 0, hangs: Bool = false) throws {
+  init(
+    prints output: String, exitStatus: Int32 = 0, hangs: Bool = false, leaving holder: Holder = .none
+  ) throws {
     directory = try TemporaryDirectory()
     let runs = directory.file("runs")
     let environment = directory.file("environment")
@@ -493,12 +574,26 @@ private final class FakeAnt {
       hangs
       ? "/bin/echo $$ >> '\(pids)'\n/bin/sleep 30 >/dev/null 2>&1\n/bin/echo done > '\(directory.file("finished"))'"
       : "exit \(exitStatus)"
+    let holders = directory.file("holders")
+    let ownGroup = directory.file("holder.sh")
+    if case .inAGroupOfItsOwn = holder {
+      // Job control puts the sleeper in a group of its own, whose id is its pid.
+      try Data("set -m\n/bin/sleep 120 &\n/bin/echo \"$! $!\" >> '\(holders)'\n".utf8).write(
+        to: URL(fileURLWithPath: ownGroup))
+    }
+    let leaving =
+      switch holder {
+      case .none: ""
+      case .inItsGroup: "/bin/sleep 120 &\n/bin/echo \"$! $$\" >> '\(holders)'"
+      case .inAGroupOfItsOwn: "/bin/sh '\(ownGroup)'"
+      }
     let script = """
       #!/bin/sh
       [ "$*" = "auth print-credentials --access-token" ] || exit 64
       /bin/echo run >> '\(runs)'
       /usr/bin/env > '\(environment)'
       printf '\(output.replacingOccurrences(of: "%", with: "%%"))'
+      \(leaving)
       \(ending)
 
       """
@@ -520,9 +615,28 @@ private final class FakeAnt {
     return try #require(pids.first)
   }
 
-  /// Kills any hung run still sleeping, whatever became of the test.
+  /// Where a run leaves a holder of its output.
+  enum Holder {
+    case none, inItsGroup, inAGroupOfItsOwn
+  }
+
+  /// The holder each run started, and the group it was started in, once noted.
+  var holders: [(pid: pid_t, group: pid_t)] {
+    ((try? String(contentsOfFile: directory.file("holders"), encoding: .utf8)) ?? "").split(separator: "\n")
+      .compactMap { line in
+        let numbers = line.split(separator: " ").compactMap { pid_t($0) }
+        return numbers.count == 2 ? (numbers[0], numbers[1]) : nil
+      }
+  }
+
+  /// Kills any hung run still sleeping, and each holder still in the group it was started in, whatever became of
+  /// the test.
   func killLeftovers() {
     for pid in pids where isChildOfThisProcess(pid) { _ = kill(pid, SIGKILL) }
+    for holder in holders where getpgid(holder.pid) == holder.group && isRunning(holder.pid, as: "/bin/sleep")
+    {
+      _ = kill(holder.pid, SIGKILL)
+    }
   }
 
   var runs: Int {
