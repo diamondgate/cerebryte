@@ -34,12 +34,6 @@ enum ChildProcess {
   static let outputLimit = 64 * 1024
   /// How long a read waits before looking again whether its run was canceled, or its child has exited.
   private static let cancelCheckInterval = Duration.milliseconds(50)
-  /// How long the output is read for its end once the child has exited and been reaped, as a process it left may
-  /// hold the output open. What the child printed is all in the pipe by its exit, and the read takes whatever is
-  /// there before it looks at the time, so a runner that stalls for longer still reads all of it: this bounds only
-  /// how long a process left behind can hold up the answer. What the exit killed has usually closed the output
-  /// well within it.
-  private static let exitGrace = Duration.milliseconds(250)
 
   /// Runs the program at `path` with `arguments`, in `environment` less what a child is never given (``scrubbed``),
   /// until it exits or `timeout` passes. SIGINT, SIGTERM and SIGHUP are reset to their default action and no
@@ -53,22 +47,26 @@ enum ChildProcess {
   /// runs, for the client to kill as it ends (``ChildGroups/killAll()``); with every slot taken, or once the
   /// client is ending, no child is started. Killing it kills what it started too: its group, and what left
   /// the group, found by following the process tree down from it (``killTree(from:maximumPasses:signals:)``).
-  /// However it ends, once it has exited, and before it is reaped, its group is killed again, which reaches what
-  /// it left there. A process that has left both its tree and its group, such as one in a group or session of its
+  /// Once it has exited, and before it is reaped, its group is killed, a second time if it was killed: that reaches
+  /// what it left there. A process that has left both its tree and its group, such as one in a group or session of its
   /// own whose parent had exited already, is never found. Such a process may hold the child's output open, so the
-  /// output is not read past a kill, nor for more than ``exitGrace`` once the child has exited.
+  /// output is not read past a kill, nor for more than ``ChildReading/exitGrace`` once the child has exited:
+  /// `outputHeld` says the output was still open when that ended the read.
   static func run(
     _ path: String, _ arguments: [String], environment: [String: String], timeout: Duration,
-    groups: ChildGroups = .running
-  ) async throws(ChildProcessFailure) -> (status: Int32, stdout: Data) {
+    groups: ChildGroups = .running, reading: ChildReading = .standard
+  ) async throws(ChildProcessFailure) -> (status: Int32, stdout: Data, outputHeld: Bool) {
     let given = scrubbed(environment)
     guard let child = RunningChild(groups: groups) else { throw .cannotStart(EAGAIN) }
     defer { child.finished() }
     let ran = await withTaskCancellationHandler {
       // Spawning, reading and waiting block.
-      await Blocking.run { () -> Result<(status: Int32, stdout: Data), ChildProcessFailure> in
+      await Blocking.run {
+        () -> Result<(status: Int32, stdout: Data, outputHeld: Bool), ChildProcessFailure> in
         Result { () throws(ChildProcessFailure) in
-          try runNow(path, arguments, environment: given, deadline: .now.advanced(by: timeout), child: child)
+          try runNow(
+            path, arguments, environment: given, deadline: .now.advanced(by: timeout), child: child,
+            reading: reading)
         }
       }
     } onCancel: {
@@ -88,8 +86,8 @@ enum ChildProcess {
 
   private static func runNow(
     _ path: String, _ arguments: [String], environment: [String: String], deadline: ContinuousClock.Instant,
-    child: RunningChild
-  ) throws(ChildProcessFailure) -> (status: Int32, stdout: Data) {
+    child: RunningChild, reading: ChildReading
+  ) throws(ChildProcessFailure) -> (status: Int32, stdout: Data, outputHeld: Bool) {
     guard !child.isCanceled else { throw .canceled }
     var ends: [Int32] = [-1, -1]
     guard pipe(&ends) == 0 else { throw .cannotStart(errno) }
@@ -105,15 +103,15 @@ enum ChildProcess {
     close(writeEnd)
     let pid = try spawned.get()
     child.started(pid)
-    let read: (output: Data, status: Int32?)
+    let read: (output: Data, status: Int32?, held: Bool)
     do {
-      read = try self.read(readEnd, of: pid, until: deadline, child)
+      read = try self.read(readEnd, of: pid, until: deadline, child, reading)
     } catch {
       killAndReap(pid, child)
       throw error
     }
-    if let status = read.status { return (status, read.output) }
-    return (try exitStatus(of: pid, child, by: deadline), read.output)
+    if let status = read.status { return (status, read.output, read.held) }
+    return (try exitStatus(of: pid, child, by: deadline), read.output, false)
   }
 
   private static func spawn(
@@ -168,12 +166,14 @@ enum ChildProcess {
   }
 
   /// Everything the child `pid` writes until its output is closed, with its status if it has exited and been reaped
-  /// by then. Once it has, the read ends too when nothing more is there after ``exitGrace``, or the deadline if that
-  /// comes first, as a process it left may hold the output open. It throws at the deadline while the child runs,
-  /// past the limit, once the run is canceled, or when a wait for the child fails.
+  /// by then. Once it has, the read ends too when nothing more is there after ``ChildReading/exitGrace``, or the
+  /// deadline if that comes first, as a process it left may hold the output open: `held` says that is how it ended.
+  /// It throws at the deadline while the child runs, past the limit, once the run is canceled, or when a wait for
+  /// the child fails.
   private static func read(
-    _ descriptor: Int32, of pid: pid_t, until deadline: ContinuousClock.Instant, _ child: RunningChild
-  ) throws(ChildProcessFailure) -> (output: Data, status: Int32?) {
+    _ descriptor: Int32, of pid: pid_t, until deadline: ContinuousClock.Instant, _ child: RunningChild,
+    _ reading: ChildReading
+  ) throws(ChildProcessFailure) -> (output: Data, status: Int32?, held: Bool) {
     var output = Data()
     var buffer = [UInt8](repeating: 0, count: 16 * 1024)
     var status: Int32?
@@ -181,9 +181,12 @@ enum ChildProcess {
     while true {
       guard !child.isCanceled else { throw .canceled }
       // Before the deadline is looked at, so that a child seen to exit only after a stall is not taken as timed out.
-      if status == nil, let exited = try reaped(pid, child, waiting: false) {
-        status = exited
-        end = min(.now + exitGrace, deadline)
+      if status == nil {
+        reading.beforeExitCheck(pid)
+        if let exited = try reaped(pid, child, waiting: false) {
+          status = exited
+          end = min(.now + reading.exitGrace, deadline)
+        }
       }
       let left = end - .now
       guard status != nil || left > .zero else { throw .timedOut }
@@ -196,7 +199,7 @@ enum ChildProcess {
       }
       // Only once nothing is there to read, so that what the child printed is all read, however late this looks.
       guard polled > 0 else {
-        if status != nil, left <= .zero { return (output, status) }
+        if status != nil, left <= .zero { return (output, status, true) }
         continue
       }
       let count = Darwin.read(descriptor, &buffer, buffer.count)
@@ -204,7 +207,7 @@ enum ChildProcess {
         guard errno == EINTR || errno == EAGAIN else { throw .cannotRead(errno) }
         continue
       }
-      guard count > 0 else { return (output, status) }
+      guard count > 0 else { return (output, status, false) }
       output.append(contentsOf: buffer[..<count])
       guard output.count <= outputLimit else { throw .outputTooLong }
     }
@@ -332,10 +335,25 @@ enum ChildProcess {
   }
 }
 
+/// How a run reads its child's output once the child has exited, and what a test may change of it.
+struct ChildReading: Sendable {
+  /// How long the output is read for its end once the child has exited and been reaped, as a process it left may
+  /// hold the output open. What the child printed is all in the pipe by its exit, and the read takes whatever is
+  /// there before it looks at the time, so a runner that stalls for longer still reads all of it: this bounds only
+  /// how long a process left behind can hold up the answer. What the exit killed has usually closed the output
+  /// well within it.
+  var exitGrace: Duration
+  /// Called with the child's pid before each look at whether it has exited, on the thread that reads; a test stalls
+  /// or reaps there.
+  var beforeExitCheck: @Sendable (pid_t) -> Void
+
+  static let standard = ChildReading(exitGrace: .milliseconds(250), beforeExitCheck: { _ in })
+}
+
 /// The child a run started, so that canceling the run kills it at once. Its pid, and its group in a slot of
 /// `groups`, are held only until it is about to be reaped, or a wait for it fails, and it is killed, with what it
-/// started, at most once while it runs. Its group is killed again as it is forgotten after its exit, unless the
-/// client's ending has killed it already.
+/// started, at most once while it runs. Its group is killed as it is forgotten after its exit, however it exited,
+/// unless the client's ending has killed it already.
 final class RunningChild: Sendable {
   private struct State {
     var pid: pid_t?

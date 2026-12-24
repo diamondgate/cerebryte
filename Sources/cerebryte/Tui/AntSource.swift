@@ -22,6 +22,7 @@ final class AntSource: CredentialSource {
   private let logger: Logger
   private let token = Mutex<Credential?>(nil)
   private let timeoutLogged = Atomic(false)
+  private let heldLogged = Atomic(false)
 
   init(variables: [String: String], timeout: Duration = .seconds(10), logger: Logger) {
     self.variables = variables.filter { Self.passedVariables.contains($0.key) }
@@ -36,7 +37,7 @@ final class AntSource: CredentialSource {
     guard provider == "anthropic" else { return nil }
     if let kept = token.withLock({ $0 }) { return kept }
     guard let ant = Self.ant(onPath: variables["PATH"]) else { return nil }
-    let ran: (status: Int32, stdout: Data)
+    let ran: (status: Int32, stdout: Data, outputHeld: Bool)
     do throws(ChildProcessFailure) {
       ran = try await ChildProcess.run(ant, Self.arguments, environment: variables, timeout: timeout)
     } catch {
@@ -47,6 +48,10 @@ final class AntSource: CredentialSource {
           "tui_ant_timed_out", metadata: ["timeout_milliseconds": "\(Int(timeout / .milliseconds(1)))"])
       }
       return nil
+    }
+    // Names nothing of the process left or what it printed.
+    if ran.outputHeld, !heldLogged.exchange(true, ordering: .relaxed) {
+      logger.warning("tui_ant_output_held")
     }
     if ran.status != 0, ran.stdout.isEmpty { return nil }
     guard ran.status == 0 else { throw AntFailure.exited(ran.status) }

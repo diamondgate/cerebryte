@@ -188,7 +188,11 @@ import Testing
   try Data(script.utf8).write(to: URL(fileURLWithPath: detached))
   let noted = { (name: String) in pid(notedIn: directory.file(name)) }
   defer {
-    if let sleeper = noted("sleeper"), isRunning(sleeper, as: "/bin/sleep") { _ = kill(sleeper, SIGKILL) }
+    if let sleeper = noted("sleeper"), let leader = noted("child"), getpgid(sleeper) == leader,
+      isRunning(sleeper, as: "/bin/sleep")
+    {
+      _ = kill(sleeper, SIGKILL)
+    }
   }
   let child = "/bin/echo $$ > '\(directory.file("child"))'; ( /bin/sh '\(detached)' & ); exec /bin/sleep 120"
   let running = Task {
@@ -265,6 +269,7 @@ import Testing
 
   #expect(ran.status == 0)
   #expect(ran.stdout == Data(token.utf8))
+  #expect(ran.outputHeld)
   let pids = try #require(tree.pids)
   #expect(getpgid(pids.sleeper) == pids.sleeper)
   #expect(isRunning(pids.sleeper, as: "/bin/sleep"))
@@ -323,6 +328,67 @@ import Testing
 
   let printing = try #require(pid(notedIn: noted))
   #expect(await isGone(printing, within: .seconds(20)))
+}
+
+/// A child seen to exit only once the deadline has passed, as after a stall, exited on its own and gives its answer:
+/// the run looks at the exit before the deadline. The first look is held until the child has exited and the deadline
+/// has passed: the deadline is the timeout after the run began, which is before that look.
+@Test(.timeLimit(.minutes(1))) func childSeenToExitOnlyPastTheDeadlineGivesItsAnswer() async throws {
+  let timeout = Duration.seconds(1)
+  let first = Atomic(true)
+  let reading = ChildReading(exitGrace: ChildReading.standard.exitGrace) { pid in
+    guard first.exchange(false, ordering: .relaxed) else { return }
+    let began = ContinuousClock.now
+    _ = waitUntilExited(pid)
+    while ContinuousClock.now < began + timeout + .milliseconds(200) { usleep(10_000) }
+  }
+
+  let ran = try await ChildProcess.run(
+    "/bin/sh", ["-c", "/usr/bin/printf fake-token"], environment: [:], timeout: timeout, reading: reading)
+
+  #expect(ran.status == 0)
+  #expect(ran.stdout == Data("fake-token".utf8))
+}
+
+/// What the child printed is read before the grace after its exit is looked at, however late the read comes to it.
+/// Here the grace is none, and the exit is seen before anything is read, as when a stalled run resumes past it. The
+/// read still ends at the end of the output, which nothing else holds.
+@Test(.timeLimit(.minutes(1))) func childOutputIsReadThoughTheGraceHasPassed() async throws {
+  let first = Atomic(true)
+  let reading = ChildReading(exitGrace: .zero) { pid in
+    if first.exchange(false, ordering: .relaxed) { _ = waitUntilExited(pid) }
+  }
+
+  let ran = try await ChildProcess.run(
+    "/bin/sh", ["-c", "/usr/bin/printf fake-token"], environment: [:], timeout: .seconds(50), reading: reading
+  )
+
+  #expect(ran.status == 0)
+  #expect(ran.stdout == Data("fake-token".utf8))
+  #expect(!ran.outputHeld)
+}
+
+/// A child reaped elsewhere before the run sees it exit fails the wait, and its group, whose id may be another's by
+/// then, is never signaled. The first look for the exit is held until the test has reaped the child.
+@Test(.timeLimit(.minutes(1))) func childReapedBeforeItIsSeenToExitIsNeverSignaled() async throws {
+  let recorder = SignalRecorder()
+  let groups = ChildGroups(signals: recorder.signals)
+  let first = Atomic(true)
+  let reaped = Atomic(false)
+  let reading = ChildReading(exitGrace: ChildReading.standard.exitGrace) { pid in
+    guard first.exchange(false, ordering: .relaxed), waitUntilExited(pid) else { return }
+    var status: Int32 = 0
+    reaped.store(waitpid(pid, &status, 0) == pid, ordering: .relaxed)
+  }
+
+  await #expect(throws: ChildProcessFailure.cannotRead(ECHILD)) {
+    try await ChildProcess.run(
+      "/bin/sh", ["-c", "exit 0"], environment: [:], timeout: .seconds(50), groups: groups, reading: reading)
+  }
+
+  let reapedHere = reaped.load(ordering: .relaxed)
+  #expect(reapedHere)
+  #expect(recorder.sent.isEmpty)
 }
 
 /// Only the child's own tree is killed: a process this one started beside it keeps running.
@@ -520,6 +586,8 @@ import Testing
 
   #expect(ran.status == 7)
   #expect(ran.stdout == Data("out".utf8))
+  // Nothing else held the output, so the read ended at its end.
+  #expect(!ran.outputHeld)
 }
 
 @Test(.timeLimit(.minutes(1))) func childReadsNothing() async throws {
@@ -836,6 +904,14 @@ private func isUnreaped(_ pid: pid_t) -> Bool {
   return waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT | WNOHANG) == 0 && info.si_pid == pid
 }
 
+/// Waits, blocking, until `pid`, a child of this process, has exited, without reaping it: at most 45 s. Whether it
+/// has.
+private func waitUntilExited(_ pid: pid_t) -> Bool {
+  let deadline = ContinuousClock.now + .seconds(45)
+  while !isUnreaped(pid), ContinuousClock.now < deadline { usleep(1_000) }
+  return isUnreaped(pid)
+}
+
 /// The processes in process group `group` now, as the system lists them.
 private func groupMembers(_ group: pid_t) -> [pid_t] {
   var pids = [pid_t](repeating: 0, count: 256)
@@ -865,12 +941,14 @@ func isRunning(_ pid: pid_t, as program: String) -> Bool {
 private final class ForkingChild {
   let directory: TemporaryDirectory
   let arguments: [String]
+  private let sleeperInAGroupOfItsOwn: Bool
 
   init(
     leavingTheSleeper: Bool = false, sleeperInAGroupOfItsOwn: Bool = false, sleeping: Int? = nil,
     thenPrinting output: String? = nil
   ) throws {
     directory = try TemporaryDirectory()
+    self.sleeperInAGroupOfItsOwn = sleeperInAGroupOfItsOwn
     let grandchild = directory.file("grandchild.sh")
     let script = """
       \(sleeperInAGroupOfItsOwn ? "set -m" : "")
@@ -910,10 +988,12 @@ private final class ForkingChild {
     return try #require(pids)
   }
 
-  /// Kills the sleeper if a test left it running, whatever became of the test: the shells above it then end on
-  /// their own.
+  /// Kills the sleeper if a test left it running, still in the group it was started in, whatever became of the
+  /// test: the shells above it then end on their own.
   func killLeftovers() {
-    if let sleeper = pid(in: "sleeper"), isRunning(sleeper, as: "/bin/sleep") { _ = kill(sleeper, SIGKILL) }
+    guard let sleeper = pid(in: "sleeper"), let child = pid(in: "child") else { return }
+    let group = sleeperInAGroupOfItsOwn ? sleeper : child
+    if getpgid(sleeper) == group, isRunning(sleeper, as: "/bin/sleep") { _ = kill(sleeper, SIGKILL) }
   }
 
   private func pid(in name: String) -> pid_t? {
