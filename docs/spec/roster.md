@@ -109,7 +109,7 @@ A mark is an array of `client`, `route` and `push`, each at most once, in that o
 | `route` | A `node` that `vault_nodes` does not name |
 | `push` | Any `node`, a vault node included. A vault node signs push requests and never connects to a relay |
 
-No use is allowed on a `console` or an `agent`. Anything else is refused as `invalid_relay_use`, checked for each identity in document order, after its bindings. A mark is part of the identity's roster entry, so adding or removing a use ends that identity's sessions ([session.md](session.md#roster-changes)).
+No use is allowed on a `console` or an `agent`. Anything else is refused as `invalid_relay_use`, checked for each identity in document order, after its bindings. A mark is part of the identity's roster entry, which the responder compares for its initiator and the client for its responder, so adding or removing a use ends that identity's sessions as `roster_entry_changed` ([session.md](session.md#roster-changes)). Marking the coordinator `route` therefore ends every client's and worker's session with it, once.
 
 Older engines refuse a roster with a `relay` record or mark as `unknown_field`, so upgrade every engine before publishing one ([operations.md](../operations.md#going-back-to-an-older-engine)).
 
