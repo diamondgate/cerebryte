@@ -17,8 +17,9 @@ import Synchronization
 /// Nothing is sent again here. A request that may have reached the coordinator with no authenticated response back
 /// is ``CoordinatorAnswer/unreachable``: the session ends, and the next request opens a new one. One that never
 /// left, the session not opening or the carrier never connecting, is ``CoordinatorAnswer/notSent``; so is one whose
-/// handshake the coordinator refused, since a refused hello says nothing of the request. The engine decides what to
-/// send again. Only a response inside the session is an answer, so only its times are measured by.
+/// handshake the coordinator refused, since a refused hello says nothing of the request. One that never left for the
+/// worker's roster, past the bound after the directory answered, is ``CoordinatorAnswer/heldBack``: that is no
+/// outage. The engine decides what to send again. Only a response inside the session is an answer, so only its times are measured by.
 public final class SessionCoordinatorTransport: CoordinatorTransport, EnrollmentTransport {
   private let outside: any CoordinatorTransport & EnrollmentTransport
   private let carrier: any SessionCarrier
@@ -95,7 +96,7 @@ public final class SessionCoordinatorTransport: CoordinatorTransport, Enrollment
   ) async throws -> (CoordinatorAnswer, Made) {
     await turn.take(ahead: true)
     let made: (CoordinatorRequest, Made)
-    let opened = await open()
+    let unsent = await open()
     do {
       made = try await make()
     } catch {
@@ -105,10 +106,10 @@ public final class SessionCoordinatorTransport: CoordinatorTransport, Enrollment
     let answer: CoordinatorAnswer
     if !made.0.travelsInSession {
       answer = await outside.send(made.0)
-    } else if opened {
-      answer = await exchange(made.0)
+    } else if let unsent {
+      answer = unsent
     } else {
-      answer = .notSent
+      answer = await exchange(made.0)
     }
     await turn.pass()
     return (answer, made.1)
@@ -121,33 +122,41 @@ public final class SessionCoordinatorTransport: CoordinatorTransport, Enrollment
 
   // MARK: The control session
 
-  /// Whether the control session is open, opening it first if it is not; a failure to is counted by its result, and
-  /// logged as the request it held back.
-  private func open() async -> Bool {
-    guard let control = control.withLock({ $0 }) else { return false }
+  /// Opens the control session if it is not open: nil once it is, or how a request it kept from leaving is answered.
+  /// A failure to open is counted by its result, and logged as the request it held back.
+  private func open() async -> CoordinatorAnswer? {
+    guard let control = control.withLock({ $0 }) else { return .notSent }
     do {
       _ = try await control.client.openedSession()
-      return true
+      return nil
     } catch {
       control.metrics.increment(
         MetricCatalog.workerSessionsOpenedTotal,
         labels: [LabelValue(WorkerSessionLabel.control), LabelValue(SessionOpenResult(error))])
       failed(error)
-      return false
+      return Self.unsent(error)
     }
   }
 
   /// Carries `request` in the control session, opened first when it is not.
   private func exchange(_ request: CoordinatorRequest) async -> CoordinatorAnswer {
-    guard await open(), let control = control.withLock({ $0 }) else { return .notSent }
+    if let unsent = await open() { return unsent }
+    guard let control = control.withLock({ $0 }) else { return .notSent }
     do {
       let answer = try await HTTPCoordinatorTransport.answer(request, from: control.api)
       outage.end()
       return answer
     } catch {
       failed(error)
-      return Self.neverLeft(error) ? .notSent : .unreachable
+      return Self.neverLeft(error) ? Self.unsent(error) : .unreachable
     }
+  }
+
+  /// A request that never left for `error`: held back for a roster past the bound, which the session client reports
+  /// once the directory answered with none fresher; otherwise not sent.
+  static func unsent(_ error: any Error) -> CoordinatorAnswer {
+    if let wrapped = error as? ClientError { return unsent(wrapped.underlyingError) }
+    return error as? ClientFailure == .rosterStale ? .heldBack : .notSent
   }
 
   /// One warning per outage says why it began; the rest would only repeat it every back-off.

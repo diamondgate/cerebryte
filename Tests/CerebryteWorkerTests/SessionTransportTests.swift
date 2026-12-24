@@ -99,6 +99,31 @@ import Testing
   #expect(directory.calls == 4)
 }
 
+/// With the roster past the bound, a request is held back only when the directory answered with no roster fresher: one
+/// whose directory read got no answer is not sent, an outage, and so is every request within the heartbeat interval
+/// after it, which the directory is not asked again for. Heartbeats and other requests alike.
+@Test(.timeLimit(.minutes(1))) func aStaleRosterHoldsARequestBackOnlyWhenTheDirectoryAnswered() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let carrier = DirectoryOnlyCarrier(DeliveredRosters(rosters: [], rosterVersion: 1, checkpoint: nil))
+  let transport = SessionCoordinatorTransport(
+    outside: HTTPCoordinatorTransport(
+      address: try CoordinatorAddress("http://127.0.0.1:9"), claimWaitMaximumSeconds: 1,
+      logger: setup.log.logger),
+    carrier: carrier, serverURL: URL(string: "http://127.0.0.1:9")!, logger: setup.log.logger)
+  transport.serve(engine)
+  let answers = { () async throws -> [CoordinatorAnswer] in
+    let heartbeat = try await transport.send(making: { (CoordinatorRequest.heartbeat(Data()), ()) }).0
+    return [heartbeat, await transport.send(.reportMetrics(Data()))]
+  }
+  setup.fleet.clock.advance(by: TimeInterval(RosterStaleness.otherWorkBound + 1))
+  #expect(try await answers() == [.heldBack, .heldBack])
+  carrier.goUnreachable()
+  setup.clock.advance(by: .seconds(JobObjects.heartbeatInterval))
+  #expect(try await answers() == [.notSent, .notSent])
+  #expect(carrier.directoryReads == 2)
+}
+
 /// Only a failure before any request frame left is "not sent": a session that did not open, for any reason, or a
 /// frame that never left. Once a frame may have left, any failure is "no answer", whatever the generated client
 /// wraps it in, and whatever went wrong after: a response that did not decode followed a request that may have run.
@@ -180,6 +205,31 @@ private final class StallingCarrier: SessionCarrier {
   }
 
   func directory(_ request: Data) async throws -> CarrierAnswer<DeliveredRosters> { throw RequestNotSent() }
+  func open(_ hello: Data) async throws -> CarrierAnswer<Data> { throw RequestNotSent() }
+  func exchange(_ frame: Data) async throws -> CarrierAnswer<Data?> { throw RequestNotSent() }
+}
+
+/// A coordinator that answers only its directory, with the rosters it is given until it goes unreachable; it is never
+/// asked for more while the worker's roster stays past the bound.
+private final class DirectoryOnlyCarrier: SessionCarrier {
+  private let state: Mutex<(answer: DeliveredRosters?, reads: Int)>
+
+  init(_ answer: DeliveredRosters) { state = Mutex((answer, 0)) }
+
+  var directoryReads: Int { state.withLock { $0.reads } }
+
+  func goUnreachable() { state.withLock { $0.answer = nil } }
+
+  func directory(_ request: Data) async throws -> CarrierAnswer<DeliveredRosters> {
+    let answer = state.withLock { state in
+      state.reads += 1
+      return state.answer
+    }
+    guard let answer else { throw RequestNotSent() }
+    return .answer(answer)
+  }
+
+  func responder() async throws -> CarrierAnswer<ResponderHint> { throw RequestNotSent() }
   func open(_ hello: Data) async throws -> CarrierAnswer<Data> { throw RequestNotSent() }
   func exchange(_ frame: Data) async throws -> CarrierAnswer<Data?> { throw RequestNotSent() }
 }

@@ -699,7 +699,7 @@ extension CoordinatorAnswer {
     switch self {
     case .heartbeat(let reply): reply.clock
     case .refused(let problem): problem.clock
-    case .offer, .noOffer, .accepted, .prekeyHeld, .unreachable, .notSent: nil
+    case .offer, .noOffer, .accepted, .prekeyHeld, .unreachable, .notSent, .heldBack: nil
     }
   }
 }
@@ -1222,8 +1222,8 @@ private let restartEnds: Set<String> = ["session_unknown", "unreachable"]
 }
 
 /// Once the session a worker kept past the bound ends, here as the coordinator restarts, no other opens: every
-/// request that needs one is answered as never sent, and the directory is asked at most once a heartbeat interval.
-/// That the heartbeats withheld raise no `coordinator_unreachable` is in HealthTests, on clocks moved by hand.
+/// request that needs one is answered as held back, and the directory is asked at most once a heartbeat interval.
+/// That the heartbeats held back raise no `coordinator_unreachable` is in HealthTests, on clocks moved by hand.
 @Test(.timeLimit(.minutes(1))) func aSessionEndedWithTheRosterStaleIsNotReopened() async throws {
   let path = SessionPath()
   try await EndToEnd.scenario(through: path) { pair in
@@ -1235,15 +1235,16 @@ private let restartEnds: Set<String> = ["session_unknown", "unreachable"]
     let reads = { path.operations.filter { $0 == "readDirectory" }.count }
     let heartbeats = answers.answers(to: "heartbeat").count
     // Each round is a heartbeat interval and a second: the directory is asked once a round at most, however often
-    // the heartbeats withheld are tried again (the precise bound is in SessionTransportTests).
+    // the heartbeats held back are tried again (the precise bound is in SessionTransportTests).
     let readBefore = reads()
     for _ in 0..<8 { try await pair.round() }
     #expect((1...8).contains(reads() - readBefore), "\(reads() - readBefore)")
     let since = answers.answers(to: "heartbeat").dropFirst(heartbeats)
-    // The frame the restarted coordinator answers `session_unknown` is a heartbeat's, or a report's that went first.
+    // The frame the restarted coordinator answers `session_unknown` is a heartbeat's, or a report's that went first,
+    // whose directory read may have come while the coordinator was down.
     #expect(since.count >= 3)
-    #expect(since.dropFirst().allSatisfy { $0 == .notSent }, "\(since)")
-    #expect([.unreachable, .notSent].contains(since.first), "\(since)")
+    #expect(since.dropFirst().allSatisfy { $0 == .heldBack }, "\(since)")
+    #expect([.unreachable, .notSent, .heldBack].contains(since.first), "\(since)")
     #expect(path.operations.filter { $0 == "openSession" }.count == 1)
     #expect(try pair.counted("worker_sessions_opened_total", ["result": "roster_stale"]) >= 2)
     let closed = pair.workerLog.entries("session_closed").compactMap { $0.metadata["reason"]?.description }
@@ -1270,7 +1271,7 @@ private let restartEnds: Set<String> = ["session_unknown", "unreachable"]
     #expect(closed == ["client_session_aged"])
     let since = answers.answers(to: "heartbeat").dropFirst(heartbeats)
     #expect(since.count >= 2)
-    #expect(since.allSatisfy { $0 == .notSent }, "\(since)")
+    #expect(since.allSatisfy { $0 == .heldBack }, "\(since)")
     #expect(path.operations.filter { $0 == "openSession" }.count == 1)
     #expect(try pair.reopenReasons().isEmpty)
   }

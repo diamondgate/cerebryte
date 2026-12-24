@@ -7,7 +7,8 @@ import Foundation
 /// it is trusted for nothing the worker does not verify itself.
 public protocol CoordinatorTransport: Sendable {
   /// Sends `request` once and returns the coordinator's answer, or ``CoordinatorAnswer/unreachable`` when none came
-  /// back, or ``CoordinatorAnswer/notSent`` when none could, the connection never having been made. Never retries: the engine decides what to send again.
+  /// back, or ``CoordinatorAnswer/notSent`` when none could, the connection never having been made, or
+  /// ``CoordinatorAnswer/heldBack`` when it was held back for the worker's roster. Never retries: the engine decides what to send again.
   func send(_ request: CoordinatorRequest) async -> CoordinatorAnswer
 
   /// Sends the request `make` signs, as ``send(_:)`` does, made only once the request can leave at once, so the time
@@ -72,6 +73,10 @@ public enum CoordinatorAnswer: Equatable, Sendable {
   case unreachable
   /// No answer, and the request never left: the connection was not made. Nothing was carried out.
   case notSent
+  /// No answer, and the request never left: held back, since no session opens while the worker's roster is past its
+  /// freshness bound and the directory has answered with none fresher, or the session kept past it grew older than
+  /// the worker keeps one for. Nothing was carried out, and it says nothing of whether the coordinator can be reached.
+  case heldBack
 }
 
 /// An offered attempt, as a claim's answer carries it. Nothing in it is trusted before the job spec verifies.
