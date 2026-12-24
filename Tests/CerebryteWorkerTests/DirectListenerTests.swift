@@ -15,12 +15,16 @@ import Testing
   .enabled(if: addressBeyondLoopback() != nil, "this Mac has no address beyond loopback to listen on"))
 func onADirectListenerTheFleetEnrollsAndAJobIsClaimedAndReported() async throws {
   let host = try #require(addressBeyondLoopback())
-  let fleet = try await ServedFleet(host: host)
+  // It listens on the one address it was given: nothing answers its port on loopback. A test run beside it may
+  // listen on loopback at the same port by chance, so a coordinator on another port is tried once more.
+  var fleet = try await ServedFleet(host: host)
+  if !connectionIsRefused(onLoopbackPort: try #require(URLComponents(string: fleet.url)?.port)) {
+    try await fleet.coordinator.stop()
+    fleet = try await ServedFleet(host: host)
+  }
+  #expect(connectionIsRefused(onLoopbackPort: try #require(URLComponents(string: fleet.url)?.port)))
   let started = fleet.coordinator.lines.filter { $0.message == "listener_started" }
   #expect(started.map(\.metadata) == [["listener": "api", "scope": "direct"]])
-  // It listens on the one address it was given: nothing answers its port on loopback.
-  let port = try #require(URLComponents(string: fleet.url)?.port)
-  #expect(connectionIsRefused(onLoopbackPort: port))
   var variables = fleet.variables
 
   let coordinatorOutput = try await ran(
