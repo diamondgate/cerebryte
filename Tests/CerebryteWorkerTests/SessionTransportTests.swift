@@ -124,6 +124,29 @@ import Testing
   #expect(carrier.directoryReads == 2)
 }
 
+/// A worker that holds no roster is never held back: a directory that answers its first read with nothing leaves its
+/// requests not sent, and its heartbeats unanswered raise the outage.
+@Test(.timeLimit(.minutes(1))) func aWorkerWithNoRosterIsNotHeldBack() async throws {
+  let setup = try EngineSetup()
+  let carrier = DirectoryOnlyCarrier(DeliveredRosters(rosters: [], rosterVersion: 0, checkpoint: nil))
+  let transport = SessionCoordinatorTransport(
+    outside: HTTPCoordinatorTransport(
+      address: try CoordinatorAddress("http://127.0.0.1:9"), claimWaitMaximumSeconds: 1,
+      logger: setup.log.logger),
+    carrier: carrier, serverURL: URL(string: "http://127.0.0.1:9")!, logger: setup.log.logger)
+  let engine = try setup.engine(transport: transport)
+  #expect(await transport.send(.reportMetrics(Data())) == .notSent)
+  #expect(try await transport.send(making: { (CoordinatorRequest.heartbeat(Data()), ()) }).0 == .notSent)
+  let threshold = WorkerAlertThresholds.standard.coordinatorUnreachableAfterSeconds
+  let round = Task { try await engine.heartbeat() }
+  try await eventually { setup.clock.sleeperCount == 1 }
+  setup.clock.advance(by: .seconds(threshold + 1))
+  await engine.watch()
+  #expect(setup.alerts.all == [.coordinatorUnreachable(unansweredSeconds: threshold + 1)])
+  round.cancel()
+  await #expect(throws: CancellationError.self) { try await value(of: round) }
+}
+
 /// Only a failure before any request frame left is "not sent": a session that did not open, for any reason, or a
 /// frame that never left. Once a frame may have left, any failure is "no answer", whatever the generated client
 /// wraps it in, and whatever went wrong after: a response that did not decode followed a request that may have run.

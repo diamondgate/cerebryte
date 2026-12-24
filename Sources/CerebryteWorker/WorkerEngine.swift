@@ -724,7 +724,8 @@ public actor WorkerEngine {
         try await self.signHeartbeat(again: again)
       })
       let answeredAt = environment.clockGuard.elapsed
-      heartbeatWithheld = answer == .heldBack && !roster.isFresh(at: now)
+      // With no roster held, nothing else would say why the heartbeats stopped: no `roster_stale` is raised.
+      heartbeatWithheld = answer == .heldBack && roster.held != nil && !roster.isFresh(at: now)
       let (listed, signed, signedState) = (heartbeat.listed, heartbeat.signed, heartbeat.state)
       again = nil
       switch answer {

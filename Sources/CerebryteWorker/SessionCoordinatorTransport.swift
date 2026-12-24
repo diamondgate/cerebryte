@@ -59,9 +59,10 @@ public final class SessionCoordinatorTransport: CoordinatorTransport, Enrollment
     let metrics = environment.metrics
     // Why the last session ended, until the next opens.
     let ended = Mutex<ClientSessionEnd?>(nil)
+    let roster = WorkerSessionRoster(engine: engine)
     let client = SessionClient(
       identity: SessionIdentity(id: environment.identity.nodeID, key: environment.identity.signingKey),
-      roster: WorkerSessionRoster(engine: engine), carrier: carrier, clock: environment.clockGuard.clock,
+      roster: roster, carrier: carrier, clock: environment.clockGuard.clock,
       signingClock: environment.clockGuard.rawClock, logger: environment.logger, monotonic: environment.clock,
       resends: false,
       // A stalled checkpoint must not stall the fleet: the session opened under a fresh roster carries on, up to the
@@ -78,7 +79,7 @@ public final class SessionCoordinatorTransport: CoordinatorTransport, Enrollment
       },
       onSessionEnded: { reason in ended.withLock { $0 = reason } })
     let api = Client(serverURL: serverURL, transport: SessionClientTransport(client: client))
-    control.withLock { $0 = ControlSession(client: client, api: api, metrics: metrics) }
+    control.withLock { $0 = ControlSession(client: client, api: api, metrics: metrics, roster: roster) }
   }
 
   public func send(_ request: CoordinatorRequest) async -> CoordinatorAnswer {
@@ -134,7 +135,7 @@ public final class SessionCoordinatorTransport: CoordinatorTransport, Enrollment
         MetricCatalog.workerSessionsOpenedTotal,
         labels: [LabelValue(WorkerSessionLabel.control), LabelValue(SessionOpenResult(error))])
       failed(error)
-      return Self.unsent(error)
+      return await unsent(error, in: control)
     }
   }
 
@@ -148,15 +149,21 @@ public final class SessionCoordinatorTransport: CoordinatorTransport, Enrollment
       return answer
     } catch {
       failed(error)
-      return Self.neverLeft(error) ? Self.unsent(error) : .unreachable
+      return Self.neverLeft(error) ? await unsent(error, in: control) : .unreachable
     }
   }
 
   /// A request that never left for `error`: held back for a roster past the bound, which the session client reports
-  /// once the directory answered with none fresher; otherwise not sent.
-  static func unsent(_ error: any Error) -> CoordinatorAnswer {
-    if let wrapped = error as? ClientError { return unsent(wrapped.underlyingError) }
-    return error as? ClientFailure == .rosterStale ? .heldBack : .notSent
+  /// once the directory answered with none fresher; otherwise not sent. A worker that holds no roster is never held
+  /// back, since no `roster_stale` would say why it went quiet.
+  private func unsent(_ error: any Error, in control: ControlSession) async -> CoordinatorAnswer {
+    guard Self.isRosterStale(error), await control.roster.heldRoster() != nil else { return .notSent }
+    return .heldBack
+  }
+
+  private static func isRosterStale(_ error: any Error) -> Bool {
+    if let wrapped = error as? ClientError { return isRosterStale(wrapped.underlyingError) }
+    return error as? ClientFailure == .rosterStale
   }
 
   /// One warning per outage says why it began; the rest would only repeat it every back-off.
@@ -196,6 +203,8 @@ private struct ControlSession: Sendable {
   let client: SessionClient
   let api: Client
   let metrics: MetricRegistry
+  /// The engine's roster, which the session is checked against.
+  let roster: WorkerSessionRoster
 }
 
 /// The control session's turn: one exchange at a time, in the order they were asked for but those taken `ahead`, which

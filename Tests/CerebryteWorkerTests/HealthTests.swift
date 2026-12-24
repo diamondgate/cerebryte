@@ -59,6 +59,25 @@ import Testing
   await #expect(throws: CancellationError.self) { try await value(of: round) }
 }
 
+/// A worker that holds no roster raises the outage even for a heartbeat reported held back: with nothing held, no
+/// `roster_stale` would say why it goes quiet.
+@Test(.timeLimit(.minutes(1))) func aHeartbeatHeldBackWithNoRosterRaisesTheOutage() async throws {
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  let threshold = WorkerAlertThresholds.standard.coordinatorUnreachableAfterSeconds
+  let round = Task { try await engine.heartbeat() }
+  try await setup.transport.nextHeartbeat().answer(.heldBack)
+  try await eventually { setup.clock.sleeperCount == 1 }
+  setup.clock.advance(by: .seconds(threshold + 1))
+  let pending = try await setup.transport.nextHeartbeat()
+  await engine.watch()
+  #expect(setup.alerts.all == [.coordinatorUnreachable(unansweredSeconds: threshold + 1)])
+  pending.answer(.heldBack)
+  try await eventually { setup.clock.sleeperCount == 1 }
+  round.cancel()
+  await #expect(throws: CancellationError.self) { try await value(of: round) }
+}
+
 /// A heartbeat not sent for any other reason, such as a directory read or a handshake that got no answer, is an
 /// outage, with the roster stale or not: past the threshold it is raised. With the roster fresh, a heartbeat held back
 /// is one too, since only a roster past the bound holds one back.

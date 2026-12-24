@@ -411,8 +411,9 @@ struct EngineSetup {
   }
 
   /// A new engine, as a process starting on this state would make it: with a registry of its own, and a clock guard
-  /// awaiting the worker's measure from its start.
-  func engine() throws -> WorkerEngine {
+  /// awaiting the worker's measure from its start. It reaches the coordinator through `transport`, or the one the
+  /// test answers by hand when none is given.
+  func engine(transport: (any CoordinatorTransport)? = nil) throws -> WorkerEngine {
     let clockGuard = try clocks.clockGuard(on: database)
     clockGuard.observeAgreement(.unsure)
     return try WorkerEngine(
@@ -421,7 +422,8 @@ struct EngineSetup {
         clockResetHandoff: ClockResetHandoff(stateDirectory: stateDirectory.path), capacity: capacity,
         metrics: MetricRegistry(
           role: .worker, nodeID: MetricNodeID(Fleet.mac), startedAt: Double(fleet.clock.unixSeconds)),
-        transport: transport, executor: executor ?? DiagnosticExecutor(clock: clock), memory: memory,
+        transport: transport ?? self.transport, executor: executor ?? DiagnosticExecutor(clock: clock),
+        memory: memory,
         clockGuard: clockGuard,
         clock: clock, alertThresholds: alertThresholds, limits: limits, alerts: alerts.sink,
         logger: log.logger,
