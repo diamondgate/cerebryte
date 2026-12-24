@@ -14,15 +14,17 @@ Status: designed, not yet implemented. Sections marked "to be written" are not y
 
 ## Node bootstrap outline
 
-A step-by-step guide from first power-on to enrollment will be part of the public docs. Outline:
+From first power-on to a running node. The steps that can be taken today are written out in [Deployment](deployment.md#3-prepare-each-mac); the others are still to be written.
 
-1. Install macOS and confirm the version floor. To be written.
-2. Verify time sync; bootstrap checks it. To be written.
-3. Harden the node (see below). To be written in detail.
+1. Install macOS and confirm the version floor ([Install macOS](deployment.md#install-macos)).
+2. Turn network time on ([Time sync](deployment.md#time-sync)).
+3. Harden the node: FileVault, the firewall, automatic security updates, and a Touch ID keyboard of its own where it may hold the deploy tier or become vault primary ([Harden the Mac](deployment.md#harden-the-mac)). The full guides are to be written ([below](#vault-node-hardening)).
 4. For cluster mode, enable RDMA over Thunderbolt from macOS Recovery (macOS 26.2+, Apple silicon with Thunderbolt 5): in Recovery open Utilities → Terminal, run `rdma_ctl enable`, reboot, then confirm the interfaces with `ibv_devices`. Turn off Thunderbolt Bridge when Macs are cabled in a loop. Source: [Apple TN3205](https://developer.apple.com/documentation/technotes/tn3205-low-latency-communication-with-rdma-over-thunderbolt).
-5. Initialize the vault (vault init, seal/unseal, break-glass export). To be written.
-6. Enroll the node: single-use token from the vault console, fingerprint comparison, Touch ID approval (see [protocol.md](protocol.md)).
-7. Wire GitHub JIT runners. To be written.
+5. Copy the engine to the node ([Install the engine](deployment.md#4-install-the-engine)), and check the node with `preflight`: the version floor, network time and the clock's offset from a time server ([Check the Mac with preflight](deployment.md#check-the-mac-with-preflight)).
+6. Initialize the vault (vault init, seal/unseal, break-glass export). To be written.
+7. Enroll the node, which runs `preflight` first: single-use token from the vault console, fingerprint comparison, Touch ID approval (see [protocol.md](protocol.md), and [Enroll the node](deployment.md#enroll-the-node)).
+8. Run the engine ([Run the engine](deployment.md#run-the-engine)). Service definitions that start it at boot: to be written.
+9. Wire GitHub JIT runners. To be written.
 
 Production nodes run a release build of the engine, `swift build -c release`. A debug build, which plain `swift build` makes, is for development only: it has options a production node must not have, such as `--clock-offset-seconds` ([Clock faults in development](#clock-faults-in-development)).
 
@@ -926,6 +928,7 @@ The worker logs, while it enrolls, never a bundle, a token or a fingerprint word
 
 | Token | Level | Metadata |
 |---|---|---|
+| `preflight_overridden` | warning | `checks` (the failed checks, comma-separated: `network_time`, `clock_offset`), `flag` (`accept-clock-risk`); logged by `enroll`, not the service, when `--accept-clock-risk` lets it go on after `preflight` failed ([Deployment](deployment.md#enroll-the-node)) |
 | `awaiting_enrollment` | info | `state_dir`; a state directory with no node id and no trust file, waiting for `enroll`. Once until a bundle is taken up |
 | `enrollment_started` | info | `node_id`, `key_storage` (`hardware` or `software`), `confirmation` (`remote` or `at_console`); a bundle taken up |
 | `enrollment_clock_offset` | info, or warning when it ends the enrollment | `offset_milliseconds` (the coordinator's clock less the worker's), `bound_milliseconds`, `limit_milliseconds`; measured as it reads the authority, before it sends anything ([time.md](spec/time.md#enrollment)). Beyond the limit, the enrollment ends as `clock_offset_exceeded` |

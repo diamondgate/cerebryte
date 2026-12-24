@@ -9,7 +9,7 @@ Status: M0 in progress. A fleet cannot be deployed yet.
 A Cerebryte installation has three parts:
 
 1. **This repository** (public): the engine you build or download.
-2. **Your Macs**: one or more Apple silicon Macs, each prepared with the [node bootstrap](operations.md) steps. One Mac may be coordinator, vault and worker at once.
+2. **Your Macs**: one or more Apple silicon Macs, each prepared as [section 3](#3-prepare-each-mac) describes. One Mac may be coordinator, vault and worker at once.
 3. **Your private ops repository**: the configuration your fleet is deployed from. It holds no secrets in plain text.
 
 Optional parts: a relay for reaching the fleet from outside your network, and a cloud-hosted coordinator. Both are later work and documented separately when they exist. The mobile app is distributed by its maintainers; building it from source is possible but not covered here.
@@ -36,15 +36,66 @@ Recommended repository settings: private visibility, a ruleset requiring pull re
 
 ## 3. Prepare each Mac
 
-*To be written.* The node bootstrap (macOS setup, FileVault, Touch ID keyboard, time sync, hardening, RDMA for cluster mode) is outlined in [Operations](operations.md).
+Take these steps on every Mac that will be a node. The System Settings steps need an administrator of that Mac. Steps for parts not built yet are marked *to be written*.
+
+### Install macOS
+
+Every node is an Apple silicon Mac on macOS 26 or later. Install macOS, or update it from System Settings, General, Software Update ([Apple's guide](https://support.apple.com/en-us/102662)). To see which version a Mac runs, choose About This Mac from the Apple menu, or run `sw_vers -productVersion` in Terminal. `preflight` checks it too ([below](#check-the-mac-with-preflight)).
 
 ### Time sync
 
-Keep network time on for every node: in System Settings, General, Date & Time, turn on "Set time and date automatically". Every signed object is judged against the verifier's clock within 120 s either way. The coordinator also gives no new work to a node whose clock is certainly more than `clock_offset_refuse_milliseconds` (5 s by default) off its own, and a worker takes none while its own estimate is that far off. So a node with network time off works until it drifts, and then sits idle until its clock is corrected.
+Keep network time on for every node: in System Settings, General, Date & Time, turn on "Set time and date automatically". To choose the time server it uses, click Set, enter the server, then click Done ([Apple's guide](https://support.apple.com/guide/mac-help/mchlp2996/26/mac/26)). Every signed object is judged against the verifier's clock within 120 s either way. The coordinator also gives no new work to a node whose clock is certainly more than `clock_offset_refuse_milliseconds` (5 s by default) off its own, and a worker takes none while its own estimate is that far off. So a node with network time off works until it drifts, and then sits idle until its clock is corrected.
 
 Where your time service offers authenticated time, Network Time Security ([RFC 8915](https://www.rfc-editor.org/rfc/rfc8915)), use it: it stops someone on the network from moving a node's clock. Cerebryte runs without it, because its own clock checks bound how far a moved clock can mislead a node.
 
-How the engine judges time, and what each clock state means, is in [Time sync](operations.md#time-sync) and [Clock offset limits](operations.md#clock-offset-limits). Node setup does not yet check that network time is on.
+How the engine judges time, and what each clock state means, is in [Time sync](operations.md#time-sync) and [Clock offset limits](operations.md#clock-offset-limits). `preflight` checks that network time is on and that the clock agrees with a time server ([below](#check-the-mac-with-preflight)).
+
+### Harden the Mac
+
+- **FileVault.** In System Settings, Privacy & Security, FileVault, click Turn on FileVault, then choose how the disk is unlocked if the password is forgotten ([Apple's guide](https://support.apple.com/guide/mac-help/mh11785/26/mac/26)). FileVault protects a Mac that is powered off ([vault.md](vault.md)). A recovery key, if you make one, belongs off the Mac and out of every repository.
+- **Firewall.** In System Settings, Network, Firewall, turn on Firewall ([Apple's guide](https://support.apple.com/guide/mac-help/mh34041/26/mac/26)). The engine needs no incoming connection allowed yet: the coordinator listens on a loopback address only ([section 4](#4-install-the-engine)).
+- **Automatic security updates.** In System Settings, General, Software Update, click the Info button next to Automatic Updates, turn on "Install Security Responses and system files", then click Done ([Apple's guide](https://support.apple.com/guide/mac-help/mchlpx1065/26/mac/26)). "Install macOS updates" restarts the Mac to install one; until service definitions start the engine at boot ([below](#run-the-engine)), a node runs nothing after a restart until you start it again.
+- **A Touch ID keyboard of its own** on any Mac that may hold the deploy tier or be promoted to vault primary: connected to that Mac, not shared through a KVM, since Touch ID proves presence at the sensor only ([vault.md](vault.md#touch-id-rules)). Add a fingerprint in System Settings, Touch ID & Password, Add Fingerprint ([Apple's guide](https://support.apple.com/guide/mac-help/mchl16fbf90a/26/mac/26)).
+
+*The full guides for vault nodes and for the environment: to be written* ([Vault-node hardening](operations.md#vault-node-hardening), [Environment hardening](operations.md#environment-hardening)). For cluster mode, also turn on RDMA over Thunderbolt, as the [node bootstrap outline](operations.md#node-bootstrap-outline) describes.
+
+### Copy the engine to the Mac
+
+Build the engine on one Mac and copy it to the others, as [section 4](#4-install-the-engine) describes.
+
+### Check the Mac with preflight
+
+On each Mac, once the engine is on it, run `preflight` as an administrator, from the directory you copied the engine to:
+
+```sh
+sudo ./cerebryte-worker preflight
+```
+
+`cerebryte-coordinator preflight` runs the same checks. Each prints one line per check, `<check>: <status>: <what it found>`, and then `preflight: <status>`, the most severe of them:
+
+| Check | Passes | Warns | Fails |
+|---|---|---|---|
+| `macos_version` | macOS 26 or later | | older |
+| `network_time` | network time is on | | network time is off |
+| `clock_offset` | the clock certainly within `clock_offset_warn_milliseconds` (1 s by default) of a time server | not certainly within it, or no answer from the server | certainly beyond `clock_offset_refuse_milliseconds` (5 s), or too uncertain to show within it |
+
+Only an administrator can read the network time setting. Run as any other user, `network_time` is `unknown`, neither passed nor failed, and the other checks run all the same. The clock is measured with the system's `sntp` against the server the Mac is set to use, which also only an administrator can read, and otherwise against `time.apple.com`; `--time-server <host>` names another. The limits are the coordinator's defaults: a coordinator started with others judges by those. `preflight` exits 1 when a check fails, and 0 otherwise. It only reads: it changes no setting and never sets the clock. `--json` prints the report as JSON ([cli.md](cli.md#node-preflight)).
+
+Run only `preflight` with `sudo`. Enroll and run each node as its own user, never as root.
+
+### Enroll the node
+
+Enroll each node as [section 5](#5-initialize-the-vault-and-enroll-nodes) describes. `cerebryte-worker enroll` and `cerebryte-coordinator enroll` run `preflight` first, as the user they run as, and write its report on standard error. A check that fails stops the enrollment before the bundle is read or anything is created. With `--accept-clock-risk`, a failure of the clock checks alone does not stop it: the enrollment goes on, logs `preflight_overridden` and says so. The coordinator still gives no work to a node whose clock is past its refuse limit, so fix the clock before relying on the node. A Mac below macOS 26 is never enrolled. `enroll` takes `--time-server <host>` too.
+
+*Initializing the vault: to be written (M2).*
+
+### Run the engine
+
+Start the engine as the node's own user: `cerebryte-coordinator serve --state-dir <dir>` on the coordinator's Mac, and `cerebryte-worker run --state-dir <dir> --coordinator http://<ip>:<port>` for each worker, for now on the coordinator's Mac ([section 4](#4-install-the-engine)). Each runs in the foreground until stopped ([Getting started](getting-started.md#run-the-coordinator)).
+
+*Service definitions that start the engine at boot, launchd property lists kept in your private ops repository ([section 2](#2-create-your-private-ops-repository)): to be written.*
+
+*GitHub JIT runners: to be written* ([Architecture](architecture.md#ci-runners)).
 
 ## 4. Install the engine
 
