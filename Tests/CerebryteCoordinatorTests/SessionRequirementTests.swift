@@ -61,11 +61,11 @@ private func mediaType(of route: RecordedHandlers.Route, _ operation: String) ->
   }
 }
 
-/// How the handler recorded for `route` answers a request outside a session from `origin`, with `body`: its status
-/// and its problem's reason, if any.
+/// How the handler recorded for `route` answers a request outside a session from `origin`, or with no origin when it
+/// is nil, with `body`: its status and its problem's reason, if any.
 private func answer(
   _ handlers: RecordedHandlers, _ route: RecordedHandlers.Route, _ operation: String,
-  from origin: RequestOrigin,
+  from origin: RequestOrigin?,
   body: HTTPBody?
 ) async throws -> (status: Int, reason: String?) {
   let concrete = path(route.path)
@@ -261,6 +261,27 @@ func outsideASessionEachSignedOperationThatMustTravelInOneIsRefusedBeforeItsBody
   #expect(answered == neverInASession.subtracting(directOnly))
   #expect(coordinator.queue.metrics.series(MetricCatalog.queueRejectionsTotal).isEmpty)
   #expect(coordinator.queue.metrics.series(MetricCatalog.verificationBusyTotal).isEmpty)
+}
+
+/// A request nothing gave an origin is answered as a relay's: outside a session, each operation a relay may not ask
+/// there, enrollment's and those a session need not carry, is refused `transport_not_allowed`, before its body is
+/// read. An ingress that forgets to set its origin fails closed.
+@Test(.timeLimit(.minutes(1))) func aRequestNothingGaveAnOriginIsRefusedWhatARelayMayNotAsk() async throws {
+  #expect(RequestOrigin.current == nil)
+  let coordinator = try Coordinator()
+  let handlers = RecordedHandlers()
+  try coordinator.api().registerHandlers(
+    on: RecordingTransport(transport: Router(), recorded: handlers), middlewares: [ErrorHandlingMiddleware()])
+  var refused: Set<String> = []
+  for (route, rule) in RecordedHandlers.routes where rule.transport == .direct || rule.use == .optional {
+    let observed = ObservedBody(Data("not a signed object".utf8))
+    let (status, reason) = try await answer(handlers, route, rule.operation, from: nil, body: observed.body)
+    #expect(status == 400, "\(rule.operation)")
+    #expect(reason == "transport_not_allowed", "\(rule.operation)")
+    #expect(!observed.wasRead, "\(rule.operation) read its body")
+    refused.insert(rule.operation)
+  }
+  #expect(refused == directOnly.union(answeredOutside))
 }
 
 /// A request the coordinator's own listener takes arrives as the direct listener's, through the router the coordinator

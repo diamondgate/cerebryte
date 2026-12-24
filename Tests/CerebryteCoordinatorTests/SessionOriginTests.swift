@@ -176,6 +176,35 @@ func inARelayedSessionEachOperationARelayMayNotCarryIsRefusedAndTheSessionGoesOn
   }
 }
 
+/// A hello nothing gave an origin opens a relayed session: a frame of it from the direct listener finds no session,
+/// and the session goes on through the relay. An ingress that forgets to set its origin fails closed.
+@Test(.timeLimit(.minutes(1))) func aHelloNothingGaveAnOriginOpensARelayedSession() async throws {
+  #expect(RequestOrigin.current == nil)
+  let scene = try await ServedScene()
+  let served = try ServedFromBothOrigins(scene)
+  try await served.test { client in
+    let session = try await client.openSession(try scene.initiator())
+    let frame = try session.seal(SessionRequest(method: "GET", path: "/jobs"))
+    let direct = try await arriving(on: .direct) {
+      try await client.post("/sessions/frames", frame, mediaType: sessionFrameMediaType)
+    }
+    #expect(direct.status == .unauthorized)
+    #expect(direct.problem?.reason == "session_unknown")
+    let relayed = try await arriving(on: .relay) {
+      try await client.post("/sessions/frames", frame, mediaType: sessionFrameMediaType)
+    }
+    #expect(relayed.status == .ok)
+    guard case .response(let response) = try session.open(Data(buffer: relayed.body)) else {
+      throw SessionSceneError.unexpected("no response")
+    }
+    #expect(response.status == 200)
+    // In it, an operation a relay may not ask is refused for its origin.
+    let refused = try #require(
+      try await client.send(SessionRequest(method: "GET", path: "/enrollment/authority"), in: session))
+    #expect(refused.reason == "transport_not_allowed")
+  }
+}
+
 /// In a relayed session, each operation a session need not carry is answered, as in a direct one: on a relay,
 /// `optional` means `required`, and outside a session through a relay each is refused `transport_not_allowed`.
 @Test(.timeLimit(.minutes(1))) func inARelayedSessionTheOperationsASessionNeedNotCarryAreAnswered()

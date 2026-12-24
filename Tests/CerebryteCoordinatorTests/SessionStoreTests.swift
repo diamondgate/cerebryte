@@ -1210,6 +1210,38 @@ func aFrameFromAnotherOriginFindsNoSessionAndMovesNothing(opened origin: Request
   #expect(closed["frames_in"]?.description == "3")
   #expect(closed["frames_out"]?.description == "1")
   #expect(unknown() == 8)
+
+  // A session its own origin would find has to end, idle too long or pending past its wait: from elsewhere a frame of
+  // it still finds no session, and ends none, so no close answers it and nothing shows the session was held.
+  let settings = SessionSettings()
+  let idleHandshake = try scene.initiator()
+  let (idle, idleFinish) = try idleHandshake.accept(
+    try sessions.open(idleHandshake.hello, as: scene.identity, from: origin))
+  guard case .opened = try sessions.receive(idleFinish, from: origin) else {
+    throw SessionSceneError.unexpected("not opened")
+  }
+  let pendingHandshake = try scene.initiator()
+  let (_, pendingFinish) = try pendingHandshake.accept(
+    try sessions.open(pendingHandshake.hello, as: scene.identity, from: origin))
+  scene.clock.advance(by: TimeInterval(max(settings.idleSeconds, settings.pendingSeconds) + 1))
+  let idleFrame = try idle.seal(request)
+  let ended = log.lines("session_closed").count
+  let active = sessions.activeCount
+  #expect(throws: SessionRefusal.unknown) { try sessions.screen(idleFrame, from: elsewhere) }
+  #expect(throws: SessionRefusal.unknown) { try sessions.receive(idleFrame, from: elsewhere) }
+  #expect(throws: SessionRefusal.unknown) { try sessions.screen(pendingFinish, from: elsewhere) }
+  #expect(throws: SessionRefusal.unknown) { try sessions.receive(pendingFinish, from: elsewhere) }
+  #expect(sessions.activeCount == active)
+  #expect(log.lines("session_closed").count == ended)
+  // Their own origin finds each, and ends it: both were held all along.
+  guard case .ending = try sessions.receive(idleFrame, from: origin) else {
+    throw SessionSceneError.unexpected("not ended")
+  }
+  #expect(throws: SessionRefusal.unknown) { try sessions.receive(pendingFinish, from: origin) }
+  #expect(
+    log.lines("session_closed").dropFirst(ended).map { $0["reason"]?.description } == [
+      "idle", "pending_expired",
+    ])
 }
 
 /// A frame is evidence that its peer was alive only when it is recent and the direct listener took its session: a
