@@ -506,6 +506,24 @@ struct AuthorityHarness {
   #expect(harness.issuing(AuthorityFixture.grant(), chain: [harness.genesis, removed]).refusal == nil)
 }
 
+/// Nor an id a roster of the chain gave the relay: at issue, and at approval when the relay took it after the token
+/// was issued, which would otherwise end the approval as `invalid_relay`.
+@Test(.timeLimit(.minutes(1))) func anIDARosterOfTheChainGaveTheRelayIsRefused() throws {
+  let relayID = "0123456789abcdef0123456789abcdef"
+  var harness = try AuthorityHarness()
+  let withRelay = try harness.fleet.successor(of: harness.genesis) { document in
+    document.relay = RosterRelay(id: relayID, origins: ["https://relay.example.com"])
+  }
+  let withoutRelay = try harness.fleet.successor(of: withRelay) { document in document.relay = nil }
+  for chain in [[harness.genesis, withRelay], [harness.genesis, withRelay, withoutRelay]] {
+    #expect(harness.issuing(AuthorityFixture.grant(id: relayID), chain: chain).refusal == .idReused)
+  }
+  #expect(harness.issuing(AuthorityFixture.grant(), chain: [harness.genesis, withRelay]).refusal == nil)
+  let grant = AuthorityFixture.grant(id: relayID)
+  let (pending, _, _) = try harness.pending(grant)
+  #expect(harness.approving(pending, grant: grant, chain: [harness.genesis, withRelay]).refusal == .idReused)
+}
+
 /// Approval extends a chain holding the roster the token was issued under: one at or after it, not one before it
 /// or from another branch.
 @Test(.timeLimit(.minutes(1))) func approvalNeedsTheRosterTheTokenWasIssuedUnder() throws {
