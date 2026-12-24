@@ -210,6 +210,9 @@ final class SessionCoordinator: SessionCarrier {
     var refusesNextRequest: CoordinatorProblem?
     /// Answers the next request frame with a `close`, without carrying it out.
     var closesNextRequest = false
+    /// Opens a copy of the next request frame before the frame itself, as when someone on the path delivers one
+    /// first: its request is carried out and its response sealed, to whoever sent the copy.
+    var opensACopyOfNextRequestFirst = false
     /// Refuses the next hello with this reason, without checking it.
     var refusesNextHello: String?
     /// Fails every request frame with `RequestNotSent` once this many requests have been carried out, as a connection
@@ -315,6 +318,13 @@ final class SessionCoordinator: SessionCarrier {
       if let carried = state.refusesConnectionAfterRequests, state.requests.count >= carried {
         throw RequestNotSent()
       }
+      if state.opensACopyOfNextRequestFirst {
+        state.opensACopyOfNextRequestFirst = false
+        if case .request(let request) = try session.open(frame) {
+          state.requests.append(request)
+          _ = try session.seal(Self.answer(request))
+        }
+      }
       if let problem = state.refusesNextRequest {
         state.refusesNextRequest = nil
         state.session = nil
@@ -355,6 +365,9 @@ final class SessionCoordinator: SessionCarrier {
         }
       } catch let lost as Unreachable {
         throw lost
+      } catch SessionFrameError.rejected(let rejection) where !rejection.followsOpening {
+        // As the coordinator answers a frame refused before it opened: the session goes on.
+        return .refused(CoordinatorProblem(status: 400, reason: rejection.answered))
       } catch {
         state.session = nil
         return .refused(CoordinatorProblem(status: 401, reason: "frame_rejected"))

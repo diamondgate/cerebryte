@@ -299,6 +299,8 @@ From the release in which sessions are always required ([session.md](spec/sessio
 1. Upgrade every worker before the coordinator. A coordinator of the release in which a worker sends its heartbeats in a session answers a claim in a session as this one does, so a worker of this release works against it; an older worker against a coordinator of this release has its claims refused `session_required`, and takes no work. A worker of this release needs a coordinator that serves sessions, as that release says, so take an older fleet through it first.
 2. To go back, take the coordinator back first, then the workers.
 
+From the release in which a refused request frame is not sent again ([session.md](spec/session.md#the-client)), `cerebryte` ends its session and reports the request's outcome as unknown (exit code 5, `outcome_unknown`) when the coordinator refuses the request's frame, as `frame_refused` or for any other reason a frame is refused for, or answers it with a frame that does not open, where earlier releases opened a new session and sent the request again. Its next request opens a new session. A request answered `session_unknown`, or with a `close`, is still sent again once in a new session. A worker sent nothing again in either case before, and still does not. The frames and the handshake are unchanged, and no migration runs, so going back is a matter of the older binary.
+
 ## Worker state
 
 A worker keeps everything in the directory given to `cerebryte-worker` with `--state-dir`, under the same rules as the coordinator's state directory (above): an existing absolute path with no symbolic links in it, owned by the worker's user with mode 0700, and one worker per directory. It holds:

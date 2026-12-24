@@ -36,9 +36,10 @@ public enum ClientSessionEnd: String, CaseIterable, Sendable {
 /// The client's side of its session with the coordinator (docs/spec/session.md, "The client"). It opens a session
 /// when it first needs one: with a fresh roster, caught up through the directory when it is not, and only to the
 /// responder the hint names once its own roster lists that responder as an active node holding `node.route`. It
-/// carries one request at a time, in the order they were made. When the coordinator no longer holds the session or a
-/// frame is refused, it opens a new one once and sends the request again, unless made to leave every resend to its
-/// caller. Before each request it refreshes a roster past the bound, and closes the session if the coordinator's entry
+/// carries one request at a time, in the order they were made. When the coordinator no longer holds the session or
+/// closes it, it opens a new one once and sends the request again, unless made to leave every resend to its caller. A
+/// request frame refused, or answered with a frame that does not open here, is not sent again. Before each request it
+/// refreshes a roster past the bound, and closes the session if the coordinator's entry
 /// in its roster or the roster's epoch changed since the handshake, or the coordinator no longer holds `node.route`. ``close()`` sends `close`. Nothing of a session is
 /// written anywhere.
 public actor SessionClient {
@@ -362,7 +363,9 @@ public actor SessionClient {
       case .success(.response(let response)): return .response(response)
       case .success(.closed):
         return .ended(.peerClosed, .frame(.ended(.peerClosed)), reopens: true, sent: true)
-      case .failure(let error): return .ended(.frameRejected, .frame(error), reopens: true, sent: true)
+      case .failure(let error):
+        // The coordinator seals a frame only once a request frame came, perhaps a copy carried out first.
+        return .ended(.frameRejected, .frame(error), reopens: false, sent: true)
       }
     case .answer(nil):
       // A request answered with no frame: the two ends are out of step, and the request may have been carried out.
@@ -370,7 +373,9 @@ public actor SessionClient {
     case .refused(let problem) where problem.reason == ClientSessionEnd.sessionUnknown.rawValue:
       return .ended(.sessionUnknown, .refused(problem), reopens: true, sent: true)
     case .refused(let problem) where Self.isFrameRefusal(problem):
-      return .ended(.frameRejected, .refused(problem), reopens: true, sent: true)
+      // A copy of the frame, sent ahead of it by someone on the path, may have been carried out, which leaves this one
+      // out of order: sent again, the request would run twice.
+      return .ended(.frameRejected, .refused(problem), reopens: false, sent: true)
     case .refused(let problem):
       return .ended(.exchangeRefused, .refused(problem), reopens: false, sent: true)
     }

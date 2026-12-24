@@ -247,14 +247,54 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
   #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["session_unknown"])
 }
 
-/// A response frame that does not open ends the session; the client opens a new one once and sends again.
-@Test(.timeLimit(.minutes(1))) func theClientOpensANewSessionOnceAfterAFrameThatDoesNotOpen() async throws {
+/// A response frame that does not open ends the session. The coordinator seals one only once a request frame came, so
+/// the request may have run: the client does not send it again, and the next call opens a new session.
+@Test(.timeLimit(.minutes(1))) func aResponseFrameThatDoesNotOpenIsNotSentAgain() async throws {
   let connected = try Connected()
   #expect(try await connected.client.send(listing).status == 200)
   connected.coordinator.state.withLock { $0.altersNextResponse = true }
+  await #expect(throws: ClientFailure.outcomeUnknown(.frame(.rejected(.unsealFailed)))) {
+    try await connected.client.send(listing)
+  }
+  #expect(connected.coordinator.hellos.count == 1)
+  #expect(connected.coordinator.requests.count == 2)
+  #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["frame_rejected"])
   #expect(try await connected.client.send(listing).status == 200)
   #expect(connected.coordinator.hellos.count == 2)
   #expect(connected.coordinator.requests.count == 3)
+}
+
+/// Someone on the path delivers a copy of the client's request frame first: the coordinator opens it and carries out
+/// the request, and refuses the client's own frame as out of order (`frame_refused`). Sent again, the request would
+/// run twice, so the client ends the session and reports the outcome as unknown, not as refused or not sent.
+@Test(.timeLimit(.minutes(1))) func aRequestFrameRefusedAfterACopyOpenedFirstIsNotSentAgain() async throws {
+  let connected = try Connected()
+  connected.coordinator.state.withLock { $0.opensACopyOfNextRequestFirst = true }
+  await #expect(
+    throws: ClientFailure.outcomeUnknown(.refused(CoordinatorProblem(status: 400, reason: "frame_refused")))
+  ) { try await connected.client.send(listing) }
+  #expect(connected.coordinator.requests.count == 1)
+  #expect(connected.coordinator.hellos.count == 1)
+  #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["frame_rejected"])
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.hellos.count == 2)
+  #expect(connected.coordinator.requests.count == 2)
+}
+
+/// A coordinator that has to end the session as the client's own frame arrives, after a copy of it was carried out,
+/// answers with a `close` sealed after the copy's response: out of order here, so it does not open. The request ran,
+/// so it is not sent again.
+@Test(.timeLimit(.minutes(1))) func aCloseSealedAfterACopysResponseIsNotSentAgain() async throws {
+  let connected = try Connected()
+  connected.coordinator.state.withLock {
+    $0.opensACopyOfNextRequestFirst = true
+    $0.closesNextRequest = true
+  }
+  await #expect(throws: ClientFailure.outcomeUnknown(.frame(.rejected(.counterOutOfOrder)))) {
+    try await connected.client.send(listing)
+  }
+  #expect(connected.coordinator.requests.count == 1)
+  #expect(connected.coordinator.hellos.count == 1)
   #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["frame_rejected"])
 }
 
@@ -659,21 +699,26 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 // MARK: Retries and refreshes
 
 /// A request frame the coordinator refuses as `frame_refused` or `frame_rejected`, or for a frame's own reason, ends the
-/// session: the client opens a new one once and sends the request again. The coordinator answers every frame it
-/// refuses with 400.
-@Test(.timeLimit(.minutes(1))) func aRefusedFrameIsSentAgainInANewSession() async throws {
+/// session. Each can follow a copy of the frame that was carried out first, so the request is not sent again: its
+/// outcome is unknown, and the next call opens a new session. The coordinator answers every frame it refuses with 400.
+@Test(.timeLimit(.minutes(1))) func aRefusedFrameIsNotSentAgain() async throws {
   for reason in [
     "frame_refused", "frame_rejected", FrameRejection.counterOutOfOrder.rawValue,
     FrameRejection.unsealFailed.rawValue,
   ] {
     let connected = try Connected()
-    connected.coordinator.state.withLock {
-      $0.refusesNextRequest = CoordinatorProblem(status: 400, reason: reason)
+    let refusal = CoordinatorProblem(status: 400, reason: reason)
+    connected.coordinator.state.withLock { $0.refusesNextRequest = refusal }
+    await #expect(throws: ClientFailure.outcomeUnknown(.refused(refusal)), "\(reason)") {
+      try await connected.client.send(listing)
     }
-    #expect(try await connected.client.send(listing).status == 200)
-    #expect(connected.coordinator.hellos.count == 2)
-    #expect(connected.coordinator.requests.count == 1)
-    #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["frame_rejected"])
+    #expect(connected.coordinator.hellos.count == 1, "\(reason)")
+    #expect(
+      connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["frame_rejected"], "\(reason)"
+    )
+    #expect(try await connected.client.send(listing).status == 200, "\(reason)")
+    #expect(connected.coordinator.hellos.count == 2, "\(reason)")
+    #expect(connected.coordinator.requests.count == 1, "\(reason)")
   }
 }
 
