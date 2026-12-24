@@ -290,7 +290,7 @@ struct Serve: AsyncParsableCommand {
 
   @Option(
     help:
-      "The window of session_refusal_alert_threshold, and the least time between two session_suite_below_floor alerts or two session_refused lines of one kind, in seconds."
+      "The window of session_refusal_alert_threshold, and the least time between two session_suite_below_floor alerts, two session_refused lines of one kind or two coordinator_key_load_failed lines of one cause, in seconds."
   )
   var sessionRefusalAlertWindowSeconds = SessionSettings().refusalAlertWindowSeconds
 

@@ -374,6 +374,12 @@ public enum HandshakeResult: String, MetricLabelEnum {
   case opened, refused
 }
 
+/// Whether a failed load of the coordinator's key may pass by itself, and the load be tried again, or says the key
+/// is wrong; its cause is logged, not labeled.
+public enum KeyLoadFailureKind: String, MetricLabelEnum {
+  case transient, definite
+}
+
 /// The outcome of an enrollment request; a refusal's reason is logged, not labeled.
 public enum EnrollmentResult: String, MetricLabelEnum {
   case received, repeated, refused

@@ -18,7 +18,7 @@ import Foundation
 public enum NodeKey {
   /// The node key in `stateDirectory`: the Secure Enclave key when its file is there, `node-key` otherwise.
   public static func load(in stateDirectory: String) throws(NodeIdentityError) -> any CompositeSigningKey {
-    guard storage(in: stateDirectory) == .software else {
+    guard try storage(in: stateDirectory) == .software else {
       return try HardwareNodeKey.load(at: HardwareNodeKey.path(in: stateDirectory))
     }
     do {
@@ -28,10 +28,15 @@ public enum NodeKey {
     }
   }
 
-  /// Where `load` takes the node key from: the Secure Enclave when anything is at its file's path, a link included.
-  package static func storage(in stateDirectory: String) -> KeyStorage {
+  /// Where `load` takes the node key from: the Secure Enclave when anything is at its file's path, a link included,
+  /// and `node-key` only when nothing is. Any other failure to look is a failure to load the key file, by its errno
+  /// alone, so one that passes is not taken for a node with no such file, and a node that has none is not told of one.
+  package static func storage(in stateDirectory: String) throws(NodeIdentityError) -> KeyStorage {
     var info = stat()
-    return lstat(HardwareNodeKey.path(in: stateDirectory), &info) == 0 ? .hardware : .software
+    guard lstat(HardwareNodeKey.path(in: stateDirectory), &info) != 0 else { return .hardware }
+    let code = errno
+    guard code == ENOENT else { throw .keyFile(.io(errno: code)) }
+    return .software
   }
 }
 
@@ -44,9 +49,24 @@ public enum NodeIdentityError: Error, Equatable, Sendable {
   case keyFile(SigningKeyFileError)
   /// The node key file made in the Secure Enclave could not be used: the detail says why.
   case hardwareKeyFile(String)
-  /// The Secure Enclave made a node key, and its file could not be written or read back.
+  /// The file of a node key made in the Secure Enclave could not be written or read.
   case hardwareKeyStorage(StorageError)
   case storage(String)
+}
+
+extension NodeIdentityError: KeyLoadError {
+  /// Transient only for a key file's system call that may pass (``KeyLoadFailure``): every other failure is the key's.
+  public var keyLoadFailure: KeyLoadFailure {
+    switch self {
+    case .notEnrolled: .definite(cause: "not_enrolled")
+    case .keyNotPinned: .definite(cause: "key_not_pinned")
+    case .keyFile(let error): error.keyLoadFailure
+    case .hardwareKeyFile: .definite(cause: "hardware_key_file")
+    case .hardwareKeyStorage(.io(_, let code)): KeyLoadFailure(errno: code)
+    case .hardwareKeyStorage: .definite(cause: "hardware_key_storage")
+    case .storage: .definite(cause: "storage")
+    }
+  }
 }
 
 /// `node-hardware-key`: the node key enrollment creates in this Mac's Secure Enclave unless told to use a software
@@ -70,6 +90,8 @@ package enum HardwareNodeKey {
     #if canImport(CryptoKit)
       do {
         return try SecureEnclaveKeyFile.load(at: path)
+      } catch .storage(let storage) {
+        throw .hardwareKeyStorage(storage)
       } catch {
         throw .hardwareKeyFile("\(error)")
       }

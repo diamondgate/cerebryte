@@ -118,7 +118,9 @@ extension CommandScene {
       logger: log.logger)
     let sessions = SessionService(
       store: store,
-      responder: ResponderIdentity(queue: queue, loadKey: { _ in key }, clock: clockGuard.clock),
+      responder: ResponderIdentity(
+        queue: queue, loadKey: { _ in key }, clock: clockGuard.clock, logger: log.logger,
+        failureLogWindow: SessionSettings().refusalAlertWindowSeconds),
       handlers: handlers, logger: log.logger)
     let router = Router()
     let alerts = AlertSink(metrics: queue.metrics, clock: coordinatorClock, logger: log.logger)
