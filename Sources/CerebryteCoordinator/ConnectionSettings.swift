@@ -25,7 +25,8 @@ public struct ConnectionSettings: Equatable, Sendable {
   /// the worker sends its next heartbeat on it.
   public var idleSeconds: Int64 = 30
   /// Seconds the control API's listener lets bytes of a connection's answers wait with none of them sent; past them
-  /// it closes the connection. A client that keeps reading, however slowly, is not cut off by it.
+  /// it closes the connection. It sees progress only when the client's TCP stack takes bytes, in steps the client's
+  /// buffering sets, up to about 1 MB on macOS, so a reader of a large answer should keep above roughly 1 MB per bound.
   public var writeStallSeconds: Int64 = 30
 
   public init() {}

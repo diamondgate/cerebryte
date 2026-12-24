@@ -32,7 +32,10 @@ struct ClosingStalledConnections<Base: ServerChildChannel>: ServerChildChannel {
 ///   of them sent than the last is progress. Past ``WriteStalls/seconds`` with bytes waiting and no progress, the
 ///   connection is closed, its bytes still waiting thrown away, counted in `listener_write_stall_closed_total` and
 ///   logged as `listener_write_stall` at most once per window. So it closes up to one look past the bound.
-/// - A client reading however slowly is never cut off by it, as long as some of what it reads frees room for more.
+/// - It sees progress only when the client's TCP stack takes bytes and the socket has room again, which happens in
+///   steps the client's buffering sets, up to about 1 MB on macOS. A reader slower than about one step per bound can
+///   be closed however steadily it reads; for a single answer the idle bound is stricter, so this one mainly limits
+///   pipelined connections.
 /// - Nothing is looked at while nothing waits, so a connection whose answers go out at once costs no timer.
 ///
 /// It sits first in the pipeline, next to the socket, so it counts the bytes written as the socket takes them, and

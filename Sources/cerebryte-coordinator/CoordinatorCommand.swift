@@ -322,7 +322,8 @@ struct Serve: AsyncParsableCommand {
   @Option(
     help: """
       Seconds the control API's listener lets bytes of a connection's answers wait with none of them sent; past \
-      them it closes the connection. A client that keeps reading, however slowly, is not cut off. From 1 to 60.
+      them it closes the connection. Bytes count as sent when the client's TCP stack takes them, in steps of up to \
+      about 1 MB on macOS, so a reader of a large answer should keep above roughly 1 MB per bound. From 1 to 60.
       """)
   var writeStallSeconds = ConnectionSettings().writeStallSeconds
 
