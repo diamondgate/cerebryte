@@ -3,6 +3,7 @@ import CerebryteJobs
 import CerebryteTestSupport
 import Foundation
 import Hummingbird
+import HummingbirdCore
 import HummingbirdTesting
 import Logging
 import ServiceLifecycle
@@ -43,6 +44,33 @@ func theApplicationIsNotMadeForAnAddressOffLoopback() throws {
     _ = try coordinator.application(.init(host: "0.0.0.0"))
   }
   _ = try coordinator.application(.init(host: "::1"))
+}
+
+/// Both of the coordinator's listeners, the control API's and the scrape listener, close a connection they let go
+/// unserved (docs/operations.md, "Connection limits"). Building their servers binds nothing.
+@Test(.timeLimit(.minutes(1)))
+func bothListenersCloseConnectionsLetGoUnserved() throws {
+  let coordinator = try Coordinator()
+  let state = try TemporaryDirectory()
+  let application = try CoordinatorServer.makeApplication(
+    queue: coordinator.queue, clockGuard: coordinator.clockGuard,
+    alerts: alertSink(Logger(label: "test"), metrics: coordinator.queue.metrics),
+    configuration: .init(port: 0),
+    scrape: .init(
+      address: try ScrapeAddress(host: "127.0.0.1", port: 0),
+      token: try ScrapeToken.loadOrCreate(inStateDirectory: state.path)))
+  #expect(try closesConnectionsLetGoUnserved(application))
+  let scrape = application.services.compactMap { $0 as? any ApplicationProtocol }
+  #expect(scrape.count == 1)
+  for listener in scrape { #expect(try closesConnectionsLetGoUnserved(listener)) }
+}
+
+/// Whether `application`'s server sets its connections up through ``ClosingUnservedConnections``.
+private func closesConnectionsLetGoUnserved(_ application: some ApplicationProtocol) throws -> Bool {
+  let server = try application.server.buildServer(
+    configuration: .init(), eventLoopGroup: application.eventLoopGroup, logger: Logger(label: "test"),
+    responder: { _, _, _ in })
+  return server is Server<ClosingUnservedConnections<HTTP1Channel>>
 }
 
 /// The scrape listener is a listener of its own: the API's never serves the scrape, whatever a request presents, and
