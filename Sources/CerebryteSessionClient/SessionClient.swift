@@ -36,10 +36,9 @@ public enum ClientSessionEnd: String, CaseIterable, Sendable {
 /// The client's side of its session with the coordinator (docs/spec/session.md, "The client"). It opens a session
 /// when it first needs one: with a fresh roster, caught up through the directory when it is not, and only to the
 /// responder the hint names once its own roster lists that responder as an active node holding `node.route`. It
-/// carries one request at a time, in the order they were made. When the coordinator no longer holds the session or
-/// closes it, it opens a new one once and sends the request again, unless made to leave every resend to its caller. A
-/// request frame refused, or answered with a frame that does not open here, is not sent again. Before each request it
-/// refreshes a roster past the bound, and closes the session if the coordinator's entry
+/// carries one request at a time, in the order they were made. When the coordinator no longer holds the session or a
+/// frame is refused, it opens a new one once and sends the request again, unless made to leave every resend to its
+/// caller. Before each request it refreshes a roster past the bound, and closes the session if the coordinator's entry
 /// in its roster or the roster's epoch changed since the handshake, or the coordinator no longer holds `node.route`. ``close()`` sends `close`. Nothing of a session is
 /// written anywhere.
 public actor SessionClient {
@@ -128,7 +127,8 @@ public actor SessionClient {
 
   /// Sends `request` inside the session, opening one first if none is open, and answers its response. Once a request
   /// frame may have left the client, any failure is ``ClientFailure/outcomeUnknown(_:)``: only an authenticated
-  /// response says what became of the request. A frame the carrier never connected to send is no such frame.
+  /// response says what became of the request. A frame the carrier never connected to send is no such frame. A request
+  /// sent again after its frame left and refused `replayed` is an outcome unknown too, since the first may have run.
   public func send(_ request: SessionRequest) async throws(ClientFailure) -> SessionResponse {
     await takeTurn()
     defer { passTurn() }
@@ -143,7 +143,9 @@ public actor SessionClient {
       }
       switch await exchange(request, in: session) {
       case .response(let response):
-        return response
+        // The same bytes sent again after they left: refused as a repeat, the first may have been carried out.
+        guard sent, Self.isReplayed(response) else { return response }
+        throw .outcomeUnknown(.refused(CoordinatorProblem(status: response.status, reason: Self.replayed)))
       case .unsealed(let error):
         throw sent ? .outcomeUnknown(error) : error
       case .ended(let reason, let error, let reopens, let left):
@@ -363,9 +365,7 @@ public actor SessionClient {
       case .success(.response(let response)): return .response(response)
       case .success(.closed):
         return .ended(.peerClosed, .frame(.ended(.peerClosed)), reopens: true, sent: true)
-      case .failure(let error):
-        // The coordinator seals a frame only once a request frame came, perhaps a copy carried out first.
-        return .ended(.frameRejected, .frame(error), reopens: false, sent: true)
+      case .failure(let error): return .ended(.frameRejected, .frame(error), reopens: true, sent: true)
       }
     case .answer(nil):
       // A request answered with no frame: the two ends are out of step, and the request may have been carried out.
@@ -373,9 +373,7 @@ public actor SessionClient {
     case .refused(let problem) where problem.reason == ClientSessionEnd.sessionUnknown.rawValue:
       return .ended(.sessionUnknown, .refused(problem), reopens: true, sent: true)
     case .refused(let problem) where Self.isFrameRefusal(problem):
-      // A copy of the frame, sent ahead of it by someone on the path, may have been carried out, which leaves this one
-      // out of order: sent again, the request would run twice.
-      return .ended(.frameRejected, .refused(problem), reopens: false, sent: true)
+      return .ended(.frameRejected, .refused(problem), reopens: true, sent: true)
     case .refused(let problem):
       return .ended(.exchangeRefused, .refused(problem), reopens: false, sent: true)
     }
@@ -387,6 +385,14 @@ public actor SessionClient {
     } catch {
       return .failure(error)
     }
+  }
+
+  private static let replayed = SignedObjectRejection.replayed.rawValue
+
+  /// Whether `response` refuses its request as a repeat of one the coordinator recorded against replay.
+  private static func isReplayed(_ response: SessionResponse) -> Bool {
+    response.status == 409
+      && (try? JSONDecoder().decode(ProblemBody.self, from: response.body))?.reason == replayed
   }
 
   /// A refusal of the client's frame: `frame_refused`, `frame_rejected`, or a reason a frame is refused for.
@@ -459,6 +465,11 @@ public actor SessionClient {
         "clock_offset_bound_seconds": "\(session.clockOffsetBound)",
       ])
   }
+}
+
+/// The reason of a problem the coordinator answered inside the session.
+private struct ProblemBody: Decodable {
+  let reason: String
 }
 
 /// A session the client holds, as far as it may be shown.

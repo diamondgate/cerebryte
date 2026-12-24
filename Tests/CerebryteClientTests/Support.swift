@@ -213,6 +213,10 @@ final class SessionCoordinator: SessionCarrier {
     /// Opens a copy of the next request frame before the frame itself, as when someone on the path delivers one
     /// first: its request is carried out and its response sealed, to whoever sent the copy.
     var opensACopyOfNextRequestFirst = false
+    /// Answers a request it has carried out before with this, such as ``SessionCoordinator/replayed``, as the
+    /// coordinator answers an exact repeat of a signed request it recorded against replay and does not answer as the
+    /// first.
+    var answersRepeats: SessionResponse?
     /// Refuses the next hello with this reason, without checking it.
     var refusesNextHello: String?
     /// Fails every request frame with `RequestNotSent` once this many requests have been carried out, as a connection
@@ -342,8 +346,9 @@ final class SessionCoordinator: SessionCarrier {
           state.session = nil
           return .answer(nil)
         case .request(let request):
+          let repeated = state.requests.contains(request) ? state.answersRepeats : nil
           state.requests.append(request)
-          var sealed = try session.seal(Self.answer(request))
+          var sealed = try session.seal(repeated ?? Self.answer(request))
           if state.losesNextAnswer {
             state.losesNextAnswer = false
             throw Unreachable()
@@ -379,6 +384,10 @@ final class SessionCoordinator: SessionCarrier {
   var requests: [SessionRequest] { state.withLock { $0.requests } }
   var closes: Int { state.withLock { $0.closes } }
   var hints: Int { state.withLock { $0.hints } }
+
+  /// The coordinator's refusal of a repeat it recorded against replay.
+  static let replayed = SessionResponse(
+    status: 409, contentType: "application/json; charset=utf-8", body: Data(#"{"reason":"replayed"}"#.utf8))
 
   /// The stub handler of every request: an empty page of jobs for `/jobs`, `not_found` for anything else.
   static func answer(_ request: SessionRequest) -> SessionResponse {

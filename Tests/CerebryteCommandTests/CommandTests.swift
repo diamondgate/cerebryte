@@ -924,10 +924,11 @@ private final class ReplayingCarrier: SessionCarrier, EnrollmentTransport {
   func send(_ call: EnrollmentCall) async -> EnrollmentAnswer { await inner.send(call) }
 }
 
-/// A copy of a request frame that reached the coordinator first was carried out, and the command's own frame is
-/// refused: the command does not send the request again, which would run it twice, and says its outcome is unknown.
+/// A copy of the submission's frame that reached the coordinator first was carried out, and the command's own frame
+/// is refused. The command sends the same signed bytes once more in a new session, which the coordinator answers with
+/// the job the copy queued: the job is submitted once, and the command says so.
 @Test(.timeLimit(.minutes(1)))
-func aRequestFrameRefusedAfterACopyRanIsAnUnknownOutcome() async throws {
+func aSubmissionWhoseCopyRanFirstIsAnsweredWithItsJob() async throws {
   let scene = try await CommandScene()
   try await serving(scene) { coordinator in
     // The finish, the directory request, then the submission.
@@ -935,29 +936,51 @@ func aRequestFrameRefusedAfterACopyRanIsAnUnknownOutcome() async throws {
     let ran = await scene.run(
       ["submit"], at: coordinator,
       carrier: { address, _ in ReplayingCarrier(address, copyingExchange: 3, hellos: hellos) })
-    #expect(ran.status == 5)
-    #expect(ran.output.isEmpty)
-    #expect(hellos.sent == 1)
+    #expect(ran.status == 0, "\(ran.error)")
+    #expect(hellos.sent == 2)
+    let id = try jobID(in: ran.output)
     let listed = await scene.run(["jobs"], at: coordinator)
     #expect(listed.output.split(separator: "\n").count == 1)
-    let id = try #require(listed.output.split(separator: " ").first.map(String.init))
-    #expect(
-      ran.error
-        == "cerebryte: outcome_unknown (frame_refused): no answer came back, so the request may have run; job "
-        + "\(id) may have been submitted: check with `cerebryte status \(id)`\n")
+    #expect(listed.output.hasPrefix("\(id) "))
+  }
+}
 
+/// A read sent again after a copy of its frame ran first runs twice, which changes nothing, and is answered.
+@Test(.timeLimit(.minutes(1)))
+func aReadWhoseCopyRanFirstIsAnswered() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let id = try jobID(in: await scene.run(["submit"], at: coordinator).output)
     // The finish, then the read.
-    let reads = ReplayingCarrier.Hellos()
+    let hellos = ReplayingCarrier.Hellos()
     let read = await scene.run(
       ["jobs"], at: coordinator,
-      carrier: { address, _ in ReplayingCarrier(address, copyingExchange: 2, hellos: reads) })
-    #expect(read.status == 5)
-    #expect(read.output.isEmpty)
-    #expect(reads.sent == 1)
+      carrier: { address, _ in ReplayingCarrier(address, copyingExchange: 2, hellos: hellos) })
+    #expect(read.status == 0, "\(read.error)")
+    #expect(read.output.hasPrefix("\(id) "))
+    #expect(hellos.sent == 2)
+  }
+}
+
+/// The signed directory read is answered `replayed` when sent again after a copy of its frame ran first. The first
+/// answer never came back, so the command says the outcome is unknown, not that the coordinator refused.
+@Test(.timeLimit(.minutes(1)))
+func aDirectoryReadSentAgainAndRefusedAsAReplayIsAnUnknownOutcome() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    // The finish, then the directory request.
+    let hellos = ReplayingCarrier.Hellos()
+    let ran = await scene.run(
+      ["submit"], at: coordinator,
+      carrier: { address, _ in ReplayingCarrier(address, copyingExchange: 2, hellos: hellos) })
+    #expect(ran.status == 5)
+    #expect(ran.output.isEmpty)
+    #expect(hellos.sent == 2)
     #expect(
-      read.error
-        == "cerebryte: outcome_unknown (frame_refused): the answer was lost; a read changes nothing, so ask again\n"
+      ran.error
+        == "cerebryte: outcome_unknown (replayed): the answer was lost; a read changes nothing, so ask again\n"
     )
+    #expect(await scene.run(["jobs"], at: coordinator).output == "no jobs\n")
   }
 }
 
