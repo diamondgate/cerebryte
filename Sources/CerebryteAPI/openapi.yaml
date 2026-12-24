@@ -34,8 +34,8 @@ info:
     them; outside a session each is 401 `session_required`, before its body
     is read and ahead of any refusal for the clock, so nothing of it is
     checked or charged. `optional`: inside a session or
-    outside it, though through a relay only inside one. These are the four exceptions, each a signed request that
-    authenticates itself either way: `readDirectory`, which a client needs
+    outside it, though through a relay only inside one. These are the four
+    exceptions, each a signed request that authenticates itself either way: `readDirectory`, which a client needs
     before it can check a handshake, and `publishRoster`,
     `publishRosterCheckpoint` and `publishClockReset`, whose signer, the
     fleet's authority, is no roster identity and can hold no session.
