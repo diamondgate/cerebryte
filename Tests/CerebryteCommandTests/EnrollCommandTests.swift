@@ -514,7 +514,7 @@ func anExplicitCoordinatorWinsOverTheBundlesAddress(hint: String, coordinator: S
     ("https://192.0.2.10:23732", "the coordinator address must be an http:// URL"),
     ("192.0.2.10:23732/api", "the coordinator address must be only a scheme, a host and a port"),
     ("192.0.2.10:0", "the coordinator's port must be 1 to 65535"),
-  ])
+  ] as [(String, String)])
 func aBundleAddressThatIsNotAnAddressLiteralRefusesTheEnrollment(hint: String, reason: String) async throws {
   let enrolling = try Enrolling(addressHint: hint)
   let ran = await enrolling.run(

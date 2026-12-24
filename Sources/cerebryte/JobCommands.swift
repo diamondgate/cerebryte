@@ -47,10 +47,6 @@ struct Submit: Command {
   @Option(help: "While waiting, how many times in a row a poll that failed is asked again, 0 to 10.")
   var pollRetries = JobView.defaultPollRetries
 
-  /// How long past the job's expiry and maximum runtime --wait goes on: the coordinator's runtime grace, and as long
-  /// again for its sweep and the worker's report.
-  static let waitGraceSeconds: Int64 = 600
-
   func validate() throws { try JobView.validate(pollRetries: pollRetries) }
 
   func run(in environment: Environment, logger: Logger) async throws(Failure) {
@@ -76,15 +72,14 @@ struct Submit: Command {
     }
     guard wait else { return }
     try await JobView.await(
-      job.jobID, until: try waitDeadline(job), retrying: pollRetries, invocation)
+      job.jobID, until: Self.waitDeadline(of: job.signed), retrying: pollRetries, invocation)
   }
 
-  /// When the job could no longer be running, by its own spec: its expiry, its maximum runtime and the grace.
-  private func waitDeadline(_ job: SubmittedDiagnostic) throws(Failure) -> Int64 {
-    guard let header = try? SignedObject(parsing: job.signed).header else {
-      throw .local("the job signed does not parse")
-    }
-    return header.expiresAt + maxRuntimeSeconds + Self.waitGraceSeconds
+  /// The last second the job of `spec` could still run, as pruning bounds it
+  /// (``SubmittedJobs/lastRunningSecond(of:)``). Where that is never, the last of the integers, which no clock passes:
+  /// the wait then ends only as the job does, or as it is stopped.
+  static func waitDeadline(of spec: Data) -> Int64 {
+    SubmittedJobs.lastRunningSecond(of: spec) ?? .max
   }
 
   private func report(_ job: SubmittedDiagnostic, _ invocation: Invocation) throws(Failure) {
@@ -243,7 +238,8 @@ enum JobView {
     guard job.job_id == jobID else { throw .outcomeUnknown("invalid_response") }
   }
 
-  /// Polls the job until it ends, or waits on its operator, then shows it; gives up at `deadline`, in Unix seconds.
+  /// Polls the job until it ends, or waits on its operator, then shows it; gives up once past `deadline`, in Unix
+  /// seconds.
   /// A poll that failed is asked again, up to `retries` times in a row: a read changes nothing.
   static func await(
     _ jobID: String, until deadline: Int64, retrying retries: Int, _ invocation: Invocation
@@ -251,7 +247,7 @@ enum JobView {
     var job = try await polled(jobID, retrying: retries, invocation)
     while !isSettled(job.state) {
       try await pause(invocation)
-      guard wholeSeconds(invocation.environment.wallClock.now()) < deadline else {
+      guard wholeSeconds(invocation.environment.wallClock.now()) <= deadline else {
         throw .waitEnded(jobID: jobID, deadline: deadline)
       }
       job = try await polled(jobID, retrying: retries, invocation)

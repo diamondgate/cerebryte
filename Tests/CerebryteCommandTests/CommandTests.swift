@@ -426,6 +426,12 @@ private func recordedJobIDs(in scene: CommandScene) throws -> Set<String> {
     })
 }
 
+private func recordedLastRunningSeconds(in scene: CommandScene) throws -> [Int64?] {
+  try StateDatabase.open(ClientDatabase.kind, in: scene.state.path, at: Fleet.start).withConnection {
+    try $0.rows("SELECT runnable_until FROM submitted_jobs") { try $0.optionalInteger(0) }
+  }
+}
+
 /// Carries every call to the coordinator, and runs `hook` once the coordinator answered exchange `after`, before
 /// the client reads the answer.
 private final class HookedCarrier: SessionCarrier, EnrollmentTransport {
@@ -1103,22 +1109,59 @@ func submitWaitAsksAgainWhenAPollIsLost() async throws {
   }
 }
 
-/// --wait ends once the job could no longer be running: past its expiry, its maximum runtime and a grace period.
-@Test(.timeLimit(.minutes(1)))
-func submitWaitEndsOnceTheJobCouldNoLongerBeRunning() async throws {
+/// --wait goes on through the last second the job could still run, the bound pruning keeps its record to, and ends
+/// the second after. The job has expired unclaimed by then, so a poll still made shows it ended.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func submitWaitEndsOnceTheJobCouldNoLongerBeRunning(pastTheBound: Bool) async throws {
   let scene = try await CommandScene()
+  // Signed now, so it expires a job lifetime on; then 480 s, the 60 s maximum runtime and the 300 s margin.
+  let bound = Fleet.start + Int64(JobRequests.jobLifetime) + 480 + 60 + 300
+  let toTheBound = TimeInterval(bound - Fleet.start + (pastTheBound ? 1 : 0))
   try await serving(scene) { coordinator in
     let waited = await scene.run(
       ["submit", "--wait", "--max-runtime-seconds", "60"], at: coordinator,
       carrier: { address, _ in
         HookedCarrier(address, after: 4) {
-          scene.clock.advance(by: TimeInterval(JobRequests.jobLifetime + 60 + Submit.waitGraceSeconds + 1))
+          // Both clocks move, so the coordinator expires the job and takes the client's next session hello.
+          scene.clock.advance(by: toTheBound)
+          scene.coordinatorClock.advance(by: toTheBound)
+          try await scene.queue.sweep()
         }
       })
-    #expect(waited.status == 5)
-    let id = try jobID(inFailure: waited.error)
-    #expect(waited.error.contains("wait_ended"))
-    #expect(waited.error.contains("job \(id) was submitted"))
+    #expect(try recordedLastRunningSeconds(in: scene) == [bound])
+    if pastTheBound {
+      #expect(waited.status == 5)
+      let id = try jobID(inFailure: waited.error)
+      let ended = "wait_ended: job \(id) was submitted, but had not ended by \(Text.time(bound))"
+      #expect(waited.error.contains(ended))
+    } else {
+      #expect(waited.status == 0, "\(waited.error)")
+      #expect(waited.output.contains("state: expired"))
+    }
+  }
+}
+
+/// A bound past the end of the integers is never, so --wait has no deadline to reach.
+@Test(.timeLimit(.minutes(1)))
+func aWaitWhoseBoundOverflowsHasNoDeadline() throws {
+  let fleet = try Fleet()
+  let late = try fleet.unsealedJobSpec(expiringAt: Int64.max - 100)
+  let longest = try fleet.unsealedJobSpec(expiringAt: Fleet.start, maxRuntimeSeconds: Int64.max - 100)
+  #expect(Submit.waitDeadline(of: late) == Int64.max)
+  #expect(Submit.waitDeadline(of: longest) == Int64.max)
+}
+
+/// A maximum runtime near the end of the integers is refused before anything is signed, waited for or not.
+@Test(.timeLimit(.minutes(1)))
+func submitWaitRefusesAMaximumRuntimeNearTheEndOfTheIntegers() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let refused = await scene.run(
+      ["submit", "--wait", "--max-runtime-seconds", String(Int64.max)], at: coordinator)
+    #expect(refused.status == 2, "\(refused.error)")
+    #expect(refused.error.contains("integer out of range"))
+    let recorded = try recordedJobIDs(in: scene)
+    #expect(recorded.isEmpty)
   }
 }
 

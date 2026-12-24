@@ -309,6 +309,12 @@ class ScriptTests(unittest.TestCase):
     def test_an_unknown_subcommand_is_exit_2(self):
         self.assertEqual(self.script("nonsense")[0], 2)
 
+    def test_default_build_compiles_the_tests_with_the_swift_on_the_path(self):
+        self.stub("swift", 'echo "stub swift $*"')
+        code, output = self.script("default-build")
+        self.assertEqual(code, 0)
+        self.assertIn("stub swift build --build-tests --scratch-path .build-ci/default", output)
+
     def test_check_without_swiftly_says_how_to_install_it(self):
         code, output = self.script("check")
         self.assertEqual(code, 1)
