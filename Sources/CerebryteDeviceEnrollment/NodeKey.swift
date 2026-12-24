@@ -44,9 +44,24 @@ public enum NodeIdentityError: Error, Equatable, Sendable {
   case keyFile(SigningKeyFileError)
   /// The node key file made in the Secure Enclave could not be used: the detail says why.
   case hardwareKeyFile(String)
-  /// The Secure Enclave made a node key, and its file could not be written or read back.
+  /// The file of a node key made in the Secure Enclave could not be written or read.
   case hardwareKeyStorage(StorageError)
   case storage(String)
+}
+
+extension NodeIdentityError: KeyLoadError {
+  /// Transient only for a key file's system call that may pass (``KeyLoadFailure``): every other failure is the key's.
+  public var keyLoadFailure: KeyLoadFailure {
+    switch self {
+    case .notEnrolled: .definite(cause: "not_enrolled")
+    case .keyNotPinned: .definite(cause: "key_not_pinned")
+    case .keyFile(let error): error.keyLoadFailure
+    case .hardwareKeyFile: .definite(cause: "hardware_key_file")
+    case .hardwareKeyStorage(.io(_, let code)): KeyLoadFailure(errno: code)
+    case .hardwareKeyStorage: .definite(cause: "hardware_key_storage")
+    case .storage: .definite(cause: "storage")
+    }
+  }
 }
 
 /// `node-hardware-key`: the node key enrollment creates in this Mac's Secure Enclave unless told to use a software
@@ -70,6 +85,8 @@ package enum HardwareNodeKey {
     #if canImport(CryptoKit)
       do {
         return try SecureEnclaveKeyFile.load(at: path)
+      } catch .storage(let storage) {
+        throw .hardwareKeyStorage(storage)
       } catch {
         throw .hardwareKeyFile("\(error)")
       }
