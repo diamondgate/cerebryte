@@ -1,6 +1,6 @@
 # Sealed boxes and prekeys
 
-Status: implemented in `CerebryteProtocol` (`SealedBox`, `PrekeyVerifier`) and `CerebryteJobs` (`RecipientSelection`, `DirectoryPrekeys`, the payload's opening), with test vectors in [`spec/vectors/sealed-box.json`](../../spec/vectors/sealed-box.json) and [`spec/vectors/prekey.json`](../../spec/vectors/prekey.json). Every job payload is sealed ([job-spec.md](job-spec.md#payload)). Workers make, publish and delete prekeys and open boxes ([worker.md](worker.md#prekeys)); the coordinator holds and serves prekeys, keeps each job's recipients and offers a job only to them ([job-queue.md](job-queue.md#prekeys)); `cerebryte-dev` seals the jobs it signs ([Getting started](../getting-started.md#run-a-worker)).
+Status: implemented in `CerebryteProtocol` (`SealedBox`, `PrekeyVerifier`) and `CerebryteJobs` (`RecipientSelection`, `DirectoryPrekeys`, the payload's opening), with test vectors in [`spec/vectors/sealed-box.json`](../../spec/vectors/sealed-box.json) and [`spec/vectors/prekey.json`](../../spec/vectors/prekey.json), and for the X-Wing KEM itself in [`spec/vectors/xwing.json`](../../spec/vectors/xwing.json). Every job payload is sealed ([job-spec.md](job-spec.md#payload)). Workers make, publish and delete prekeys and open boxes ([worker.md](worker.md#prekeys)); the coordinator holds and serves prekeys, keeps each job's recipients and offers a job only to them ([job-queue.md](job-queue.md#prekeys)); `cerebryte-dev` seals the jobs it signs ([Getting started](../getting-started.md#run-a-worker)).
 
 A sealed box carries a payload that only its recipients can read: a job's payload, sealed by its submitter to the nodes that may run it. The payload is encrypted once, and its key is wrapped for each recipient with HPKE ([RFC 9180](https://www.rfc-editor.org/rfc/rfc9180)) and the X-Wing hybrid KEM (ML-KEM-768 with X25519) to that node's current prekey. A prekey is a short-lived X-Wing public key, published by the node in a signed object.
 
@@ -212,3 +212,11 @@ Sealing is randomized, so check an implementation by opening these boxes, and by
 Run each case with that roster and its epoch as the highest epoch seen. Each step expects `accepted`, with the hex `content_hash`, or a reason from [Prekeys](#prekeys). One case reads the same prekey twice and then a mirrored copy; all three are accepted, since nothing is recorded.
 
 The Swift tests regenerate both files with new throwaway keys, as described in [signed-object.md](signed-object.md#test-vectors). A file is left untouched while its cases are unchanged and still pass.
+
+[`spec/vectors/xwing.json`](../../spec/vectors/xwing.json) pins the KEM that boxes and sessions use, X-Wing as [draft-connolly-cfrg-xwing-kem-06](https://datatracker.ietf.org/doc/html/draft-connolly-cfrg-xwing-kem-06) defines it. Each case gives a 32-byte seed and the 1216-byte public key it expands to, and a 1120-byte ciphertext and the 32-byte shared secret it decapsulates to, `ss` as the draft names it. The cases are:
+
+- the draft's three test vectors, byte for byte, each with its 64-byte encapsulation seed, so that an implementation that can fix its encapsulation randomness also checks what it encapsulates;
+- three made by the engine: a fresh key and an encapsulation to it, both by CryptoKit;
+- an implicit rejection: the first draft case's ciphertext with its first byte flipped, which decapsulates to the 32-byte secret given, not to an error.
+
+CryptoKit cannot fix its encapsulation randomness, so the engine checks each case by expanding the seed and decapsulating. The writer test needs the draft's `spec/test-vectors.json`, named by `CEREBRYTE_XWING_DRAFT_VECTORS`, and leaves the file untouched while its cases are unchanged and still pass.
