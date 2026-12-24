@@ -472,9 +472,11 @@ final class ChildGroups: Sendable {
   private typealias Slots = InlineArray<64, Atomic<Int>>
 
   /// The groups of the children ``ChildProcess`` runs, killed as the client exits, or as a terminating signal
-  /// ends it through the terminal's ending hook.
+  /// ends it through the terminal's ending hook. Making the environment of any command run with a terminal on its
+  /// standard input and output makes this, for that hook, and so registers the kill at exit; for every command
+  /// but `tui`, it is a ``killAll()`` over empty slots.
   static let running: ChildGroups = {
-    // Swift's `main` ends through `exit`, which runs this; neither a SIGKILL nor a crash does.
+    // Swift's `main` ends through `exit`, which runs this; neither a SIGKILL, a SIGQUIT nor a crash does.
     _ = atexit { ChildGroups.running.killAll() }
     return ChildGroups()
   }()
