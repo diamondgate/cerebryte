@@ -19,6 +19,25 @@ import Testing
   #expect(EnrollmentToken.lifetime == 600)
 }
 
+/// A random roster id is 16 characters, each one of the 32 digits and lowercase letters but i, l, o and u: a token
+/// the roster takes. Every one of the 32 is drawn.
+@Test(.timeLimit(.minutes(1))) func aRandomIDIsSixteenOfThirtyTwoCharacters() {
+  #expect(EnrollmentGrant.randomIDLength == 16)
+  #expect(String(EnrollmentGrant.randomIDAlphabet) == "0123456789abcdefghjkmnpqrstvwxyz")
+  let ids = (0..<2_000).map { _ in EnrollmentGrant.randomID() }
+  let malformed = ids.first { id in
+    id.count != 16 || !id.allSatisfy(EnrollmentGrant.randomIDAlphabet.contains) || !Token.isValid(id)
+  }
+  #expect(malformed == nil)
+  #expect(Set(ids.joined()) == Set(EnrollmentGrant.randomIDAlphabet))
+}
+
+/// Random ids come from the system's generator, so none repeats.
+@Test(.timeLimit(.minutes(1))) func randomIDsDoNotRepeat() {
+  let ids = (0..<2_000).map { _ in EnrollmentGrant.randomID() }
+  #expect(Set(ids).count == ids.count)
+}
+
 @Test(.timeLimit(.minutes(1))) func tokensAndBundlesNeverPrintTheToken() throws {
   let fixture = try AuthorityFixture()
   let bundle = try fixture.bundle()

@@ -43,7 +43,10 @@ struct EnrollmentCommand: ParsableCommand {
         `cerebryte enroll` sends there unless given its own --coordinator. Without --send it may be any address \
         the device reaches the coordinator at. A token is valid for \(EnrollmentToken.lifetime) s. A node is bound \
         to the worker role with capacity caps unless told otherwise; an operator device to operator-submit, with \
-        none.
+        none. Without --id the token is for a random id of \(EnrollmentGrant.randomIDLength) digits and lowercase \
+        letters, shown on standard error with the token id: give it to the device's enroll, as its --node-id or \
+        --id. Session hellos show roster ids to anyone who sees them, such as a relay, so an id that describes \
+        the device is for local development only.
         """)
 
     @OptionGroup var fleet: FleetDirectoryOption
@@ -51,8 +54,8 @@ struct EnrollmentCommand: ParsableCommand {
     @Option(help: "The kind of identity: node or operator-device.")
     var kind = IdentityKind.node
 
-    @Option(help: "The device's id in the roster: a new id, never one a roster held.")
-    var id: String
+    @Option(help: "The device's id in the roster: a new id, never one a roster held. Default: a random id.")
+    var id: String?
 
     @Option(help: "Who owns the device.")
     var owner = "operator"
@@ -114,11 +117,12 @@ struct EnrollmentCommand: ParsableCommand {
     /// The roles the token binds: those given, or the kind's default.
     var roles: [String] { role.isEmpty ? [kind == .node ? "worker" : "operator-submit"] : role }
 
-    /// What the token grants.
+    /// What the token grants: under a new random id each call, without --id.
     func grant() -> EnrollmentGrant {
       let scope = tier.isEmpty ? nil : GrantScope(tiers: tier)
       return EnrollmentGrant(
-        kind: kind, id: id, owner: owner, deviceClass: deviceClass, labels: label,
+        kind: kind, id: id ?? EnrollmentGrant.randomID(), owner: owner, deviceClass: deviceClass,
+        labels: label,
         bindings: roles.map { RoleBinding(role: $0, scope: scope, expires: nil) },
         capacityCaps: kind == .node
           ? CapacityCaps(memoryBytes: memoryCapBytes ?? 64 << 30, cpuMillis: cpuCapMillis ?? 16_000) : nil,
@@ -131,7 +135,7 @@ struct EnrollmentCommand: ParsableCommand {
         fleetDirectory: fleet.dir, grant: grant, addressHint: sending.coordinator,
         clock: UnguardedSystemClock())
       let tokenID = issued.bundle.token.id.uuidString.lowercased()
-      printNote("Token \(tokenID) for \(id), valid \(EnrollmentToken.lifetime) s")
+      printNote("Token \(tokenID) for \(grant.id), valid \(EnrollmentToken.lifetime) s")
       printNote("Announcement:     \(issued.announcement)")
       printNote("Authority prekey: \(issued.prekey.path)\(issued.prekey.isNew ? " (new)" : "")")
       if let coordinator = try sending.target() {
