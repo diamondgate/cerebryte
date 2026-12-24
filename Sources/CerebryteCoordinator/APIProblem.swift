@@ -25,6 +25,9 @@ enum APIProblem: Error {
   case sessionCapacity
   /// An operation that never travels in a session, asked inside one.
   case sessionNotAllowed
+  /// An operation not answered from the origin it came from, inside a session or outside one
+  /// (``SessionRoute/admits(from:inSession:)``).
+  case transportNotAllowed
   /// A request or hello over its identity's budget, to be sent again after the seconds given.
   case rateLimited(retryAfterSeconds: Int64)
   /// A hello or a finish refused, for the reason of the check it failed.
@@ -54,6 +57,7 @@ enum APIProblem: Error {
     case .sessionUnknown: "session_unknown"
     case .sessionCapacity: "session_capacity"
     case .sessionNotAllowed: "session_not_allowed"
+    case .transportNotAllowed: "transport_not_allowed"
     case .rateLimited: "rate_limited"
     case .handshake(let rejection): rejection.reason
     case .frame(let rejection): rejection.answered
@@ -81,7 +85,7 @@ enum APIProblem: Error {
     case .queue(.body), .queue(.invalidBody), .queue(.sealedPayload), .queue(.pathBodyMismatch),
       .queue(.bandNotAllowed),
       .queue(.invalidQuery), .queue(.settingNotTunable), .queue(.tuningOutOfBounds), .queue(.invalidTuning),
-      .queue(.enrollmentRequest), .bodyUnreadable, .sessionNotAllowed, .frame:
+      .queue(.enrollmentRequest), .bodyUnreadable, .sessionNotAllowed, .transportNotAllowed, .frame:
       400
     case .handshake(let rejection): Self.status(of: rejection)
     case .sessionRequired, .sessionUnknown: 401

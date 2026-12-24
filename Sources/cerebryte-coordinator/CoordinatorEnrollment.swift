@@ -36,14 +36,17 @@ enum CoordinatorEnrollment {
   }
 }
 
-/// The coordinator's handlers, called in process with the requests a device sends over HTTP.
+/// The coordinator's handlers, called in process with the requests a device sends over HTTP: from the coordinator's
+/// own process, so as on its direct listener (``RequestOrigin/direct``), which enrollment needs.
 struct InProcessEnrollmentTransport: EnrollmentTransport {
   let api: CoordinatorAPI
   let logger: Logger
 
   func send(_ call: EnrollmentCall) async -> EnrollmentAnswer {
     do {
-      return try await EnrollmentCalls.answer(call, from: api)
+      return try await RequestOrigin.$current.withValue(.direct) {
+        try await EnrollmentCalls.answer(call, from: api)
+      }
     } catch {
       // An answer the API does not define: waited out like an unreachable coordinator, until the token closes.
       logger.error("enrollment_call_failed", metadata: ["error": "\(error)"])

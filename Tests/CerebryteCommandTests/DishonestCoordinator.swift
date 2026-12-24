@@ -123,6 +123,8 @@ extension CommandScene {
         failureLogWindow: SessionSettings().refusalAlertWindowSeconds),
       handlers: handlers, logger: log.logger)
     let router = Router()
+    // A listener of its own, as the coordinator's direct listener is.
+    router.add(middleware: DirectListenerMiddleware())
     let alerts = AlertSink(metrics: queue.metrics, clock: coordinatorClock, logger: log.logger)
     let clock = CoordinatorClock(
       clockGuard: clockGuard, alerts: alerts, metrics: queue.metrics, logger: log.logger)

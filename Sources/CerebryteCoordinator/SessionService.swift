@@ -16,7 +16,10 @@ final class SessionService: Sendable {
   init(store: SessionStore, responder: ResponderIdentity, handlers: RecordedHandlers, logger: Logger) {
     self.store = store
     self.responder = responder
-    dispatcher = SessionDispatcher(handlers: handlers, logger: logger)
+    dispatcher = SessionDispatcher(
+      handlers: handlers,
+      transportRefusals: TransportRefusals(elapsed: store.elapsed, metrics: store.metrics, logger: logger),
+      logger: logger)
   }
 
   /// The identity sessions are answered as; `session_unavailable` while there is none. A frame is taken only while
@@ -29,8 +32,8 @@ final class SessionService: Sendable {
     }
   }
 
-  /// Checks `hello` and answers the accept.
-  func open(_ hello: Data) async throws(APIProblem) -> Data {
+  /// Checks `hello`, which arrived on `origin`, and answers the accept; the session is `origin`'s.
+  func open(_ hello: Data, from origin: RequestOrigin) async throws(APIProblem) -> Data {
     let identity: SessionIdentity
     do {
       identity = try await responder.current()
@@ -39,26 +42,27 @@ final class SessionService: Sendable {
       throw .sessionUnavailable
     }
     do {
-      return try store.open(hello, as: identity)
+      return try store.open(hello, as: identity, from: origin)
     } catch {
       throw APIProblem(error)
     }
   }
 
-  /// Refuses a frame from its header unless it names a session held.
-  func screen(_ header: Data) throws(APIProblem) {
+  /// Refuses a frame from `origin` from its header unless it names a session held for that origin.
+  func screen(_ header: Data, from origin: RequestOrigin) throws(APIProblem) {
     do {
-      try store.screen(header)
+      try store.screen(header, from: origin)
     } catch {
       throw APIProblem(error)
     }
   }
 
-  /// Takes one frame and answers the frame to send back; nil when there is none, after a finish or a close.
-  func exchange(_ frame: Data) async throws(APIProblem) -> Data? {
+  /// Takes one frame from `origin` and answers the frame to send back; nil when there is none, after a finish or a
+  /// close.
+  func exchange(_ frame: Data, from origin: RequestOrigin) async throws(APIProblem) -> Data? {
     let outcome: FrameOutcome
     do {
-      outcome = try store.receive(frame)
+      outcome = try store.receive(frame, from: origin)
     } catch {
       throw APIProblem(error)
     }
@@ -92,25 +96,33 @@ final class SessionService: Sendable {
 
 /// Answers a session's request through the recorded handler of the operation it names, with the session's peer as
 /// the request's principal for as long as the handler runs. The handler makes every check of its operation; a signed
-/// request is checked on its own signature, and the session adds nothing to it but, when its frame was recent, the
-/// evidence that its peer was alive (``RequestPrincipal/recentFrame``).
+/// request is checked on its own signature, and the session adds nothing to it but, when its frame was recent and the
+/// direct listener took its session, the evidence that its peer was alive (``SessionExchange/livenessEvidence``). It
+/// runs with the session's origin as the request's (``RequestOrigin``), and refuses an operation that origin may not ask
+/// before it looks at anything else of it.
 ///
 /// A claim is withdrawn once the connection of its frame closes (``FrameConnection``), and
 /// once its session ends while it waits, whatever ends it (``Withdrawal``): it then has no response, and its session
 /// is abandoned. Every other operation runs to completion and is answered, whether or not anything reads the answer.
 struct SessionDispatcher: Sendable {
   let handlers: RecordedHandlers
+  /// Where a request its session's origin may not ask is counted and logged.
+  let transportRefusals: TransportRefusals
   let logger: Logger
 
   /// The operations a closed connection or the end of their session withdraws: the claim long-poll.
   static let withdrawnOnDisconnect: Set<String> = ["claimJob"]
 
   /// Answers `request` for the session's peer, logging each read as `session_read`; nil for a request withdrawn as
-  /// its connection closed or its session ended.
+  /// its connection closed or its session ended. An operation the session's origin may not ask is refused
+  /// `transport_not_allowed`, ahead of `session_not_allowed`.
   func answer(_ request: SessionRequest, in exchange: SessionExchange) async -> SessionResponse? {
     guard let method = HTTPRequest.Method(request.method), let match = handlers.match(method, request.path)
     else {
       return Self.problem(.queue(.notFound))
+    }
+    guard match.route.admits(from: exchange.origin, inSession: true) else {
+      return Self.problem(transportRefusals.refused(match.route.operation, inSession: true))
     }
     guard match.route.use != .never else { return Self.problem(.sessionNotAllowed) }
     let response: SessionResponse
@@ -169,14 +181,16 @@ struct SessionDispatcher: Sendable {
       method: method, scheme: nil, authority: nil, path: request.path, headerFields: fields)
     let body = request.contentType.map { _ in HTTPBody(request.body) }
     do {
-      return try await RequestPrincipal.$current.withValue(exchange.peer) {
-        try await RequestPrincipal.$recentFrame.withValue(exchange.recent ? exchange.peer : nil) {
-          let (response, responseBody) = try await match.handler(http, body, match.metadata)
-          guard let bytes = try await Self.collect(responseBody) else {
-            return Self.problem(.responseTooLarge)
+      return try await RequestOrigin.$current.withValue(exchange.origin) {
+        try await RequestPrincipal.$current.withValue(exchange.peer) {
+          try await RequestPrincipal.$recentFrame.withValue(exchange.livenessEvidence) {
+            let (response, responseBody) = try await match.handler(http, body, match.metadata)
+            guard let bytes = try await Self.collect(responseBody) else {
+              return Self.problem(.responseTooLarge)
+            }
+            return SessionResponse(
+              status: response.status.code, contentType: response.headerFields[.contentType], body: bytes)
           }
-          return SessionResponse(
-            status: response.status.code, contentType: response.headerFields[.contentType], body: bytes)
         }
       }
     } catch {

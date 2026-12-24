@@ -1,4 +1,5 @@
 import CerebryteAPI
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteSession
 import CerebryteTestSupport
@@ -8,6 +9,7 @@ import Hummingbird
 import HummingbirdTesting
 import Logging
 import OpenAPIRuntime
+import Synchronization
 import Testing
 import Yams
 
@@ -70,20 +72,23 @@ private func call(
   #expect(declared == RecordedHandlers.routes)
 }
 
-/// No operation a relay may not carry travels in a session. A session does not yet record the origin it opened on, so
-/// the dispatcher could not tell a session opened through a relay from a direct one: such an operation allowed in a
-/// session could be asked through a relay. Until sessions are bound to their origin and the dispatcher refuses such an
-/// operation in a relayed one, each stays out of sessions altogether.
-@Test(.timeLimit(.minutes(1))) func noOperationARelayMayNotCarryTravelsInASession() {
+/// Every operation a relay may not carry is refused on the relay, inside a session and outside one: sessions are bound
+/// to the origin their hello arrived on, and the dispatcher and the API refuse such an operation from a relay, whatever
+/// its session use. Every operation is admitted from the direct listener, inside a session and outside one, as far as
+/// its origin goes. `inARelayedSessionEachOperationARelayMayNotCarryIsRefusedAndTheSessionGoesOn` and
+/// `throughARelayOutsideASessionOnlyTheHealthCheckAndTheSessionsAreAnswered` hold the dispatcher and the API to it.
+@Test(.timeLimit(.minutes(1))) func everyOperationARelayMayNotCarryIsRefusedOnTheRelay() {
   let restricted = RecordedHandlers.routes.values.filter { $0.transport != .any }
   #expect(!restricted.isEmpty)
   for route in restricted {
     #expect(
-      route.use == .never,
-      """
-      \(route.operation) is \(route.transport.rawValue) but may travel in a session; sessions are not bound to the \
-      origin they opened on, so it could be asked through a relay
-      """)
+      !route.admits(from: .relay, inSession: true) && !route.admits(from: .relay, inSession: false),
+      "\(route.operation) is \(route.transport.rawValue) but a relay could ask it")
+  }
+  for route in RecordedHandlers.routes.values {
+    #expect(
+      route.admits(from: .direct, inSession: true) && route.admits(from: .direct, inSession: false),
+      "\(route.operation) is refused on the direct listener for its origin")
   }
 }
 
@@ -94,44 +99,49 @@ private func call(
   let coordinator = try Coordinator()
   let (router, handlers) = try recorded(coordinator)
   let spec = try coordinator.fleet.jobSpec()
-  let refused = try await call(handlers, .post, "/jobs", contentType: signedObjectMediaType, body: spec)
+  let refused = try await RequestOrigin.$current.withValue(.direct) {
+    try await call(handlers, .post, "/jobs", contentType: signedObjectMediaType, body: spec)
+  }
   #expect(refused.status == 401)
   let submitted = try await inSession {
     try await call(handlers, .post, "/jobs", contentType: signedObjectMediaType, body: spec)
   }
   #expect(submitted.status == 201)
   let job = try JSONDecoder().decode(JobBody.self, from: submitted.body)
-  let read = try await RequestPrincipal.$current.withValue(Fleet.laptop) {
+  let read = try await inSession(of: Fleet.laptop) {
     try await call(handlers, .get, "/jobs/\(job.job_id)")
   }
   #expect(read.status == 200)
   #expect(try JSONDecoder().decode(JobBody.self, from: read.body).job_id == job.job_id)
-  let listed = try await RequestPrincipal.$current.withValue(Fleet.laptop) {
+  let listed = try await inSession(of: Fleet.laptop) {
     try await call(handlers, .get, "/jobs?limit=1")
   }
   #expect(listed.status == 200)
 
-  try await Application(router: router).test(.router) { client in
-    let cases: [(HTTPRequest.Method, String, String?, Data?)] = [
-      (.post, "/jobs", signedObjectMediaType, spec),
-      (.post, "/jobs", "text/plain", spec),
-      (.get, "/jobs/\(job.job_id)", nil, nil),
-      (.get, "/jobs?limit=0", nil, nil),
-      (.get, "/jobs/not-a-job-id", nil, nil),
-    ]
-    for principal in [nil, Fleet.laptop] {
-      for (method, path, contentType, body) in cases {
-        let (direct, routed) = try await RequestPrincipal.$current.withValue(principal) {
-          var headers = HTTPFields()
-          if let contentType { headers[.contentType] = contentType }
-          return (
-            try await call(handlers, method, path, contentType: contentType, body: body),
-            try await client.execute(
-              uri: path, method: method, headers: headers, body: body.map { ByteBuffer(bytes: $0) })
-          )
+  // Both from the direct listener, as the coordinator's router has its requests.
+  try await RequestOrigin.$current.withValue(.direct) {
+    try await Application(router: router).test(.router) { client in
+      let cases: [(HTTPRequest.Method, String, String?, Data?)] = [
+        (.post, "/jobs", signedObjectMediaType, spec),
+        (.post, "/jobs", "text/plain", spec),
+        (.get, "/jobs/\(job.job_id)", nil, nil),
+        (.get, "/jobs?limit=0", nil, nil),
+        (.get, "/jobs/not-a-job-id", nil, nil),
+      ]
+      for principal in [nil, Fleet.laptop] {
+        for (method, path, contentType, body) in cases {
+          let (direct, routed) = try await RequestPrincipal.$current.withValue(principal) {
+            var headers = HTTPFields()
+            if let contentType { headers[.contentType] = contentType }
+            return (
+              try await call(handlers, method, path, contentType: contentType, body: body),
+              try await client.execute(
+                uri: path, method: method, headers: headers, body: body.map { ByteBuffer(bytes: $0) })
+            )
+          }
+          #expect(direct.status == Int(routed.status.code), "\(method) \(path) \(principal ?? "-")")
+          #expect(direct.body == Data(buffer: routed.body), "\(method) \(path) \(principal ?? "-")")
         }
-        #expect(direct.status == Int(routed.status.code), "\(method) \(path) \(principal ?? "-")")
-        #expect(direct.body == Data(buffer: routed.body), "\(method) \(path) \(principal ?? "-")")
       }
     }
   }
@@ -190,14 +200,89 @@ private func call(
     replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
     logger: Logger(label: "test"))
   let handshake = try scene.initiator()
-  let (session, finish) = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity))
-  _ = try sessions.receive(finish)
+  let (session, finish) = try handshake.accept(
+    try sessions.open(handshake.hello, as: scene.identity, from: .direct))
+  _ = try sessions.receive(finish, from: .direct)
   guard
     case .request(let request, let exchange) = try sessions.receive(
-      try session.seal(SessionRequest(method: "GET", path: "/jobs")))
+      try session.seal(SessionRequest(method: "GET", path: "/jobs")), from: .direct)
   else { throw SessionSceneError.unexpected("no request") }
   let response = try #require(
-    await SessionDispatcher(handlers: handlers, logger: Logger(label: "test")).answer(request, in: exchange))
+    await dispatcher(handlers, metrics: instruments.metrics).answer(request, in: exchange))
   #expect(response.status == 500)
   #expect(try JSONDecoder().decode(Problem.self, from: response.body).reason == "response_too_large")
+}
+
+/// A dispatcher over `handlers`, counting into `metrics`.
+private func dispatcher(
+  _ handlers: RecordedHandlers, metrics: MetricRegistry, logger: Logger = Logger(label: "test")
+) -> SessionDispatcher {
+  SessionDispatcher(
+    handlers: handlers,
+    transportRefusals: TransportRefusals(elapsed: { .zero }, metrics: metrics, logger: logger), logger: logger
+  )
+}
+
+/// The dispatcher never runs the handler of an operation its session's origin may not ask: in a relayed session each
+/// operation a relay may not carry is refused `transport_not_allowed`, counted, and its handler never called, and in a
+/// direct one it is refused only as an operation no session carries. A handler it does run sees the session's origin
+/// as the request's.
+@Test(.timeLimit(.minutes(1))) func theDispatcherNeverRunsAHandlerItsSessionsOriginMayNotAsk() async throws {
+  let scene = try SessionScene()
+  let handlers = RecordedHandlers()
+  let called = Mutex<[String]>([])
+  let origins = Mutex<[RequestOrigin?]>([])
+  let restricted = RecordedHandlers.routes.filter { $0.value.transport != .any }
+  #expect(!restricted.isEmpty)
+  for (route, rule) in restricted {
+    try handlers.record(
+      { _, _, _ in
+        called.withLock { $0.append(rule.operation) }
+        return (HTTPResponse(status: .ok), nil)
+      }, for: route)
+  }
+  try handlers.record(
+    { _, _, _ in
+      origins.withLock { $0.append(RequestOrigin.current) }
+      return (HTTPResponse(status: .ok), nil)
+    }, for: RecordedHandlers.Route(method: .get, path: "/jobs"))
+  let roster = scene.roster
+  let instruments = sessionInstruments(Logger(label: "test"))
+  let sessions = SessionStore(
+    settings: SessionSettings(), clock: scene.clock, signingClock: scene.clock, roster: { roster.current },
+    replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
+    logger: Logger(label: "test"))
+  let dispatching = dispatcher(handlers, metrics: instruments.metrics)
+  for origin in [RequestOrigin.relay, .direct] {
+    let handshake = try scene.initiator()
+    let (session, finish) = try handshake.accept(
+      try sessions.open(handshake.hello, as: scene.identity, from: origin))
+    _ = try sessions.receive(finish, from: origin)
+    /// The dispatcher's answer to `request` in the session.
+    func answer(_ request: SessionRequest) async throws -> SessionResponse {
+      guard
+        case .request(let taken, let exchange) = try sessions.receive(try session.seal(request), from: origin)
+      else { throw SessionSceneError.unexpected("no request") }
+      let response = try #require(await dispatching.answer(taken, in: exchange))
+      _ = try session.open(
+        try sessions.respond(response, to: exchange, fallback: SessionResponse(status: 500)))
+      return response
+    }
+    for (route, rule) in restricted {
+      let response = try await answer(SessionRequest(method: route.method.rawValue, path: path(route.path)))
+      #expect(response.status == 400, "\(origin) \(rule.operation)")
+      #expect(
+        try JSONDecoder().decode(Problem.self, from: response.body).reason
+          == (origin == .relay ? "transport_not_allowed" : "session_not_allowed"),
+        "\(origin) \(rule.operation)")
+    }
+    #expect(try await answer(SessionRequest(method: "GET", path: "/jobs")).status == 200)
+  }
+  #expect(called.withLock { $0 }.isEmpty)
+  #expect(origins.withLock { $0 } == [.relay, .direct])
+  for rule in restricted.values {
+    #expect(
+      instruments.metrics.value(MetricCatalog.transportRefusalsTotal, ["operation": rule.operation]) == 1,
+      "\(rule.operation)")
+  }
 }

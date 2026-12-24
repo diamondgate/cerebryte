@@ -10,7 +10,7 @@ enum SessionUse: String, Sendable {
   case required
   /// Inside a session or outside it: the four signed requests a client sends before it can hold a session, or whose
   /// signer can hold none: the directory read, and the authority's roster, roster checkpoint and clock reset. Each
-  /// authenticates itself either way.
+  /// authenticates itself either way. Through a relay, only inside a session (``SessionRoute/admits(from:inSession:)``).
   case optional
   /// Never inside a session: the session operations, enrollment and the health check.
   case never
@@ -20,8 +20,27 @@ enum SessionUse: String, Sendable {
 enum OperationTransport: String, Sendable {
   /// From any origin the coordinator answers on.
   case any
-  /// Only on a direct connection to the coordinator, never through a relay.
+  /// Only on a direct connection to the coordinator, never through a relay, inside a session or outside one.
   case direct
+}
+
+/// The listener a request arrived on: the coordinator's own, or a relay's. Only the coordinator knows it, from where it
+/// took the request, never from anything the request or its client says. Never sent or signed (docs/spec/session.md,
+/// "Origin").
+package enum RequestOrigin: Sendable {
+  /// The coordinator's own listener, or a caller in its own process.
+  case direct
+  /// A relay, which carries what it was given and is trusted with nothing.
+  case relay
+
+  /// The origin of the request outside a session being answered, set by the ingress that took it: the direct
+  /// listener's middleware (``DirectListenerMiddleware``), or a carrier in the coordinator's own process. Inside a
+  /// session it is the session's origin, set by ``SessionDispatcher``. Unset anywhere nothing set it.
+  @TaskLocal package static var current: RequestOrigin?
+
+  /// ``current``, or ``relay`` where nothing set it: a request whose ingress said nothing is answered only as a relay's
+  /// would be, so an ingress that forgets to set its origin fails closed.
+  static var effective: RequestOrigin { current ?? .relay }
 }
 
 /// An operation of the API as a session sees it.
@@ -31,6 +50,18 @@ struct SessionRoute: Equatable, Sendable {
   let permission: String
   let use: SessionUse
   let transport: OperationTransport
+
+  /// Whether a request for this operation from `origin`, inside a session or outside one, may be answered for where it
+  /// came from. Anything is, from the direct listener. Through a relay, only an `any` operation is, and an `optional`
+  /// one only inside a session: on a relay, `optional` means `required`. Whether it may travel in a session at all is
+  /// its ``use``'s to say, apart from this.
+  func admits(from origin: RequestOrigin, inSession: Bool) -> Bool {
+    switch (origin, transport) {
+    case (.direct, _): true
+    case (.relay, .direct): false
+    case (.relay, .any): use != .optional || inSession
+    }
+  }
 }
 
 /// The generated handlers, exactly as the HTTP router was given them, by method and path template: what a session's

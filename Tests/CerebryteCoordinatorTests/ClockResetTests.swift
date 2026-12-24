@@ -457,8 +457,9 @@ func aResetOfTheCoordinatorsMarkMustAgreeWithItsClockWithinItsRefuseLimit(refuse
     replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
     logger: logger)
   let handshake = try scene.initiator()
-  let (_, finish) = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity))
-  _ = try sessions.receive(finish)
+  let (_, finish) = try handshake.accept(
+    try sessions.open(handshake.hello, as: scene.identity, from: .direct))
+  _ = try sessions.receive(finish, from: .direct)
 
   await clock.carryOutQuarantine(queue: coordinator.queue, sessions: sessions)
   #expect(log.closeReasons == ["clock_reset"])

@@ -133,6 +133,47 @@ private func heard(_ coordinator: Coordinator) throws -> String? {
   #expect(try heard(coordinator) == "\(Fleet.start) alive")
 }
 
+/// A set-back heartbeat in a recent frame counts toward its node's liveness only in a session the direct listener took.
+/// In a relayed one it counts for nothing: no credit, no notice, and when the coordinator last heard from the node
+/// is unchanged. The answer is the same either way.
+@Test(.timeLimit(.minutes(1)), arguments: [RequestOrigin.direct, .relay])
+func aSetBackHeartbeatCountsOnlyInADirectSession(from origin: RequestOrigin) async throws {
+  let notices = Notices()
+  let scene = try await ServedScene(notices: notices.record)
+  let fleet = scene.fleet
+  let coordinator = scene.coordinator
+  let queue = coordinator.queue
+  let served = try ServedFromBothOrigins(scene)
+  try await served.test { client in
+    try await arriving(on: origin) {
+      let session = try await client.openSession(try scene.initiator(as: Fleet.mac))
+      let taken = try #require(
+        try await client.send(signed("POST", "/nodes/heartbeat", try fleet.heartbeat()), in: session))
+      #expect(taken.status == 200)
+      fleet.clock.advance(by: TimeInterval(JobObjects.heartbeatInterval))
+      let answer = try #require(
+        try await client.send(signed("POST", "/nodes/heartbeat", try setBack(fleet)), in: session))
+      #expect(answer.status == 400)
+      #expect(
+        try JSONDecoder().decode(Refused.self, from: answer.body)
+          == Refused(reason: "expired", rosters: nil, clock: nil, clock_reset: nil))
+    }
+  }
+  try await queue.sweep()
+  if origin == .direct {
+    #expect(credits(queue) == 1)
+    #expect(try heard(coordinator) == "\(fleet.clock.unixSeconds) alive")
+    #expect(
+      notices.all.last
+        == .heartbeatCreditedInSession(
+          node: Fleet.mac, issuedAt: fleet.clock.unixSeconds - 600, reason: "expired"))
+  } else {
+    #expect(credits(queue) == nil)
+    #expect(try heard(coordinator) == "\(Fleet.start) alive")
+    #expect(!notices.all.contains { if case .heartbeatCreditedInSession = $0 { true } else { false } })
+  }
+}
+
 /// Each session credit is logged at info with the node, its basis, when the heartbeat was signed and why it was
 /// refused; the alert says which node, for how long it has been silent and what to do; its clearing says why.
 @Test(.timeLimit(.minutes(1))) func aSessionCreditAndItsAlertAreLogged() {
@@ -187,7 +228,7 @@ private func timedStore(_ scene: SessionScene, _ monotonic: HandMonotonic) -> Se
 private func recent(_ store: SessionStore, _ session: InitiatorSession) throws -> Bool {
   guard
     case .request(_, let exchange) = try store.receive(
-      try session.seal(SessionRequest(method: "GET", path: "/jobs")))
+      try session.seal(SessionRequest(method: "GET", path: "/jobs")), from: .direct)
   else { throw SessionSceneError.unexpected("no request") }
   _ = try session.open(
     try store.respond(SessionResponse(status: 200), to: exchange, fallback: SessionResponse(status: 500)))
@@ -201,8 +242,11 @@ private func recent(_ store: SessionStore, _ session: InitiatorSession) throws -
   let monotonic = HandMonotonic()
   let store = timedStore(scene, monotonic)
   let handshake = try scene.initiator(as: Fleet.mac)
-  let (session, finish) = try handshake.accept(try store.open(handshake.hello, as: scene.identity))
-  guard case .opened = try store.receive(finish) else { throw SessionSceneError.unexpected("not opened") }
+  let (session, finish) = try handshake.accept(
+    try store.open(handshake.hello, as: scene.identity, from: .direct))
+  guard case .opened = try store.receive(finish, from: .direct) else {
+    throw SessionSceneError.unexpected("not opened")
+  }
   var seen: [Bool] = []
   for (wall, elapsed) in [(0, 240), (0, 241), (0, 0), (1_000, 10), (10, 300), (0, 1)]
     as [(TimeInterval, Int64)]
@@ -221,11 +265,14 @@ private func recent(_ store: SessionStore, _ session: InitiatorSession) throws -
   let monotonic = HandMonotonic()
   let store = timedStore(scene, monotonic)
   let handshake = try scene.initiator(as: Fleet.mac)
-  let (session, finish) = try handshake.accept(try store.open(handshake.hello, as: scene.identity))
-  guard case .opened = try store.receive(finish) else { throw SessionSceneError.unexpected("not opened") }
+  let (session, finish) = try handshake.accept(
+    try store.open(handshake.hello, as: scene.identity, from: .direct))
+  guard case .opened = try store.receive(finish, from: .direct) else {
+    throw SessionSceneError.unexpected("not opened")
+  }
   let request = SessionRequest(method: "GET", path: "/jobs")
   let answered = try session.seal(request)
-  guard case .request(_, let exchange) = try store.receive(answered) else {
+  guard case .request(_, let exchange) = try store.receive(answered, from: .direct) else {
     throw SessionSceneError.unexpected("no request")
   }
   _ = try session.open(
@@ -235,10 +282,10 @@ private func recent(_ store: SessionStore, _ session: InitiatorSession) throws -
   var wrongCounter = next
   wrongCounter[Frame.headerCount - 1] ^= 0x7f
   for refused in [answered, wrongCounter] {
-    #expect(throws: SessionRefusal.self) { try store.receive(refused) }
+    #expect(throws: SessionRefusal.self) { try store.receive(refused, from: .direct) }
   }
   monotonic.advance(by: .seconds(100))
-  guard case .request(_, let late) = try store.receive(next) else {
+  guard case .request(_, let late) = try store.receive(next, from: .direct) else {
     throw SessionSceneError.unexpected("no request")
   }
   #expect(late.recent == false)
@@ -264,8 +311,11 @@ func aFrameIsTimedOnlyForwardFromItsSessionsLast(opened: Int64, recent: Bool, la
   let monotonic = HandMonotonic()
   let store = timedStore(scene, monotonic)
   let handshake = try scene.initiator(as: Fleet.mac)
-  let (session, finish) = try handshake.accept(try store.open(handshake.hello, as: scene.identity))
-  guard case .opened = try store.receive(finish) else { throw SessionSceneError.unexpected("not opened") }
+  let (session, finish) = try handshake.accept(
+    try store.open(handshake.hello, as: scene.identity, from: .direct))
+  guard case .opened = try store.receive(finish, from: .direct) else {
+    throw SessionSceneError.unexpected("not opened")
+  }
   monotonic.advance(by: .seconds(100))
   #expect(try recent(store, session))
   // Back past the time its response was sealed at, as no monotonic clock goes, to open the next request before it.
@@ -280,9 +330,12 @@ func aFrameIsTimedOnlyForwardFromItsSessionsLast(opened: Int64, recent: Bool, la
   let monotonic = HandMonotonic()
   let store = timedStore(scene, monotonic)
   let handshake = try scene.initiator(as: Fleet.mac)
-  let (session, finish) = try handshake.accept(try store.open(handshake.hello, as: scene.identity))
+  let (session, finish) = try handshake.accept(
+    try store.open(handshake.hello, as: scene.identity, from: .direct))
   monotonic.advance(by: .seconds(20))
-  guard case .opened = try store.receive(finish) else { throw SessionSceneError.unexpected("not opened") }
+  guard case .opened = try store.receive(finish, from: .direct) else {
+    throw SessionSceneError.unexpected("not opened")
+  }
   monotonic.advance(by: .seconds(221))
   #expect(try recent(store, session) == false)
 }
