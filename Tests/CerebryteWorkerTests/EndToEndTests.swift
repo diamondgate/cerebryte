@@ -1266,11 +1266,12 @@ private let restartEnds: Set<String> = ["session_unknown", "unreachable"]
     pair.workerClock.advance(by: .seconds(WorkerLimits.standard.staleRosterSessionMaximumAgeSeconds))
     try await pair.until { !pair.workerLog.entries("session_closed").isEmpty }
     let heartbeats = answers.answers(to: "heartbeat").count
-    for _ in 0..<3 { try await pair.round() }
+    // Heartbeats held back are tried again on a growing back-off, so how many a round holds varies.
+    try await pair.until { answers.answers(to: "heartbeat").count >= heartbeats + 2 }
+    try await pair.round()
     let closed = pair.workerLog.entries("session_closed").compactMap { $0.metadata["reason"]?.description }
     #expect(closed == ["client_session_aged"])
     let since = answers.answers(to: "heartbeat").dropFirst(heartbeats)
-    #expect(since.count >= 2)
     #expect(since.allSatisfy { $0 == .heldBack }, "\(since)")
     #expect(path.operations.filter { $0 == "openSession" }.count == 1)
     #expect(try pair.reopenReasons().isEmpty)
