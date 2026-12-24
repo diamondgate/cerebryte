@@ -136,7 +136,7 @@ F="$HOME/cerebryte-dev-fleet"
 swift run cerebryte-dev enrollment prekey --dir "$F" --send
 ```
 
-Then issue a token for the coordinator and hand the bundle to it, on its own state directory:
+Then issue a token for the coordinator and hand the bundle to it, on its own state directory. These steps give each device a descriptive id, such as `coordinator-1`, so that the commands can name it: descriptive ids are for local development only. Every session hello shows roster ids to anyone who can see it, such as a relay, so for any other fleet leave out `--id`. `enrollment token` then issues the token for a random id of 16 digits and lowercase letters, and shows it on standard error beside the token id, as `Token <token id> for <id>, valid 600 s`; the device's `enroll` takes that id as its `--node-id` or `--id` ([enrollment.md](spec/enrollment.md#token)). What a person reads about a device goes in its labels, such as `--label macos`, not in its id.
 
 ```sh
 swift run cerebryte-dev enrollment token --dir "$F" --id coordinator-1 --role coordinator --send \

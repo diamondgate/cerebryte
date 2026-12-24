@@ -96,7 +96,7 @@ cerebryte: coordinator: sending to <url>, the default
 
 With `--json` that line is `{"coordinator":"<url>","coordinator_source":"bundle"}`, still on standard error, with `option`, `saved` or `default` in place of `bundle`.
 
-`--id` is the id the token grants. `enroll` makes the identity key in this Mac's Secure Enclave, with no access condition, unless given `--software-key`. It reports the words as compared remotely unless given `--confirmed-at-console`. Either a software key or a remote confirmation keeps the approval under the [ceiling](spec/enrollment.md#ceiling), so in a development fleet issue the token with `--tier routine`. Once the coordinator holds the request, `enroll` prints:
+`--id` is the id the token grants, which the authority shows when it issues the token. Every session hello shows it to anyone who can see the hello, such as a relay, so it should tell nothing about the device: unless given one, the development authority issues the token for a random id ([enrollment.md](spec/enrollment.md#token)). `enroll` makes the identity key in this Mac's Secure Enclave, with no access condition, unless given `--software-key`. It reports the words as compared remotely unless given `--confirmed-at-console`. Either a software key or a remote confirmation keeps the approval under the [ceiling](spec/enrollment.md#ceiling), so in a development fleet issue the token with `--tier routine`. Once the coordinator holds the request, `enroll` prints:
 
 ```text
 Request <request id> is waiting for approval. Compare these words with the authority's:
