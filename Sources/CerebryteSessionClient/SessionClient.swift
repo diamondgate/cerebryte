@@ -23,6 +23,8 @@ public enum ClientSessionEnd: String, CaseIterable, Sendable {
   case responderNotRouting = "responder_not_routing"
   /// The client's roster is past the freshness bound, even after asking the directory for a newer one.
   case rosterStale = "client_roster_stale"
+  /// A session kept with the roster past the bound grew older than the client keeps one for.
+  case sessionAged = "client_session_aged"
   /// 2^32 frames were sealed or opened in one direction.
   case frameLimit = "frame_limit"
   /// The coordinator refused an exchange for another reason.
@@ -45,6 +47,8 @@ public actor SessionClient {
     /// The responder's entry and the epoch in the roster the accept was checked under.
     let entry: RosterIdentity?
     let epoch: UInt64
+    /// Its age on the client's monotonic clock, timed from its hello.
+    let age: @Sendable () -> Duration
   }
 
   private enum Exchanged {
@@ -64,7 +68,7 @@ public actor SessionClient {
   private let logger: Logger
   private let monotonic: any Clock<Duration>
   private let resends: Bool
-  private let staleRosterEndsSession: Bool
+  private let staleRosterSessionMaximumAge: Duration?
   private let onSessionOpened: (@Sendable (OpenedSession) -> Void)?
   private let onSessionEnded: (@Sendable (ClientSessionEnd) -> Void)?
   private var current: OpenSession?
@@ -95,15 +99,16 @@ public actor SessionClient {
   ///     docs/spec/session.md, "The client", lists. When not, the session still ends, the failure is answered as it
   ///     would be after a second attempt, and the next request opens a new session: what to send again is the
   ///     caller's.
-  ///   - staleRosterEndsSession: whether the open session ends, as `client_roster_stale`, when the roster stays past
-  ///     the bound after asking the directory. When not, it carries on, judged against the roster held, until it ends
-  ///     for another reason. Either way no session opens past the bound.
+  ///   - staleRosterSessionMaximumAge: how long after its hello, by `monotonic`, the open session is kept when the
+  ///     roster stays past the bound after asking the directory. Kept, it is judged against the roster held, and ends
+  ///     as `client_session_aged` once older, if nothing ends it first. When nil, it is not kept: it ends as
+  ///     `client_roster_stale`. Either way no session opens past the bound.
   ///   - onSessionEnded: handed why each session ended, as it ends.
   public init(
     identity: SessionIdentity, roster: any SessionRoster, carrier: any SessionCarrier,
     clock: any VerifyingClock, signingClock: any SigningClock, logger: Logger,
     monotonic: any Clock<Duration> = ContinuousClock(), resends: Bool = true,
-    staleRosterEndsSession: Bool = true,
+    staleRosterSessionMaximumAge: Duration? = nil,
     onSessionOpened: (@Sendable (OpenedSession) -> Void)? = nil,
     onSessionEnded: (@Sendable (ClientSessionEnd) -> Void)? = nil
   ) {
@@ -115,7 +120,7 @@ public actor SessionClient {
     self.logger = logger
     self.monotonic = monotonic
     self.resends = resends
-    self.staleRosterEndsSession = staleRosterEndsSession
+    self.staleRosterSessionMaximumAge = staleRosterSessionMaximumAge
     self.onSessionOpened = onSessionOpened
     self.onSessionEnded = onSessionEnded
   }
@@ -171,15 +176,21 @@ public actor SessionClient {
 
   /// The open session, closed first when the roster moved under it; a new one when none is open. A roster past the
   /// bound is refreshed first, so the session is checked against a current one, and ends the session if it stays
-  /// past it, unless the session is kept past the bound: then it is checked against the roster held.
+  /// past it, unless the session is kept past the bound: then, up to its maximum age, it is checked against the
+  /// roster held.
   private func openSession() async throws(ClientFailure) -> OpenSession {
     if let current {
       let held: HeldRoster
       switch await freshRoster() {
       case .success(let fresh): held = fresh
       case .failure(let error):
-        guard !staleRosterEndsSession, let stale = await roster.heldRoster() else {
+        guard let maximumAge = staleRosterSessionMaximumAge, let stale = await roster.heldRoster() else {
           await end(current, .rosterStale, sendingClose: true)
+          throw error
+        }
+        // The coordinator's own maximum age is not relied on: one a newer roster revoked need not keep it.
+        guard current.age() <= maximumAge else {
+          await end(current, .sessionAged, sendingClose: true)
           throw error
         }
         held = stale
@@ -231,6 +242,7 @@ public actor SessionClient {
     while true {
       let (responder, held) = try await routingResponder(under: try await roster.fresh(through: carrier))
       let initiator = try initiator(to: responder, under: held)
+      let age = Self.stopwatch(monotonic)
       guard let answer = try? await carrier.open(initiator.hello) else { throw .unreachable }
       switch answer {
       case .refused(let problem):
@@ -245,7 +257,8 @@ public actor SessionClient {
             logOpened(session, under: held)
             onSessionOpened?(OpenedSession(session))
             return OpenSession(
-              session: session, entry: entry(of: responder, in: held), epoch: held.head.document.epoch)
+              session: session, entry: entry(of: responder, in: held), epoch: held.head.document.epoch,
+              age: age)
           case let problem? where problem.reason == ClientSessionEnd.sessionUnknown.rawValue && !finishResent:
             finishResent = true
             continue
@@ -262,6 +275,11 @@ public actor SessionClient {
       caughtUp = true
       try await roster.refresh(through: carrier)
     }
+  }
+
+  private static func stopwatch<C: Clock<Duration>>(_ clock: C) -> @Sendable () -> Duration {
+    let start = clock.now
+    return { start.duration(to: clock.now) }
   }
 
   private static func check(

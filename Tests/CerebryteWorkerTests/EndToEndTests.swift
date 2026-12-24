@@ -1252,6 +1252,30 @@ private let restartEnds: Set<String> = ["session_unknown", "unreachable"]
   }
 }
 
+/// A session the worker kept past the bound ends at the worker's own maximum age for it, by its monotonic clock, with
+/// the coordinator's wall clock standing still as one that keeps no maximum age of its own: it ends as
+/// `client_session_aged`, and no other opens.
+@Test(.timeLimit(.minutes(1))) func aSessionKeptPastTheBoundEndsAtTheWorkersMaximumAge() async throws {
+  let path = SessionPath()
+  try await EndToEnd.scenario(through: path) { pair in
+    let answers = try #require(pair.answers)
+    try await pair.goStale()
+    try await pair.round()
+    #expect(pair.workerLog.entries("session_closed").isEmpty)
+    pair.workerClock.advance(by: .seconds(WorkerLimits.standard.staleRosterSessionMaximumAgeSeconds))
+    try await pair.until { !pair.workerLog.entries("session_closed").isEmpty }
+    let heartbeats = answers.answers(to: "heartbeat").count
+    for _ in 0..<3 { try await pair.round() }
+    let closed = pair.workerLog.entries("session_closed").compactMap { $0.metadata["reason"]?.description }
+    #expect(closed == ["client_session_aged"])
+    let since = answers.answers(to: "heartbeat").dropFirst(heartbeats)
+    #expect(since.count >= 2)
+    #expect(since.allSatisfy { $0 == .notSent }, "\(since)")
+    #expect(path.operations.filter { $0 == "openSession" }.count == 1)
+    #expect(try pair.reopenReasons().isEmpty)
+  }
+}
+
 /// A checkpoint of the roster held, reaching the directory once the worker's session has ended past the bound, makes
 /// the roster fresh again: the worker opens a new session and claims as before.
 @Test(.timeLimit(.minutes(1))) func aFreshCheckpointReopensTheSessionAndClaimsResume() async throws {

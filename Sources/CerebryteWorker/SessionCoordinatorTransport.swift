@@ -61,10 +61,11 @@ public final class SessionCoordinatorTransport: CoordinatorTransport, Enrollment
     let client = SessionClient(
       identity: SessionIdentity(id: environment.identity.nodeID, key: environment.identity.signingKey),
       roster: WorkerSessionRoster(engine: engine), carrier: carrier, clock: environment.clockGuard.clock,
-      signingClock: environment.clockGuard.rawClock, logger: environment.logger, resends: false,
-      // A stalled checkpoint must not stall the fleet: the session opened under a fresh roster carries on until it
-      // ends for another reason, and no other opens past the bound.
-      staleRosterEndsSession: false,
+      signingClock: environment.clockGuard.rawClock, logger: environment.logger, monotonic: environment.clock,
+      resends: false,
+      // A stalled checkpoint must not stall the fleet: the session opened under a fresh roster carries on, up to the
+      // worker's own maximum age for it, and no other opens past the bound.
+      staleRosterSessionMaximumAge: .seconds(environment.limits.staleRosterSessionMaximumAgeSeconds),
       onSessionOpened: { _ in
         metrics.increment(
           MetricCatalog.workerSessionsOpenedTotal,

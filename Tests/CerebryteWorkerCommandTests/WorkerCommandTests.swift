@@ -89,6 +89,10 @@ func aCoordinatorBeyondThisHostReachesTheWorker(address: String) throws {
       ["--claim-wait-maximum-seconds", "56"], "claim_wait_maximum_seconds is 56; it must be from 10 to 55"
     ),
     (
+      ["--stale-roster-session-maximum-age-seconds", "43201"],
+      "stale_roster_session_maximum_age_seconds is 43201; it must be from 300 to 43200"
+    ),
+    (
       ["--coordinator", "http://localhost:23732"],
       "the coordinator must be named by an IP address, such as 192.0.2.10 or [2001:db8::10]: localhost is not "
         + "one (names, localhost among them, are refused)"

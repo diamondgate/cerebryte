@@ -370,6 +370,13 @@ struct Run: AsyncParsableCommand {
 
   @Option(
     help: """
+      While the roster is past its freshness bound, end the session this long after it opened, and open none. \
+      From 300 to 43200.
+      """)
+  var staleRosterSessionMaximumAgeSeconds = WorkerLimits.standard.staleRosterSessionMaximumAgeSeconds
+
+  @Option(
+    help: """
       Estimate the clock's offset from the coordinator's from the narrowest of the latest this many heartbeat \
       exchanges. From 1 to 32.
       """)
@@ -459,7 +466,9 @@ struct Run: AsyncParsableCommand {
         clockSkewBackoffFloorSeconds: clockSkewBackoffFloorSeconds,
         clockSkewBackoffCapSeconds: clockSkewBackoffCapSeconds,
         unknownPrekeyReplacementIntervalSeconds: unknownPrekeyReplacementIntervalSeconds,
-        metricsReportIntervalSeconds: metricsReportIntervalSeconds, clockOffsetWindow: clockOffsetWindow,
+        metricsReportIntervalSeconds: metricsReportIntervalSeconds,
+        staleRosterSessionMaximumAgeSeconds: staleRosterSessionMaximumAgeSeconds,
+        clockOffsetWindow: clockOffsetWindow,
         clockOffsetRestartFloorMilliseconds: clockOffsetRestartFloorMilliseconds,
         clockOffsetRestartDriftPpm: clockOffsetRestartDriftPpm,
         clockOffsetRefuseMilliseconds: clockOffsetRefuseMilliseconds)
