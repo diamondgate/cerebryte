@@ -63,19 +63,19 @@ private func enrollArguments(_ directory: TemporaryDirectory) throws -> [String]
   ]
 }
 
+/// A time server that is not a host name or an address is refused by name, quoting nothing, as the executable
+/// shows its refusals, before any program runs.
 @Test(.timeLimit(.minutes(1)), arguments: ["-S", "time apple.com", "time.example.org;reboot"])
 func aTimeServerThatIsNotAHostOrAnAddressIsRefused(text: String) throws {
   let directory = try TemporaryDirectory()
-  #expect {
-    try Preflight.parse(["--time-server=\(text)"])
-  } throws: { error in
-    Preflight.message(for: error).contains(PreflightHelp.timeServerRefused)
-  }
-  let arguments = try enrollArguments(directory) + ["--time-server=\(text)"]
-  #expect {
-    try Enroll.parse(arguments)
-  } throws: { error in
-    Enroll.message(for: error).contains(PreflightHelp.timeServerRefused)
+  for arguments in [["preflight"], ["enroll"] + (try enrollArguments(directory))] {
+    let given = arguments + ["--time-server=\(text)"]
+    #expect {
+      try CoordinatorCommand.parseAsRoot(given)
+    } throws: { error in
+      let shown = CoordinatorCommand.fullMessage(for: error, quotingNothingOf: given)
+      return shown.hasPrefix("Error: \(PreflightHelp.timeServerRefused)") && !shown.contains(text)
+    }
   }
 }
 

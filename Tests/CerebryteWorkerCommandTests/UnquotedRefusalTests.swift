@@ -56,14 +56,3 @@ func whatQuotesNothingIsShownAsItWas() async throws {
     missing.output.hasPrefix("Error: Missing expected argument '--state-dir <state-dir>'"),
     "\(missing.output)")
 }
-
-/// A time server that is not a host name or an address is refused by name, quoting nothing, before any program
-/// runs.
-@Test(
-  .timeLimit(.minutes(1)),
-  arguments: [["preflight"], ["enroll"] + state + ["--bundle", "-", "--node-id", "n-1"]])
-func aTimeServerThatIsNotAHostIsRefusedByName(command: [String]) async throws {
-  let ran = try await LaunchedExecutable.ran("cerebryte-worker", command + ["--time-server=-S"])
-  #expect(ran.status == EX_USAGE, "\(ran.output)")
-  #expect(ran.output.hasPrefix("Error: --time-server must be a host name or an IP address."), "\(ran.output)")
-}
