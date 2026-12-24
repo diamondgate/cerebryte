@@ -892,8 +892,9 @@ public actor WorkerEngine {
         try await environment.clock.sleep(
           for: backoff.next(retryAfterSeconds: nil, random: environment.random))
       }
-      // The clock may have come to refuse new work during the back-off.
-      guard clockRefusal == nil else { return .notClaiming }
+      // The clock may have come to refuse new work during the back-off, or the roster gone past the bound: a
+      // coordinator answering `rate_limited` until it did must not get a claim sent under a stale roster.
+      guard clockRefusal == nil, roster.permitsClaims(at: now) else { return .notClaiming }
       if request.expiresAt <= now {
         request = try requestSigner.sign(.jobClaim, body: ClaimBody(waitSeconds: wait), under: roster.held)
       }

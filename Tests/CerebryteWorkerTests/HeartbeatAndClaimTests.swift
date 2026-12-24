@@ -286,6 +286,31 @@ func aHeartbeatRefusedForStandingPausesClaimsUntilOneIsAccepted(reason: String) 
       == [["object_type": "job-claim", "reason": "roster_changed"]: 1])
 }
 
+/// A claim is sent again only while the roster still permits claims: one whose roster went past the bound during its
+/// back-off, as a coordinator answering `rate_limited` until it does could bring about, is not sent again.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [.unreachable, .refused(CoordinatorProblem(status: 429, reason: "rate_limited"))]
+    as [CoordinatorAnswer])
+func aClaimIsNotSentAgainOnceTheRosterIsPastTheBound(answer: CoordinatorAnswer) async throws {
+  let setup = try EngineSetup()
+  let engine = try setup.engine()
+  try await setup.heartbeatRound(engine, reply: try setup.reply(rosters: try setup.chain()))
+  let claim = Task { try await engine.claim() }
+  let isClaim = { (request: CoordinatorRequest) -> Bool in
+    if case .claim = request { return true }
+    return false
+  }
+  try await setup.transport.next(where: isClaim).answer(answer)
+  try await eventually { setup.clock.sleeperCount == 1 }
+  let sent = setup.transport.sent
+  setup.fleet.clock.advance(by: TimeInterval(RosterStaleness.otherWorkBound + 1))
+  try await setup.advanceSleeper(by: .seconds(1))
+  #expect(try await value(of: claim) == .notClaiming)
+  #expect(setup.transport.sent == sent)
+  #expect(!setup.transport.hasPending(where: isClaim))
+}
+
 /// A node whose clock ran ahead with the coordinator's has every claim refused `signed_before_reset` until its clock
 /// passes its floor, so that refusal is logged once until a claim is answered otherwise, and any other refusal every
 /// time; the coordinator counts each one.
