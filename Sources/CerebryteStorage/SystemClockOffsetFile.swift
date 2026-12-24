@@ -65,11 +65,12 @@
     static let maximumCount = 64
 
     /// Reads the offset file at `path`: one whole number, optionally signed, with any white space around it. It
-    /// is read while the clock guard holds its lock, so it never waits: only a regular file is read, a symbolic
-    /// link is not followed, opening a pipe does not wait for a writer, and no more than ``maximumCount`` bytes
-    /// are read, a longer file being no offset.
+    /// is read while the clock guard holds its lock, so it never waits: only a regular file is read, the file
+    /// itself must not be a symbolic link, opening a pipe does not wait for a writer, opening a terminal does not
+    /// make it the process's controlling terminal, and no more than ``maximumCount`` bytes are read, a longer file
+    /// being no offset.
     public init(readingFileAt path: String) {
-      let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+      let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC)
       guard descriptor >= 0 else {
         self = .refused(errno == ENOENT ? .missing : errno == ELOOP ? .notARegularFile : .unreadable)
         return
