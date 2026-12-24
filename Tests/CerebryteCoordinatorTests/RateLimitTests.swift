@@ -194,15 +194,15 @@ private func store(
   var sessionSettings = SessionSettings()
   sessionSettings.perIdentity = 2
   let sessions = store(scene, sessionSettings, limits: limits, log: log)
-  for _ in 0..<2 { _ = try sessions.open(try scene.initiator().hello, as: scene.identity) }
+  for _ in 0..<2 { _ = try sessions.open(try scene.initiator().hello, as: scene.identity, from: .direct) }
   #expect(throws: SessionRefusal.rateLimited(retryAfterSeconds: 30)) {
-    try sessions.open(try scene.initiator().hello, as: scene.identity)
+    try sessions.open(try scene.initiator().hello, as: scene.identity, from: .direct)
   }
   #expect(log.closeReasons.isEmpty)
   #expect(sessions.metrics.value(MetricCatalog.handshakesTotal, ["result": "refused"]) == 1)
   #expect(log.lines("rate_limited").first?["scope"]?.description == "handshake")
   // Another identity's budget is its own.
-  _ = try sessions.open(try scene.initiator(as: Fleet.agent).hello, as: scene.identity)
+  _ = try sessions.open(try scene.initiator(as: Fleet.agent).hello, as: scene.identity, from: .direct)
 }
 
 /// A hello whose signature does not verify charges nobody, whoever its header names, so a stranger cannot spend an
@@ -218,10 +218,10 @@ private func store(
     var forged = try scene.initiator().hello
     forged[forged.count - 1] ^= 1
     #expect(throws: SessionRefusal.handshake(.object(.invalidSignature))) {
-      try sessions.open(forged, as: scene.identity)
+      try sessions.open(forged, as: scene.identity, from: .direct)
     }
   }
-  for _ in 0..<2 { _ = try sessions.open(try scene.initiator().hello, as: scene.identity) }
+  for _ in 0..<2 { _ = try sessions.open(try scene.initiator().hello, as: scene.identity, from: .direct) }
   #expect(metrics.value(MetricCatalog.rateLimitRefusalsTotal, ["scope": "handshake"]) == nil)
 }
 
@@ -235,13 +235,13 @@ private func store(
   let (limits, _) = limits(settings, elapsed: Elapsed(), log: log)
   let sessions = store(scene, limits: limits, log: log)
   let hello = try scene.initiator().hello
-  _ = try sessions.open(hello, as: scene.identity)
+  _ = try sessions.open(hello, as: scene.identity, from: .direct)
   for _ in 0..<10 {
     #expect(throws: SessionRefusal.handshake(.object(.replayed))) {
-      try sessions.open(hello, as: scene.identity)
+      try sessions.open(hello, as: scene.identity, from: .direct)
     }
   }
-  _ = try sessions.open(try scene.initiator().hello, as: scene.identity)
+  _ = try sessions.open(try scene.initiator().hello, as: scene.identity, from: .direct)
 }
 
 /// A hello is charged only once it would be held: one refused for capacity spends nothing of its signer's budget, so
@@ -258,17 +258,17 @@ private func store(
   sessionSettings.perIdentity = 16
   sessionSettings.pendingSeconds = 5
   let sessions = store(scene, sessionSettings, limits: limits, log: log)
-  for _ in 0..<8 { _ = try sessions.open(try scene.initiator().hello, as: scene.identity) }
+  for _ in 0..<8 { _ = try sessions.open(try scene.initiator().hello, as: scene.identity, from: .direct) }
   for _ in 0..<3 {
     #expect(throws: SessionRefusal.capacity) {
-      try sessions.open(try scene.initiator().hello, as: scene.identity)
+      try sessions.open(try scene.initiator().hello, as: scene.identity, from: .direct)
     }
   }
   #expect(metrics.value(MetricCatalog.rateLimitRefusalsTotal, ["scope": "handshake"]) == nil)
   // The pending sessions expire; eight hellos are spent, and six seconds give back most of a ninth.
   scene.clock.advance(by: 6)
   elapsed.advance(by: .seconds(6))
-  _ = try sessions.open(try scene.initiator().hello, as: scene.identity)
+  _ = try sessions.open(try scene.initiator().hello, as: scene.identity, from: .direct)
 }
 
 // MARK: The cap on verifications

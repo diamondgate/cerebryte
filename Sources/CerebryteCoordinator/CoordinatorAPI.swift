@@ -703,8 +703,11 @@ extension CoordinatorAPI {
     _ operation: OperationLabel, or problem: (Int, Components.Responses.Problem) -> Output,
     gatedByClock: Bool = true, _ body: () async throws(APIProblem) -> Output
   ) async -> Output {
-    // From the operation, before its body is read, and before the clock: outside a session, what only a session
-    // carries is never answered, whatever the clock.
+    // From the operation, before its body is read, and before the clock: what its origin may not ask is never
+    // answered, and outside a session, what only a session carries is never answered, whatever the clock.
+    if let refusal = sessionRequirement.transportRefusal(of: operation) {
+      return problem(refusal.status, refusal.response)
+    }
     if let refusal = sessionRequirement.refusal(of: operation) {
       return problem(refusal.status, refusal.response)
     }

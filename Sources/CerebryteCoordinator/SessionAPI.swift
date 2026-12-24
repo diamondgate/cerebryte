@@ -24,7 +24,7 @@ extension CoordinatorAPI {
       () async throws(APIProblem) -> Operations.openSession.Output in
       guard let sessions else { throw .sessionUnavailable }
       let hello = try await collect(input.body, upTo: Self.requestBodyLimit)
-      let accept = try await sessions.open(hello)
+      let accept = try await sessions.open(hello, from: RequestOrigin.effective)
       return .ok(.init(body: .application_vnd_period_cerebryte_period_signed_hyphen_object(HTTPBody(accept))))
     }
   }
@@ -39,8 +39,12 @@ extension CoordinatorAPI {
         throw .unsupportedMediaType
       }
       _ = try await sessions.answeringIdentity()
-      let frame = try await collectFrame(stream) { header throws(APIProblem) in try sessions.screen(header) }
-      guard let answer = try await sessions.exchange(frame) else { return .noContent(.init()) }
+      // The listener the frame arrived on: only a session its hello opened there is found.
+      let origin = RequestOrigin.effective
+      let frame = try await collectFrame(stream) { header throws(APIProblem) in
+        try sessions.screen(header, from: origin)
+      }
+      guard let answer = try await sessions.exchange(frame, from: origin) else { return .noContent(.init()) }
       return .ok(.init(body: .application_vnd_period_cerebryte_period_session_hyphen_frame(HTTPBody(answer))))
     }
   }

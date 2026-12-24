@@ -34,8 +34,8 @@ info:
     them; outside a session each is 401 `session_required`, before its body
     is read and ahead of any refusal for the clock, so nothing of it is
     checked or charged. `optional`: inside a session or
-    outside it. These are the four exceptions, each a signed request that
-    authenticates itself either way: `readDirectory`, which a client needs
+    outside it, though through a relay only inside one. These are the four
+    exceptions, each a signed request that authenticates itself either way: `readDirectory`, which a client needs
     before it can check a handshake, and `publishRoster`,
     `publishRosterCheckpoint` and `publishClockReset`, whose signer, the
     fleet's authority, is no roster identity and can hold no session.
@@ -47,10 +47,18 @@ info:
     path with query, content type and body travel, and a response's status,
     content type and body: no other header.
 
-    Transport. `any` operations may be reached through a relay; `vault-local`
-    ones only on the vault node; `direct` ones only by a direct connection to
-    the coordinator, never through a relay. Enrollment is `direct`
-    (docs/spec/enrollment.md, "Routing").
+    Transport. `any` operations may be reached through a relay, an
+    `optional` one only inside a session; `vault-local` ones only on the vault
+    node; `direct` ones only by a direct connection to the coordinator, never
+    through a relay, inside a session or outside one. Enrollment is `direct`
+    (docs/spec/enrollment.md, "Routing"). A request's origin is the listener
+    it arrived on, which the coordinator knows from where it took it, never
+    anything the request or its client claims; a session has the origin of
+    its hello, and a frame from another origin is answered as one of no
+    session. What its origin may not ask is refused 400
+    `transport_not_allowed`, before its body is read, ahead of
+    `session_required`, `session_not_allowed` and any refusal for the clock
+    (docs/spec/session.md, "Origin").
 
     The coordinator holds no authority. It checks signed requests as a courtesy
     against its current roster, and verifiers (workers, the vault) re-check the
@@ -58,10 +66,11 @@ info:
     are in docs/spec/job-spec.md.
 
     Errors carry a `Problem` with a stable `reason`. Status codes: 400 malformed
-    or out-of-policy requests (including `expired` and `not_yet_valid`); 401
+    or out-of-policy requests (including `expired` and `not_yet_valid`), and
+    requests their origin may not ask (`transport_not_allowed`); 401
     signatures and signers the roster cannot resolve, reads without a
-    session, signed requests without one but the four `optional` ones, and frames of a session the coordinator does not hold
-    (`session_unknown`); 403 signers or requests outside what the coordinator accepts from
+    session, signed requests without one but the four `optional` ones, and frames of a session the coordinator does not hold,
+    or holds for another origin (`session_unknown`); 403 signers or requests outside what the coordinator accepts from
     them, including requests the requester's grants do not allow, whose
     `reason` is the evaluator's denial reason; 404 unknown jobs, including jobs
     of another submitter; 409 replays, conflicts and stale attempts; 413
@@ -637,7 +646,7 @@ paths:
         refused unrecorded with 409 `roster_changed`; send it again.
         One of the four signed operations answered outside a session as well
         as inside one (`session: optional`): a client needs it before it can
-        check a handshake. Outside a session, a read is charged to its signer's request budget once it
+        check a handshake. Through a relay, only inside a session. Outside a session, a read is charged to its signer's request budget once it
         verified and is authorized, as it is recorded against replay, so a
         copy, even one sent at the same moment, charges nothing; one over the
         budget is refused 429 `rate_limited` with `Retry-After`, unrecorded,
@@ -693,7 +702,8 @@ paths:
         reply.
         One of the four signed operations answered outside a session as well
         as inside one (`session: optional`): its signer is the fleet's
-        authority, which can hold no session. Outside a session its check
+        authority, which can hold no session. Through a relay, only inside a
+        session. Outside a session its check
         takes one of the coordinator's verifications: with none free it is refused 503 `verification_busy`,
         with `Retry-After` 1, unchecked and unrecorded, so the same bytes may
         be sent again. Its signers are the roster's authority, so it is
@@ -736,7 +746,8 @@ paths:
         workers verify it themselves when it reaches them in a heartbeat reply.
         One of the four signed operations answered outside a session as well
         as inside one (`session: optional`): its signer is the fleet's
-        authority, which can hold no session. Outside a session its check
+        authority, which can hold no session. Through a relay, only inside a
+        session. Outside a session its check
         takes one of the coordinator's verifications: with none free it is refused 503 `verification_busy`,
         with `Retry-After` 1, unchecked and unrecorded, so the same bytes may
         be sent again. Its signers are the roster's authority, so it is
@@ -1277,7 +1288,8 @@ paths:
         names verifies it again against its own roster.
         One of the four signed operations answered outside a session as well
         as inside one (`session: optional`): its signer is the fleet's
-        authority, which can hold no session. Outside a session its check
+        authority, which can hold no session. Through a relay, only inside a
+        session. Outside a session its check
         takes one of the coordinator's verifications: with none free it is refused 503 `verification_busy`,
         with `Retry-After` 1, unchecked and unrecorded, so the same bytes may
         be sent again. Its signers are the fleet authority, so it is
