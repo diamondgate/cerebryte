@@ -635,6 +635,185 @@ func malformedSchedulingBoundsAreRefused(scheduling: String, expected: RosterRej
   }
 }
 
+// MARK: - Relay
+
+private let relayID = "0123456789abcdef0123456789abcdef"
+
+private func verifyGenesis(_ genesis: RosterDocument, _ fleet: RosterFixture) throws -> VerifiedRoster {
+  try fleet.developmentVerifier().verify(
+    try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
+}
+
+/// The origin grammar beyond the vectors (docs/spec/roster.md, "Relay"): each list is refused as a whole.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (["https://relay.example.com"], true), (["https://a-b.example.com", "https://1relay.example.com"], true),
+    (["https://relay.example.a1", "https://xn--bcher-kva.xn--p1ai"], true),
+    (["https://relay.example.com", "https://relay.example.com:8443"], true),
+    (
+      [
+        "https://relay.example.com:9", "https://relay.example.com:442", "https://relay.example.com:444",
+        "https://relay.example.com:65534",
+      ], true
+    ),
+    ([], false),
+    (
+      [
+        "https://a.example.com", "https://b.example.com", "https://c.example.com", "https://d.example.com",
+        "https://e.example.com",
+      ], false
+    ),
+    (["https://relay.example.com", "https://relay.example.com"], false),
+    (["http://relay.example.com"], false), (["HTTPS://relay.example.com"], false),
+    (["https:/relay.example.com"], false), (["https://"], false), (["https://:8443"], false),
+    (["https://Relay.example.com"], false), (["https://relay.example.COM"], false),
+    (["https://relay.example.com/"], false), (["https://relay.example.com/path"], false),
+    (["https://relay.example.com?x"], false), (["https://relay.example.com#x"], false),
+    (["https://user@relay.example.com"], false), (["https://relay_1.example.com"], false),
+    (["https://-relay.example.com"], false), (["https://relay-.example.com"], false),
+    (["https://relay.example.-com"], false), (["https://relay..example.com"], false),
+    (["https://.relay.example.com"], false), ([" https://relay.example.com"], false),
+    (["https://relay.example.com "], false), (["https://relay.example.com\u{0}"], false),
+    (["https://relay.e\u{301}xample.com"], false), (["https://relay.example.com:"], false),
+    (["https://relay.example.com:+80"], false), (["https://relay.example.com: 80"], false),
+    (["https://relay.example.com:0443"], false), (["https://relay.example.com:123456"], false),
+    (["https://relay.example.com:8443:1"], false), (["https://relay.example.com:8443/"], false),
+  ])
+func relayOriginsFollowTheGrammar(origins: [String], accepted: Bool) throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.relay = RosterRelay(id: relayID, origins: origins)
+  if accepted {
+    #expect(try verifyGenesis(genesis, fleet).document.relay == genesis.relay)
+  } else {
+    #expect(throws: RosterRejection.invalidRelay, "\(origins)") { try verifyGenesis(genesis, fleet) }
+  }
+}
+
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (relayID, true), ("ffffffffffffffffffffffffffffffff", true), (String(relayID.dropLast()), false),
+    (relayID + "0", false), ("0123456789ABCDEF0123456789abcdef", false),
+    ("g123456789abcdef0123456789abcdef", false),
+    ("", false), ("0123456789abcdef-0123456789abcde", false),
+  ])
+func relayIDsAre32LowercaseHexDigits(id: String, accepted: Bool) throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.relay = RosterRelay(id: id, origins: ["https://relay.example.com"])
+  if accepted {
+    _ = try verifyGenesis(genesis, fleet)
+  } else {
+    #expect(throws: RosterRejection.invalidRelay, "\(id)") { try verifyGenesis(genesis, fleet) }
+  }
+}
+
+/// No id the engine reserves can be a relay's id: none is 32 hex digits.
+@Test(.timeLimit(.minutes(1)), arguments: ["development_key", "development-key", "other"])
+func noReservedIDCanBeARelayID(id: String) throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.relay = RosterRelay(id: id, origins: ["https://relay.example.com"])
+  #expect(throws: RosterRejection.invalidRelay) { try verifyGenesis(genesis, fleet) }
+}
+
+/// An id names either the relay or an identity, the coordinator's included, never both.
+@Test(.timeLimit(.minutes(1))) func aRelayIDThatIsAnIdentitysIDIsRefused() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.roles.append(coordinatorRole())
+  genesis.identities[2].id = relayID
+  genesis.identities[2].bindings = [RoleBinding(role: "coordinator", scope: nil, expires: nil)]
+  genesis.relay = RosterRelay(id: relayID, origins: ["https://relay.example.com"])
+  #expect(throws: RosterRejection.invalidRelay) { try verifyGenesis(genesis, fleet) }
+  genesis.relay?.id = "f" + relayID.dropFirst()
+  _ = try verifyGenesis(genesis, fleet)
+}
+
+/// Swift strings compare by canonical equivalence, so two spellings of one name are equal as strings; origins
+/// are compared as bytes.
+@Test(.timeLimit(.minutes(1))) func relayOriginsAreDistinctByTheirBytes() {
+  let composed = "https://\u{E9}.example"
+  let decomposed = "https://e\u{301}.example"
+  #expect(composed == decomposed)
+  #expect(RelayGrammar.areDistinct([composed, decomposed]))
+  #expect(!RelayGrammar.areDistinct([composed, "https://\u{E9}.example"]))
+  #expect(RelayGrammar.areDistinct([]))
+}
+
+/// The record has fixed members, and is absent rather than `null`.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (#""relay":null"#, RosterRejection.unknownField),
+    (
+      #""relay":{"id":"0123456789abcdef0123456789abcdef","origins":["https://relay.example.com"],"port":1}"#,
+      .unknownField
+    ),
+    (
+      #""relay":{"id":"0123456789abcdef0123456789abcdef","origins":["https://relay.example.com"],"x":null}"#,
+      .unknownField
+    ),
+    (#""relay":{"id":"0123456789abcdef0123456789abcdef"}"#, .malformedBody),
+    (#""relay":{"origins":["https://relay.example.com"]}"#, .malformedBody),
+    (#""relay":{"id":"0123456789abcdef0123456789abcdef","origins":null}"#, .malformedBody),
+    (#""relay":{"id":"0123456789abcdef0123456789abcdef","origins":[null]}"#, .malformedBody),
+    (
+      #""relay":{"id":"0123456789abcdef0123456789abcdef","origins":"https://relay.example.com"}"#,
+      .malformedBody
+    ),
+    (#""relay":{"id":1,"origins":["https://relay.example.com"]}"#, .malformedBody),
+    (#""relay":["https://relay.example.com"]"#, .malformedBody),
+    (#""relay":"https://relay.example.com""#, .malformedBody),
+  ])
+func malformedRelayRecordsAreRefused(relay: String, expected: RosterRejection) throws {
+  let fleet = try RosterFixture()
+  let encoded = String(decoding: try fleet.encode(fleet.genesis()), as: UTF8.self)
+  let body = Data(("{" + relay + "," + encoded.dropFirst()).utf8)
+  #expect(throws: expected) {
+    try fleet.developmentVerifier().verify(
+      try fleet.signedByDevelopmentKey(body: body), current: nil, highestEpochSeen: 0)
+  }
+}
+
+/// The record is checked after the scheduling bounds and the keys, and before liveness.
+@Test(.timeLimit(.minutes(1))) func theRelayRecordIsCheckedAfterTheSchedulingBoundsAndBeforeLiveness() throws
+{
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.relay = RosterRelay(id: relayID, origins: ["https://relay.example.com:443"])
+  var badBounds = genesis
+  badBounds.scheduling = SchedulingBounds(queuedLimit: TuningBound(min: 5, max: 4))
+  var badReleaseKey = genesis
+  badReleaseKey.releaseKeys[0].publicKey = Data(count: 10)
+  var noConsole = genesis
+  noConsole.identities[1].status = .suspended
+  var noVaultNode = genesis
+  noVaultNode.vaultNodes = []
+  for (document, expected) in [
+    (badBounds, RosterRejection.invalidSchedulingBounds), (badReleaseKey, .malformedKey),
+    (noConsole, .invalidRelay), (noVaultNode, .invalidRelay),
+  ] {
+    #expect(throws: expected) { try verifyGenesis(document, fleet) }
+  }
+}
+
+/// The record round-trips, and a roster without one has no `relay` member, so every roster made before it is
+/// encoded as it was.
+@Test(.timeLimit(.minutes(1))) func theRelayRecordRoundTripsAndIsOmittedWhenAbsent() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  let without = try #require(try JSONSerialization.jsonObject(with: fleet.encode(genesis)) as? [String: Any])
+  #expect(without["relay"] == nil)
+  genesis.relay = RosterRelay(
+    id: relayID, origins: ["https://relay.example.com", "https://relay.example.net:8443"])
+  let encoded = try fleet.encode(genesis)
+  #expect(try JSONDecoder().decode(RosterDocument.self, from: encoded) == genesis)
+  #expect(try verifyGenesis(genesis, fleet).document == genesis)
+}
+
 /// A repository scope entry is a repository name, `*`, or a prefix of one ending in `/` followed by `*`. A value no
 /// job could name is refused rather than matching nothing, and a prefix ending part way through a segment is
 /// refused since it also matches look-alike hosts, owners and names (docs/spec/roster.md, "Roles").

@@ -73,6 +73,9 @@ public enum RosterRejection: Error, Equatable, Sendable {
   /// A scheduling bound has `min` above `max`, allows more retries than the engine, or admits no valid pair
   /// of liveness timeouts.
   case invalidSchedulingBounds
+  /// The `relay` record's id is not 32 lowercase hex digits or is an identity's id, or its origins are not one to
+  /// four distinct origins of the grammar in docs/spec/roster.md, "Relay".
+  case invalidRelay
   /// No `vault_nodes` entry is an active identity, so no roster could follow this one.
   case noActiveVaultNode
   /// No `console` identity is active with a presence key, so no roster could follow this one.
@@ -118,6 +121,7 @@ public enum RosterRejection: Error, Equatable, Sendable {
     case .missingCapacityCaps: "missing_capacity_caps"
     case .invalidCapacityCaps: "invalid_capacity_caps"
     case .invalidSchedulingBounds: "invalid_scheduling_bounds"
+    case .invalidRelay: "invalid_relay"
     case .noActiveVaultNode: "no_active_vault_node"
     case .noActiveConsole: "no_active_console"
     }
@@ -516,6 +520,7 @@ public struct RosterVerifier: Sendable {
     for releaseKey in document.releaseKeys { _ = try keys.register(releaseKey.publicKey) }
     if let recoveryKey = document.recoveryKey { _ = try keys.register(recoveryKey.publicKey) }
     if let scheduling = document.scheduling { try check(scheduling) }
+    if let relay = document.relay { try check(relay, identities: document.identities) }
     try checkLiveness(document, at: issuedAt)
     return entries
   }
@@ -563,6 +568,17 @@ public struct RosterVerifier: Sendable {
     }
   }
 
+  /// The record's grammar, on its bytes, then its id against every identity's: an id names either a relay or an
+  /// identity, never both.
+  private func check(_ relay: RosterRelay, identities: [RosterIdentity]) throws(RosterRejection) {
+    let id = Array(relay.id.utf8)
+    guard id.count == 32, id.allSatisfy(RelayGrammar.isLowercaseHexDigit),
+      (1...4).contains(relay.origins.count), relay.origins.allSatisfy(RelayGrammar.isOrigin),
+      RelayGrammar.areDistinct(relay.origins)
+    else { throw .invalidRelay }
+    guard !identities.contains(where: { Array($0.id.utf8) == id }) else { throw .invalidRelay }
+  }
+
   /// The dimensions a binding of `role` may narrow: those of its cataloged permissions. A permission outside
   /// the catalog has none, since no operation asks for it.
   private static func dimensions(of role: RosterRole) -> Set<ScopeDimension> {
@@ -598,6 +614,66 @@ private struct RosterSigners: SignerDirectory {
   var entries: [SignerReference: DirectoryEntry]
 
   func entry(for reference: SignerReference) -> DirectoryEntry? { entries[reference] }
+}
+
+/// The relay record's grammar (docs/spec/roster.md, "Relay"), on UTF-8 bytes: a string never decides it, so no
+/// Unicode equivalence lets one origin pass under two spellings.
+package enum RelayGrammar {
+  private static let hyphen = UInt8(ascii: "-")
+
+  /// Whether no two origins are the same bytes. Swift's `String` equality is canonical equivalence, which would
+  /// call two different byte strings the same origin.
+  package static func areDistinct(_ origins: [String]) -> Bool {
+    Set(origins.map { Array($0.utf8) }).count == origins.count
+  }
+
+  /// `https://`, a host, and an optional `:` and port, with nothing after it.
+  static func isOrigin(_ origin: String) -> Bool {
+    let bytes = Array(origin.utf8)
+    let scheme = Array("https://".utf8)
+    guard bytes.starts(with: scheme) else { return false }
+    let authority = bytes.dropFirst(scheme.count)
+      .split(separator: UInt8(ascii: ":"), maxSplits: 1, omittingEmptySubsequences: false)
+    return isHost(authority[0]) && (authority.count == 1 || isPort(authority[1]))
+  }
+
+  /// Two or more labels joined by `.`, at most 253 bytes. The last label starts with a letter, so no host reads as
+  /// an IP address.
+  private static func isHost(_ host: ArraySlice<UInt8>) -> Bool {
+    let labels = host.split(separator: UInt8(ascii: "."), omittingEmptySubsequences: false)
+    guard host.count <= 253, labels.count >= 2, labels.allSatisfy(isLabel), let last = labels.last?.first
+    else {
+      return false
+    }
+    return isLetter(last)
+  }
+
+  /// 1 to 63 of `a`–`z`, `0`–`9` and `-`, neither starting nor ending with `-`. An `xn--` label is only bytes.
+  private static func isLabel(_ label: ArraySlice<UInt8>) -> Bool {
+    (1...63).contains(label.count) && label.allSatisfy { isLetter($0) || isDigit($0) || $0 == hyphen }
+      && label.first != hyphen && label.last != hyphen
+  }
+
+  /// Decimal 1 to 65535 with no leading zero, and never 443, so each origin has one spelling.
+  private static func isPort(_ port: ArraySlice<UInt8>) -> Bool {
+    guard (1...5).contains(port.count), port.allSatisfy(isDigit), port.first != UInt8(ascii: "0") else {
+      return false
+    }
+    let value = port.reduce(0) { $0 * 10 + Int($1 - UInt8(ascii: "0")) }
+    return value <= 65535 && value != 443
+  }
+
+  static func isLowercaseHexDigit(_ byte: UInt8) -> Bool {
+    isDigit(byte) || (UInt8(ascii: "a")...UInt8(ascii: "f")).contains(byte)
+  }
+
+  private static func isLetter(_ byte: UInt8) -> Bool {
+    (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte)
+  }
+
+  private static func isDigit(_ byte: UInt8) -> Bool {
+    (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte)
+  }
 }
 
 /// Parses every key once and refuses any key seen before.

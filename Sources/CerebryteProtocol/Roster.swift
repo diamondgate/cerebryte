@@ -23,12 +23,14 @@ public struct RosterDocument: Codable, Equatable, Sendable {
   public var recoveryKey: RosterRecoveryKey?
   /// The range the console allows for each queue setting. Absent, or a setting absent from it: not tunable.
   public var scheduling: SchedulingBounds?
+  /// The relay the fleet's identities may reach each other through. Absent: none.
+  public var relay: RosterRelay?
 
   public init(
     fleetID: UUID, version: UInt64, previousHash: Data?, epoch: UInt64, minimumEngineVersion: String,
     minimumSuite: UInt16, tiers: [RosterTier], roles: [RosterRole], identities: [RosterIdentity],
     vaultNodes: [String], releaseKeys: [RosterReleaseKey], recoveryKey: RosterRecoveryKey?,
-    scheduling: SchedulingBounds? = nil
+    scheduling: SchedulingBounds? = nil, relay: RosterRelay? = nil
   ) {
     self.fleetID = fleetID
     self.version = version
@@ -43,6 +45,7 @@ public struct RosterDocument: Codable, Equatable, Sendable {
     self.releaseKeys = releaseKeys
     self.recoveryKey = recoveryKey
     self.scheduling = scheduling
+    self.relay = relay
   }
 
   enum CodingKeys: String, CodingKey {
@@ -56,7 +59,20 @@ public struct RosterDocument: Codable, Equatable, Sendable {
     case vaultNodes = "vault_nodes"
     case releaseKeys = "release_keys"
     case recoveryKey = "recovery_key"
-    case scheduling
+    case scheduling, relay
+  }
+}
+
+/// The fleet's relay (docs/spec/roster.md, "Relay"). Its strings are checked as bytes when the roster is loaded.
+public struct RosterRelay: Codable, Equatable, Sendable {
+  /// 32 lowercase hex digits, and no identity's id.
+  public var id: String
+  /// One to four distinct origins, each `https://` and a host, with an optional port other than 443.
+  public var origins: [String]
+
+  public init(id: String, origins: [String]) {
+    self.id = id
+    self.origins = origins
   }
 }
 

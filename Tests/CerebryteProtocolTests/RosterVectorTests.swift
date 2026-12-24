@@ -43,7 +43,7 @@ private let everyRosterRejection: [RosterRejection] = [
   .emptyScopeList, .invalidBuiltinRole, .malformedKey, .duplicateKey, .invalidVaultNode,
   .consoleOnlyPermissionBoundRemotely, .noActiveVaultNode, .noActiveConsole, .invalidScope, .scopeNotAllowed,
   .nodeOnlyPermissionBoundToNonNode, .missingCapacityCaps, .invalidCapacityCaps, .conditionNotAllowed,
-  .invalidSchedulingBounds,
+  .invalidSchedulingBounds, .invalidRelay,
 ]
 
 private func isRosterLevel(_ rejection: RosterRejection) -> Bool {
@@ -59,7 +59,7 @@ private func isRosterLevel(_ rejection: RosterRejection) -> Bool {
     .emptyScopeList, .invalidBuiltinRole, .malformedKey, .duplicateKey, .invalidVaultNode,
     .consoleOnlyPermissionBoundRemotely, .noActiveVaultNode, .noActiveConsole, .invalidScope,
     .scopeNotAllowed, .nodeOnlyPermissionBoundToNonNode, .missingCapacityCaps, .invalidCapacityCaps,
-    .conditionNotAllowed, .invalidSchedulingBounds:
+    .conditionNotAllowed, .invalidSchedulingBounds, .invalidRelay:
     true
   }
 }
@@ -293,6 +293,7 @@ struct RosterVectorGenerator {
       try RosterVectorGenerator().anchoredFile { try $0.anchoredCases($1) },
       try RosterVectorGenerator().anchoredFile { try $0.repositoryScopeCases($1) },
       try RosterVectorGenerator().anchoredFile { try $0.repositoryPrefixCases($1) },
+      try RosterVectorGenerator().anchoredFile { try $0.relayCases($1) },
     ]
   }
 
@@ -449,6 +450,96 @@ struct RosterVectorGenerator {
         genesis { $0.roles = [role("reader", readGrant(GrantScope(repos: [pattern])))] }, rosterVersion: 0)
       return VectorCase(name: name, description: description, steps: [try objects.step(name, object, expect)])
     }
+  }
+
+  /// The relay record: a group of its own.
+  private func relayCases(_ objects: VectorObjects) throws -> [VectorCase] {
+    let relayID = "5f0c8e2a9b7d4c31a6e8f2b0d9c7a514"
+    let genesisBody = try fleet.encode(genesis())
+    func single(_ name: String, _ description: String, _ object: Data, _ expect: String) throws -> VectorCase
+    {
+      VectorCase(name: name, description: description, steps: [try objects.step(name, object, expect)])
+    }
+    func withRelay(
+      _ name: String, _ description: String, _ origins: [String], _ expect: String = "invalid_relay"
+    ) throws -> VectorCase {
+      try single(
+        name, description,
+        try signed(genesis { $0.relay = RosterRelay(id: relayID, origins: origins) }, rosterVersion: 0),
+        expect)
+    }
+    func label(_ letter: String, _ count: Int) -> String { String(repeating: letter, count: count) }
+    // Three 63-byte labels, one of `last` bytes and `.example`: 200 + `last` bytes.
+    func host(lastLabel last: Int) -> String {
+      [label("a", 63), label("b", 63), label("c", 63), label("d", last), "example"].joined(separator: ".")
+    }
+    return try [
+      withRelay(
+        "relay-valid",
+        "A relay record with four origins: one with port 8443 and one whose first label is an xn-- label.",
+        [
+          "https://relay.example.com", "https://relay.example.net:8443", "https://xn--bcher-kva.example",
+          "https://r1.example.org",
+        ], "accepted"),
+      withRelay(
+        "relay-at-limits",
+        "Origins at the limits: a 63-byte label, a 253-byte host, and ports 1 and 65535.",
+        [
+          "https://\(label("a", 63)).example", "https://\(host(lastLabel: 53))",
+          "https://relay.example.com:1",
+          "https://relay.example.com:65535",
+        ], "accepted"),
+      single(
+        "relay-unknown-member", "A relay record with a member this engine does not know.",
+        try signed(
+          body: Data(
+            #"{"relay":{"id":"\#(relayID)","origins":["https://relay.example.com"],"port":8443},"#.utf8)
+            + genesisBody.dropFirst()),
+        "unknown_field"),
+      single(
+        "relay-id-collision", "The relay record's id is also the id of an identity in the roster.",
+        try signed(
+          genesis {
+            $0.identities.append(node(relayID, fleet.worker))
+            $0.relay = RosterRelay(id: relayID, origins: ["https://relay.example.com"])
+          }, rosterVersion: 0),
+        "invalid_relay"),
+      withRelay("relay-port-zero", "An origin with port 0.", ["https://relay.example.com:0"]),
+      withRelay("relay-port-too-high", "An origin with port 65536.", ["https://relay.example.com:65536"]),
+      withRelay("relay-port-leading-zero", "An origin with port 08443.", ["https://relay.example.com:08443"]),
+      withRelay(
+        "relay-port-443", "An origin with port 443, which has a shorter spelling.",
+        ["https://relay.example.com:443"]
+      ),
+      withRelay(
+        "relay-u-label", "An origin whose host has a non-ASCII label.", ["https://b\u{FC}cher.example"]),
+      withRelay("relay-single-label", "An origin whose host is a single label.", ["https://relay"]),
+      withRelay(
+        "relay-trailing-dot", "An origin whose host ends with a dot.", ["https://relay.example.com."]),
+      withRelay(
+        "relay-label-64-bytes", "An origin whose host has a 64-byte label.",
+        ["https://\(label("a", 64)).example"]),
+      withRelay(
+        "relay-host-254-bytes", "An origin whose host is 254 bytes.", ["https://\(host(lastLabel: 54))"]),
+      withRelay("relay-ipv6-literal", "An origin whose host is the IPv6 literal [::1].", ["https://[::1]"]),
+      withRelay(
+        "relay-ipv4-literal", "An origin whose host is the IPv4 literal 192.0.2.1.", ["https://192.0.2.1"]),
+      withRelay(
+        "relay-numeric-last-label", "An origin whose last label is all digits.", ["https://relay.example.123"]
+      ),
+      withRelay("relay-hex-last-label", "An origin whose last label is 0x7f.", ["https://relay.0x7f"]),
+    ]
+  }
+
+  /// A node identity, with the capacity caps every node needs.
+  private func node(_ id: String, _ key: SoftwareCompositeSigningKey) -> RosterIdentity {
+    RosterIdentity(
+      id: id, kind: .node, owner: "operator",
+      identityKey: RosterPublicKey(
+        publicKey: key.publicKey.rawRepresentation,
+        protection: KeyProtection(mldsa: .hardware, ecdsa: .hardware)),
+      presenceKey: nil, deviceClass: "mac", labels: [], bindings: [], status: .active, expires: nil,
+      capacityCaps: CapacityCaps(memoryBytes: 68_719_476_736, cpuMillis: 16_000))
   }
 
   /// Scheduling bounds: added after the file's other cases, so verified against an anchor of their own.

@@ -138,7 +138,7 @@ enum APIProblem: Error {
       .unknownRole, .unknownTier, .invalidPattern, .emptyScopeList, .invalidScope, .scopeNotAllowed,
       .conditionNotAllowed, .invalidBuiltinRole, .malformedKey, .duplicateKey, .invalidVaultNode,
       .consoleOnlyPermissionBoundRemotely, .nodeOnlyPermissionBoundToNonNode, .missingCapacityCaps,
-      .invalidCapacityCaps, .invalidSchedulingBounds, .noActiveVaultNode, .noActiveConsole:
+      .invalidCapacityCaps, .invalidSchedulingBounds, .invalidRelay, .noActiveVaultNode, .noActiveConsole:
       400
     }
   }
