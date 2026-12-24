@@ -40,7 +40,7 @@ public enum EnrollmentAuthorityError: Error, Equatable, Sendable {
   case ceilingExceeded
   /// The roster changed since the token was issued: the superseded identity is gone.
   case staleGrant
-  /// An identity in some roster of the chain held the id: an id is never used twice.
+  /// An identity, or the relay, of some roster of the chain held the id: an id is never used twice.
   case idReused
   /// The chain does not run from the first roster, each roster naming the one before by its content hash, or, when
   /// approving, does not hold the roster the token was issued under.
@@ -476,8 +476,13 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
     return head
   }
 
+  /// Whether an identity or the relay of some roster of `chain` had `id`. The relay's id is compared as bytes, as the
+  /// roster verifier compares it.
   private static func anyRoster(of chain: [VerifiedRoster], holds id: String) -> Bool {
-    chain.contains { $0.document.identities.contains { $0.id == id } }
+    chain.contains { roster in
+      roster.document.relay.map { Array($0.id.utf8) == Array(id.utf8) } == true
+        || roster.document.identities.contains { $0.id == id }
+    }
   }
 
   private func nextRoster(

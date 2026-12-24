@@ -73,6 +73,12 @@ public enum RosterRejection: Error, Equatable, Sendable {
   /// A scheduling bound has `min` above `max`, allows more retries than the engine, or admits no valid pair
   /// of liveness timeouts.
   case invalidSchedulingBounds
+  /// The `relay` record's id is not 32 lowercase hex digits or is the id of an identity in this roster or an earlier
+  /// one of its chain, or its origins are not one to four distinct origins of the grammar in docs/spec/roster.md,
+  /// "Relay"; or an identity has the id of the relay of this roster or an earlier one.
+  case invalidRelay
+  /// An identity's `relay` mark is empty, out of order or repeats a use, or has a use its kind may not have.
+  case invalidRelayUse
   /// No `vault_nodes` entry is an active identity, so no roster could follow this one.
   case noActiveVaultNode
   /// No `console` identity is active with a presence key, so no roster could follow this one.
@@ -118,6 +124,8 @@ public enum RosterRejection: Error, Equatable, Sendable {
     case .missingCapacityCaps: "missing_capacity_caps"
     case .invalidCapacityCaps: "invalid_capacity_caps"
     case .invalidSchedulingBounds: "invalid_scheduling_bounds"
+    case .invalidRelay: "invalid_relay"
+    case .invalidRelayUse: "invalid_relay_use"
     case .noActiveVaultNode: "no_active_vault_node"
     case .noActiveConsole: "no_active_console"
     }
@@ -169,6 +177,10 @@ public struct VerifiedRoster: SignerDirectory {
   /// The signed header's issued-at, Unix seconds: the time its signers and liveness were judged at.
   public let issuedAt: Int64
   fileprivate let entries: [String: DirectoryEntry]
+  /// The UTF-8 bytes of every identity id this roster or an earlier one of its chain lists: no relay may take one.
+  fileprivate let listedIDs: Set<[UInt8]>
+  /// The UTF-8 bytes of every relay id this roster or an earlier one of its chain names: no identity may take one.
+  fileprivate let relayIDs: Set<[UInt8]>
 
   public var rosterVersion: UInt64 { document.version }
   public var rosterContentHash: Data { contentHash }
@@ -323,12 +335,16 @@ public struct RosterVerifier: Sendable {
       guard document.version == 1, document.previousHash == nil else { throw .invalidGenesis }
       if case .production(let anchor?) = trust { try check(document, lists: anchor, at: header.issuedAt) }
     }
-    let entries = try validate(document, at: header.issuedAt)
+    // Every chain is verified from its first roster, so `current` carries the ids of all the rosters before it.
+    let listedIDs = (current?.listedIDs ?? []).union(document.identities.map { Array($0.id.utf8) })
+    let relayIDs = (current?.relayIDs ?? []).union(document.relay.map { [Array($0.id.utf8)] } ?? [])
+    let entries = try validate(document, at: header.issuedAt, listedIDs: listedIDs, relayIDs: relayIDs)
     return CheckedRoster(
       pending: VerifiedRoster(
         document: document, contentHash: checked.object.contentHash,
         acceptedUnderDevelopmentKey: isDevelopment,
-        encoded: encoded, issuedAt: header.issuedAt, entries: entries),
+        encoded: encoded, issuedAt: header.issuedAt, entries: entries, listedIDs: listedIDs,
+        relayIDs: relayIDs),
       checked: checked, verifier: verifier, checkedBy: instance)
   }
 
@@ -451,8 +467,12 @@ public struct RosterVerifier: Sendable {
   }
 
   /// Structural checks; returns the parsed keys by identity id.
+  ///
+  /// - Parameters:
+  ///   - listedIDs: the identity ids of `document` and of every roster before it in the chain.
+  ///   - relayIDs: the relay ids of `document` and of every roster before it in the chain.
   private func validate(
-    _ document: RosterDocument, at issuedAt: Int64
+    _ document: RosterDocument, at issuedAt: Int64, listedIDs: Set<[UInt8]>, relayIDs: Set<[UInt8]>
   ) throws(RosterRejection) -> [String: DirectoryEntry] {
     guard SignatureSuite.supported.contains(SignatureSuite(rawValue: document.minimumSuite)) else {
       throw .unsupportedMinimumSuite
@@ -506,6 +526,9 @@ public struct RosterVerifier: Sendable {
           throw .nodeOnlyPermissionBoundToNonNode
         }
       }
+      if let uses = identity.relay {
+        try check(uses, of: identity, isVaultNode: document.vaultNodes.contains(identity.id))
+      }
       entries[identity.id] = DirectoryEntry(
         identityKey: try keys.register(identity.identityKey.publicKey),
         presenceKey: try identity.presenceKey.map { key throws(RosterRejection) in
@@ -516,6 +539,11 @@ public struct RosterVerifier: Sendable {
     for releaseKey in document.releaseKeys { _ = try keys.register(releaseKey.publicKey) }
     if let recoveryKey = document.recoveryKey { _ = try keys.register(recoveryKey.publicKey) }
     if let scheduling = document.scheduling { try check(scheduling) }
+    if let relay = document.relay { try check(relay, listedIDs: listedIDs) }
+    // The other way round: no identity takes an id the chain gave a relay, even once the relay is gone.
+    guard !document.identities.contains(where: { relayIDs.contains(Array($0.id.utf8)) }) else {
+      throw .invalidRelay
+    }
     try checkLiveness(document, at: issuedAt)
     return entries
   }
@@ -563,6 +591,26 @@ public struct RosterVerifier: Sendable {
     }
   }
 
+  /// Each use at most once and in order, and only the uses the identity's kind may have.
+  private func check(
+    _ uses: [RelayUse], of identity: RosterIdentity, isVaultNode: Bool
+  ) throws(RosterRejection) {
+    guard !uses.isEmpty, uses == RelayUse.allCases.filter(uses.contains),
+      uses.allSatisfy({ $0.isAllowed(on: identity.kind, isVaultNode: isVaultNode) })
+    else { throw .invalidRelayUse }
+  }
+
+  /// The record's grammar, on its bytes, then its id against every identity's of the chain: an id names either a
+  /// relay or an identity, never both, and never one after the other.
+  private func check(_ relay: RosterRelay, listedIDs: Set<[UInt8]>) throws(RosterRejection) {
+    let id = Array(relay.id.utf8)
+    guard id.count == 32, id.allSatisfy(RelayGrammar.isLowercaseHexDigit),
+      (1...4).contains(relay.origins.count), relay.origins.allSatisfy(RelayGrammar.isOrigin),
+      RelayGrammar.areDistinct(relay.origins)
+    else { throw .invalidRelay }
+    guard !listedIDs.contains(id) else { throw .invalidRelay }
+  }
+
   /// The dimensions a binding of `role` may narrow: those of its cataloged permissions. A permission outside
   /// the catalog has none, since no operation asks for it.
   private static func dimensions(of role: RosterRole) -> Set<ScopeDimension> {
@@ -600,6 +648,66 @@ private struct RosterSigners: SignerDirectory {
   func entry(for reference: SignerReference) -> DirectoryEntry? { entries[reference] }
 }
 
+/// The relay record's grammar (docs/spec/roster.md, "Relay"), on UTF-8 bytes: a string never decides it, so no
+/// Unicode equivalence lets one origin pass under two spellings.
+package enum RelayGrammar {
+  private static let hyphen = UInt8(ascii: "-")
+
+  /// Whether no two origins are the same bytes. Swift's `String` equality is canonical equivalence, which would
+  /// call two different byte strings the same origin.
+  package static func areDistinct(_ origins: [String]) -> Bool {
+    Set(origins.map { Array($0.utf8) }).count == origins.count
+  }
+
+  /// `https://`, a host, and an optional `:` and port, with nothing after it.
+  static func isOrigin(_ origin: String) -> Bool {
+    let bytes = Array(origin.utf8)
+    let scheme = Array("https://".utf8)
+    guard bytes.starts(with: scheme) else { return false }
+    let authority = bytes.dropFirst(scheme.count)
+      .split(separator: UInt8(ascii: ":"), maxSplits: 1, omittingEmptySubsequences: false)
+    return isHost(authority[0]) && (authority.count == 1 || isPort(authority[1]))
+  }
+
+  /// Two or more labels joined by `.`, at most 253 bytes. The last label starts with a letter, so no host reads as
+  /// an IP address.
+  private static func isHost(_ host: ArraySlice<UInt8>) -> Bool {
+    let labels = host.split(separator: UInt8(ascii: "."), omittingEmptySubsequences: false)
+    guard host.count <= 253, labels.count >= 2, labels.allSatisfy(isLabel), let last = labels.last?.first
+    else {
+      return false
+    }
+    return isLetter(last)
+  }
+
+  /// 1 to 63 of `a`–`z`, `0`–`9` and `-`, neither starting nor ending with `-`. An `xn--` label is only bytes.
+  private static func isLabel(_ label: ArraySlice<UInt8>) -> Bool {
+    (1...63).contains(label.count) && label.allSatisfy { isLetter($0) || isDigit($0) || $0 == hyphen }
+      && label.first != hyphen && label.last != hyphen
+  }
+
+  /// Decimal 1 to 65535 with no leading zero, and never 443, so each origin has one spelling.
+  private static func isPort(_ port: ArraySlice<UInt8>) -> Bool {
+    guard (1...5).contains(port.count), port.allSatisfy(isDigit), port.first != UInt8(ascii: "0") else {
+      return false
+    }
+    let value = port.reduce(0) { $0 * 10 + Int($1 - UInt8(ascii: "0")) }
+    return value <= 65535 && value != 443
+  }
+
+  static func isLowercaseHexDigit(_ byte: UInt8) -> Bool {
+    isDigit(byte) || (UInt8(ascii: "a")...UInt8(ascii: "f")).contains(byte)
+  }
+
+  private static func isLetter(_ byte: UInt8) -> Bool {
+    (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte)
+  }
+
+  private static func isDigit(_ byte: UInt8) -> Bool {
+    (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte)
+  }
+}
+
 /// Parses every key once and refuses any key seen before.
 private struct KeyRegistry {
   private var seen: Set<Data> = []
@@ -613,6 +721,18 @@ private struct KeyRegistry {
     }
     guard seen.insert(raw).inserted else { throw .duplicateKey }
     return key
+  }
+}
+
+extension RelayUse {
+  /// `client` on the devices people hold, `route` on a node that is not a vault node, and `push` on any node: a
+  /// vault node signs push requests but never connects to a relay. None on a console or an agent.
+  fileprivate func isAllowed(on kind: IdentityKind, isVaultNode: Bool) -> Bool {
+    switch self {
+    case .client: kind == .operatorDevice || kind == .clientDevice
+    case .route: kind == .node && !isVaultNode
+    case .push: kind == .node
+    }
   }
 }
 
