@@ -108,9 +108,9 @@ import Testing
   #expect(await neverAppears(tree.finished, for: .seconds(2)))
 }
 
-/// The grandchild and its sleeper hold the child's output open, so the run could end only once they did: after the
-/// 30 s sleep, with `finished` written. It ends at the cancel only if they are killed too. The bound is that marker,
-/// not elapsed time, which a test task resumed late stretches.
+/// The grandchild and its sleeper hold the child's output open, and the cancel kills them too: none of the three is
+/// left, and `finished`, which the grandchild writes once its sleeper ends on its own, is never written. Neither
+/// check is bounded by elapsed time, which a test task resumed late stretches.
 @Test(.timeLimit(.minutes(1))) func childCanceledKillsWhatItStarted() async throws {
   let tree = try ForkingChild()
   defer { tree.killLeftovers() }
@@ -132,7 +132,7 @@ import Testing
 /// so killing the child's group kills it too. It sleeps long enough that a test resumed late on a stalled runner
 /// still finds it running until the kill.
 @Test(.timeLimit(.minutes(1))) func childCanceledKillsALeftProcessInItsGroup() async throws {
-  let tree = try ForkingChild(leavingTheSleeper: true, sleeping: 120)
+  let tree = try ForkingChild(leavingTheSleeper: true)
   defer { tree.killLeftovers() }
   let arguments = tree.arguments
   let running = Task {
@@ -149,15 +149,14 @@ import Testing
 
 /// A sleeper in a group of its own whose parent exited has left both the child's tree and its group, so it is not
 /// found, and it still holds the child's output open. The run ends at the cancel all the same, without waiting for
-/// the end of that output: the sleeper, which sleeps for 40 s, is still running once it has. The sleeper ends
-/// before the run's timeout would, so a run that read on past the cancel would end at the end of the output, with
-/// the sleeper gone.
+/// the end of that output: the sleeper is still running once it has. It sleeps past the test's limit, so a run
+/// that read on past the cancel would fail the test, and the run's timeout is longer still.
 @Test(.timeLimit(.minutes(1))) func childCanceledEndsWhileALeftProcessHoldsItsOutput() async throws {
   let tree = try ForkingChild(leavingTheSleeper: true, sleeperInAGroupOfItsOwn: true)
   defer { tree.killLeftovers() }
   let arguments = tree.arguments
   let running = Task {
-    try await ChildProcess.run("/bin/sh", arguments, environment: [:], timeout: .seconds(50))
+    try await ChildProcess.run("/bin/sh", arguments, environment: [:], timeout: .seconds(300))
   }
   let pids = try await tree.started(within: .seconds(45))
   #expect(await isGone(pids.grandchild, within: .seconds(20)))
@@ -173,7 +172,7 @@ import Testing
 /// A run ends at its timeout too while such a sleeper holds the child's output open. The sleeper sleeps past the
 /// test's limit, so a run that waited for the end of that output would fail the test.
 @Test(.timeLimit(.minutes(1))) func childTimeoutEndsWhileALeftProcessHoldsItsOutput() async throws {
-  let tree = try ForkingChild(leavingTheSleeper: true, sleeperInAGroupOfItsOwn: true, sleeping: 120)
+  let tree = try ForkingChild(leavingTheSleeper: true, sleeperInAGroupOfItsOwn: true)
   defer { tree.killLeftovers() }
 
   // Long enough that the sleeper is left before the timeout, even on a loaded machine.
@@ -278,7 +277,7 @@ import Testing
 @Test(.timeLimit(.minutes(1))) func childThatExitsIsNotHeldUpByAProcessHoldingItsOutput() async throws {
   let token = "fake-\(UUID().uuidString)"
   let tree = try ForkingChild(
-    leavingTheSleeper: true, sleeperInAGroupOfItsOwn: true, sleeping: 120, thenPrinting: token)
+    leavingTheSleeper: true, sleeperInAGroupOfItsOwn: true, thenPrinting: token)
   defer { tree.killLeftovers() }
 
   let ran = try await ChildProcess.run("/bin/sh", tree.arguments, environment: [:], timeout: .seconds(300))
@@ -300,7 +299,7 @@ import Testing
   let groups = ChildGroups()
   defer { groups.killAll() }
   let token = "fake-\(UUID().uuidString)"
-  let tree = try ForkingChild(leavingTheSleeper: true, sleeping: 120, thenPrinting: token)
+  let tree = try ForkingChild(leavingTheSleeper: true, thenPrinting: token)
   defer { tree.killLeftovers() }
 
   let ran = try await ChildProcess.run(
@@ -465,7 +464,7 @@ import Testing
   let directory = try TemporaryDirectory()
   let noted = directory.file("sleepers")
   let count = 24
-  let starts = (1...count).map { _ in "/bin/sleep 30 & /bin/echo $! >> '\(noted)'" }.joined(separator: "; ")
+  let starts = (1...count).map { _ in "/bin/sleep 120 & /bin/echo $! >> '\(noted)'" }.joined(separator: "; ")
   let sleepers = {
     let text = (try? String(contentsOfFile: noted, encoding: .utf8)) ?? ""
     return text.split(separator: "\n").compactMap { pid_t($0) }
@@ -491,7 +490,7 @@ import Testing
 /// walk could reach it. The root, which `Process` starts in a group of its own, leads its group as a child does. The
 /// sleeper sleeps long enough that a test resumed late on a stalled runner still finds it running.
 @Test(.timeLimit(.minutes(1))) func killTreeAtItsCapKillsWhatItFound() async throws {
-  let tree = try ForkingChild(sleeperInAGroupOfItsOwn: true, sleeping: 120)
+  let tree = try ForkingChild(sleeperInAGroupOfItsOwn: true)
   defer { tree.killLeftovers() }
   let root = Process()
   root.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -514,7 +513,7 @@ import Testing
 /// that.
 @Test(.timeLimit(.minutes(1))) func killTreeStopsTheGroupFirstAndKillsTheRootLast() async throws {
   // Long, so that a test resumed late on a stalled runner still finds the sleeper running.
-  let tree = try ForkingChild(sleeping: 120)
+  let tree = try ForkingChild()
   defer { tree.killLeftovers() }
   let root = Process()
   root.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -659,7 +658,7 @@ import Testing
 /// enough that a test resumed late on a stalled runner still finds it running until the kill.
 @Test(.timeLimit(.minutes(1))) func endingKillsARunningChildsGroup() async throws {
   let groups = ChildGroups()
-  let tree = try ForkingChild(leavingTheSleeper: true, sleeping: 120)
+  let tree = try ForkingChild(leavingTheSleeper: true)
   defer { tree.killLeftovers() }
   let arguments = tree.arguments
   let running = Task {
@@ -1010,14 +1009,13 @@ func isRunning(_ pid: pid_t, as program: String) -> Bool {
 }
 
 /// A shell to run as a child, with what it starts, in a temporary directory. It notes its pid and starts a
-/// grandchild shell, which notes its own and starts a sleeper, which sleeps for 30 s; the grandchild notes the
-/// sleeper's pid. All three hold the child's output open. By default the child waits for the grandchild, and the
+/// grandchild shell, which notes its own and starts a sleeper; the grandchild notes the sleeper's pid. Every sleep
+/// is longer than a test's limit, so that a test resumed late still finds running what nothing killed. All three hold the child's output open. By default the child waits for the grandchild, and the
 /// grandchild waits for the sleeper and then writes `finished`. One `leavingTheSleeper` has the grandchild exit at
-/// once, so that the sleeper's parent is gone, while the child sleeps with its output closed; that sleeper sleeps
-/// for 40 s and ignores SIGHUP, as a process that detached itself would, so that the hangup the system sends a
+/// once, so that the sleeper's parent is gone, while the child sleeps with its output closed; that sleeper ignores
+/// SIGHUP, as a process that detached itself would, so that the hangup the system sends a
 /// group orphaned while it is stopped does not end it. One `sleeperInAGroupOfItsOwn` has the grandchild start the
-/// sleeper as a job, which job control puts in a process group of its own. One `sleeping` sleeps for that many
-/// seconds instead. One `thenPrinting` has the child, once the sleeper is left, print that and exit rather than
+/// sleeper as a job, which job control puts in a process group of its own. One `thenPrinting` has the child, once the sleeper is left, print that and exit rather than
 /// sleep, as a helper that answers does; it is for one `leavingTheSleeper`.
 private final class ForkingChild {
   let directory: TemporaryDirectory
@@ -1025,7 +1023,7 @@ private final class ForkingChild {
   private let sleeperInAGroupOfItsOwn: Bool
 
   init(
-    leavingTheSleeper: Bool = false, sleeperInAGroupOfItsOwn: Bool = false, sleeping: Int? = nil,
+    leavingTheSleeper: Bool = false, sleeperInAGroupOfItsOwn: Bool = false,
     thenPrinting output: String? = nil
   ) throws {
     directory = try TemporaryDirectory()
@@ -1035,7 +1033,7 @@ private final class ForkingChild {
       \(sleeperInAGroupOfItsOwn ? "set -m" : "")
       \(leavingTheSleeper ? "trap '' HUP" : "")
       /bin/echo $$ > '\(directory.file("grandchild"))'
-      /bin/sleep \(sleeping ?? (leavingTheSleeper ? 40 : 30)) &
+      /bin/sleep 120 &
       /bin/echo $! > '\(directory.file("sleeper"))'
       \(leavingTheSleeper ? "exit 0" : "wait")
       /bin/echo done > '\(directory.file("finished"))'
@@ -1043,7 +1041,7 @@ private final class ForkingChild {
       """
     try Data(script.utf8).write(to: URL(fileURLWithPath: grandchild))
     let noted = "/bin/echo $$ > '\(directory.file("child"))'"
-    let ending = output.map { "/usr/bin/printf '%s' '\($0)'" } ?? "/bin/sleep 30 >/dev/null 2>&1"
+    let ending = output.map { "/usr/bin/printf '%s' '\($0)'" } ?? "/bin/sleep 120 >/dev/null 2>&1"
     arguments = [
       "-c",
       leavingTheSleeper
