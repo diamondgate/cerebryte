@@ -184,7 +184,9 @@ extension QueueAlert {
   /// What `node_liveness_credited` tells the operator to do.
   fileprivate static let livenessCreditedFix =
     "the node's clock is likely set back or ahead, and it hears no stop or cancel meanwhile: check its clock against "
-    + "a trusted time source (docs/operations.md, \"Nodes alive on credits\")"
+    + "a trusted time source; when several nodes raise this at once, check the coordinator's own clock first, as a "
+    + "bad forward step of it (clock_stepped_forward) leaves every node alive on credits (docs/operations.md, "
+    + "\"Nodes alive on credits\")"
 
   /// What `clock_unmeasured_nodes` tells the operator to do.
   fileprivate static let unmeasuredFix =

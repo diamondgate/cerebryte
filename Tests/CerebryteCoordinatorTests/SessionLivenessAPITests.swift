@@ -155,7 +155,9 @@ private func heard(_ coordinator: Coordinator) throws -> String? {
         "alert": "true", "node_id": Fleet.mac, "silent_seconds": "195", "lost_after_seconds": "180",
         "fix":
           "the node's clock is likely set back or ahead, and it hears no stop or cancel meanwhile: check its clock "
-          + "against a trusted time source (docs/operations.md, \"Nodes alive on credits\")",
+          + "against a trusted time source; when several nodes raise this at once, check the coordinator's own "
+          + "clock first, as a bad forward step of it (clock_stepped_forward) leaves every node alive on credits "
+          + "(docs/operations.md, \"Nodes alive on credits\")",
       ],
     ])
 }
