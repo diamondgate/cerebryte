@@ -984,6 +984,27 @@ func aDirectoryReadSentAgainAndRefusedAsAReplayIsAnUnknownOutcome() async throws
   }
 }
 
+/// A cancel whose copy reached the coordinator first, and which is refused `roster_changed` when sent again in a new
+/// session, was recorded nowhere: the command sends the same bytes once more, as for any `roster_changed`, and the
+/// cancel is carried out.
+@Test(.timeLimit(.minutes(1)))
+func aCancelSentAgainAndRefusedForARosterChangeIsSentOnceMore() async throws {
+  let scene = try await CommandScene()
+  let changes = RosterChanges(refusing: 2)
+  try await serving(scene, making: .refusesCancelsAsRosterChanged(changes)) { coordinator in
+    let id = try jobID(in: await scene.run(["submit"], at: coordinator).output)
+    // The finish, then the cancel.
+    let hellos = ReplayingCarrier.Hellos()
+    let canceled = await scene.run(
+      ["cancel", id], at: coordinator,
+      carrier: { address, _ in ReplayingCarrier(address, copyingExchange: 2, hellos: hellos) })
+    #expect(canceled.status == 0, "\(canceled.error)")
+    #expect(changes.received == 3)
+    #expect(hellos.sent == 2)
+    #expect(await scene.run(["status", id], at: coordinator).output.contains("state: canceled"))
+  }
+}
+
 /// A submission whose answer was lost may have been carried out: the command says so, apart from both success and
 /// a coordinator never reached.
 @Test(.timeLimit(.minutes(1)))

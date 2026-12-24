@@ -128,7 +128,8 @@ public actor SessionClient {
   /// Sends `request` inside the session, opening one first if none is open, and answers its response. Once a request
   /// frame may have left the client, any failure is ``ClientFailure/outcomeUnknown(_:)``: only an authenticated
   /// response says what became of the request. A frame the carrier never connected to send is no such frame. A request
-  /// sent again after its frame left and refused `replayed` is an outcome unknown too, since the first may have run.
+  /// sent again after its frame left and then refused is an outcome unknown too, since the first may have run, unless
+  /// it was refused `roster_changed`, which the coordinator refuses before recording anything of it.
   public func send(_ request: SessionRequest) async throws(ClientFailure) -> SessionResponse {
     await takeTurn()
     defer { passTurn() }
@@ -143,9 +144,10 @@ public actor SessionClient {
       }
       switch await exchange(request, in: session) {
       case .response(let response):
-        // The same bytes sent again after they left: refused as a repeat, the first may have been carried out.
-        guard sent, Self.isReplayed(response) else { return response }
-        throw .outcomeUnknown(.refused(CoordinatorProblem(status: response.status, reason: Self.replayed)))
+        // The same bytes sent again after they left: the first may have been carried out, and the refusal of the
+        // second, checked again in full, as `replayed` or for the standing or budget it spent, says nothing of it.
+        guard sent, let refusal = Self.refusal(response), !refusal.isRosterChanged else { return response }
+        throw .outcomeUnknown(.refused(refusal))
       case .unsealed(let error):
         throw sent ? .outcomeUnknown(error) : error
       case .ended(let reason, let error, let reopens, let left):
@@ -387,12 +389,11 @@ public actor SessionClient {
     }
   }
 
-  private static let replayed = SignedObjectRejection.replayed.rawValue
-
-  /// Whether `response` refuses its request as a repeat of one the coordinator recorded against replay.
-  private static func isReplayed(_ response: SessionResponse) -> Bool {
-    response.status == 409
-      && (try? JSONDecoder().decode(ProblemBody.self, from: response.body))?.reason == replayed
+  /// The refusal `response` is, nil for a success. Its reason is checked as every refusal's is.
+  private static func refusal(_ response: SessionResponse) -> CoordinatorProblem? {
+    guard !(200..<300).contains(response.status) else { return nil }
+    let reason = (try? JSONDecoder().decode(ProblemBody.self, from: response.body))?.reason
+    return CoordinatorProblem(status: response.status, reason: reason ?? ProblemReason.unrecognized)
   }
 
   /// A refusal of the client's frame: `frame_refused`, `frame_rejected`, or a reason a frame is refused for.

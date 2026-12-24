@@ -805,12 +805,42 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
   }
 }
 
-/// Only a refusal as `replayed` makes a request sent again an outcome unknown: any other answer to it is its response.
-@Test(.timeLimit(.minutes(1))) func aRequestSentAgainAndAnsweredOtherwiseIsAnsweredAsItIs() async throws {
+/// A request sent again after its frame left is checked again in full, so any refusal of it may follow a first copy
+/// that ran, which spent the budget or the standing the second is refused for: each is an outcome unknown, with its
+/// status and reason.
+@Test(.timeLimit(.minutes(1))) func aRequestSentAgainAndRefusedForAnyReasonIsAnOutcomeUnknown() async throws {
+  let json = "application/json; charset=utf-8"
+  for (status, body, reason) in [
+    (429, #"{"reason":"rate_limited"}"#, "rate_limited"),
+    (503, #"{"reason":"roster_unavailable"}"#, "roster_unavailable"),
+    (409, #"{"reason":"conflict"}"#, "conflict"),
+    (403, #"{"reason":"permission_denied"}"#, "permission_denied"),
+    (409, #"{"reason":"Not A Reason"}"#, ProblemReason.unrecognized),
+    (500, "", ProblemReason.unrecognized),
+  ] {
+    let connected = try Connected()
+    connected.coordinator.state.withLock {
+      $0.answersRepeats = SessionResponse(
+        status: status, contentType: body.isEmpty ? nil : json, body: Data(body.utf8))
+      $0.opensACopyOfNextRequestFirst = true
+    }
+    await #expect(
+      throws: ClientFailure.outcomeUnknown(.refused(CoordinatorProblem(status: status, reason: reason))),
+      "\(status) \(reason)"
+    ) { try await connected.client.send(listing) }
+    #expect(connected.coordinator.hellos.count == 2, "\(status) \(reason)")
+  }
+}
+
+/// A request sent again and answered with a success is answered. One refused `roster_changed` is that refusal too:
+/// the coordinator refuses it before recording anything of it, so its caller may send the same bytes again.
+@Test(.timeLimit(.minutes(1))) func aRequestSentAgainAndAnsweredOrRefusedForARosterChangeIsItsAnswer()
+  async throws
+{
   let json = "application/json; charset=utf-8"
   for answer in [
-    SessionResponse(status: 409, contentType: json, body: Data(#"{"reason":"conflict"}"#.utf8)),
     SessionResponse(status: 200, contentType: json, body: Data(#"{"reason":"replayed"}"#.utf8)),
+    SessionResponse(status: 409, contentType: json, body: Data(#"{"reason":"roster_changed"}"#.utf8)),
   ] {
     let connected = try Connected()
     connected.coordinator.state.withLock {
