@@ -109,7 +109,7 @@ A reset is a [signed object](signed-object.md) of type `clock-reset`, audience `
 | `replaces_high_water` | That mark, Unix seconds: an integer from 0 to 2^53 - 1 |
 | `reason` | Why, for the record: 1 to 256 printable ASCII characters, spaces included |
 
-An unknown member, a `null`, or a member twice refuses it, as for every signed body. Verifying it against the roster compares none of its times with any clock, and records nothing against replay: it is the one object judged against the node's raw clock, since the node's guarded time is the very mark it replaces, and it works once because it names that mark. The vectors in `spec/vectors/clock-reset.json` cover the object and the checks below.
+An unknown member, a `null`, or a member twice refuses it, as for every signed body but the session accept ([session.md](session.md#the-accept)). Verifying it against the roster compares none of its times with any clock, and records nothing against replay: it is the one object judged against the node's raw clock, since the node's guarded time is the very mark it replaces, and it works once because it names that mark. The vectors in `spec/vectors/clock-reset.json` cover the object and the checks below.
 
 The node applies a verified reset only when all of these hold, in this order, and otherwise changes nothing:
 

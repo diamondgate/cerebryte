@@ -45,7 +45,10 @@ public struct SessionAcceptBody: Codable, Equatable, Sendable {
     self.encapsulation = encapsulation
   }
 
-  enum CodingKeys: String, CodingKey {
+  /// The members the initiator reads; any other is advisory and ignored (docs/spec/session.md, "The accept").
+  static let memberNames = Set(CodingKeys.allCases.map(\.stringValue))
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
     case helloHash = "hello_hash"
     case publicKey = "public_key"
     case encapsulation
@@ -246,9 +249,11 @@ extension SessionIdentity {
   }
 }
 
-func decodeBody<Body: Codable>(_ type: Body.Type, of object: SignedObject) throws(SessionRejection) -> Body {
+func decodeBody<Body: Codable>(
+  _ type: Body.Type, of object: SignedObject, unknownMembers: StrictJSONBody.UnknownMembers = .refused
+) throws(SessionRejection) -> Body {
   do {
-    return try StrictJSONBody.decode(type, from: object.body)
+    return try StrictJSONBody.decode(type, from: object.body, unknownMembers: unknownMembers)
   } catch {
     throw .body(error)
   }

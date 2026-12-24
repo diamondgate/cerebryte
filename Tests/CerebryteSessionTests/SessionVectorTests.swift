@@ -46,7 +46,9 @@ import Testing
   let handshake: [SessionRejection] = [
     .object(.replayed), .object(.expired), .object(.notYetValid), .object(.lifetimeTooLong),
     .object(.wrongAudience), .object(.unexpectedObjectType), .object(.unknownSigner), .object(.unknownSuite),
-    .object(.invalidSignature), .body(.unknownField), .signersNotAuthorized, .responderMismatch,
+    .object(.invalidSignature), .body(.unknownField), .body(.duplicateMemberName), .body(.malformedBody),
+    .body(.nonIntegerNumber), .body(.nonASCIIMemberName),
+    .signersNotAuthorized, .responderMismatch,
     .responderNotRouting,
     .initiatorMismatch, .transcriptMismatch, .invalidPublicKey, .invalidEncapsulation, .pendingEnded,
   ]
@@ -997,6 +999,20 @@ struct SessionVectorGenerator {
     }
     let otherHello = try hello(to: SessionFleet.responder)
     let toWorker = try hello(to: SessionFleet.worker)
+    // An accept that opens with Ki, written as JSON text, so its members can be other than the responder writes.
+    let opening = SessionAcceptBody(
+      helloHash: initiator.helloObject.contentHash, publicKey: key.publicKey.rawRepresentation,
+      encapsulation: try HPKE.Sender(
+        recipientKey: ki.publicKey, ciphersuite: SealedBox.ciphersuite,
+        info: Transcript.r2iInfo(
+          helloHash: initiator.helloObject.contentHash, responderKey: key.publicKey.rawRepresentation)
+      ).encapsulatedKey)
+    func written(_ name: String, _ body: Data) throws -> String {
+      add(
+        name,
+        try fleet.sign(
+          .sessionAccept, encoded: body, by: SessionFleet.responder, audience: SessionFleet.initiator))
+    }
     return [
       SessionVectorCase(
         "accept", "The handshake's accept.", .accept, [SessionVectorStep(accept, "accepted")]),
@@ -1028,6 +1044,57 @@ struct SessionVectorGenerator {
         "accept-with-presence", "Also signed with mac-2's presence key.",
         try signed("accept-with-presence", presenceKey: SessionFleet.responderPresenceKey),
         "signers_not_authorized"),
+      SessionVectorCase(
+        "accept-with-an-unknown-member", "The body also has a member advice, which the initiator ignores.",
+        .accept,
+        [
+          SessionVectorStep(
+            try written(
+              "accept-with-an-unknown-member",
+              acceptJSON(opening, extra: [#""advice":{"max_age_seconds":3600}"#])),
+            "accepted")
+        ]),
+      refused(
+        "accept-member-twice", "The body has hello_hash twice.",
+        try written(
+          "accept-member-twice",
+          acceptJSON(opening, extra: [#""hello_hash":"\#(opening.helloHash.base64EncodedString())""#])),
+        "duplicate_member_name"),
+      refused(
+        "accept-member-missing", "The body has no encapsulation.",
+        try written("accept-member-missing", acceptJSON(opening, dropping: ["encapsulation"])),
+        "malformed_body"),
+      // A member the initiator ignores is still scanned as strict I-JSON.
+      refused(
+        "accept-unknown-member-twice", "The body has the member advice twice.",
+        try written("accept-unknown-member-twice", acceptJSON(opening, extra: [#""advice":1,"advice":2"#])),
+        "duplicate_member_name"),
+      refused(
+        "accept-unknown-member-fraction", "The body has a member advice of 1.5.",
+        try written("accept-unknown-member-fraction", acceptJSON(opening, extra: [#""advice":1.5"#])),
+        "non_integer_number"),
+      refused(
+        "accept-unknown-member-exponent", "The body has a member advice holding 1e2.",
+        try written(
+          "accept-unknown-member-exponent", acceptJSON(opening, extra: [#""advice":{"depth":1e2}"#])),
+        "non_integer_number"),
+      refused(
+        "accept-unknown-member-name-not-ascii", "The body has a member whose name, escaped, is advic\\u00e9.",
+        try written("accept-unknown-member-name-not-ascii", acceptJSON(opening, extra: [#""advicé":1"#])),
+        "non_ascii_member_name"),
+      // The scan refuses fractions and exponents, never magnitudes, so the initiator takes an integer of any size
+      // in a member it ignores.
+      SessionVectorCase(
+        "accept-with-a-large-integer-member",
+        "The body also has a member advice holding a 4000-digit integer, which the initiator ignores.",
+        .accept,
+        [
+          SessionVectorStep(
+            try written(
+              "accept-with-a-large-integer-member",
+              acceptJSON(opening, extra: [#""advice":\#(String(repeating: "9", count: 4000))"#])),
+            "accepted")
+        ]),
     ]
   }
 

@@ -419,6 +419,127 @@ private final class KeysMade {
   #expect(throws: SessionRejection.invalidPublicKey) { try initiator.accept(accept) }
 }
 
+// MARK: - Members of the accept the initiator does not know
+
+/// Members a responder of a later release may add, each advisory. They sit beside the three the initiator knows.
+private let advisoryMembers = [
+  #""max_age_seconds":3600"#, #""advice":{"note":"later","uses":[1,true,null]}"#, #""Hello_Hash":"x""#,
+]
+
+/// The initiator ignores a member it does not know, so a responder of a later release can add one, and the session
+/// opens and carries an exchange as any other.
+@Test(.timeLimit(.minutes(1))) func anAcceptWithMembersTheInitiatorDoesNotKnowOpensASession() throws {
+  let fleet = try SessionFleet()
+  let initiator = try fleet.initiator()
+  let pending = try fleet.pendingSession(answering: initiator) { acceptJSON($0, extra: advisoryMembers) }
+  let (session, finish) = try initiator.accept(pending.accept)
+  let responder = try pending.finish(finish)
+  #expect(session.sessionID == responder.sessionID)
+  #expect(session.responder == SessionFleet.responder)
+
+  let request = SessionRequest(method: "GET", path: "/jobs?limit=5")
+  #expect(try responder.open(try session.seal(request)) == .request(request))
+  let response = SessionResponse(status: 204)
+  #expect(try session.open(try responder.seal(response)) == .response(response))
+}
+
+/// The members the initiator ignores are signed and hashed with the rest of the body: changing one, whether or not
+/// the digest is made again, fails the signed-object checks before the body is read.
+@Test(.timeLimit(.minutes(1))) func aChangedMemberTheInitiatorIgnoresFailsTheSignature() throws {
+  let fleet = try SessionFleet()
+  let initiator = try fleet.initiator()
+  let pending = try fleet.pendingSession(answering: initiator) {
+    acceptJSON($0, extra: [#""advice":"value-a""#])
+  }
+  let signed = try SignedObject(parsing: pending.accept)
+  let changedBody = try replacing(Data("value-a".utf8), with: Data("value-b".utf8), in: signed.body)
+  let changed = try replacing(signed.body, with: changedBody, in: pending.accept)
+  #expect(throws: SessionRejection.object(.bodyDigestMismatch)) { try initiator.accept(changed) }
+
+  let digest = Data(SHA256.hash(data: signed.salt + changedBody))
+  let redigested = try replacing(signed.bodyDigest, with: digest, in: changed)
+  #expect(throws: SessionRejection.object(.invalidSignature)) { try initiator.accept(redigested) }
+  _ = try initiator.accept(pending.accept)
+}
+
+/// The accept hash covers every member, so an accept the responder signed for the same hello with other advisory
+/// members binds the initiator's finish to another transcript, which the responder's pending session does not open.
+@Test(.timeLimit(.minutes(1))) func theAcceptHashBindsTheMembersTheInitiatorIgnores() throws {
+  let fleet = try SessionFleet()
+  let initiator = try fleet.initiator()
+  var genuineBody: SessionAcceptBody?
+  let pending = try fleet.pendingSession(answering: initiator) { body in
+    genuineBody = body
+    return acceptJSON(body, extra: [#""advice":"value-a""#])
+  }
+  let other = try fleet.sign(
+    .sessionAccept, encoded: acceptJSON(try #require(genuineBody), extra: [#""advice":"value-b""#]),
+    by: SessionFleet.responder, audience: SessionFleet.initiator)
+  #expect(try SignedObject(parsing: other).contentHash != SignedObject(parsing: pending.accept).contentHash)
+  let (_, finish) = try initiator.accept(other)
+  #expect(throws: SessionRejection.frame(.unsealFailed)) { try pending.finish(finish) }
+}
+
+/// Ignoring members loosens nothing else: the body must still pass the strict I-JSON scan, members it does not
+/// know included, and each of the three members is required and checked as before.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (nil, #""hello_hash":"AAAA""#, .duplicateMemberName),
+    (nil, #""advice":1,"advice":2"#, .duplicateMemberName),
+    (nil, #""advice":1.5"#, .nonIntegerNumber),
+    (nil, #""advice":{"depth":1e2}"#, .nonIntegerNumber),
+    (nil, #""advic\u00e9":1"#, .nonASCIIMemberName),
+    ("encapsulation", nil, .malformedBody),
+    ("hello_hash", #""hello_hash":5"#, .malformedBody),
+    ("public_key", #""public_key":null"#, .malformedBody),
+    ("encapsulation", #""encapsulation":"not base64!""#, .malformedBody),
+  ] as [(String?, String?, StrictJSONBodyError)])
+func anAcceptBodyThatIsNotStrictIJSONOrLacksAKnownMemberIsRefused(
+  dropping dropped: String?, adding extra: String?, error: StrictJSONBodyError
+) throws {
+  let fleet = try SessionFleet()
+  let initiator = try fleet.initiator()
+  let pending = try fleet.pendingSession(answering: initiator) { body in
+    acceptJSON(body, dropping: Set(dropped.map { [$0] } ?? []), extra: extra.map { [$0] } ?? [])
+  }
+  #expect(throws: SessionRejection.body(error)) { try initiator.accept(pending.accept) }
+  let genuine = try fleet.responder().accept(initiator.hello)
+  _ = try initiator.accept(genuine.accept)
+}
+
+/// The rule is the accept's alone: the hello and the finish keep exactly their members.
+@Test(.timeLimit(.minutes(1))) func theHelloAndTheFinishStillRefuseAMemberTheyDoNotKnow() throws {
+  let fleet = try SessionFleet()
+  let initiator = try fleet.initiator()
+  let helloBody = try JSONDecoder().decode(SessionHelloBody.self, from: initiator.helloObject.body)
+  let hello = try fleet.sign(
+    .sessionHello,
+    encoded: Data(
+      #"{"responder":"\#(SessionFleet.responder)","public_key":"\#(helloBody.publicKey.base64EncodedString())","advice":1}"#
+        .utf8),
+    by: SessionFleet.initiator, audience: SessionHandshake.audience)
+  #expect(throws: SessionRejection.body(.unknownField)) { try fleet.responder().accept(hello) }
+
+  let pending = try fleet.responder().accept(initiator.hello)
+  let frame = try fleet.finishFrame(answering: pending.accept, to: initiator) { transcriptHash in
+    try fleet.sign(
+      .sessionFinish,
+      encoded: Data(#"{"transcript_hash":"\#(transcriptHash.base64EncodedString())","advice":1}"#.utf8),
+      by: SessionFleet.initiator, audience: SessionHandshake.audience)
+  }
+  #expect(throws: SessionRejection.body(.unknownField)) { try pending.finish(frame) }
+}
+
+/// `data` with its one occurrence of `old` replaced by `new`.
+private func replacing(_ old: Data, with new: Data, in data: Data) throws -> Data {
+  let range = try #require(data.range(of: old))
+  #expect(data[range.upperBound...].range(of: old) == nil, "more than one occurrence")
+  var replaced = data
+  replaced.replaceSubrange(range, with: new)
+  return replaced
+}
+
 // MARK: - The finish, at the responder
 
 @Test(.timeLimit(.minutes(1))) func aFinishWithAWrongTranscriptIsRefused() throws {
