@@ -38,6 +38,14 @@ Recommended repository settings: private visibility, a ruleset requiring pull re
 
 *To be written.* The node bootstrap (macOS setup, FileVault, Touch ID keyboard, time sync, hardening, RDMA for cluster mode) is outlined in [Operations](operations.md).
 
+### Time sync
+
+Keep network time on for every node: in System Settings, General, Date & Time, turn on "Set time and date automatically". Every signed object is judged against the verifier's clock within 120 s either way. The coordinator also gives no new work to a node whose clock is certainly more than `clock_offset_refuse_milliseconds` (5 s by default) off its own, and a worker takes none while its own estimate is that far off. So a node with network time off works until it drifts, and then sits idle until its clock is corrected.
+
+Where your time service offers authenticated time, Network Time Security ([RFC 8915](https://www.rfc-editor.org/rfc/rfc8915)), use it: it stops someone on the network from moving a node's clock. Cerebryte runs without it, because its own clock checks bound how far a moved clock can mislead a node.
+
+How the engine judges time, and what each clock state means, is in [Time sync](operations.md#time-sync) and [Clock offset limits](operations.md#clock-offset-limits). Node setup does not yet check that network time is on.
+
 ## 4. Install the engine
 
 *To be written (M0).* Until signed and notarized releases arrive in M2, you build the engine yourself on one Mac and copy it to the others. Nodes that only run the engine do not need Xcode.
