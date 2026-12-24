@@ -71,6 +71,14 @@ The device enrolls through the same ceremony as a node ([enrollment.md](spec/enr
 cerebryte enroll --bundle - --id <id> < bundle-from-the-authority   # or --bundle <owner-only file>
 ```
 
+In a development fleet the bundle can be piped straight from the authority, under a random id that the shell keeps and gives to both ([Getting started](getting-started.md#use-the-fleet-from-an-operator-device)):
+
+```sh
+id=$(cerebryte-dev enrollment random-id)
+cerebryte-dev enrollment token --dir <fleet> --kind operator-device --id "$id" --tier routine --send \
+  | cerebryte enroll --bundle - --id "$id"
+```
+
 Without `--coordinator`, `enroll` sends to the address the bundle names, which the authority wrote into it when it issued the token. An address with no scheme, such as `192.0.2.10:23732`, is taken as `http://192.0.2.10:23732`. It must pass the same rules as `--coordinator` ([Options](#options-every-command-takes)): a bundle address that is a name, such as `localhost`, or any other form `--coordinator` refuses, stops `enroll` with exit code 2 before anything is sent or created:
 
 ```text
@@ -96,7 +104,7 @@ cerebryte: coordinator: sending to <url>, the default
 
 With `--json` that line is `{"coordinator":"<url>","coordinator_source":"bundle"}`, still on standard error, with `option`, `saved` or `default` in place of `bundle`.
 
-`--id` is the id the token grants, which the authority shows when it issues the token. Every session hello shows it to anyone who can see the hello, such as a relay, so it should tell nothing about the device: unless given one, the development authority issues the token for a random id ([enrollment.md](spec/enrollment.md#token)). `enroll` makes the identity key in this Mac's Secure Enclave, with no access condition, unless given `--software-key`. It reports the words as compared remotely unless given `--confirmed-at-console`. Either a software key or a remote confirmation keeps the approval under the [ceiling](spec/enrollment.md#ceiling), so in a development fleet issue the token with `--tier routine`. Once the coordinator holds the request, `enroll` prints:
+`--id` is the id the token grants. It is readable by others: every session hello shows it to anyone who can see the hello, such as a relay, and the rosters show it, with the device's owner, device class and labels, to anyone who can see a direct connection's traffic outside a session ([session.md](spec/session.md)). So it should tell nothing about the device: draw it with `cerebryte-dev enrollment random-id` in a development fleet. An id that describes the device is for local development only ([enrollment.md](spec/enrollment.md#token)). A mistyped id is refused at the authority, which shows the id the token is for. `enroll` makes the identity key in this Mac's Secure Enclave, with no access condition, unless given `--software-key`. It reports the words as compared remotely unless given `--confirmed-at-console`. Either a software key or a remote confirmation keeps the approval under the [ceiling](spec/enrollment.md#ceiling), so in a development fleet issue the token with `--tier routine`. Once the coordinator holds the request, `enroll` prints:
 
 ```text
 Request <request id> is waiting for approval. Compare these words with the authority's:
