@@ -1,7 +1,7 @@
 import CerebryteScrape
 
-/// The control API listener's connection limit, its bound on a connection's idle time and its deadline for reading a
-/// request, and the descriptors the coordinator holds back beside its listeners (docs/operations.md, "Connection limits"), each a `serve` setting with
+/// The control API listener's connection limit, its bounds on a connection's idle time and on how long its answers
+/// may stall, its deadline for reading a request, and the descriptors the coordinator holds back beside its listeners (docs/operations.md, "Connection limits"), each a `serve` setting with
 /// a range.
 public struct ConnectionSettings: Equatable, Sendable {
   /// A setting's name, as `serve` and the log write it, and its range.
@@ -24,16 +24,20 @@ public struct ConnectionSettings: Equatable, Sendable {
   /// is not idle. Well above the workers' 15 s heartbeat interval, so a worker's connection is not closed just as
   /// the worker sends its next heartbeat on it.
   public var idleSeconds: Int64 = 30
+  /// Seconds the control API's listener lets bytes of a connection's answers wait with none of them sent; past them
+  /// it closes the connection. A client that keeps reading, however slowly, is not cut off by it.
+  public var writeStallSeconds: Int64 = 30
 
   public init() {}
 
-  public static let settings: [Setting] = [connectionsLimit, reserve, requestRead, idle]
+  public static let settings: [Setting] = [connectionsLimit, reserve, requestRead, idle, writeStall]
 
   static let connectionsLimit = Setting(name: "connections_max", range: 16...4_096, keyPath: \.maximum)
   static let reserve = Setting(
     name: "descriptors_reserved", range: 32...1_024, keyPath: \.descriptorsReserved)
   static let requestRead = Setting(name: "request_read_seconds", range: 1...60, keyPath: \.requestReadSeconds)
   static let idle = Setting(name: "connection_idle_seconds", range: 1...60, keyPath: \.idleSeconds)
+  static let writeStall = Setting(name: "write_stall_seconds", range: 1...60, keyPath: \.writeStallSeconds)
 
   /// A setting outside its range.
   public struct OutOfRange: Error, Equatable, CustomStringConvertible {

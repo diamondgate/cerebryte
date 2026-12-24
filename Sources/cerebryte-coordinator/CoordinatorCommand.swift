@@ -321,6 +321,13 @@ struct Serve: AsyncParsableCommand {
 
   @Option(
     help: """
+      Seconds the control API's listener lets bytes of a connection's answers wait with none of them sent; past \
+      them it closes the connection. A client that keeps reading, however slowly, is not cut off. From 1 to 60.
+      """)
+  var writeStallSeconds = ConnectionSettings().writeStallSeconds
+
+  @Option(
+    help: """
       Requests one identity has answered a minute at most, inside a session or a directory read outside one; past \
       it, each is refused rate_limited. From 60 to 6000.
       """)
@@ -360,6 +367,13 @@ struct Serve: AsyncParsableCommand {
     help: "Connections the scrape listener holds open at most; past it, new ones wait until one closes.")
   var metricsScrapeConnectionsMax = ScrapeSettings().connectionsMaximum
 
+  @Option(
+    help: """
+      Seconds the scrape listener lets bytes of a connection's answers wait with none of them sent; past them it \
+      closes the connection.
+      """)
+  var metricsScrapeWriteStallSeconds = ScrapeSettings().writeStallSeconds
+
   @Option(help: "Log clock_reset_refused at most once within this long for each reason, in seconds.")
   var clockResetRefusalLogWindowSeconds = CoordinatorServer.defaultClockResetRefusalLogWindow
 
@@ -377,6 +391,7 @@ struct Serve: AsyncParsableCommand {
     settings.cacheSeconds = metricsScrapeCacheSeconds
     settings.refusalLogWindowSeconds = metricsScrapeRefusalLogWindowSeconds
     settings.connectionsMaximum = metricsScrapeConnectionsMax
+    settings.writeStallSeconds = metricsScrapeWriteStallSeconds
     return settings
   }
 
@@ -419,6 +434,7 @@ struct Serve: AsyncParsableCommand {
     settings.descriptorsReserved = descriptorsReserved
     settings.requestReadSeconds = requestReadSeconds
     settings.idleSeconds = connectionIdleSeconds
+    settings.writeStallSeconds = writeStallSeconds
     return settings
   }
 
