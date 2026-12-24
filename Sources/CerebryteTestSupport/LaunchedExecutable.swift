@@ -60,13 +60,22 @@ public final class LaunchedExecutable {
     process.standardOutput = output
     process.standardError = output
     kept = Kept(keeping)
-    // The handler holds `kept` until the process has exited, however soon this object is released.
-    process.terminationHandler = { [exit, kept] process in
+    // The handler holds `keeping` until the process has exited, however soon this object is released.
+    let heldUntilExit = HeldUntilExit(kept)
+    _ = waitsForExitsAtExit
+    unreportedExits.enter()
+    process.terminationHandler = { [exit] process in
       try? lifeline.fileHandleForWriting.close()
       exit.record(process.terminationStatus)
-      withExtendedLifetime(kept) {}
+      heldUntilExit.release()
+      unreportedExits.leave()
     }
-    try process.run()
+    do {
+      try process.run()
+    } catch {
+      unreportedExits.leave()
+      throw error
+    }
   }
 
   deinit {
@@ -191,7 +200,7 @@ public final class LaunchedExecutable {
 /// the pipe on standard input to its end, then kills its parent, if it still has the one it started under. The end
 /// comes when the test process dies, or, after the executable has exited and the watchdog has another parent, when
 /// the test process closes the pipe. The executable itself gets `/dev/null` as standard input.
-private let endingWithItsParent = """
+package let endingWithItsParent = """
   exec 3<&0 0</dev/null
   (
     exec >/dev/null 2>&1
@@ -209,6 +218,29 @@ private struct Kept: @unchecked Sendable {
 
   init(_ object: AnyObject?) { self.object = object }
 }
+
+/// What the termination handler holds, and releases itself, so that it is released by the time the exit counts as
+/// reported, whenever the handler is.
+private final class HeldUntilExit: Sendable {
+  private let kept: Mutex<Kept?>
+
+  init(_ kept: Kept) { self.kept = Mutex(kept) }
+
+  func release() {
+    let released = kept.withLock { $0.take() }
+    withExtendedLifetime(released) {}
+  }
+}
+
+/// The launched processes whose exit has not been reported yet.
+private let unreportedExits = DispatchGroup()
+
+/// Keeps this process from exiting before the exits are reported: a process released just before, as by the last
+/// test to finish, would otherwise leave what it was given to keep, such as its state directory, behind. It was
+/// killed on release, so the wait is short; the bound is for one a test never released.
+private let waitsForExitsAtExit: Void = {
+  _ = atexit { _ = unreportedExits.wait(timeout: .now() + 5) }
+}()
 
 /// The exit of a launched process, recorded once by its termination handler. Tasks wait for it without holding a
 /// thread, so nothing waits on the run loop of the thread that launched the process.
