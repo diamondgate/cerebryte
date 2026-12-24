@@ -7,12 +7,12 @@
 #endif
 
 /// The addresses this host's interfaces hold, as getifaddrs reads them: those a listener can be bound to, and the
-/// broadcast addresses, which a listener bound to would hear nothing meant for it.
+/// broadcast addresses, which say why an address none holds is refused.
 public struct InterfaceAddresses: Equatable, Sendable {
   /// The addresses of the interfaces that are up, but an IPv6 address with a zone, such as a link-local one, which is
   /// bound only with its zone id.
   public let held: [AddressLiteral]
-  /// The broadcast addresses of the interfaces that broadcast.
+  /// The broadcast addresses of the interfaces that broadcast: on a /32, the interface's own address.
   public let broadcast: [AddressLiteral]
 
   public init(held: [AddressLiteral], broadcast: [AddressLiteral]) {

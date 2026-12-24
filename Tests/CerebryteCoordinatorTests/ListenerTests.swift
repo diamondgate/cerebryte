@@ -72,9 +72,10 @@ func anythingButOneAddressOfOneHostIsRefused(host: String, reason: CoordinatorSe
   }
 }
 
-/// An address of one host is listened on only when an interface of the Mac holds it and it is no network's broadcast
-/// address: a listener bound to one it does not hold fails to start, and one bound to a broadcast address hears
-/// nothing meant for it.
+/// An address of one host is listened on only when an interface of the Mac holds it: a listener bound to one it does
+/// not hold fails to start, and one bound to a network's broadcast address, which no interface holds, hears nothing
+/// meant for it. An address on a /32, whose interface gives it as its own broadcast address too, is the Mac's own all
+/// the same, and is listened on.
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
@@ -83,14 +84,16 @@ func anythingButOneAddressOfOneHostIsRefused(host: String, reason: CoordinatorSe
   ])
 func anAddressNoInterfaceHoldsIsRefused(host: String, reason: CoordinatorServer.RefusedHost.Reason) throws {
   let interfaces = InterfaceAddresses(
-    held: try ["10.0.0.8", "10.0.0.255", "127.0.0.1", "2001:db8::10"].map {
+    held: try ["10.0.0.8", "198.51.100.7", "127.0.0.1", "2001:db8::10"].map {
       try #require(AddressLiteral($0))
     },
-    broadcast: [try #require(AddressLiteral("10.0.0.255"))])
+    broadcast: try ["10.0.0.255", "198.51.100.7"].map { try #require(AddressLiteral($0)) })
   #expect(throws: CoordinatorServer.RefusedHost(host: host, reason: reason)) {
     try CoordinatorServer.ListenerHost(host, interfaces: interfaces)
   }
-  #expect(try CoordinatorServer.ListenerHost("10.0.0.8", interfaces: interfaces).scope == .direct)
+  for held in ["10.0.0.8", "198.51.100.7"] {
+    #expect(try CoordinatorServer.ListenerHost(held, interfaces: interfaces).scope == .direct, "\(held)")
+  }
 }
 
 /// This Mac's own interfaces, read as they are: its loopback address is held, a documentation address and a

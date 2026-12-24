@@ -29,8 +29,11 @@ extension CoordinatorServer {
       }
       guard !literal.isUnspecified else { throw RefusedHost(host: host, reason: .everyInterface) }
       guard literal.isOneHost else { throw RefusedHost(host: host, reason: .notOneHost) }
-      guard !interfaces.broadcast.contains(literal) else { throw RefusedHost(host: host, reason: .broadcast) }
-      guard interfaces.held.contains(literal) else { throw RefusedHost(host: host, reason: .notHeld) }
+      // Held first: an address on a /32, whose interface gives it as its own broadcast address, is unicast all the
+      // same, and a network's broadcast address is never an interface's own. The list only names the refusal.
+      guard interfaces.held.contains(literal) else {
+        throw RefusedHost(host: host, reason: interfaces.broadcast.contains(literal) ? .broadcast : .notHeld)
+      }
       self.host = host
       scope = literal.isLoopback ? .loopback : .direct
     }
@@ -48,7 +51,7 @@ extension CoordinatorServer {
       /// Not the address of one host: in 0.0.0.0/8, multicast, the IPv4 broadcast address, or an IPv4 address written
       /// as IPv6.
       case notOneHost
-      /// The broadcast address of one of this host's networks, which every host on it hears.
+      /// The broadcast address of one of this host's networks, which every host on it hears, held by no interface.
       case broadcast
       /// An address no interface of this host that is up holds, or a link-local one, which it holds only with a zone.
       case notHeld
