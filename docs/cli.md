@@ -149,7 +149,7 @@ The device has no presence key, so its grants are used without a touch. A reques
 | `--wait` | off | Poll the job every 2 s until it succeeds, fails, is canceled, expires or has an unknown outcome, then print it as `status` does |
 | `--poll-retries` | 3 | While waiting, how many times in a row a poll that got no answer, or did not reach the coordinator, is asked again, 2 s apart, 0 to 10. A read changes nothing, so asking again is safe; the job is never signed or sent again |
 
-`--wait` gives up once the job could no longer be running: past its spec's expiry (an hour after it is signed), its maximum runtime and 600 s more, the coordinator's runtime grace and as long again for its sweep and the worker's report. It then ends with exit code 5 and ``wait_ended: job <id> was submitted, but had not ended by <time>, when it could no longer be running; see it with `cerebryte status <id>` ``. A wait stopped some other way ends with `wait_stopped`, naming the job too.
+`--wait` gives up once the job could no longer be running, the same bound [pruning](#job-specs-kept) keeps the spec's record to: past the spec's `expires_at` (an hour after it is signed) plus 480 s, plus its `max_runtime_seconds`, plus 300 s. Were that sum past the end of the integers, the wait would have no deadline, and would end only as the job does or as it is stopped. It then ends with exit code 5 and ``wait_ended: job <id> was submitted, but had not ended by <time>, when it could no longer be running; see it with `cerebryte status <id>` ``. A wait stopped some other way ends with `wait_stopped`, naming the job too.
 
 The job is sealed before it is signed, so that only the nodes that may run it can read its payload ([sealed-box.md](spec/sealed-box.md)):
 

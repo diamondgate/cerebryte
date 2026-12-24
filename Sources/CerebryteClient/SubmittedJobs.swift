@@ -14,12 +14,11 @@ public struct SubmittedJobs: Sendable {
   /// slow.
   public static let pruneBatch = 256
 
-  /// How long past its spec's expiry, by this client's clock as it prunes, a worker may still begin a job: the 120 s
-  /// clock tolerance past which a worker never begins one (docs/spec/worker.md, "Running an attempt"); 240 s more by
-  /// the coordinator's clock, for a worker whose clock is that far behind it as its heartbeat is still taken
-  /// (docs/spec/job-queue.md, "Fencing"); and 120 s more for this client's clock, which is at most that far ahead of
-  /// the coordinator's: the caller prunes only in a session it has opened, and the coordinator refuses a session
-  /// hello issued further ahead (`not_yet_valid`).
+  /// How long past its spec's expiry, by this client's clock in a session it has opened, a worker may still begin a
+  /// job: the 120 s clock tolerance past which a worker never begins one (docs/spec/worker.md, "Running an attempt");
+  /// 240 s more by the coordinator's clock, for a worker whose clock is that far behind it as its heartbeat is still
+  /// taken (docs/spec/job-queue.md, "Fencing"); and 120 s more for this client's clock, which is at most that far ahead
+  /// of the coordinator's, which refuses a session hello issued further ahead (`not_yet_valid`).
   static let latestStartPastExpiry: Int64 = 480
   /// The coordinator's default runtime grace (docs/spec/job-queue.md, "Runtime deadline"), as a margin: the worker
   /// itself stops a run at its maximum runtime.
@@ -95,8 +94,9 @@ public struct SubmittedJobs: Sendable {
 
   /// The last second the job of `spec` could still run: no worker begins it later than ``latestStartPastExpiry``
   /// past its expiry, nor runs it longer than its maximum runtime, plus the ``runtimeGrace``. Nil, for never, when
-  /// the spec does not parse or the sum is past the end of the integers.
-  static func lastRunningSecond(of spec: Data) -> Int64? {
+  /// the spec does not parse or the sum is past the end of the integers. Pruning keeps a record until then, and
+  /// `submit --wait` waits until then.
+  public static func lastRunningSecond(of spec: Data) -> Int64? {
     guard let object = try? SignedObject(parsing: spec),
       let body = try? StrictJSONBody.decode(JobSpecBody.self, from: object.body)
     else { return nil }

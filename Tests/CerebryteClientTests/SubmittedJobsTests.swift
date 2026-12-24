@@ -95,13 +95,17 @@ func aRecordWhoseTimesOverflowIsNeverPruned() throws {
   let late = try recordedSpec(in: scene.fleet, expiringAt: Int64.max - 100)
   let longest = try recordedSpec(
     in: scene.fleet, expiringAt: Int64.max - (1 << 53), maxRuntimeSeconds: (1 << 53) - 1)
+  let endless = try recordedSpec(in: scene.fleet, expiringAt: Fleet.start, maxRuntimeSeconds: Int64.max - 100)
   try jobs.record(late, at: 0)
   try jobs.record(longest, at: 0)
+  try jobs.record(endless, at: 0)
+  #expect(try runnableUntil(of: endless.jobID, in: scene.database) == .some(nil))
   #expect(try runnableUntil(of: late.jobID, in: scene.database) == .some(nil))
   #expect(try runnableUntil(of: longest.jobID, in: scene.database) == .some(nil))
   #expect(try jobs.prune(at: Int64.max, retainingFor: day) == 0)
   #expect(try jobs.spec(of: late.jobID) == late.signed)
   #expect(try jobs.spec(of: longest.jobID) == longest.signed)
+  #expect(try jobs.spec(of: endless.jobID) == endless.signed)
 
   let old = try recordedSpec(in: scene.fleet, expiringAt: Int64.min + 4_000)
   try jobs.record(old, at: Int64.min)
