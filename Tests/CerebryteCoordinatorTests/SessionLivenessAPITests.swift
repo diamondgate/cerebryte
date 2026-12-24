@@ -212,6 +212,36 @@ private func recent(_ store: SessionStore, _ session: InitiatorSession) throws -
   #expect(seen == [true, false, true, true, false, true])
 }
 
+/// A frame that does not open moves nothing: neither a copy of the last request nor one whose counter is not the next
+/// one makes the session's next request any more recent.
+@Test(.timeLimit(.minutes(1))) func aFrameThatDoesNotOpenIsNoEvidence() throws {
+  let scene = try SessionScene()
+  let monotonic = HandMonotonic()
+  let store = timedStore(scene, monotonic)
+  let handshake = try scene.initiator(as: Fleet.mac)
+  let (session, finish) = try handshake.accept(try store.open(handshake.hello, as: scene.identity))
+  guard case .opened = try store.receive(finish) else { throw SessionSceneError.unexpected("not opened") }
+  let request = SessionRequest(method: "GET", path: "/jobs")
+  let answered = try session.seal(request)
+  guard case .request(_, let exchange) = try store.receive(answered) else {
+    throw SessionSceneError.unexpected("no request")
+  }
+  _ = try session.open(
+    try store.respond(SessionResponse(status: 200), to: exchange, fallback: SessionResponse(status: 500)))
+  monotonic.advance(by: .seconds(200))
+  let next = try session.seal(request)
+  var wrongCounter = next
+  wrongCounter[Frame.headerCount - 1] ^= 0x7f
+  for refused in [answered, wrongCounter] {
+    #expect(throws: SessionRefusal.self) { try store.receive(refused) }
+  }
+  monotonic.advance(by: .seconds(100))
+  guard case .request(_, let late) = try store.receive(next) else {
+    throw SessionSceneError.unexpected("no request")
+  }
+  #expect(late.recent == false)
+}
+
 /// A session's first request is timed from before its accept was made, which its peer opened before it sealed the
 /// finish and the request: a finish that came late moves it no later.
 @Test(.timeLimit(.minutes(1))) func aSessionsFirstRequestIsTimedFromItsAccept() throws {
