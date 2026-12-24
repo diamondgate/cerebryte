@@ -409,7 +409,7 @@ import Testing
 func childOutputIsReadThoughTheGraceHasPassed(leftHeld: Bool) async throws {
   let tree =
     try leftHeld
-    ? ForkingChild(leavingTheSleeper: true, sleeping: 120, thenPrinting: "fake-token") : nil
+    ? ForkingChild(leavingTheSleeper: true, thenPrinting: "fake-token") : nil
   defer { tree?.killLeftovers() }
   let first = Atomic(true)
   let reading = ChildReading(exitGrace: .zero) { pid in
