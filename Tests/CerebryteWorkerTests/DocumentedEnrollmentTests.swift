@@ -11,7 +11,7 @@ import Testing
 // the network.
 
 /// The id `random-id` drew, the request it was sent as and the 12 words the device showed, from its output.
-private struct ShownRequest {
+struct ShownRequest {
   let id: String
   let requestID: String
   let lastSix: String
@@ -34,7 +34,7 @@ private struct ShownRequest {
 /// launched as the leader of its own process group, and every process of its pipelines is in that group: a shell
 /// released while it runs, as when a test fails, or not exited in time, is killed with its group, so that no
 /// pipeline it started is left running.
-private final class Shell {
+final class Shell {
   let process: LaunchedExecutable
 
   init(_ script: String, _ variables: [String: String], outputIn directory: TemporaryDirectory) throws {
@@ -65,7 +65,7 @@ private final class Shell {
 }
 
 /// `script` in a ``Shell``, run to its exit, which must be 0: what it wrote.
-private func ran(_ script: String, _ variables: [String: String]) async throws -> String {
+func ran(_ script: String, _ variables: [String: String]) async throws -> String {
   let directory = try TemporaryDirectory()
   let shell = try Shell(script, variables, outputIn: directory)
   let status = try await shell.exitStatus()
@@ -75,24 +75,29 @@ private func ran(_ script: String, _ variables: [String: String]) async throws -
 
 /// A development fleet made with `fleet init`, and its coordinator, running and holding the first roster, its
 /// checkpoint and the authority's prekey. `variables` names them to a shell: `F` the fleet directory, `C` the
-/// coordinator's state directory and `URL` its address.
-private struct ServedFleet {
+/// coordinator's state directory and `URL` its address. The coordinator listens on `host`, as `serve --host` takes it,
+/// or on its default address.
+struct ServedFleet {
   let root: TemporaryDirectory
   let coordinator: LaunchedExecutable
   let url: String
   let variables: [String: String]
 
-  init() async throws {
+  init(host: String? = nil) async throws {
     root = try TemporaryDirectory()
     let coordinatorState = try TemporaryDirectory()
     var variables = ["F": root.file("fleet"), "C": coordinatorState.path]
     _ = try await ran(#"cerebryte-dev fleet init --dir "$F" --coordinator-state-dir "$C""#, variables)
     coordinator = try LaunchedExecutable(
-      "cerebryte-coordinator", arguments: ["serve", "--state-dir", coordinatorState.path, "--port", "0"],
+      "cerebryte-coordinator",
+      arguments: ["serve", "--state-dir", coordinatorState.path, "--port", "0"]
+        + (host.map { ["--host", $0] } ?? []),
       outputIn: root, keeping: coordinatorState)
     let address = try #require(
       try await coordinator.lines { !$0.listeningAddresses.isEmpty }.listeningAddresses.first)
-    url = "http://\(address)"
+    // The server writes an IPv6 address without brackets, before its port.
+    let port = try #require(address.split(separator: ":").last)
+    url = host.map { "http://\($0.contains(":") ? "[\($0)]" : $0):\(port)" } ?? "http://\(address)"
     variables["URL"] = url
     _ = try await ran(
       """
@@ -230,7 +235,7 @@ private struct ServedFleet {
 
 /// The authority takes in the requests the coordinator holds and approves `shown`'s with the last six words it
 /// showed, typed on standard input.
-private func approve(_ shown: ShownRequest, _ variables: [String: String]) async throws {
+func approve(_ shown: ShownRequest, _ variables: [String: String]) async throws {
   var typed = variables
   typed["R"] = shown.requestID
   typed["WORDS"] = shown.lastSix

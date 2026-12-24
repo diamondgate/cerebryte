@@ -192,28 +192,47 @@ private struct RosterCarrier: Decodable {
   }
 }
 
-/// Every refused publication is logged and counted; only the queue decides which are raised.
-@Test(.timeLimit(.minutes(1))) func refusedPublicationsAreLoggedAndCounted() async throws {
+/// Every refused publication and directory read is counted, and logged at most once a minute per reason, with the
+/// refusals not logged since: anyone can send one, as often as they like. Only the queue decides which are raised.
+@Test(.timeLimit(.minutes(1))) func refusedPublicationsAndReadsAreLoggedOnceAMinutePerReason() async throws {
   let coordinator = try Coordinator()
   let log = CapturedLog()
-  try await coordinator.application(log: log).test(.router) { client in
-    for _ in 0..<100 {
-      let response = try await client.put("/roster", Data("junk".utf8))
-      #expect(response.status == .badRequest)
-    }
-    let response = try await client.put("/roster/checkpoint", Data("junk".utf8))
-    #expect(response.status == .badRequest)
+  let junk = Data("junk".utf8)
+  try await coordinator.application(log: log).test(.router) { client async throws in
+    for _ in 0..<100 { #expect(try await client.put("/roster", junk).status == .badRequest) }
+    for _ in 0..<3 { #expect(try await client.put("/roster/checkpoint", junk).status == .badRequest) }
+    for _ in 0..<5 { #expect(try await client.post("/directory", junk).status == .badRequest) }
+    let read = try coordinator.fleet.directoryRequest()
+    #expect(try await client.post("/directory", read).status == .ok)
+    #expect(try await client.post("/directory", read).status == .conflict)
+    coordinator.fleet.clock.advance(by: 60)
+    #expect(try await client.put("/roster", junk).status == .badRequest)
+    #expect(try await client.put("/roster/checkpoint", junk).status == .badRequest)
+    #expect(try await client.post("/directory", junk).status == .badRequest)
   }
-  let refused = log.all.filter { $0.1 == "roster_publication_refused" }
-  #expect(refused.count == 100)
-  #expect(refused.allSatisfy { $0.0 == .info && $0.2["reason"] == "malformed" })
-  #expect(log.all.filter { $0.1 == "roster_checkpoint_publication_refused" }.count == 1)
+  func lines(_ token: String) -> [[String?]] {
+    log.all.filter { $0.1 == token }.map { entry in
+      ["\(entry.0)", entry.2["reason"]?.description, entry.2["suppressed"]?.description]
+    }
+  }
+  #expect(
+    lines("roster_publication_refused") == [["info", "malformed", "0"], ["info", "malformed", "99"]])
+  #expect(
+    lines("roster_checkpoint_publication_refused") == [
+      ["info", "malformed", "0"], ["info", "malformed", "2"],
+    ])
+  #expect(
+    lines("directory_request_refused") == [
+      ["info", "malformed", "0"], ["info", "replayed", "0"], ["info", "malformed", "4"],
+    ])
   #expect(
     coordinator.queue.metrics.series(MetricCatalog.rosterRejectionsTotal) == [
-      ["source": "publish", "reason": "malformed"]: 100
+      ["source": "publish", "reason": "malformed"]: 101
     ])
   #expect(
     coordinator.queue.metrics.series(MetricCatalog.rosterCheckpointRejectionsTotal) == [
-      ["source": "publish", "reason": "malformed"]: 1
+      ["source": "publish", "reason": "malformed"]: 4
     ])
+  #expect(
+    coordinator.queue.metrics.value(MetricCatalog.directoryRequestsTotal, ["result": "refused"]) == 7)
 }

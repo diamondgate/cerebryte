@@ -164,22 +164,29 @@ extension JobQueue {
 
   /// Holds the authority's signed `enrollment-prekey` if it is the newest the coordinator has, and answers the one
   /// held. It must be the authority's alone and pass every check a device applies under the key the roster or the
-  /// fleet trust gives its signer.
-  public nonisolated func publishEnrollmentPrekey(_ encoded: Data) async throws(QueueRejection) -> HeldPrekey
-  {
-    let request = try gate.checkAuthority(
-      encoded, as: .enrollmentPrekey, body: EnrollmentPrekeyBody.self, audience: AuthorityPrekey.audience,
-      maximumLifetime: AuthorityPrekey.maximumLifetime)
-    guard
-      let key = Self.authorityKey(
-        of: request.object.header.signer, under: request.trust.roster, gate.roster.fleet,
-        at: wholeSeconds(gate.clock.now()))
-    else { throw .signersNotAuthorized }
-    do {
-      _ = try AuthorityPrekey.verify(encoded, key: key, fleetID: gate.roster.fleet.fleetID, clock: gate.clock)
-    } catch {
-      throw .enrollmentPrekey(error)
+  /// fleet trust gives its signer. Every enrollment operation the authority signs comes outside a session, where
+  /// `admission` bounds the checks of its signatures, both of them here.
+  public nonisolated func publishEnrollmentPrekey(
+    _ encoded: Data, outsideASession admission: (any OutsideSessionAdmission)? = nil
+  ) async throws(QueueRejection) -> HeldPrekey {
+    let check = { [gate] () throws(QueueRejection) -> CheckedAuthorityRequest<EnrollmentPrekeyBody> in
+      let request = try gate.checkAuthority(
+        encoded, as: .enrollmentPrekey, body: EnrollmentPrekeyBody.self, audience: AuthorityPrekey.audience,
+        maximumLifetime: AuthorityPrekey.maximumLifetime)
+      guard
+        let key = Self.authorityKey(
+          of: request.object.header.signer, under: request.trust.roster, gate.roster.fleet,
+          at: wholeSeconds(gate.clock.now()))
+      else { throw .signersNotAuthorized }
+      do throws(AuthorityRejection) {
+        _ = try AuthorityPrekey.verify(
+          encoded, key: key, fleetID: gate.roster.fleet.fleetID, clock: gate.clock)
+      } catch {
+        throw .enrollmentPrekey(error)
+      }
+      return request
     }
+    let request = try verifying(.publishEnrollmentPrekey, by: admission, check)
     return try await publishEnrollmentPrekey(request)
   }
 
@@ -249,13 +256,16 @@ extension JobQueue {
   // MARK: Tokens
 
   /// Opens the request slot an `enrollment-token` announces, for `tokenID`, until the announcement expires; a slot
-  /// open already is answered as it is.
+  /// open already is answered as it is. `admission` bounds the check of its signatures.
   public nonisolated func openEnrollmentToken(
-    _ encoded: Data, tokenID: UUID
+    _ encoded: Data, tokenID: UUID, outsideASession admission: (any OutsideSessionAdmission)? = nil
   ) async throws(QueueRejection) -> EnrollmentSlot {
-    let request = try gate.checkAuthority(
-      encoded, as: .enrollmentToken, body: EnrollmentTokenBody.self, audience: EnrollmentRouting.audience,
-      maximumLifetime: EnrollmentRouting.tokenLifetime)
+    let check = { [gate] () throws(QueueRejection) -> CheckedAuthorityRequest<EnrollmentTokenBody> in
+      try gate.checkAuthority(
+        encoded, as: .enrollmentToken, body: EnrollmentTokenBody.self, audience: EnrollmentRouting.audience,
+        maximumLifetime: EnrollmentRouting.tokenLifetime)
+    }
+    let request = try verifying(.openEnrollmentToken, by: admission, check)
     guard request.body.tokenID == tokenID else { throw .pathBodyMismatch }
     return try await openEnrollmentToken(request)
   }
@@ -370,13 +380,16 @@ extension JobQueue {
   }
 
   /// Answers an `enrollment-pending` with every request held whose slot has not expired and that has no response
-  /// yet, oldest first. The object is recorded against replay.
+  /// yet, oldest first. The object is recorded against replay. `admission` bounds the check of its signatures.
   public nonisolated func pendingEnrollmentRequests(
-    _ encoded: Data
+    _ encoded: Data, outsideASession admission: (any OutsideSessionAdmission)? = nil
   ) async throws(QueueRejection) -> [HeldEnrollmentRequest] {
-    let request = try gate.checkAuthority(
-      encoded, as: .enrollmentPending, body: EnrollmentPendingBody.self, audience: EnrollmentRouting.audience,
-      maximumLifetime: EnrollmentRouting.pendingLifetime)
+    let check = { [gate] () throws(QueueRejection) -> CheckedAuthorityRequest<EnrollmentPendingBody> in
+      try gate.checkAuthority(
+        encoded, as: .enrollmentPending, body: EnrollmentPendingBody.self,
+        audience: EnrollmentRouting.audience, maximumLifetime: EnrollmentRouting.pendingLifetime)
+    }
+    let request = try verifying(.listPendingEnrollmentRequests, by: admission, check)
     return try await pendingEnrollmentRequests(request)
   }
 
@@ -401,13 +414,17 @@ extension JobQueue {
   // MARK: Responses
 
   /// Holds the authority's signed `enrollment-response` for the request it names, `requestID`, until it expires.
+  /// `admission` bounds the check of its signatures.
   public nonisolated func storeEnrollmentResponse(
-    _ encoded: Data, requestID: UUID
+    _ encoded: Data, requestID: UUID, outsideASession admission: (any OutsideSessionAdmission)? = nil
   ) async throws(QueueRejection) -> EnrollmentResponseStorage {
-    let request = try gate.checkAuthority(
-      encoded, as: .enrollmentResponse, body: EnrollmentResponseBody.self,
-      audience: EnrollmentResponse.audience,
-      maximumLifetime: EnrollmentResponse.maximumLifetime)
+    let check = { [gate] () throws(QueueRejection) -> CheckedAuthorityRequest<EnrollmentResponseBody> in
+      try gate.checkAuthority(
+        encoded, as: .enrollmentResponse, body: EnrollmentResponseBody.self,
+        audience: EnrollmentResponse.audience,
+        maximumLifetime: EnrollmentResponse.maximumLifetime)
+    }
+    let request = try verifying(.storeEnrollmentResponse, by: admission, check)
     guard request.body.requestID == requestID else { throw .pathBodyMismatch }
     return try await storeEnrollmentResponse(request)
   }

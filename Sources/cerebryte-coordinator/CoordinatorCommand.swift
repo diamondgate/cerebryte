@@ -123,7 +123,13 @@ struct Serve: AsyncParsableCommand {
 
   @OptionGroup var clockGuard: ClockGuardOptions
 
-  @Option(help: "Address to listen on: a loopback address only, in 127.0.0.0/8 or ::1.")
+  @Option(
+    help: """
+      The one address to listen on, an IP address an interface of this Mac that is up holds, written out: a \
+      loopback address, such as 127.0.0.1 or ::1, or one beyond loopback, such as 192.0.2.10 or 2001:db8::10. \
+      Names, localhost among them, wildcards (0.0.0.0, ::), multicast and broadcast addresses, IPv4 addresses \
+      written as IPv6, zone ids, and addresses no interface holds, link-local ones among them, are refused.
+      """)
   var host = CoordinatorServer.defaultHost
 
   @Option(help: "Port to listen on.")
@@ -351,9 +357,9 @@ struct Serve: AsyncParsableCommand {
 
   @Option(
     help: """
-      Checks of signatures nothing has authenticated yet run at once at most: a hello's, and outside a session a \
-      directory read's or a roster's, roster checkpoint's or clock reset's; past it, each is refused \
-      verification_busy. Twice the active cores by default. From 1 to 256.
+      Checks of signatures nothing has authenticated yet run at once at most: a hello's, an enrollment operation's \
+      the authority signs, and outside a session a directory read's or a roster's, roster checkpoint's or clock \
+      reset's; past it, each is refused verification_busy. Twice the active cores by default. From 1 to 256.
       """)
   var verificationsMax = RateLimitSettings().verificationsMaximum
 
@@ -467,8 +473,10 @@ struct Serve: AsyncParsableCommand {
         "Going back to an older engine"
         """)
     }
-    guard CoordinatorServer.isLoopback(host) else {
-      throw ValidationError(CoordinatorServer.NonLoopbackHost(host: host).description)
+    do {
+      _ = try CoordinatorServer.ListenerHost(host)
+    } catch {
+      throw ValidationError(error.description)
     }
     try Self.check(
       "enrollment_alert_window_seconds", enrollmentAlertWindowSeconds, JobQueue.enrollmentLogWindowRange)

@@ -2,7 +2,7 @@
 
 How to get from nothing to a built and tested checkout of the engine. For standing up a fleet, continue with [Deployment](deployment.md).
 
-Status: the engine is at its first milestone (M0). What exists today builds, tests and runs a coordinator with its job queue and API, which stores the rosters published to it and delivers them to nodes, a worker agent that claims, verifies and runs the built-in diagnostic task, and the `cerebryte` command-line client, which submits and follows jobs from an operator device over encrypted sessions. Workers, the coordinator and operator devices join a fleet by enrollment, approved for now only by the development tooling's authority, so the only fleet you can set up is an insecure development fleet, on one Mac. This page grows with each milestone.
+Status: the engine is at its first milestone (M0). What exists today builds, tests and runs a coordinator with its job queue and API, which stores the rosters published to it and delivers them to nodes, a worker agent that claims, verifies and runs the built-in diagnostic task, and the `cerebryte` command-line client, which submits and follows jobs from an operator device over encrypted sessions. Workers, the coordinator and operator devices join a fleet by enrollment, approved for now only by the development tooling's authority, so the only fleet you can set up is an insecure development fleet, whose authority runs on the coordinator's Mac. Workers and operator devices can run there, or on other Macs that reach the coordinator ([below](#reach-the-coordinator-from-another-mac)). This page grows with each milestone.
 
 ## Prerequisites
 
@@ -113,7 +113,7 @@ swift run cerebryte-dev checkpoint sign --dir "$F" --roster "$F/roster-2.cbo" --
 
 A checkpoint is valid for 10 minutes after signing, so sign it just before publishing it. Without a current checkpoint, the coordinator logs `roster_stale` warnings; it still serves requests.
 
-The coordinator listens on the loopback address by default, and on loopback only: `--host` takes another loopback address, such as `::1`, and `--port` another port. The state directory's rules, the trust file and restoring from a snapshot are in [Operations](operations.md#coordinator-state).
+The coordinator listens on the loopback address by default. `--host` takes another address of this Mac, written out: another loopback address, such as `::1`, or one beyond loopback, for other Macs to reach it ([below](#reach-the-coordinator-from-another-mac)). `--port` takes another port. The state directory's rules, the trust file and restoring from a snapshot are in [Operations](operations.md#coordinator-state).
 
 To let a scraper on this Mac read the coordinator's metrics, start it with `--metrics-listen`, a loopback address and port. On its first start with it, the coordinator writes a token to `metrics-scrape-token` in the state directory, mode 0600, and every scrape must present it. The header is read from a file descriptor here, so the token appears in no process listing:
 
@@ -135,6 +135,8 @@ The coordinator enrolls too, as a node of its own bound to the built-in `coordin
 F="$HOME/cerebryte-dev-fleet"
 swift run cerebryte-dev enrollment prekey --dir "$F" --send
 ```
+
+`--send` hands each signed object to the coordinator and fails the command on any refusal but one. While the coordinator runs as many signature checks as it allows, it refuses an object 503 `verification_busy` before checking it, and `--send` sends the same bytes again, up to three times, after the `Retry-After` the refusal gives, from one second to five ([Operations](operations.md#the-cap-on-verifications)).
 
 Then issue a token for the coordinator and hand the bundle to it, on its own state directory. Give every device a random id: `enrollment random-id` prints one, alone on standard output, so that the shell keeps it and gives the same id to the token and to the device's `enroll`, and the bundle can be piped from one to the other. A roster id is readable by others: session hellos show it to anyone who can see them, such as a relay, and the rosters, which travel in the clear outside a session, show it to anyone who can see a direct connection's traffic, with each identity's owner, device class, labels and roles ([session.md](spec/session.md)). So keep anything you would not show there out of all of them. An id of your own that describes the device, such as `coordinator-1`, is for local development only. `enrollment token` without `--id` also issues the token for a random id, which it shows on standard error, but then the id must be carried to the device by hand.
 
@@ -179,7 +181,7 @@ swift run cerebryte-dev enrollment approve --dir "$F" --request <request id> --s
 
 Approval writes the next roster, which lists the node, its checkpoint and the response, and publishes them in that order. The worker adopts the response: it logs `roster_adopted` with `source` `enrollment` and `enrollment_completed`, writes `fleet-trust.json` and starts. `enrollment deny --request <request id>` refuses a request instead. No answer is sent: the worker ends its enrollment (`request_not_held` or `enrollment_expired`) once the coordinator no longer holds the request or its window has passed. Without `--send`, these commands write the files and you publish them with `curl` (`PUT /enrollment/authority`, `PUT /enrollment/tokens/<token id>`, `PUT /roster`, `PUT /roster/checkpoint`, `PUT /enrollment/requests/<request id>/response`); `pending` then lists only the requests already taken in. The authority's ledger and record live in the fleet directory ([Operations](operations.md#enrollment)).
 
-It then logs `worker_started` with its capacity net of the [system reserve](scheduling.md#reserves), `roster_adopted` with `source` `directory` or `heartbeat` for each later roster it takes from the coordinator, `session_opened` once each of its two sessions with the coordinator opens, with `session` `control` for its heartbeats, starts, results, prekeys and reports and `claim` for its claims ([worker.md](spec/worker.md#sessions)), and `prekey_created` and `prekey_published`: its first prekey, which submitters seal jobs to ([worker.md](spec/worker.md#prekeys)). It keeps the private prekey in `prekeys/` in its state directory. It claims work, and opens its sessions, only while it holds a checkpoint for its roster within a day, and adopts a checkpoint only while it is valid: if the worker starts more than 10 minutes after the checkpoint was published, sign and publish a new one. The worker reaches the coordinator at `http://127.0.0.1:23732` unless given `--coordinator`, which takes an IP address; for now the coordinator listens on a loopback address only, so that is one of this Mac. It stops on Ctrl-C or SIGTERM; what it was running is settled when it starts again ([worker.md](spec/worker.md#restarts)).
+It then logs `worker_started` with its capacity net of the [system reserve](scheduling.md#reserves), `roster_adopted` with `source` `directory` or `heartbeat` for each later roster it takes from the coordinator, `session_opened` once each of its two sessions with the coordinator opens, with `session` `control` for its heartbeats, starts, results, prekeys and reports and `claim` for its claims ([worker.md](spec/worker.md#sessions)), and `prekey_created` and `prekey_published`: its first prekey, which submitters seal jobs to ([worker.md](spec/worker.md#prekeys)). It keeps the private prekey in `prekeys/` in its state directory. It claims work, and opens its sessions, only while it holds a checkpoint for its roster within a day, and adopts a checkpoint only while it is valid: if the worker starts more than 10 minutes after the checkpoint was published, sign and publish a new one. The worker reaches the coordinator at `http://127.0.0.1:23732` unless given `--coordinator`, which takes an IP address: one of this Mac's, or the one address the coordinator listens on beyond loopback. It stops on Ctrl-C or SIGTERM; what it was running is settled when it starts again ([worker.md](spec/worker.md#restarts)).
 
 The worker counts what it does in metrics of its own, and sends them to the coordinator every minute, signed ([Operations](operations.md#worker-metrics)). To let a scraper on this Mac read them from the worker itself, start it with `--metrics-listen` on a port of its own; it writes its own token to `metrics-scrape-token` in its state directory:
 
@@ -257,6 +259,16 @@ swift run cerebryte tui
 ```
 
 With an `ant` sign-in or `ANTHROPIC_API_KEY` set, skip the first command ([order](tui.md#credentials)). After each rebuild, macOS asks again to allow access to the stored key.
+
+## Reach the coordinator from another Mac
+
+Above, everything reaches the coordinator over loopback, on its own Mac. To run a worker or an operator device on another Mac, start the coordinator on one address of its Mac instead, written out, here `192.0.2.10` (use one of your Mac's own):
+
+```sh
+swift run cerebryte-coordinator --state-dir "$HOME/cerebryte-state" --host 192.0.2.10
+```
+
+It logs `listener_started` with `scope` `direct`, and listens there alone: nothing reaches it over loopback now. A name such as `localhost`, a wildcard such as `0.0.0.0` and a zone id are refused ([Operations](operations.md#coordinator-settings)). It answers exactly what it answers on loopback: sessions are required on either. Give the address to everything else. The development tooling on the coordinator's Mac sends to it with `--coordinator http://192.0.2.10:23732`, and a token issued that way names it in its bundle, so the device's `enroll` sends there. A worker on another Mac runs with `--coordinator http://192.0.2.10:23732`, and `cerebryte` there takes the same `--coordinator`. Carry each bundle to the other Mac yourself, as the secret it is, within its 10 minutes, and hand it to `enroll` there on standard input. Allowing the connections through the firewall, a fixed address for the coordinator's Mac, and what someone on the network can and cannot do are in [Deployment](deployment.md#the-coordinators-address).
 
 ## Repository layout
 

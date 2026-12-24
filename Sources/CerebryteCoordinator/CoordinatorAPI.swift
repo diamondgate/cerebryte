@@ -9,6 +9,7 @@ import Foundation
 import Logging
 import OpenAPIRuntime
 import ServiceLifecycle
+import Synchronization
 
 /// Implements the generated API protocol for the coordinator. Every handler maps the queue's typed
 /// outcomes onto the spec's responses; refusals become a `Problem` with a stable reason.
@@ -36,6 +37,8 @@ public struct CoordinatorAPI: APIProtocol {
   let limits: SignedRequestLimits
   /// Refuses outside a session each signed operation that must travel in one.
   let sessionRequirement: SessionRequirement
+  /// When a refused publication or directory read is logged.
+  let refusalLines: RefusalLines
   let logger: Logger
 
   public init(
@@ -66,6 +69,7 @@ public struct CoordinatorAPI: APIProtocol {
     let clockGuard = clock.clockGuard
     sessionRequirement = SessionRequirement(
       elapsed: { clockGuard.elapsed }, metrics: queue.metrics, logger: logger)
+    refusalLines = RefusalLines(elapsed: { clockGuard.elapsed })
     self.logger = logger
   }
 
@@ -357,7 +361,8 @@ extension CoordinatorAPI {
     await respond(.publishRoster, or: Operations.publishRoster.Output.default) {
       () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.rosterBodyLimit)
-      let publication = try await logged("roster_publication_refused") { () async throws(APIProblem) in
+      let publication = try await loggedOnceAMinute("roster_publication_refused") {
+        () async throws(APIProblem) in
         try await queued { try await queue.publishRoster(object, outsideASession: admission) }
       }
       if let roster = publication.adopted {
@@ -381,7 +386,8 @@ extension CoordinatorAPI {
     await respond(.publishRosterCheckpoint, or: Operations.publishRosterCheckpoint.Output.default) {
       () async throws(APIProblem) in
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
-      let state = try await logged("roster_checkpoint_publication_refused") { () async throws(APIProblem) in
+      let state = try await loggedOnceAMinute("roster_checkpoint_publication_refused") {
+        () async throws(APIProblem) in
         try await queued { try await queue.publishCheckpoint(object, outsideASession: admission) }
       }
       return .ok(.init(body: .json(Components.Schemas.RosterState(state))))
@@ -423,7 +429,8 @@ extension CoordinatorAPI {
   {
     await respond(.readDirectory, or: Operations.readDirectory.Output.default) {
       () async throws(APIProblem) in
-      let directory = try await logged("directory_request_refused") { () async throws(APIProblem) in
+      let directory = try await loggedOnceAMinute("directory_request_refused") {
+        () async throws(APIProblem) in
         let object = try await collect(input.body, upTo: Self.requestBodyLimit)
         return try await loggingRosterChange(of: Operations.readDirectory.id, objectType: .directoryRequest) {
           () async throws(APIProblem) in
@@ -551,7 +558,7 @@ extension CoordinatorAPI {
       let held = try await loggingRosterChange(
         of: Operations.publishEnrollmentPrekey.id, objectType: .enrollmentPrekey
       ) { () async throws(APIProblem) in
-        try await queued { try await queue.publishEnrollmentPrekey(object) }
+        try await queued { try await queue.publishEnrollmentPrekey(object, outsideASession: admission) }
       }
       return .ok(.init(body: .json(.init(prekey_id: held.prekeyID.lowercased, expires_at: held.expiresAt))))
     }
@@ -568,7 +575,9 @@ extension CoordinatorAPI {
         of: Operations.openEnrollmentToken.id, objectType: .enrollmentToken
       ) {
         () async throws(APIProblem) in
-        try await queued { try await queue.openEnrollmentToken(object, tokenID: tokenID) }
+        try await queued {
+          try await queue.openEnrollmentToken(object, tokenID: tokenID, outsideASession: admission)
+        }
       }
       if slot.opened {
         logger.info(
@@ -611,7 +620,7 @@ extension CoordinatorAPI {
       let pending = try await loggingRosterChange(
         of: Operations.listPendingEnrollmentRequests.id, objectType: .enrollmentPending
       ) { () async throws(APIProblem) in
-        try await queued { try await queue.pendingEnrollmentRequests(object) }
+        try await queued { try await queue.pendingEnrollmentRequests(object, outsideASession: admission) }
       }
       return .ok(.init(body: .json(.init(requests: pending.map { Base64EncodedData($0.envelope) }))))
     }
@@ -627,7 +636,9 @@ extension CoordinatorAPI {
       let storage = try await loggingRosterChange(
         of: Operations.storeEnrollmentResponse.id, objectType: .enrollmentResponse
       ) { () async throws(APIProblem) in
-        try await queued { try await queue.storeEnrollmentResponse(object, requestID: requestID) }
+        try await queued {
+          try await queue.storeEnrollmentResponse(object, requestID: requestID, outsideASession: admission)
+        }
       }
       if storage.stored {
         logger.info("enrollment_response_stored", metadata: ["request_id": "\(requestID.lowercased)"])
@@ -654,8 +665,6 @@ extension CoordinatorAPI {
 }
 
 extension CoordinatorAPI {
-  /// Logs a refused publication as `message` with its reason. The queue raises only those refused after their
-  /// signatures verified; this line is the trace of the rest (docs/operations.md, "Observability").
   /// Logs a refused enrollment request as `enrollment_request_refused`, once per reason per window, with the count
   /// not logged since: anyone may send one, as often as they like.
   fileprivate func loggedEnrollmentRefusal<T>(
@@ -673,6 +682,8 @@ extension CoordinatorAPI {
     }
   }
 
+  /// Logs a refused publication as `message` with its reason. The queue raises only those refused after their
+  /// signatures verified; this line is the trace of the rest (docs/operations.md, "Observability").
   fileprivate func logged<T>(
     _ message: Logger.Message, _ body: () async throws(APIProblem) -> T
   ) async throws(APIProblem) -> T {
@@ -681,6 +692,23 @@ extension CoordinatorAPI {
     } catch {
       if !Self.loggedWhereRefused.contains(error.reason) {
         logger.info(message, metadata: ["reason": "\(error.reason)"])
+      }
+      throw error
+    }
+  }
+
+  /// Logs a refusal as ``logged(_:_:)`` does, but at most once a minute per reason, with `suppressed`, the refusals
+  /// for it not logged since: for what anyone who reaches the listener can send, as often as they like.
+  fileprivate func loggedOnceAMinute<T>(
+    _ message: Logger.Message, _ body: () async throws(APIProblem) -> T
+  ) async throws(APIProblem) -> T {
+    do {
+      return try await body()
+    } catch {
+      if !Self.loggedWhereRefused.contains(error.reason),
+        let suppressed = refusalLines.admit("\(message)", reason: error.reason)
+      {
+        logger.info(message, metadata: ["reason": "\(error.reason)", "suppressed": "\(suppressed)"])
       }
       throw error
     }
@@ -765,6 +793,28 @@ extension CoordinatorAPI {
       }
       throw error
     }
+  }
+}
+
+/// When a refused publication or directory read is logged: at most once a minute per line and reason. The reasons are
+/// a fixed set, so what is kept is bounded by itself.
+final class RefusalLines: Sendable {
+  /// Seconds between two lines of one reason.
+  static let windowSeconds: Int64 = 60
+
+  private let lines = Mutex(EventWindow(seconds: RefusalLines.windowSeconds))
+  /// Monotonic time, which a step of the system clock does not move.
+  private let elapsed: @Sendable () -> Duration
+
+  init(elapsed: @escaping @Sendable () -> Duration) {
+    self.elapsed = elapsed
+  }
+
+  /// The refusals of `message` for `reason` not logged since its last line, when this one is logged; nil when it is
+  /// not.
+  func admit(_ message: String, reason: String) -> Int? {
+    let seconds = elapsed().components.seconds
+    return lines.withLock { $0.admit("\(message) \(reason)", at: seconds) }
   }
 }
 

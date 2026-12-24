@@ -1,4 +1,4 @@
-import Darwin
+import CerebryteCore
 import Foundation
 
 /// Where a client or worker reaches the coordinator: plain HTTP to an IP address literal, on this host or beyond
@@ -21,7 +21,7 @@ public struct CoordinatorAddress: Equatable, Sendable {
       components.fragment == nil, components.path.isEmpty || components.path == "/"
     else { throw .notABaseURL }
     let host = components.percentEncodedHost ?? ""
-    guard let literal = AddressLiteral(host) else { throw .notAnAddressLiteral(host) }
+    guard let literal = AddressLiteral(urlHost: host) else { throw .notAnAddressLiteral(host) }
     guard literal.isOneHost else { throw .notAUnicastAddress(host) }
     guard components.port.map(Self.ports.contains) ?? true else { throw .portOutOfRange }
     var base = URLComponents()
@@ -35,61 +35,6 @@ public struct CoordinatorAddress: Equatable, Sendable {
 
   /// The TCP ports a coordinator can listen on.
   static let ports = 1...65535
-}
-
-/// An IP address as a URL's host writes it: an IPv4 address in full dotted decimal, or an IPv6 address in
-/// brackets. Shortened, numeric, hexadecimal and zero-padded IPv4 forms are not taken, since readers disagree on
-/// what they mean, nor is a zone id, which names one of this host's interfaces rather than where an address is.
-private enum AddressLiteral {
-  case ipv4([UInt8])
-  case ipv6([UInt8])
-
-  init?(_ host: String) {
-    if let bytes = Self.ipv4(host) {
-      self = .ipv4(bytes)
-      return
-    }
-    guard host.hasPrefix("["), host.hasSuffix("]"), !host.contains("%") else { return nil }
-    var ipv6 = in6_addr()
-    guard inet_pton(AF_INET6, String(host.dropFirst().dropLast()), &ipv6) == 1 else { return nil }
-    self = .ipv6(withUnsafeBytes(of: ipv6) { Array($0) })
-  }
-
-  private static func ipv4(_ host: String) -> [UInt8]? {
-    let parts = host.split(separator: ".", omittingEmptySubsequences: false)
-    guard parts.count == 4 else { return nil }
-    var bytes: [UInt8] = []
-    for part in parts {
-      guard !part.isEmpty, part.count <= 3, part.allSatisfy({ ("0"..."9").contains($0) }),
-        part == "0" || part.first != "0", let value = UInt8(part)
-      else { return nil }
-      bytes.append(value)
-    }
-    return bytes
-  }
-
-  var isLoopback: Bool {
-    switch self {
-    case .ipv4(let bytes): bytes[0] == 127
-    case .ipv6(let bytes): bytes == Array(repeating: 0, count: 15) + [1]
-    }
-  }
-
-  /// Whether the address names one host a coordinator could listen on: not unspecified ("this network", 0.0.0.0/8
-  /// or `::`), multicast or the IPv4 broadcast address. An IPv4 address embedded in IPv6, mapped or compatible, is
-  /// to be written as the IPv4 address it is.
-  var isOneHost: Bool {
-    switch self {
-    case .ipv4(let bytes):
-      return bytes[0] != 0 && !(224...239).contains(bytes[0]) && bytes != [255, 255, 255, 255]
-    case .ipv6(let bytes):
-      if isLoopback { return true }
-      let embedsIPv4 =
-        bytes.prefix(10).allSatisfy { $0 == 0 }
-        && (bytes[10...11] == [0, 0] || bytes[10...11] == [0xff, 0xff])
-      return bytes[0] != 0xff && !embedsIPv4
-    }
-  }
 }
 
 public enum CoordinatorAddressError: Error, Equatable, Sendable, CustomStringConvertible {

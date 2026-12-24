@@ -142,6 +142,63 @@ private func enrollment(
   }
 }
 
+/// Each operation the authority signs takes one of the verifications nothing has authenticated yet for the check of
+/// its signatures: while none is free, each is refused 503 `verification_busy`, unchecked, so nothing of it is
+/// recorded, and once one is free the same bytes are taken. Each refusal is counted by operation. A device's request,
+/// which is checked by no signature, takes none.
+@Test(.timeLimit(.minutes(1))) func eachSignedEnrollmentOperationTakesAVerification() async throws {
+  let (coordinator, scene) = try enrollment()
+  var settings = RateLimitSettings()
+  settings.verificationsMaximum = 1
+  let limits = coordinator.limits(settings)
+  let (bundle, announcement) = try scene.issue()
+  let (pending, _) = try scene.device(bundle)
+  let requestID = pending.requestID.uuidString.lowercased()
+  let approval = try scene.approve(pending)
+  let ask = try scene.authority.pendingRequest(current: coordinator.fleet.roster)
+  try await coordinator.application(rateLimitSettings: settings, limits: limits).test(.router) { client in
+    #expect(try await client.put("/roster", coordinator.fleet.roster.encoded).status == .ok)
+    func refusedBusy(_ answer: TestResponse, _ path: String) {
+      #expect(answer.status == .serviceUnavailable, "\(path)")
+      #expect(answer.problem?.reason == "verification_busy", "\(path)")
+      #expect(answer.headers[.retryAfter] == "1", "\(path)")
+    }
+    let opening = [
+      ("/enrollment/authority", scene.prekeyObject),
+      ("/enrollment/tokens/\(bundle.token.id.uuidString.lowercased())", announcement),
+    ]
+    #expect(limits.verifications.take(.openSession))
+    for (path, object) in opening { refusedBusy(try await client.put(path, object), path) }
+    limits.verifications.give()
+    for (path, object) in opening { #expect(try await client.put(path, object).status == .ok, "\(path)") }
+
+    #expect(limits.verifications.take(.openSession))
+    let sent = try await client.post(
+      "/enrollment/requests", pending.envelope.encoded, mediaType: enrollmentRequestMediaType)
+    #expect(sent.status == .created)
+    refusedBusy(try await client.post("/enrollment/requests/pending", ask), "/enrollment/requests/pending")
+    limits.verifications.give()
+    #expect(try await client.post("/enrollment/requests/pending", ask).status == .ok)
+
+    #expect(try await client.put("/roster", approval.roster.encoded).status == .ok)
+    #expect(try await client.put("/roster/checkpoint", approval.checkpoint).status == .ok)
+    let response = "/enrollment/requests/\(requestID)/response"
+    #expect(limits.verifications.take(.openSession))
+    refusedBusy(try await client.put(response, approval.response), response)
+    limits.verifications.give()
+    #expect(try await client.put(response, approval.response).status == .ok)
+    #expect(Data(buffer: try await client.get(response).body) == approval.response)
+  }
+  let metrics = coordinator.queue.metrics
+  for operation in [
+    "publishEnrollmentPrekey", "openEnrollmentToken", "listPendingEnrollmentRequests",
+    "storeEnrollmentResponse",
+  ] {
+    #expect(metrics.value(MetricCatalog.verificationBusyTotal, ["operation": operation]) == 1, "\(operation)")
+  }
+  #expect(metrics.series(MetricCatalog.verificationBusyTotal).count == 4)
+}
+
 /// A request is refused with the status of each reason, and logged with it; one with no open token alerts too.
 @Test(.timeLimit(.minutes(1))) func refusedEnrollmentRequestsAnswerTheirStatusAndAreLogged() async throws {
   let (coordinator, scene) = try enrollment()

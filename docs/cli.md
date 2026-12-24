@@ -1,6 +1,6 @@
 # The `cerebryte` command-line client
 
-Status: implemented at M0 for an enrolled operator device on a Mac. It names its coordinator by an IP address, on the same Mac or another, but the coordinator listens on loopback only for now, so it is reached on the same Mac. The commands below are all it has: `logs`, `drain`, `seal` and `unseal` do not exist yet.
+Status: implemented at M0 for an enrolled operator device on a Mac. It names its coordinator by an IP address: on the same Mac, or on another Mac whose coordinator listens on an address beyond loopback ([Operations](operations.md#coordinator-settings)). The commands below are all it has: `logs`, `drain`, `seal` and `unseal` do not exist yet.
 
 `cerebryte` is how an operator works with a fleet from their own Mac. It enrolls the Mac as an `operator-device` identity, then submits, lists, reads and cancels that identity's jobs and reads the scheduling policy and the coordinator's metrics. It holds no authority of its own: every job and cancel it sends is signed by the device's key and checked by the workers that act on it ([architecture.md](architecture.md#principle-the-coordinator-holds-no-authority)), and every read is answered under the grants the roster gives the device ([permissions.md](permissions.md)).
 

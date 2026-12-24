@@ -16,9 +16,9 @@ public struct RateLimitSettings: Equatable, Sendable {
   public var requestsPerMinute: Int64 = 600
   /// Hellos one identity has taken a minute at most. A worker opens two sessions as it starts.
   public var handshakesPerMinute: Int64 = 12
-  /// Checks of signatures nothing has authenticated yet run at once at most: a hello's, and outside a session a
-  /// directory read's or a roster's, roster checkpoint's or clock reset's. Past it, each is refused
-  /// `verification_busy`. Twice the active cores by default, within the range.
+  /// Checks of signatures nothing has authenticated yet run at once at most: a hello's, an enrollment operation's the
+  /// authority signs, and outside a session a directory read's or a roster's, roster checkpoint's or clock reset's.
+  /// Past it, each is refused `verification_busy`. Twice the active cores by default, within the range.
   public var verificationsMaximum: Int64 = RateLimitSettings.verificationsRange.clamp(
     2 * Int64(ProcessInfo.processInfo.activeProcessorCount))
 
