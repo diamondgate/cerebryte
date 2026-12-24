@@ -15,6 +15,9 @@ public struct ScrapeSettings: Equatable, Sendable {
   /// Connections the listener holds open at most; past it, new ones wait until one closes (docs/operations.md,
   /// "Connection limits").
   public var connectionsMaximum: Int64 = 8
+  /// Seconds the listener lets bytes of a connection's answers wait with none of them sent; past them it closes the
+  /// connection (docs/operations.md, "Connection limits").
+  public var writeStallSeconds: Int64 = 30
 
   public init() {}
 
@@ -23,6 +26,7 @@ public struct ScrapeSettings: Equatable, Sendable {
     Setting(
       name: "metrics_scrape_refusal_log_window_seconds", range: 1...3_600, keyPath: \.refusalLogWindowSeconds),
     connectionsLimit,
+    Setting(name: "metrics_scrape_write_stall_seconds", range: 1...60, keyPath: \.writeStallSeconds),
   ]
 
   public static let connectionsLimit = Setting(

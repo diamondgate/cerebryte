@@ -426,6 +426,13 @@ struct Run: AsyncParsableCommand {
     help: "Connections the scrape listener holds open at most; past it, new ones wait until one closes.")
   var metricsScrapeConnectionsMax = ScrapeSettings().connectionsMaximum
 
+  @Option(
+    help: """
+      Seconds the scrape listener lets bytes of a connection's answers wait with none of them sent; past them it \
+      closes the connection.
+      """)
+  var metricsScrapeWriteStallSeconds = ScrapeSettings().writeStallSeconds
+
   private static func scrapeAddress(_ text: String) throws -> ScrapeAddress {
     do {
       return try ScrapeAddress(parsing: text)
@@ -439,6 +446,7 @@ struct Run: AsyncParsableCommand {
     settings.cacheSeconds = metricsScrapeCacheSeconds
     settings.refusalLogWindowSeconds = metricsScrapeRefusalLogWindowSeconds
     settings.connectionsMaximum = metricsScrapeConnectionsMax
+    settings.writeStallSeconds = metricsScrapeWriteStallSeconds
     return settings
   }
 

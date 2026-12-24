@@ -124,7 +124,7 @@ import Testing
   @Test(.timeLimit(.minutes(1))) func serveHandsItsConnectionSettingsToTheListeners() async throws {
     try await expectServeHandsOver([
       ("connections-max", "129"), ("descriptors-reserved", "65"), ("request-read-seconds", "11"),
-      ("connection-idle-seconds", "16"),
+      ("connection-idle-seconds", "16"), ("write-stall-seconds", "31"),
     ])
   }
 
@@ -144,7 +144,7 @@ import Testing
   {
     let (arguments, changed) = options([
       ("metrics-scrape-cache-seconds", "2"), ("metrics-scrape-refusal-log-window-seconds", "61"),
-      ("metrics-scrape-connections-max", "9"),
+      ("metrics-scrape-connections-max", "9"), ("metrics-scrape-write-stall-seconds", "31"),
     ])
     let (process, _) = try await launchListening(on: "127.0.0.1") { port in
       try launchServe(["--metrics-listen", "127.0.0.1:\(port)"] + arguments)
