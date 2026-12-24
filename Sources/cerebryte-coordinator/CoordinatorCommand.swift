@@ -300,6 +300,14 @@ struct Serve: AsyncParsableCommand {
 
   @Option(
     help: """
+      Connections the control API's listener holds open at most from one peer address other than a loopback \
+      one; past it, the peer's new ones are closed unserved. Loopback peers are bounded by --connections-max \
+      alone. From 2 to 4096.
+      """)
+  var connectionsPerPeerMax = ConnectionSettings().perPeerMaximum
+
+  @Option(
+    help: """
       Descriptors held back beside those open at the start and the listeners' sockets and connections, for the \
       database and the files serve reads. serve refuses to start when they and the listeners could \
       need more descriptors than it may open. From 32 to 1024.
@@ -434,6 +442,7 @@ struct Serve: AsyncParsableCommand {
   var connectionSettings: ConnectionSettings {
     var settings = ConnectionSettings()
     settings.maximum = connectionsMax
+    settings.perPeerMaximum = connectionsPerPeerMax
     settings.descriptorsReserved = descriptorsReserved
     settings.requestReadSeconds = requestReadSeconds
     settings.idleSeconds = connectionIdleSeconds

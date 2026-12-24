@@ -190,10 +190,12 @@ func aRefusedBodyStillBeingSentGetsItsWholeAnswerThenAnOrderlyClose() async thro
   #expect(coordinator.queue.metrics.value(MetricCatalog.listenerReadDeadlineClosedTotal, api) == 1)
 }
 
-/// A connection that sends nothing is closed by the idle bound, not held for the server's own 60 s.
+/// A connection that sends nothing is closed by the idle bound, not held for the server's own 60 s. The closing is
+/// counted and logged.
 @Test(.timeLimit(.minutes(1))) func aSilentConnectionIsClosedByTheIdleBound() async throws {
   let coordinator = try Coordinator()
-  try await servingAPI(coordinator, settings(requestReadSeconds: 60, idleSeconds: 1)) { port in
+  let log = CapturedLog()
+  try await servingAPI(coordinator, settings(requestReadSeconds: 60, idleSeconds: 1), log: log) { port in
     let opened = ContinuousClock.now
     let connection = try RawConnection(port: port)
     let silence = try await connection.receive(within: testWaitLimit) { _ in false }
@@ -202,6 +204,11 @@ func aRefusedBodyStillBeingSentGetsItsWholeAnswerThenAnOrderlyClose() async thro
     #expect(ContinuousClock.now - opened >= .seconds(1))
   }
   #expect(coordinator.queue.metrics.value(MetricCatalog.listenerReadDeadlineClosedTotal, api) == nil)
+  #expect(coordinator.queue.metrics.value(MetricCatalog.listenerIdleClosedTotal, api) == 1)
+  #expect(
+    log.all.filter { $0.1 == "listener_idle" }.map { [$0.0.rawValue: $0.2] } == [
+      ["info": ["listener": "api", "connection_idle_seconds": "1", "suppressed": "0"]]
+    ])
 }
 
 /// A client that sends requests back to back and reads none of the answers always has a request waiting for its

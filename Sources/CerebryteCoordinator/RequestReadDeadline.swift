@@ -13,13 +13,15 @@ import Synchronization
 ///
 /// - From a request's first byte, its head and body have `request_read_seconds` to arrive whole; past them it is
 ///   answered `408 Request Timeout` and the connection closed, counted in `listener_read_deadline_closed_total` and
-///   logged as `listener_read_deadline` at most once per window. Between requests, and while a request that has all
-///   arrived waits for its answer, as a claim does, only the idle timeout applies.
+///   logged as `listener_read_deadline` at most once per window. Between requests only the idle bound applies, and
+///   while a request that has all arrived waits for its answer, as a claim does, neither does.
 /// - A request answered before it has all arrived, such as one refused before its body is read, has its connection
 ///   closed once the answer is written, rather than read on. The answer carries `Connection: close`.
 /// - Either close shuts the connection's write side first and throws away what the client still sends, until it
-///   closes its own side or one more deadline passes. Closed with bytes of the request unread, the socket would be
-///   reset, and the reset can reach the client before it reads the answer.
+///   closes its own side or the request's deadline passes: for a 408, one more deadline; for an answer sent before
+///   the request arrived whole, the deadline it already had. Closed with bytes of the request unread, the socket
+///   would be reset, and the reset can reach the client before it reads the answer. As it starts, ``Lingering`` is
+///   raised to the handlers after it, so the idle bound stands down: the connection's end is this handler's.
 ///
 /// It sits after the HTTP decoder, so it sees a request's parts as they are read from the socket, before the
 /// handler takes them.
@@ -31,6 +33,10 @@ final class RequestReadDeadline: ChannelDuplexHandler, RemovableChannelHandler {
 
   /// Seconds between two `listener_read_deadline` lines of one listener; the closings between are counted.
   static let logWindowSeconds: Int64 = 60
+
+  /// Raised to the handlers after this one when the connection starts closing: from then on, it is this handler that
+  /// closes it.
+  struct Lingering {}
 
   private let closings: Closings
   /// The deadline of the request being read, from its first byte; none between requests.
@@ -145,6 +151,7 @@ final class RequestReadDeadline: ChannelDuplexHandler, RemovableChannelHandler {
   private func linger(_ context: ChannelHandlerContext, after last: NIOAny, promise: EventLoopPromise<Void>?)
   {
     lingering = true
+    context.fireUserInboundEventTriggered(Lingering())
     let written = context.eventLoop.makePromise(of: Void.self)
     if let promise { written.futureResult.cascade(to: promise) }
     written.futureResult.assumeIsolated().whenComplete { _ in context.close(mode: .output, promise: nil) }

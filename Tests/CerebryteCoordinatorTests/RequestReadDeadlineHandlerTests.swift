@@ -107,7 +107,10 @@ func aRequestNotArrivedAtTheDeadlineIsAnswered408ThenItsWriteSideShut() throws {
 }
 
 /// Once its write side is shut, what the client still sends is thrown away, an answer the server still writes is
-/// refused, and the connection closes when the client closes its own side.
+/// refused, and the connection closes when the client closes its own side. The client's close is raised here by the
+/// test, on a connection that ``Closes`` keeps open past the shut: on a real one, NIO raises it only when the client
+/// closes while the last answer is still being written. Once the write side is shut, the client's close closes the
+/// connection whole, without it.
 @Test(.timeLimit(.minutes(1))) func afterThe408InputIsThrownAwayUntilTheClientCloses() throws {
   let connection = try Connection()
   try connection.receive(head)

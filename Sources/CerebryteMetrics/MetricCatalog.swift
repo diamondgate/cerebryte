@@ -50,6 +50,14 @@ public enum MetricCatalog {
     "listener_accept_errors_total", .counter,
     "Errors a listener met accepting a connection, by whether it stayed open or closes.",
     labels: [.enumeration("listener", ListenerLabel.self), .enumeration("kind", AcceptErrorKind.self)])
+  public static let listenerIdleClosedTotal = MetricFamily(
+    "listener_idle_closed_total", .counter,
+    "Connections a listener closed because they were idle past its bound.",
+    labels: [.enumeration("listener", ListenerLabel.self)])
+  public static let listenerPeerLimitRefusedTotal = MetricFamily(
+    "listener_peer_limit_refused_total", .counter,
+    "Connections a listener closed unserved because their peer address already held its limit.",
+    labels: [.enumeration("listener", ListenerLabel.self)])
 
   // MARK: Queue
 
@@ -407,6 +415,7 @@ public enum MetricCatalog {
     startTimeSeconds, buildInfo, metricsSeries, metricsSeriesDroppedTotal, metricsReadsTotal,
     metricsScrapesTotal, listenerConnections, listenerAcceptPausedTotal, listenerReadDeadlineClosedTotal,
     listenerWriteStallClosedTotal, listenerConnectionsUnservedTotal, listenerAcceptErrorsTotal,
+    listenerIdleClosedTotal, listenerPeerLimitRefusedTotal,
     queueJobs, queueTransitionsTotal, queueRejectionsTotal, queueOldestWaitSeconds, queueJobsWithoutRecipient,
     queueRosterChangedTotal,
     nodes, nodeHeartbeatAgeSeconds, nodeOffersLapsedTotal, nodeOverCapacityTotal, nodeClockRefusalsTotal,

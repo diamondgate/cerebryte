@@ -25,13 +25,16 @@ import Testing
 /// An error no accept meets, which closes a listener as any error but the recoverable ones does.
 private struct ListenerFault: Error {}
 
-/// The errors that pass the watch, as the server's handlers after it see them.
+/// The errors that pass the watch, and the socket's closing, as the server's handlers after it see them.
 private final class PassedOn: ChannelInboundHandler {
   typealias InboundIn = Any
 
   var errors: [String] = []
+  var isInactive = false
 
   func errorCaught(context: ChannelHandlerContext, error: any Error) { errors.append("\(error)") }
+
+  func channelInactive(context: ChannelHandlerContext) { isInactive = true }
 }
 
 /// A listener's accept errors, counted in a registry of their own, logged to a log of their own.
@@ -111,7 +114,8 @@ private struct Listening {
 }
 
 /// A listener that closes after an error that closes it logs why, with the first such error: the process stops with
-/// it. One that closes after none, as it does when the process stops, logs nothing.
+/// it. One that closes after none, as it does when the process stops, logs nothing. Either way the closing is passed on
+/// to the server's handlers.
 @Test(.timeLimit(.minutes(1))) func aListenerClosedByAnAcceptErrorLogsWhyItStops() throws {
   let errors = Errors()
   let closed = try Listening(errors.errors)
@@ -120,12 +124,14 @@ private struct Listening {
   closed.raise(ENOTSOCK)
   #expect(errors.log.lines("listener_closed").isEmpty)
   try closed.channel.close().wait()
+  #expect(closed.passedOn.isInactive)
   #expect(errors.log.lines("listener_closed") == [["listener": "scrape", "errno": "\(EINVAL)"]])
   #expect(errors.log.levels("listener_closed") == [.error])
 
   let stopped = try Listening(errors.errors)
   stopped.raise(ECONNABORTED)
   try stopped.channel.close().wait()
+  #expect(stopped.passedOn.isInactive)
   #expect(errors.log.lines("listener_closed").count == 1)
 }
 

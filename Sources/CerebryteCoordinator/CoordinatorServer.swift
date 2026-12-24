@@ -56,7 +56,7 @@ public enum CoordinatorServer {
   ///     sweep writes its mark.
   ///   - sessionSettings: refused when one is outside its range; each one not at its default is logged as
   ///     `coordinator_setting_changed`.
-  ///   - connectionSettings: the API listener's connection limit, idle and write stall bounds and request read
+  ///   - connectionSettings: the API listener's connection limits, idle and write stall bounds and request read
   ///     deadline, and the descriptors held back, refused and logged as the session settings are. `serve` checks
   ///     them against the process's descriptors before it opens anything
   ///     (``ConnectionSettings/checkDescriptors(scrape:limit:)``).
@@ -93,13 +93,14 @@ public enum CoordinatorServer {
       responderKey: responderKey, scrape: scrape,
       clockResetRefusalLogWindow: clockResetRefusalLogWindow,
       logger: logger, services: services, onServerRunning: { await onServerRunning($0.localAddress?.port) },
-      onScrapeListening: onScrapeListening)
+      onScrapeListening: onScrapeListening, exemptingPeers: PeerConnectionLimit.isLoopback)
   }
 
   /// The application as the public `makeApplication` makes it, bounded by `limits`, which are made of
   /// `rateLimitSettings`: a test holds them, to take a verification itself. `onServerRunning` is called with the
   /// listening socket once it listens and is watched for accept errors (``AcceptErrors``): the public one passes on
-  /// its port, and a test reaches the socket through it.
+  /// its port, and a test reaches the socket through it. The per-peer limit leaves out the peers `exemptingPeers`
+  /// holds: loopback ones, as the public one passes, unless a test limits them, as its connections come from loopback.
   static func makeApplication(
     queue: JobQueue, clockGuard: ClockGuard, alerts: AlertSink, configuration: Configuration,
     sessionSettings: SessionSettings, connectionSettings: ConnectionSettings,
@@ -108,7 +109,8 @@ public enum CoordinatorServer {
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)?,
     scrape: ScrapeListener.Configuration?, clockResetRefusalLogWindow: Int64, logger: Logger,
     services: [any Service], onServerRunning: @escaping @Sendable (any Channel) async -> Void,
-    onScrapeListening: @escaping @Sendable (Int?) async -> Void
+    onScrapeListening: @escaping @Sendable (Int?) async -> Void,
+    exemptingPeers: @escaping @Sendable (SocketAddress) -> Bool
   ) throws -> some ApplicationProtocol {
     guard isLoopback(configuration.host) else { throw NonLoopbackHost(host: configuration.host) }
     try sessionSettings.validate()
@@ -173,19 +175,27 @@ public enum CoordinatorServer {
     let readDeadlineClosings = RequestReadDeadline.Closings(
       listener: .api, seconds: connectionSettings.requestReadSeconds, metrics: queue.metrics,
       clock: clockGuard.rawClock, logger: logger)
+    let idleClosings = ConnectionIdleBound.Closings(
+      listener: .api, seconds: connectionSettings.idleSeconds, metrics: queue.metrics,
+      clock: clockGuard.rawClock, logger: logger)
     let acceptErrors = AcceptErrors(
       listener: .api, metrics: queue.metrics, clock: clockGuard.rawClock, logger: logger)
     return Application(
       router: router,
       server: .http1(
+        // The idle bound is the listener's own, so the server's idle timeout is left unset.
         configuration: .init(
-          additionalChannelHandlers: [RequestReadDeadline(closings: readDeadlineClosings)],
-          idleTimeout: .seconds(connectionSettings.idleSeconds)),
+          additionalChannelHandlers: [
+            RequestReadDeadline(closings: readDeadlineClosings), ConnectionIdleBound(closings: idleClosings),
+          ]),
         closingUnserved: UnservedConnections(
           listener: .api, metrics: queue.metrics, clock: clockGuard.rawClock, logger: logger),
         closingStalled: WriteStalls(
           listener: .api, seconds: connectionSettings.writeStallSeconds, metrics: queue.metrics,
-          clock: clockGuard.rawClock, logger: logger)),
+          clock: clockGuard.rawClock, logger: logger),
+        cappingPeers: PeerConnectionLimit(
+          listener: .api, maximum: connectionSettings.perPeerMaximum, metrics: queue.metrics,
+          clock: clockGuard.rawClock, logger: logger, exempting: exemptingPeers)),
       configuration: .init(
         address: .hostname(configuration.host, port: configuration.port), serverName: "cerebryte-coordinator",
         availableConnectionsDelegate: ConnectionLimit(

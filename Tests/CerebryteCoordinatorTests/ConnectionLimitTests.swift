@@ -5,6 +5,7 @@ import Foundation
 import Hummingbird
 import HummingbirdTesting
 import Logging
+import NIOCore
 import Synchronization
 import Testing
 
@@ -194,3 +195,64 @@ import Testing
     for client in held.prefix(Int(maximum) - 2) + waiting.map(\.client) { try await client.shutdown() }
   }
 #endif
+
+/// The API listener, with `settings`, run until `body` returns; `body` is given its port.
+private func servingAPI(
+  _ coordinator: Coordinator, _ settings: ConnectionSettings, log: CapturedLog,
+  exemptingPeers: @escaping @Sendable (SocketAddress) -> Bool, _ body: (_ port: Int) async throws -> Void
+) async throws {
+  let listening = Mutex<Int?>(nil)
+  let application = try coordinator.application(
+    .init(port: 0), log: log, connectionSettings: settings,
+    onServerRunning: { socket in listening.withLock { $0 = socket.localAddress?.port } },
+    exemptingPeers: exemptingPeers)
+  try await serving(application, listening: listening, body)
+}
+
+/// Past `connections_per_peer_max`, a peer's next connection to the API listener is closed unanswered, while the
+/// ones it holds are still served. The refusal is counted and logged. Loopback peers are limited here as the test's
+/// connections come from loopback.
+@Test(.timeLimit(.minutes(1))) func theAPIListenerClosesAPeersConnectionPastItsLimit() async throws {
+  let coordinator = try Coordinator()
+  let log = CapturedLog()
+  var settings = ConnectionSettings()
+  settings.perPeerMaximum = 2
+  let metrics = coordinator.queue.metrics
+  try await servingAPI(coordinator, settings, log: log, exemptingPeers: { _ in false }) { port in
+    let held = [try await heldConnection(to: port), try await heldConnection(to: port)]
+    let refused = try RawConnection(port: port)
+    let ended = try await refused.receive(within: testWaitLimit) { _ in false }
+    #expect(ended.bytes.isEmpty)
+    #expect(ended.ending != .open)
+    for client in held {
+      #expect(try await client.get("/health").status == .ok)
+      try await client.shutdown()
+    }
+  }
+  #expect(metrics.value(MetricCatalog.listenerPeerLimitRefusedTotal, ["listener": "api"]) == 1)
+  #expect(
+    log.all.filter { $0.1 == "listener_peer_limit" }.map { [$0.0.rawValue: $0.2] } == [
+      ["warning": ["listener": "api", "connections_per_peer_max": "2", "suppressed": "0"]]
+    ])
+}
+
+/// As `serve` runs it, the API listener leaves loopback peers to its own limit: with the per-peer limit at its
+/// least, every connection from loopback is still served.
+@Test(.timeLimit(.minutes(1))) func theAPIListenerDoesNotLimitLoopbackPeers() async throws {
+  let coordinator = try Coordinator()
+  var settings = ConnectionSettings()
+  // The least it may be.
+  settings.perPeerMaximum = 2
+  let metrics = coordinator.queue.metrics
+  try await servingAPI(
+    coordinator, settings, log: CapturedLog(), exemptingPeers: PeerConnectionLimit.isLoopback
+  ) { port in
+    var held: [TestClient] = []
+    for _ in 1...(2 * settings.perPeerMaximum) { held.append(try await heldConnection(to: port)) }
+    for client in held {
+      #expect(try await client.get("/health").status == .ok)
+      try await client.shutdown()
+    }
+  }
+  #expect(metrics.value(MetricCatalog.listenerPeerLimitRefusedTotal, ["listener": "api"]) == nil)
+}

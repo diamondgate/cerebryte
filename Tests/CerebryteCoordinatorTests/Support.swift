@@ -1,6 +1,7 @@
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
+import CerebryteScrape
 import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
@@ -52,14 +53,16 @@ struct Coordinator {
   }
 
   /// The application, bounded by `limits` when given, a test holding them; otherwise by limits made of
-  /// `rateLimitSettings`, as `makeApplication` makes them. `onServerRunning` is given the listening socket.
+  /// `rateLimitSettings`, as `makeApplication` makes them. `onServerRunning` is given the listening socket; the
+  /// per-peer limit leaves out the peers `exemptingPeers` holds.
   func application(
     _ configuration: CoordinatorServer.Configuration = .init(), log: CapturedLog? = nil,
     sessionSettings: SessionSettings = SessionSettings(),
     connectionSettings: ConnectionSettings = ConnectionSettings(),
     rateLimitSettings: RateLimitSettings = RateLimitSettings(), limits: SignedRequestLimits? = nil,
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil,
-    onServerRunning: @escaping @Sendable (any Channel) async -> Void = { _ in }
+    onServerRunning: @escaping @Sendable (any Channel) async -> Void = { _ in },
+    exemptingPeers: @escaping @Sendable (SocketAddress) -> Bool = PeerConnectionLimit.isLoopback
   ) throws -> some ApplicationProtocol {
     let logger =
       log.map { log in Logger(label: "test") { _ in log } } ?? Logger(label: "cerebryte-coordinator")
@@ -72,7 +75,8 @@ struct Coordinator {
       limits: limits ?? self.limits(rateLimitSettings, logger: logger, alerts: alerts),
       responderKey: responderKey, scrape: nil,
       clockResetRefusalLogWindow: CoordinatorServer.defaultClockResetRefusalLogWindow, logger: logger,
-      services: [], onServerRunning: onServerRunning, onScrapeListening: { _ in })
+      services: [], onServerRunning: onServerRunning, onScrapeListening: { _ in },
+      exemptingPeers: exemptingPeers)
   }
 
   /// Limits made of `settings` as `makeApplication` makes them, over the queue's metrics and the guard's monotonic
