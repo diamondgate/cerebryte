@@ -286,8 +286,7 @@ extension Harness {
     try harness.fleet.publishedPrekey(issuedAt: harness.clock.unixSeconds, lifetime: 1, rosterVersion: 2))
   try await harness.staysAlive(Fleet.mac, rosterVersion: 2, sweepingEvery: 0)
   try await harness.staysAlive(Fleet.linux, rosterVersion: 2, times: 16)
-  // Only the drop: the nodes here are never measured, which is noticed too.
-  #expect(harness.notices.all.filter { if case .prekeyDropped = $0 { true } else { false } }.count == 1)
+  #expect(harness.notices.all.count == 1)
   #expect(prekeyAlerts(in: harness).isEmpty)
 }
 

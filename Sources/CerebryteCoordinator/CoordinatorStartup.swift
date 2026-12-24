@@ -40,8 +40,9 @@ extension CoordinatorServer {
   /// its mark still opens. An empty store starts with no roster, answering `roster_unavailable` until the first
   /// roster is published. `enrollmentLogWindow`, `nodeWithoutPrekeyAfter`, `clockRefusalsExclusionThreshold`,
   /// `nodeMetricsStaleAfter`, `exportsNodeReports`, `clockOffsetWindow`, `clockOffsetRestartFloor`,
-  /// `clockOffsetRestartDriftPPM`, `clockOffsetLimits` and `clockUnmeasuredAfter` are passed to `JobQueue.init`, and each one not at its
-  /// default, as the queue takes it, or of the clock guard's settings, is logged as `coordinator_setting_changed`.
+  /// `clockOffsetRestartDriftPPM`, `clockOffsetLimits` and `clockUnmeasuredAfter` are passed to
+  /// `JobQueue.init`, and each one not at its default, as the queue takes it, or of the clock guard's
+  /// settings, is logged as `coordinator_setting_changed`.
   public static func openQueue(
     stateDirectory: String, clocks: NodeClocks, sleeper: any Clock<Duration>,
     alerts: @escaping @Sendable (QueueAlert) -> Void,

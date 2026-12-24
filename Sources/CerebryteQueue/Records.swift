@@ -160,7 +160,7 @@ public enum QueueAlert: Equatable, Sendable {
   /// likelier one wrong. `medianOffsetMilliseconds` is the median of their latest readings, nil with none. Raised
   /// once per crossing; nothing of it changes how a node is judged (docs/spec/time.md, "Limits").
   case clockOffsetRefusedShare(refused: Int64, measured: Int64, medianOffsetMilliseconds: Int64?)
-  /// Some alive node, `nodes` of them as it is raised, has stood `unmeasured` longer than
+  /// Some alive node, `nodes` of them as it is raised, has been heard `unmeasured` for longer than
   /// `clock_offset_unmeasured_after_seconds`. Raised once, until none does.
   case clockUnmeasuredNodes(nodes: Int64)
 }

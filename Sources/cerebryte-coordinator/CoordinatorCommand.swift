@@ -222,8 +222,10 @@ struct Serve: AsyncParsableCommand {
 
   @Option(
     help: """
-      Log node_clock_unmeasured, and raise clock_unmeasured_nodes, once an alive node has gone this long with no \
-      heartbeat exchange measuring its clock. From 30 to 3600.
+      Log node_clock_unmeasured, and raise clock_unmeasured_nodes, once an alive node has been heard for \
+      longer than this with its clock still unmeasured: no heartbeat exchange has completed, or its readings \
+      straddle the refuse limit. See node_clock_offset_seconds and node_clock_offset_bound_seconds. From 30 \
+      to 3600.
       """)
   var clockOffsetUnmeasuredAfterSeconds = JobQueue.defaultClockUnmeasuredAfter
 

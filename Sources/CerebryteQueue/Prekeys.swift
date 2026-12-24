@@ -80,8 +80,8 @@ public enum QueueNotice: Equatable, Sendable {
   case storeError(kind: String, code: Int32?, message: String, suppressed: Int)
   /// The share of measured nodes standing `refused` is no longer past its threshold after it was raised.
   case clockOffsetRefusedShareCleared(refused: Int64, measured: Int64)
-  /// An alive node has stood `unmeasured` for `unmeasuredSeconds`, longer than `afterSeconds`, so it is offered no
-  /// work. Noticed once, until the node is forgotten.
+  /// An alive node has been heard `unmeasured` for `unmeasuredSeconds`, longer than `afterSeconds`, so it is
+  /// offered no work. Noticed once, until the node is forgotten.
   case nodeClockUnmeasured(node: String, unmeasuredSeconds: Int64, afterSeconds: Int64)
   /// No node is left `unmeasured` past its time after `clock_unmeasured_nodes` was raised.
   case clockUnmeasuredNodesCleared

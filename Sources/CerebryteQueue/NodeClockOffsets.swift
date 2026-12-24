@@ -28,9 +28,10 @@ public final class NodeClockOffsets: Sendable {
     var judge: ClockStandingJudge
     /// The latest reading's figures, which a refusal for the standing carries.
     var figures: ClockOffsetFigures?
-    /// The monotonic clock when it was first heard, which the time it has stood `unmeasured` is counted from: it
-    /// stands so from then until a reading moves it, and never again until it is forgotten.
-    let since: Duration
+    /// The monotonic clock when it was first heard, or when its time was started again, which the time it has
+    /// been heard `unmeasured` is counted from: it stands so from first heard until a reading moves it, and
+    /// never again until it is forgotten.
+    var since: Duration
     /// Whether it has been reported as left `unmeasured`, which is done once.
     var reportedUnmeasured = false
   }
@@ -205,8 +206,16 @@ public final class NodeClockOffsets: Sendable {
     }
   }
 
-  /// The nodes in `alive` that have stood `unmeasured` for longer than `limit` as of `elapsed`: how many, and those
-  /// not reported before, which are marked as reported.
+  /// Starts again, at `elapsed`, the time each node not yet reported has been heard `unmeasured`.
+  func restartUnmeasuredTimes(at elapsed: Duration) {
+    nodes.withLock { nodes in
+      for (node, held) in nodes where !held.reportedUnmeasured { nodes[node]?.since = elapsed }
+    }
+  }
+
+  /// The nodes in `alive` standing `unmeasured` whose latest heartbeat came more than `limit` after their
+  /// time started, so one heard and then silent never counts: how many, and those not reported before, which
+  /// are marked as reported, with their time as of `elapsed`.
   func leftUnmeasured(among alive: Set<String>, longerThan limit: Duration, at elapsed: Duration) -> (
     count: Int, unreported: [(node: String, duration: Duration)]
   ) {
@@ -214,7 +223,7 @@ public final class NodeClockOffsets: Sendable {
       var count = 0
       var unreported: [(node: String, duration: Duration)] = []
       for (node, held) in nodes
-      where alive.contains(node) && held.judge.standing == .unmeasured && elapsed - held.since > limit {
+      where alive.contains(node) && held.judge.standing == .unmeasured && held.seen - held.since > limit {
         count += 1
         guard !held.reportedUnmeasured else { continue }
         nodes[node]?.reportedUnmeasured = true

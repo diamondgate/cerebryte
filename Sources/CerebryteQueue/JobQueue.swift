@@ -67,10 +67,12 @@ public actor JobQueue {
   public nonisolated let clockOffsetLimits: ClockOffsetLimitSettings
   /// Whether `clock_offset_refused_share` stands raised: from its crossing until the share falls below it.
   private var refusedShareRaised = false
-  /// Seconds an alive node stands `unmeasured` before it is logged and `clock_unmeasured_nodes` counts it.
+  /// Seconds an alive node is heard `unmeasured` before it is logged and `clock_unmeasured_nodes` counts it.
   public nonisolated let clockUnmeasuredAfter: Int64
   /// Whether `clock_unmeasured_nodes` stands raised: while any node is counted.
   private var unmeasuredRaised = false
+  /// Since when the clock had taken work as of the last check for unmeasured nodes.
+  private var unmeasuredTimedSince: Int64?
   /// Refused publications already raised, by content hash: each is raised once, however often it is sent.
   private let raisedRefusals = Mutex(RecentContentHashes(capacity: 4096))
   /// Node silence is measured from no earlier than this, so a coordinator outage does not make every node
@@ -123,8 +125,8 @@ public actor JobQueue {
   ///     each one outside its range is taken as its nearer end.
   ///   - clockOffsetLimits: the limits each node's clock offset is judged by; each one outside its range is taken as
   ///     its nearer end.
-  ///   - clockUnmeasuredAfter: seconds an alive node stands `unmeasured` before `node_clock_unmeasured` is noticed
-  ///     for it and `clock_unmeasured_nodes` is raised.
+  ///   - clockUnmeasuredAfter: seconds an alive node is heard `unmeasured` before `node_clock_unmeasured` is
+  ///     noticed for it and `clock_unmeasured_nodes` is raised.
   ///   - elapsed: time on the monotonic clock of the guard behind `clock`, which measures how long ago a report was
   ///     taken; with none, `clock` measures it, for a queue whose clock is not guarded.
   ///   - latestClockReset: the latest reset of the guard behind `clock`, nil before any. A heartbeat below its node's
@@ -178,6 +180,7 @@ public actor JobQueue {
     metrics.set(MetricCatalog.nodeClockUnmeasuredFiring, to: 0)
     self.startedAt = wholeSeconds(clock.now())
     self.clockRefusals = clockRefusals
+    self.unmeasuredTimedSince = clockRefusals().takingWorkSince
     self.clockRefusalsExclusionThreshold = clockRefusalsExclusionThreshold
     self.elapsed = elapsed ?? { .seconds(clock.now().timeIntervalSince1970) }
     self.latestClockReset = latestClockReset
@@ -197,8 +200,8 @@ public actor JobQueue {
   public static let defaultClockOffsetRestartDriftPPM = ClockOffsetTolerance.defaultDriftPartsPerMillion
   public static let clockOffsetRestartDriftRange = ClockOffsetTolerance.driftRange
 
-  /// Four heartbeat intervals: a healthy node is measured by its second heartbeat, so this rides out a few lost
-  /// exchanges, and matches the default time of silence before a node is suspect.
+  /// Four heartbeat intervals: a healthy node is measured by its second heartbeat, so this rides out a few
+  /// lost exchanges, and matches the default time of silence before a node is suspect.
   public static let defaultClockUnmeasuredAfter: Int64 = 4 * JobObjects.heartbeatInterval
   /// From two heartbeat intervals, so one lost exchange is not reported, to an hour.
   public static let clockUnmeasuredAfterRange: ClosedRange<Int64> = (2 * JobObjects.heartbeatInterval)...3_600
@@ -1101,9 +1104,16 @@ public actor JobQueue {
     checkUnmeasured(alive: alive)
   }
 
-  /// Notes each of the `alive` nodes left `unmeasured` longer than ``clockUnmeasuredAfter``, once, and raises
-  /// `clock_unmeasured_nodes` when the first is, noting when none is left; `node_clock_unmeasured_firing` follows.
+  /// Notes each of the `alive` nodes heard `unmeasured` for longer than ``clockUnmeasuredAfter``, once, and
+  /// raises `clock_unmeasured_nodes` when the first is, noting when none is left;
+  /// `node_clock_unmeasured_firing` follows. Checks nothing while the clock refuses new work.
   private func checkUnmeasured(alive: Set<String>) {
+    guard let takingWorkSince = clockRefusals().takingWorkSince else { return }
+    // Heartbeats were refused while the clock refused work, so that time says nothing of a node.
+    if takingWorkSince != unmeasuredTimedSince {
+      unmeasuredTimedSince = takingWorkSince
+      clockOffsets.restartUnmeasuredTimes(at: elapsed())
+    }
     let left = clockOffsets.leftUnmeasured(
       among: alive, longerThan: .seconds(clockUnmeasuredAfter), at: elapsed())
     for (node, duration) in left.unreported {
