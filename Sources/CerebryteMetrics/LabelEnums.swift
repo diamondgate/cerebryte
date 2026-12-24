@@ -364,6 +364,11 @@ public enum ListenerLabel: String, MetricLabelEnum {
   case api, scrape
 }
 
+/// Whether an error accepting a connection left the listener open, or closes it.
+public enum AcceptErrorKind: String, MetricLabelEnum {
+  case recoverable, closing
+}
+
 /// The budget a request or hello was refused for: an identity's requests or its hellos.
 public enum RateLimitScope: String, MetricLabelEnum {
   case request, handshake

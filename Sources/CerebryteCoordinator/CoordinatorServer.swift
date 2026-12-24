@@ -6,6 +6,7 @@ import CerebryteScrape
 import CerebryteStorage
 import Hummingbird
 import Logging
+import NIOCore
 import OpenAPIHummingbird
 import OpenAPIRuntime
 import ServiceLifecycle
@@ -91,12 +92,14 @@ public enum CoordinatorServer {
         logger: logger),
       responderKey: responderKey, scrape: scrape,
       clockResetRefusalLogWindow: clockResetRefusalLogWindow,
-      logger: logger, services: services, onServerRunning: onServerRunning,
+      logger: logger, services: services, onServerRunning: { await onServerRunning($0.localAddress?.port) },
       onScrapeListening: onScrapeListening)
   }
 
   /// The application as the public `makeApplication` makes it, bounded by `limits`, which are made of
-  /// `rateLimitSettings`: a test holds them, to take a verification itself.
+  /// `rateLimitSettings`: a test holds them, to take a verification itself. `onServerRunning` is called with the
+  /// listening socket once it listens and is watched for accept errors (``AcceptErrors``): the public one passes on
+  /// its port, and a test reaches the socket through it.
   static func makeApplication(
     queue: JobQueue, clockGuard: ClockGuard, alerts: AlertSink, configuration: Configuration,
     sessionSettings: SessionSettings, connectionSettings: ConnectionSettings,
@@ -104,7 +107,7 @@ public enum CoordinatorServer {
     limits: SignedRequestLimits,
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)?,
     scrape: ScrapeListener.Configuration?, clockResetRefusalLogWindow: Int64, logger: Logger,
-    services: [any Service], onServerRunning: @escaping @Sendable (Int?) async -> Void,
+    services: [any Service], onServerRunning: @escaping @Sendable (any Channel) async -> Void,
     onScrapeListening: @escaping @Sendable (Int?) async -> Void
   ) throws -> some ApplicationProtocol {
     guard isLoopback(configuration.host) else { throw NonLoopbackHost(host: configuration.host) }
@@ -168,6 +171,8 @@ public enum CoordinatorServer {
     let readDeadlineClosings = RequestReadDeadline.Closings(
       listener: .api, seconds: connectionSettings.requestReadSeconds, metrics: queue.metrics,
       clock: clockGuard.rawClock, logger: logger)
+    let acceptErrors = AcceptErrors(
+      listener: .api, metrics: queue.metrics, clock: clockGuard.rawClock, logger: logger)
     return Application(
       router: router,
       server: .http1(
@@ -186,7 +191,10 @@ public enum CoordinatorServer {
           clock: clockGuard.rawClock,
           logger: logger)),
       services: running,
-      onServerRunning: { channel in await onServerRunning(channel.localAddress?.port) },
+      onServerRunning: { socket in
+        await acceptErrors.watch(socket)
+        await onServerRunning(socket)
+      },
       logger: logger
     )
   }

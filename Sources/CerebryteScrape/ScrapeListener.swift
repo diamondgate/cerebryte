@@ -5,6 +5,7 @@ import CerebryteProtocol
 import Foundation
 import Hummingbird
 import Logging
+import NIOCore
 import OpenAPIHummingbird
 import OpenAPIRuntime
 import Synchronization
@@ -13,8 +14,8 @@ import Synchronization
 /// metrics as text, to a caller presenting the scrape token (docs/operations.md, "Scraping the metrics"). The
 /// coordinator runs it beside the control API's listener, never as a path on it; a worker beside its engine. It is
 /// never relayed, and absent unless it is configured. It holds `metrics_scrape_connections_max` connections at most
-/// (``ConnectionLimit``), and closes one whose answers stall for `metrics_scrape_write_stall_seconds`
-/// (``WriteStallBound``).
+/// (``ConnectionLimit``), closes one whose answers stall for `metrics_scrape_write_stall_seconds`
+/// (``WriteStallBound``), and counts its errors accepting connections (``AcceptErrors``).
 public enum ScrapeListener {
   public struct Configuration: Sendable {
     public var address: ScrapeAddress
@@ -51,6 +52,20 @@ public enum ScrapeListener {
     uptime: some Clock<Duration> = ContinuousClock(), logger: Logger,
     onServerRunning: @escaping @Sendable (Int?) async -> Void = { _ in }
   ) throws -> some ApplicationProtocol {
+    try makeApplication(
+      configuration: configuration, metrics: metrics, snapshot: snapshot, clock: clock, uptime: uptime,
+      logger: logger, onListening: { await onServerRunning($0.localAddress?.port) })
+  }
+
+  /// The listener as the public `makeApplication` makes it, with `onListening` called with its listening socket
+  /// once it listens and is watched for accept errors (``AcceptErrors``): a test reaches the socket through it.
+  static func makeApplication(
+    configuration: Configuration, metrics: MetricRegistry,
+    snapshot: (@Sendable (_ collectedAt: Double) -> MetricsSnapshot)? = nil,
+    clock: any WallClock = SystemWallClock(),
+    uptime: some Clock<Duration> = ContinuousClock(), logger: Logger,
+    onListening: @escaping @Sendable (any Channel) async -> Void
+  ) throws -> some ApplicationProtocol {
     try configuration.settings.validate()
     let served = snapshot ?? { metrics.snapshot(collectedAt: $0) }
     let cache = ScrapeCache(seconds: configuration.settings.cacheSeconds, uptime: uptime) {
@@ -65,6 +80,7 @@ public enum ScrapeListener {
     let limit = ConnectionLimit(
       listener: .scrape, maximum: configuration.settings.connectionsMaximum, metrics: metrics, clock: clock,
       logger: logger)
+    let acceptErrors = AcceptErrors(listener: .scrape, metrics: metrics, clock: clock, logger: logger)
     return Application(
       responder: ScrapeResponder(operations: router.buildResponder(), gate: gate),
       server: .http1(
@@ -76,7 +92,10 @@ public enum ScrapeListener {
           clock: clock, logger: logger)),
       configuration: .init(
         address: .hostname(address.host, port: address.port), availableConnectionsDelegate: limit),
-      onServerRunning: { channel in await onServerRunning(channel.localAddress?.port) },
+      onServerRunning: { [acceptErrors] socket in
+        await acceptErrors.watch(socket)
+        await onListening(socket)
+      },
       logger: logger)
   }
 }

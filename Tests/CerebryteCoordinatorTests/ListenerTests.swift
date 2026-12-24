@@ -1,11 +1,13 @@
 import CerebryteCoordinator
 import CerebryteJobs
+import CerebryteMetrics
 import CerebryteTestSupport
 import Foundation
 import Hummingbird
 import HummingbirdCore
 import HummingbirdTesting
 import Logging
+import NIOCore
 import ServiceLifecycle
 import Synchronization
 import Testing
@@ -224,4 +226,36 @@ private func bindsIPv6Loopback() -> Bool {
       bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) == 0
     }
   }
+}
+
+/// The API listener watches its listening socket for accept errors (docs/operations.md, "Accept errors"): one NIO
+/// keeps the socket open on is counted and logged under the API listener, which goes on answering.
+@Test(.timeLimit(.minutes(1)))
+func theAPIListenerCountsAcceptErrorsAndServesOnARecoverableOne() async throws {
+  let coordinator = try Coordinator()
+  let log = CapturedLog()
+  let listening = Mutex<(any Channel)?>(nil)
+  let application = try coordinator.application(
+    .init(port: 0), log: log, onServerRunning: { socket in listening.withLock { $0 = socket } })
+  let running = Task { try await application.run() }
+  defer { running.cancel() }
+  try await eventually { listening.withLock { $0 } != nil }
+  let socket = try #require(listening.withLock { $0 })
+  socket.pipeline.fireErrorCaught(IOError(errnoCode: ECONNABORTED, reason: "accept"))
+  let metrics = coordinator.queue.metrics
+  try await eventually {
+    metrics.value(MetricCatalog.listenerAcceptErrorsTotal, ["listener": "api", "kind": "recoverable"]) == 1
+  }
+  let client = TestClient(
+    host: "127.0.0.1", port: try #require(socket.localAddress?.port),
+    configuration: .init(timeout: .seconds(20)))
+  client.connect()
+  #expect(try await client.get("/health").status == .ok)
+  try await client.shutdown()
+  let lines = log.all.filter { $0.1 == "listener_accept_error" }
+  #expect(lines.map(\.0) == [.warning])
+  #expect(
+    lines.map(\.2) == [
+      ["listener": "api", "errno": "\(ECONNABORTED)", "kind": "recoverable", "suppressed": "0"]
+    ])
 }
