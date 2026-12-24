@@ -284,6 +284,6 @@ With an `ant` sign-in or `ANTHROPIC_API_KEY` set, skip the first command ([order
 | `Sources/cerebryte` | The `cerebryte` CLI ([cli.md](cli.md)). macOS only. |
 | `Sources/cerebryte-dev` | Insecure development tooling that plays a development fleet's authority: create the fleet, issue enrollment tokens and approve enrollments, set identities' status, and sign rosters and checkpoints with its development key, sending them on request to a coordinator on its own Mac, at a loopback address or an address of one of its interfaces. macOS only; never a release product. |
 | `Tests/` | Swift Testing suites, one per target. |
-| `scripts/` | `setup-dev.sh`, the one-time setup for committing, and `clock-reset-check.sh`, a local end-to-end check of clock resets on real processes, for development only ([Operations](operations.md#checking-clock-resets-end-to-end)). |
+| `scripts/` | `setup-dev.sh`, the one-time setup for committing, and `clock-reset-check.sh`, a local end-to-end check of clock resets, and of a running worker's clock stepped, on real processes, for development only ([Operations](operations.md#checking-clock-resets-end-to-end)). |
 | `docs/` | Design reference, this guide and the deployment guide. `docs/spec/` holds the wire-format specifications. |
 | `spec/vectors/` | Language-neutral JSON test vectors for the wire formats, loaded by the Swift tests. |

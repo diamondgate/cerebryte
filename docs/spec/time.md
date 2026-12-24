@@ -279,7 +279,7 @@ The coordinator judges every heartbeat it takes, as it takes it:
 - by its estimate of the node, when it holds one, unless the heartbeat's own lower bound, below, shows the node further ahead than the estimate's upper bound: the estimate is then certainly stale, as after a step since the exchanges it holds, and the heartbeat is judged by that bound;
 - otherwise by the heartbeat's own sent time: the heartbeat arrived after it was sent, so the node's clock less the coordinator's is at least sent − received − 1 ms. That is a lower bound only: it can show the node ahead, beyond a limit, but never within one, nor behind.
 
-A heartbeat the coordinator refuses is not judged: a node set back is first refused `stale_heartbeat`, and judged once its heartbeats are taken again. One whose `clock` shows its node set back still counts toward the node's liveness, and toward nothing else ([job-queue.md](job-queue.md#node-liveness)).
+A heartbeat the coordinator refuses is not judged: a node set back is first refused `stale_heartbeat`, and judged once its heartbeats are taken again. One whose `clock` shows its node set back still counts toward the node's liveness, and toward nothing else ([job-queue.md](job-queue.md#node-liveness)). So does one refused `expired` or `not_yet_valid`, its node's clock set back or ahead further, that a recent frame of the node's own session carried; its `clock` is never read, so it is no reading either. A node so far off is therefore judged by nothing until its clock is corrected: its standing stays as it was, as does its estimate, and it is offered no work meanwhile, its claims refused for their time.
 
 ### The coordinator's standing of a node
 

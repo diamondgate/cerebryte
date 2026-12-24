@@ -150,12 +150,16 @@ public enum MetricCatalog {
     labels: [.node])
   public static let nodeHeartbeatsCreditedTotal = MetricFamily(
     "node_heartbeats_credited_total", .counter,
-    "Heartbeats refused stale_heartbeat whose signed clock showed the node set back, counted toward its liveness.",
-    labels: [.node])
+    "Refused heartbeats counted toward the node's liveness, by what earned the credit: a mark that showed the node "
+      + "set back, or a recent frame of its own session.",
+    labels: [.node, .enumeration("basis", HeartbeatCreditBasis.self)])
   public static let nodeHeartbeatCreditFailuresTotal = MetricFamily(
     "node_heartbeat_credit_failures_total", .counter,
     "Heartbeats that would have counted toward the node's liveness, but could not be recorded.",
     labels: [.node])
+  public static let nodeLivenessCreditedNodes = MetricFamily(
+    "node_liveness_credited_nodes", .gauge,
+    "Nodes not lost only because refused heartbeats counted toward their liveness: node_liveness_credited.")
 
   // MARK: Authorization and roster
 
@@ -405,7 +409,7 @@ public enum MetricCatalog {
     nodeClockStandings, nodeClockRefusedShareFiring, nodeClockUnmeasuredNodes, nodeClockUnmeasuredFiring,
     nodeClockOffsetWithheldTotal,
     nodeHeartbeatsCreditedTotal,
-    nodeHeartbeatCreditFailuresTotal, storeErrorsTotal,
+    nodeHeartbeatCreditFailuresTotal, nodeLivenessCreditedNodes, storeErrorsTotal,
     authzDecisionsTotal, authzRosterVersion, authzRosterAgeSeconds, rosterEpoch, rosterChainLength,
     rosterLoadSeconds, rosterAdoptionsTotal, rosterRejectionsTotal, rosterCheckpointRejectionsTotal,
     rosterDeliveredTotal, rosterDeliveryBytes,

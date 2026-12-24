@@ -70,9 +70,15 @@ public enum QueueNotice: Equatable, Sendable {
   /// node's clock was set back, and the heartbeat counted toward its liveness alone (docs/spec/job-queue.md, "Node
   /// liveness").
   case heartbeatCredited(node: String, issuedAt: Int64, lastTaken: Int64, highWater: Int64)
+  /// A heartbeat signed by `node` at `issuedAt` was refused for its time, `reason`, `expired` or `not_yet_valid`, but
+  /// a recent frame of the node's own session carried it, so it counted toward the node's liveness alone
+  /// (docs/spec/job-queue.md, "Node liveness").
+  case heartbeatCreditedInSession(node: String, issuedAt: Int64, reason: String)
   /// A heartbeat from `node` that would have counted toward its liveness could not be recorded, for the queue's
-  /// `reason`; it was refused as stale all the same.
+  /// `reason`; it was refused all the same.
   case heartbeatCreditFailed(node: String, reason: String)
+  /// The node, for which `node_liveness_credited` was raised, no longer lives on credits alone, for `reason`.
+  case nodeLivenessCreditedCleared(node: String, reason: CreditedLivenessEnd)
   /// A storage error the queue answered as `store_unavailable`: the SQLite kind and extended result code, nil for
   /// an error that is not SQLite's, and its message cut to ``storeErrorMessageLimit``. SQLite's message may quote
   /// statement text but never a bound value, so nothing of the request is in it. Of each kind one is noticed per

@@ -27,7 +27,7 @@
         system: OffsetSystemClock(seconds: seconds), settings: settings, markWriteInterval: markWriteInterval)
     }
 
-    private static func requireDevelopmentTrust(in stateDirectory: String) throws(SystemClockOffsetRefusal) {
+    static func requireDevelopmentTrust(in stateDirectory: String) throws(SystemClockOffsetRefusal) {
       let trust: FleetTrust
       do {
         trust = try FleetTrustFile.load(from: stateDirectory)
@@ -45,12 +45,15 @@
     /// The node's fleet trust could not be read, or it holds none yet.
     case trust(FleetTrustFileError)
 
-    public var description: String {
+    public var description: String { description(of: "--clock-offset-seconds") }
+
+    /// The refusal of `option`, the command-line option that asked for the offset.
+    public func description(of option: String) -> String {
       switch self {
       case .productionTrust:
-        "--clock-offset-seconds is for development fleets only; this node trusts a production fleet"
+        "\(option) is for development fleets only; this node trusts a production fleet"
       case .trust(let error):
-        "--clock-offset-seconds is for development fleets only; this node's fleet trust is not readable: \(error)"
+        "\(option) is for development fleets only; this node's fleet trust is not readable: \(error)"
       }
     }
   }

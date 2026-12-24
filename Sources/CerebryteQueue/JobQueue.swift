@@ -73,6 +73,8 @@ public actor JobQueue {
   private var unmeasuredRaised = false
   /// Since when the clock had taken work as of the last check for unmeasured nodes.
   private var unmeasuredTimedSince: Int64?
+  /// Each node credited since its last heartbeat taken, in memory only, for `node_liveness_credited`.
+  private var credited: [String: CreditedLiveness] = [:]
   /// Refused publications already raised, by content hash: each is raised once, however often it is sent.
   private let raisedRefusals = Mutex(RecentContentHashes(capacity: 4096))
   /// Node silence is measured from no earlier than this, so a coordinator outage does not make every node
@@ -178,6 +180,7 @@ public actor JobQueue {
     self.clockUnmeasuredAfter = clockUnmeasuredAfter
     metrics.set(MetricCatalog.nodeClockUnmeasuredNodes, to: 0)
     metrics.set(MetricCatalog.nodeClockUnmeasuredFiring, to: 0)
+    metrics.set(MetricCatalog.nodeLivenessCreditedNodes, to: 0)
     self.startedAt = wholeSeconds(clock.now())
     self.clockRefusals = clockRefusals
     self.unmeasuredTimedSince = clockRefusals().takingWorkSince
@@ -854,9 +857,39 @@ public actor JobQueue {
 
   // MARK: Heartbeat
 
+  /// The longest a heartbeat stays fresh after it is signed: its longest lifetime, then the clock tolerance past its
+  /// expiry. A frame of a session that opened no later than this after its session's previous frame was sealed no
+  /// earlier than this ago, so it is as recent evidence of its peer as any heartbeat the coordinator takes.
+  public static let heartbeatFreshness = Duration.seconds(
+    (JobObjects.maximumLifetimes[.heartbeat] ?? 0) + SignedObjectVerifier.clockTolerance)
+
+  /// What a heartbeat may be refused for and still count toward its node's liveness when a recent frame of the
+  /// node's own session carried it: its time alone. The verifier refuses for either only once every signature has
+  /// verified, since it checks the signatures before freshness (docs/spec/signed-object.md).
+  static let creditedInASession: Set<SignedObjectRejection> = [.expired, .notYetValid]
+
   /// Records a node's liveness and capacity, and answers each attempt it lists, in the order listed.
-  public nonisolated func heartbeat(_ encoded: Data) async throws(QueueRejection) -> HeartbeatReply {
-    let request = try gate.check(encoded, as: .heartbeat, from: [.node], body: HeartbeatBody.self)
+  ///
+  /// - Parameter peer: the session's peer when the heartbeat came in a frame of a session the coordinator answers,
+  ///   which opened no later than ``heartbeatFreshness`` after its session's previous frame by the coordinator's
+  ///   monotonic clock; nil otherwise. Such a heartbeat refused only for its time may count toward the peer's
+  ///   liveness (``creditFromSession(_:signedBy:refusedFor:verifiedUnder:peer:)``), and is refused all the same.
+  public nonisolated func heartbeat(
+    _ encoded: Data, inRecentFrameOf peer: String? = nil
+  ) async throws(QueueRejection) -> HeartbeatReply {
+    guard let trust = gate.roster.current else { throw .rosterUnavailable }
+    let request: CheckedRequest<HeartbeatBody>
+    do throws(QueueRejection) {
+      request = try gate.check(encoded, as: .heartbeat, from: [.node], body: HeartbeatBody.self, under: trust)
+    } catch .object(let rejection) where Self.creditedInASession.contains(rejection) {
+      // Its header and signers alone: nothing of its body is read, so nothing it says is taken.
+      if let peer, let object = try? SignedObject(parsing: encoded) {
+        await creditFromSession(
+          object.header, signedBy: object.signatures.map(\.signer), refusedFor: rejection,
+          verifiedUnder: trust.roster, peer: peer)
+      }
+      throw .object(rejection)
+    }
     do {
       try request.body.capacity.validated()
     } catch {
@@ -937,6 +970,7 @@ public actor JobQueue {
       return replies
     }
     guard let replies else { throw .object(.replayed) }
+    endCreditedLiveness(of: node, .heartbeatTaken)
     wakeWaiters()
     let (prekey, reset) = try read { connection in
       (
@@ -974,11 +1008,12 @@ public actor JobQueue {
       guard try accept(request, { connection, _ in try connection.heard(from: node, at: now) }) != nil else {
         return
       }
-      countCredited(from: node)
+      countCredited(from: node, on: .mark)
       notices(
         .heartbeatCredited(
           node: node, issuedAt: request.object.header.issuedAt, lastTaken: lastTaken,
           highWater: clock.highWater))
+      creditedLiveness(of: known)
     } catch .object(.expired), .object(.signerExpired) {
       // Expired since it was checked: as for a copy recorded first, there is nothing to credit, and nothing failed.
       return
@@ -986,6 +1021,99 @@ public actor JobQueue {
       countCreditFailed(from: node)
       notices(.heartbeatCreditFailed(node: node, reason: error.reason))
     }
+  }
+
+  /// Counts a heartbeat that `rejection`, `expired` or `not_yet_valid`, refused toward the liveness of `peer`, whose
+  /// recent session frame carried it, when the heartbeat speaks for `peer` alone and `peer` may heartbeat now
+  /// (docs/spec/job-queue.md, "Node liveness"). The frame is the evidence: only the peer can have sealed it, after it
+  /// opened the frame before. The heartbeat is the peer's own when the peer signed every signature it carries, which
+  /// all verified under `roster`, as such a refusal follows them; that must still be the roster held, as the peer's
+  /// entry may have changed since. The peer must be an active, unexpired node holding `node.heartbeat` in it now,
+  /// which the verifier never reached; and a node known and not lost, which stays lost until a heartbeat is taken.
+  ///
+  /// It is handed the heartbeat's header and signers, never its body: nothing the heartbeat says, its clock, capacity
+  /// or attempts, is read, and the credit writes only when the node was last heard from. It records nothing against
+  /// replay: the session refuses a copy of its frame. A credit that cannot be recorded is logged and counted.
+  func creditFromSession(
+    _ header: SignedObjectHeader, signedBy signers: [SignerReference],
+    refusedFor rejection: SignedObjectRejection, verifiedUnder roster: VerifiedRoster, peer: String
+  ) {
+    let signer = SignerReference.rosterKey(peer)
+    guard Self.creditedInASession.contains(rejection), header.objectType == .heartbeat,
+      header.signer == signer, signers.allSatisfy({ $0 == signer }),
+      let current = gate.roster.current?.roster, current.contentHash == roster.contentHash
+    else { return }
+    let now = self.now
+    guard Self.isActive(peer, in: current, at: now),
+      current.document.identities.first(where: { $0.id == peer })?.kind == .node,
+      decided(
+        .nodeHeartbeat,
+        GrantEvaluator(roster: current).holds(.nodeHeartbeat, by: peer, evidence: .none, at: now))
+        == .allowed
+    else { return }
+    let known: NodeRow?
+    do throws(QueueRejection) {
+      known = try write { connection -> NodeRow? in
+        guard let known = try connection.node(peer), known.liveness != .lost else { return nil }
+        try connection.heard(from: peer, at: now)
+        return known
+      }
+    } catch {
+      countCreditFailed(from: peer)
+      notices(.heartbeatCreditFailed(node: peer, reason: error.reason))
+      return
+    }
+    guard let known else { return }
+    countCredited(from: peer, on: .session)
+    notices(.heartbeatCreditedInSession(node: peer, issuedAt: header.issuedAt, reason: rejection.rawValue))
+    creditedLiveness(of: known)
+  }
+
+  /// A node credited since its last heartbeat taken: when that heartbeat was received, and whether
+  /// `node_liveness_credited` is raised for it.
+  struct CreditedLiveness {
+    let lastTakenAt: Int64
+    var raised = false
+  }
+
+  /// Notes a credit to the node `known` was before it: on the first since its last heartbeat taken, it was last heard
+  /// from then.
+  private func creditedLiveness(of known: NodeRow) {
+    if credited[known.nodeID] == nil {
+      credited[known.nodeID] = CreditedLiveness(lastTakenAt: known.lastHeartbeatReceivedAt)
+    }
+  }
+
+  /// Raises `node_liveness_credited` once for each node of `rows` credited since its last heartbeat taken that would
+  /// be lost but for the credits: silent since that heartbeat, or since `silentSince`, whichever is later, for longer
+  /// than the lost window, and not lost. A node lost ends its episode.
+  private func checkCreditedLiveness(among rows: [NodeRow], at now: Int64, silentSince: Int64) {
+    for row in rows {
+      guard let held = credited[row.nodeID] else { continue }
+      guard row.liveness != .lost else {
+        endCreditedLiveness(of: row.nodeID, .nodeLost)
+        continue
+      }
+      let silence = now - max(held.lastTakenAt, silentSince)
+      guard !held.raised, silence > policy.nodeLostAfter else { continue }
+      credited[row.nodeID]?.raised = true
+      alerts(
+        .nodeLivenessCredited(
+          node: row.nodeID, silentSeconds: silence, lostAfterSeconds: policy.nodeLostAfter))
+    }
+    publishCreditedLiveness()
+  }
+
+  /// Ends the node's credited episode, noting it when `node_liveness_credited` was raised for it.
+  private func endCreditedLiveness(of node: String, _ reason: CreditedLivenessEnd) {
+    guard let ended = credited.removeValue(forKey: node), ended.raised else { return }
+    notices(.nodeLivenessCreditedCleared(node: node, reason: reason))
+    publishCreditedLiveness()
+  }
+
+  private func publishCreditedLiveness() {
+    metrics.set(
+      MetricCatalog.nodeLivenessCreditedNodes, to: Double(credited.values.count(where: \.raised)))
   }
 
   /// Ends an offer that never started: what was pending applies, a cancel first, then the spec's expiry, and
@@ -1672,6 +1800,14 @@ public actor JobQueue {
       return requeued
     }
     if requeued { wakeWaiters() }
+    if !credited.isEmpty {
+      do throws(QueueRejection) {
+        checkCreditedLiveness(among: try read { try $0.nodes() }, at: now, silentSince: silentSince)
+      } catch {
+        // Checked again at the next sweep.
+        notices(.metricsRefreshFailed(reason: error.reason))
+      }
+    }
     // After the queue's own work, which a failure here must never hold up.
     if let roster = gate.roster.current?.roster { sweepSealing(under: roster, at: now) }
     refreshMetrics(at: now)

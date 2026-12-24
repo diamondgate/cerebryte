@@ -45,11 +45,12 @@ private struct Refused: Decodable {
     #expect(refused.clock?.received_at_milliseconds == (Fleet.start + 15) * 1_000)
   }
   #expect(
-    coordinator.queue.metrics.value(MetricCatalog.nodeHeartbeatsCreditedTotal, ["node": Fleet.mac]) == 1)
+    coordinator.queue.metrics.value(
+      MetricCatalog.nodeHeartbeatsCreditedTotal, ["node": Fleet.mac, "basis": "mark"]) == 1)
 }
 
-/// Each credit is logged at info with the node, when its heartbeat was signed, the last heartbeat taken from it and
-/// the mark it reported.
+/// Each credit is logged at info with the node, its basis, when its heartbeat was signed, the last heartbeat taken from
+/// it and the mark it reported.
 @Test(.timeLimit(.minutes(1))) func aCreditIsLoggedWithItsNodeAndTimes() {
   let log = CapturedLog()
   CoordinatorServer.noticeLogger(Logger(label: "test") { _ in log })(
@@ -59,8 +60,8 @@ private struct Refused: Decodable {
   #expect(log.all.first?.0 == .info)
   #expect(
     log.all.first?.2 == [
-      "node_id": "\(Fleet.mac)", "issued_at": "1799999800", "last_heartbeat_issued_at": "1800000000",
-      "high_water": "1800000005",
+      "node_id": "\(Fleet.mac)", "basis": "mark", "issued_at": "1799999800",
+      "last_heartbeat_issued_at": "1800000000", "high_water": "1800000005",
     ])
 }
 

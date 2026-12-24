@@ -37,6 +37,8 @@ private func queueAlert(_ token: AlertLabel) -> QueueAlert? {
   case .clockOffsetRefusedShare:
     .clockOffsetRefusedShare(refused: 3, measured: 4, medianOffsetMilliseconds: 7_200)
   case .clockUnmeasuredNodes: .clockUnmeasuredNodes(nodes: 2)
+  case .nodeLivenessCredited:
+    .nodeLivenessCredited(node: Fleet.mac, silentSeconds: 195, lostAfterSeconds: 180)
   case .coordinatorUnreachable, .attemptsFencedRepeatedly, .clockSkewSuspected, .identityKeyMismatch,
     .cancelRefused, .resultDeliveryUnconfirmed, .prekeyUnpublished, .prekeyChurn, .payloadUnsealFailed,
     .sessionFrameRejected, .sessionHandshakeRefusals, .sessionCapacityReached, .sessionSuiteBelowFloor,
@@ -71,7 +73,7 @@ private func registry() -> MetricRegistry { MetricRegistry(role: .coordinator, n
   for token in AlertLabel.allCases {
     if let alert = queueAlert(token) { #expect(alert.token == token) }
   }
-  #expect(everyQueueAlert.count == 16)
+  #expect(everyQueueAlert.count == 17)
 }
 
 /// The share alert says the coordinator's own clock may be the one wrong, and where to look, with the counts and the

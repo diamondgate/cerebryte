@@ -163,7 +163,7 @@ func aHeartbeatBelowItsFloorIsLetThroughOnlyForItsResetSinceTheCoordinators(_ ca
     clock: harness.fleet.heartbeatClock(.behind, highWater: Fleet.start + ahead))
   await expectRejection(.staleHeartbeat) { try await harness.queue.heartbeat(behind) }
   #expect(
-    harness.queue.metrics.value(MetricCatalog.nodeHeartbeatsCreditedTotal, ["node": Fleet.mac]) == nil)
+    harness.queue.metrics.series(MetricCatalog.nodeHeartbeatsCreditedTotal).isEmpty)
   #expect(!harness.notices.all.contains { if case .heartbeatCredited = $0 { true } else { false } })
 }
 

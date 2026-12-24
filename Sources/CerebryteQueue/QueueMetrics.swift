@@ -227,9 +227,9 @@ extension JobQueue {
     increment(MetricCatalog.nodeClockOffsetWithheldTotal, node: node)
   }
 
-  /// Counts a heartbeat from `node` refused as stale but counted toward its liveness.
-  nonisolated func countCredited(from node: String) {
-    increment(MetricCatalog.nodeHeartbeatsCreditedTotal, node: node)
+  /// Counts a heartbeat from `node` refused but counted toward its liveness, on `basis`.
+  nonisolated func countCredited(from node: String, on basis: HeartbeatCreditBasis) {
+    increment(MetricCatalog.nodeHeartbeatsCreditedTotal, node: node, then: [LabelValue(basis)])
   }
 
   /// Counts a heartbeat from `node` that would have counted toward its liveness, but could not be recorded.

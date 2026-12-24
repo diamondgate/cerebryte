@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Development only: checks clock resets end to end on real processes of a debug build, on this Mac, in a throwaway
-# development fleet. Clock faults are injected with the debug-only --clock-offset-seconds; the system clock is never
-# changed. See docs/operations.md, "Checking clock resets end to end".
+# development fleet. Clock faults are injected with the debug-only --clock-offset-seconds, and a running worker's
+# clock is stepped with the debug-only --clock-offset-file; the system clock is never changed. See
+# docs/operations.md, "Checking clock resets end to end".
 #
 # Usage: scripts/clock-reset-check.sh [work directory]
 #   The work directory must not exist; by default a new one under $TMPDIR. It is kept, with every process's log.
@@ -19,6 +20,10 @@ settle=30
 # Under the 120 s freshness tolerance, so the coordinator takes the worker's heartbeats signed this far ahead, and
 # under the worker's widest refuse limit, 60 s, so the worker agrees to its own step.
 worker_ahead=50
+# Past the 240 s a heartbeat stays fresh, and past the 120 s tolerance ahead: the running worker's steps, in
+# milliseconds, which have every heartbeat refused for its time.
+step_back=-300000
+step_ahead=150000
 
 umask 077
 if [[ $# -gt 0 ]]; then
@@ -244,16 +249,18 @@ publish_checkpoint() {
     fail "the coordinator refused a new checkpoint"
 }
 
-# Submits a short job and waits for it in the background, keeping its PID in $job_pid.
+# Submits a job that runs for $2 seconds, 1 by default, and waits for it in the background, keeping its PID in
+# $job_pid.
 submit_job() {
-  launch "$work/job-$1.txt" "$bin/cerebryte" submit "${device[@]}" --run-seconds 1 --exit-code 0 --wait --verbose \
-    </dev/null
+  local run=${2:-1}
+  launch "$work/job-$1.txt" "$bin/cerebryte" submit "${device[@]}" --run-seconds "$run" \
+    --max-runtime-seconds $((run + 60)) --exit-code 0 --wait --verbose </dev/null
   job_pid=$launched
 }
 
-# Waits at most 180 s for the job submitted as $1 to succeed.
+# Waits at most $2 seconds, 180 by default, for the job submitted as $1 to succeed.
 job_succeeded() {
-  await "$job_pid" 180 || fail "the job ($1) did not end in time, or was refused; see job-$1.txt"
+  await "$job_pid" "${2:-180}" || fail "the job ($1) did not end in time, or was refused; see job-$1.txt"
   grep -q '^state: succeeded ' "$work/job-$1.txt" || fail "the job ($1) did not succeed; see job-$1.txt"
 }
 
@@ -466,6 +473,65 @@ publish_checkpoint
 wait_until 120 logged_after "$coordinator_log" "$seen" node_clock_standing_changed node_id=mac-1 from=refused \
   to=ok || fail "the coordinator did not take the worker back"
 job_succeeds after-worker-reset
+
+# The running worker's clock is stepped by the offset file, which it reads again once a second: every heartbeat it
+# signs is refused for its time, expired when set back further than a heartbeat stays fresh, not_yet_valid when
+# ahead past the tolerance. Each comes in a recent frame of its own session, so the coordinator counts it toward the
+# node's liveness alone: the node is not lost past the lost window, and its attempt runs on.
+offset_file="$work/clock-offset"
+# Written whole, then moved into place, so the worker never reads half an offset.
+set_offset() {
+  printf '%s\n' "$1" >"$offset_file.new"
+  mv "$offset_file.new" "$offset_file"
+}
+
+# Whether the coordinator's scrape shows the worker's node alive. The scrape is read whole first, so grep stopping
+# early cannot fail it.
+node_alive() {
+  grep -qE '^cerebryte_nodes\{.*liveness="alive".*\} 1' <<<"$(scrape "$coordinator_state" "$coordinator_scrape")"
+}
+
+# Steps the running worker's clock by $1 milliseconds, its heartbeats refused for $2, and checks that the node
+# stays alive past the lost window, raises node_liveness_credited, and is taken again once the clock is right.
+step_running_worker() {
+  local seen worker_seen
+  seen="$(lines_of "$coordinator_log")"
+  worker_seen="$(lines_of "$worker_log")"
+  set_offset "$1"
+  wait_until 30 logged_after "$worker_log" "$worker_seen" clock_offset_file_read "offset_milliseconds=$1" ||
+    fail "the worker did not read its new offset"
+  wait_until 60 logged_after "$coordinator_log" "$seen" node_heartbeat_credited node_id=mac-1 basis=session \
+    "reason=$2" || fail "the coordinator did not count the worker's heartbeats refused $2 toward its liveness"
+  # Past the 180 s lost window since the last heartbeat taken: the node would be lost but for the credits.
+  wait_until 260 logged_after "$coordinator_log" "$seen" node_liveness_credited node_id=mac-1 alert=true ||
+    fail "the coordinator raised no node_liveness_credited"
+  node_alive || fail "the node is not alive on its credits"
+  waiting || fail "the long job ended while the worker's clock was stepped; see job-long.txt"
+  logged_after "$worker_log" "$worker_seen" clock_skew_suspected "reason=$2" alert=true ||
+    fail "the worker raised no clock_skew_suspected"
+  logged_after "$worker_log" "$worker_seen" coordinator_unreachable &&
+    fail "the worker raised coordinator_unreachable while the coordinator answered"
+  set_offset 0
+  wait_until 90 logged_after "$coordinator_log" "$seen" node_liveness_credited_cleared node_id=mac-1 \
+    reason=heartbeat_taken || fail "the coordinator did not take the worker's heartbeats again"
+  node_alive || fail "the node is not alive once its clock is right"
+}
+
+say "a running worker's clock steps $((-step_back / 1000)) s back, then $((step_ahead / 1000)) s ahead"
+stop "$worker_pid"
+set_offset 0
+start_worker 0 --clock-offset-file "$offset_file"
+wait_until 30 logged "$worker_log" clock_offset_file_read offset_milliseconds=0 ||
+  fail "the worker did not read its offset file"
+submit_job long 600
+wait_until 120 offered_after long 0 || fail "the long job was not offered to the worker"
+step_running_worker "$step_back" expired
+step_running_worker "$step_ahead" not_yet_valid
+job_succeeded long 400
+if [[ "$(grep -c '^attempt ' "$work/job-long.txt")" != 1 ]] ||
+  ! grep -q '^attempt 1: mac-1 succeeded' "$work/job-long.txt"; then
+  fail "the long job did not succeed in its first attempt; see job-long.txt"
+fi
 
 stop_all
 say "passed; logs are in $work"
