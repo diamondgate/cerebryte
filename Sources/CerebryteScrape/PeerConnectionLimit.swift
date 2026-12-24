@@ -116,6 +116,9 @@ public final class PeerConnectionLimit: Sendable {
     return false
   }
 
+  /// The peers with a connection open, as the limit counts them.
+  package var trackedPeers: Int { state.withLock { $0.open.count } }
+
   /// A connection from the peer `key` closed.
   private func closed(from key: String) {
     state.withLock { state in

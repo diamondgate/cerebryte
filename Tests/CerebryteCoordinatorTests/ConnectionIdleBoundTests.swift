@@ -167,3 +167,100 @@ private let answerHead = HTTPResponsePart.head(HTTPResponse(status: .ok))
   connection.advance(by: .nanoseconds(1))
   #expect(!connection.isOpen)
 }
+
+// With the read deadline's handler before it, as the API listener has them.
+
+/// Takes the connection's closes in place of the socket: a close of its write side goes no further, so the
+/// connection stays open as a socket's does once only its write side is shut.
+private final class HalfCloses: ChannelOutboundHandler {
+  typealias OutboundIn = Any
+
+  func close(context: ChannelHandlerContext, mode: CloseMode, promise: EventLoopPromise<Void>?) {
+    guard mode == .all else {
+      promise?.succeed(())
+      return
+    }
+    context.close(mode: mode, promise: promise)
+  }
+}
+
+/// A connection through the read deadline's handler, with a 10 s deadline, then the idle bound, with `idleSeconds`,
+/// counting in one registry.
+private struct DeadlineThenIdle {
+  static let readSeconds: Int64 = 10
+
+  let channel = EmbeddedChannel()
+  let metrics = MetricRegistry(role: .coordinator, nodeID: nil, startedAt: 0)
+
+  init(idleSeconds: Int64) throws {
+    let clock = ManualClock(1_700_000_000)
+    let logger = Logger(label: "test") { _ in CapturedLog() }
+    let read = RequestReadDeadline.Closings(
+      listener: .api, seconds: Self.readSeconds, metrics: metrics, clock: clock, logger: logger)
+    let idle = ConnectionIdleBound.Closings(
+      listener: .api, seconds: idleSeconds, metrics: metrics, clock: clock, logger: logger)
+    try channel.pipeline.syncOperations.addHandlers([
+      HalfCloses(), RequestReadDeadline(closings: read), ConnectionIdleBound(closings: idle),
+    ])
+    try channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 1)).wait()
+  }
+
+  var closedAtDeadline: Double? {
+    metrics.value(MetricCatalog.listenerReadDeadlineClosedTotal, ["listener": "api"])
+  }
+  var closedIdle: Double? { metrics.value(MetricCatalog.listenerIdleClosedTotal, ["listener": "api"]) }
+
+  func advance(by amount: TimeAmount) { channel.embeddedEventLoop.advanceTime(by: amount) }
+}
+
+/// A connection the read deadline is closing after its 408 is left to it: the idle bound, due while it lingers, does
+/// not close it, and it is counted once, at the deadline, when it closes one deadline after the 408.
+@Test(.timeLimit(.minutes(1))) func aConnectionLingeringAfterA408IsNotClosedIdle() throws {
+  let connection = try DeadlineThenIdle(idleSeconds: 30)
+  connection.advance(by: .seconds(15))
+  // Bytes of a head that has not all arrived: a read that gives no part.
+  connection.channel.pipeline.fireChannelReadComplete()
+  connection.advance(by: .seconds(DeadlineThenIdle.readSeconds))
+  #expect(connection.closedAtDeadline == 1)
+  connection.advance(by: .seconds(DeadlineThenIdle.readSeconds) - .nanoseconds(1))
+  #expect(connection.channel.isActive)
+  connection.advance(by: .nanoseconds(1))
+  #expect(!connection.channel.isActive)
+  #expect(connection.closedAtDeadline == 1)
+  #expect(connection.closedIdle == nil)
+}
+
+/// A connection the read deadline is closing after an answer sent before its request arrived whole is left to it too,
+/// with a bound shorter than the deadline: it closes at the request's deadline, not idle.
+@Test(.timeLimit(.minutes(1))) func aConnectionLingeringAfterAnEarlyAnswerIsNotClosedIdle() throws {
+  let connection = try DeadlineThenIdle(idleSeconds: 2)
+  try connection.channel.writeInbound(head)
+  connection.channel.write(HTTPResponsePart.head(HTTPResponse(status: .notFound)), promise: nil)
+  connection.channel.write(HTTPResponsePart.end(nil), promise: nil)
+  connection.advance(by: .seconds(DeadlineThenIdle.readSeconds) - .nanoseconds(1))
+  #expect(connection.channel.isActive)
+  connection.advance(by: .nanoseconds(1))
+  #expect(!connection.channel.isActive)
+  #expect(connection.closedIdle == nil)
+}
+
+/// An answer the server's handler still writes once the read deadline is closing the connection does not start the
+/// bound again: the connection closes one deadline after the 408, not idle. The request is trickled a part a second,
+/// so the bound does not close it before its deadline.
+@Test(.timeLimit(.minutes(1))) func anAnswerWrittenWhileLingeringDoesNotStartTheBound() throws {
+  let connection = try DeadlineThenIdle(idleSeconds: 2)
+  try connection.channel.writeInbound(head)
+  for _ in 1...DeadlineThenIdle.readSeconds {
+    connection.advance(by: .seconds(1))
+    try connection.channel.writeInbound(HTTPRequestPart.body(ByteBuffer(string: "a")))
+  }
+  #expect(connection.closedAtDeadline == 1)
+  #expect(connection.closedIdle == nil)
+  connection.channel.write(HTTPResponsePart.head(HTTPResponse(status: .ok)), promise: nil)
+  connection.channel.write(HTTPResponsePart.end(nil), promise: nil)
+  connection.advance(by: .seconds(DeadlineThenIdle.readSeconds) - .nanoseconds(1))
+  #expect(connection.channel.isActive)
+  connection.advance(by: .nanoseconds(1))
+  #expect(!connection.channel.isActive)
+  #expect(connection.closedIdle == nil)
+}

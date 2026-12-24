@@ -1,8 +1,8 @@
 import CerebryteScrape
 
-/// The control API listener's connection limits, overall and for each peer, its bounds on a connection's idle time and on how long its answers
-/// may stall, its deadline for reading a request, and the descriptors the coordinator holds back beside its listeners (docs/operations.md, "Connection limits"), each a `serve` setting with
-/// a range.
+/// The control API listener's connection limits, overall and for each peer, its bounds on a connection's idle time
+/// and on how long its answers may stall, its deadline for reading a request, and the descriptors the coordinator
+/// holds back beside its listeners (docs/operations.md, "Connection limits"), each a `serve` setting with a range.
 public struct ConnectionSettings: Equatable, Sendable {
   /// A setting's name, as `serve` and the log write it, and its range.
   public struct Setting: Sendable {

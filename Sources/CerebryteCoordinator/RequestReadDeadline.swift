@@ -20,7 +20,8 @@ import Synchronization
 /// - Either close shuts the connection's write side first and throws away what the client still sends, until it
 ///   closes its own side or the request's deadline passes: for a 408, one more deadline; for an answer sent before
 ///   the request arrived whole, the deadline it already had. Closed with bytes of the request unread, the socket
-///   would be reset, and the reset can reach the client before it reads the answer.
+///   would be reset, and the reset can reach the client before it reads the answer. As it starts, ``Lingering`` is
+///   raised to the handlers after it, so the idle bound stands down: the connection's end is this handler's.
 ///
 /// It sits after the HTTP decoder, so it sees a request's parts as they are read from the socket, before the
 /// handler takes them.
@@ -32,6 +33,10 @@ final class RequestReadDeadline: ChannelDuplexHandler, RemovableChannelHandler {
 
   /// Seconds between two `listener_read_deadline` lines of one listener; the closings between are counted.
   static let logWindowSeconds: Int64 = 60
+
+  /// Raised to the handlers after this one when the connection starts closing: from then on, it is this handler that
+  /// closes it.
+  struct Lingering {}
 
   private let closings: Closings
   /// The deadline of the request being read, from its first byte; none between requests.
@@ -146,6 +151,7 @@ final class RequestReadDeadline: ChannelDuplexHandler, RemovableChannelHandler {
   private func linger(_ context: ChannelHandlerContext, after last: NIOAny, promise: EventLoopPromise<Void>?)
   {
     lingering = true
+    context.fireUserInboundEventTriggered(Lingering())
     let written = context.eventLoop.makePromise(of: Void.self)
     if let promise { written.futureResult.cascade(to: promise) }
     written.futureResult.assumeIsolated().whenComplete { _ in context.close(mode: .output, promise: nil) }

@@ -16,6 +16,8 @@ import Synchronization
 ///   while a queued answer drains.
 /// - Past `connection_idle_seconds` idle, the connection is closed, counted in `listener_idle_closed_total` and
 ///   logged as `listener_idle` at most once per window.
+/// - Once the read deadline's handler starts closing the connection (``RequestReadDeadline/Lingering``), the bound
+///   stands down: that handler ends the connection, and counts it, so this one neither closes nor counts it.
 ///
 /// It sits after the read deadline's handler, where the server's own idle handler sat, so it sees what that one saw:
 /// not a 408 the read deadline writes, nor what arrives once that handler throws it away.
@@ -37,6 +39,8 @@ final class ConnectionIdleBound: ChannelDuplexHandler, RemovableChannelHandler {
   /// When a part of a request was last read, or the last answer ended.
   private var lastActive = NIODeadline.uptimeNanoseconds(0)
   private var look: Scheduled<Void>?
+  /// Whether the read deadline's handler is closing the connection.
+  private var standingDown = false
 
   init(closings: Closings) { self.closings = closings }
 
@@ -71,6 +75,15 @@ final class ConnectionIdleBound: ChannelDuplexHandler, RemovableChannelHandler {
     context.fireChannelRead(data)
   }
 
+  func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+    guard event is RequestReadDeadline.Lingering else {
+      context.fireUserInboundEventTriggered(event)
+      return
+    }
+    standingDown = true
+    stopLooking()
+  }
+
   func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
     if case .end = unwrapOutboundIn(data) {
       requestsInProgress -= 1
@@ -91,7 +104,7 @@ final class ConnectionIdleBound: ChannelDuplexHandler, RemovableChannelHandler {
 
   /// Looks at the connection at `deadline`, unless a look is already due.
   private func lookAt(_ context: ChannelHandlerContext, at deadline: NIODeadline) {
-    guard look == nil else { return }
+    guard look == nil, !standingDown else { return }
     look = context.eventLoop.assumeIsolated().scheduleTask(deadline: deadline) {
       self.look = nil
       self.lookedAt(context)
