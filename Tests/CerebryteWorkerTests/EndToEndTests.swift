@@ -291,6 +291,13 @@ private final class EndToEnd {
     try await eventually { workerClock.sleeperCount >= (running ? 4 : 3) }
   }
 
+  /// Waits until the worker sleeps in every loop, and in both of the tasks of the run when `running`, and none of its
+  /// session's requests waits for an answer: then nothing is sent until its clock moves.
+  func idle(running: Bool) async throws {
+    let answers = try #require(answers)
+    try await eventually { workerClock.sleeperCount == (running ? 6 : 4) && answers.inFlight == 0 }
+  }
+
   /// One heartbeat and one claim, at least, with nothing running.
   func round() async throws {
     workerClock.advance(by: .seconds(JobObjects.heartbeatInterval + 1))
@@ -456,6 +463,16 @@ private final class EndToEnd {
     .count
   }
 
+  /// How many times the worker's session ended and was opened again, for each reason it did.
+  func reopenReasons() throws -> [String: Double] {
+    var reasons: [String: Double] = [:]
+    for reason in SessionEndLabel.allCases {
+      let count = try counted("worker_session_reopens_total", ["reason": reason.rawValue])
+      if count > 0 { reasons[reason.rawValue] = count }
+    }
+    return reasons
+  }
+
   /// The worker's count of `family`, summed over the series whose labels include `labels`.
   func counted(_ family: String, _ labels: [String: String] = [:]) throws -> Double {
     let snapshot = try #require(engine).metrics.snapshot(collectedAt: 0)
@@ -486,9 +503,16 @@ final class SessionPath: ClientTransport {
     var interfered = 0
   }
 
-  private let carrier = URLSessionClientTransport(
-    configuration: .ephemeral, limits: APICarrier<Client>.limits)
+  private let carrier = Mutex(SessionPath.connection())
   private let state = Mutex(State())
+
+  private static func connection() -> URLSessionClientTransport {
+    URLSessionClientTransport(configuration: .ephemeral, limits: APICarrier<Client>.limits)
+  }
+
+  /// Carries what follows on new connections. One kept open to a coordinator stopped since fails the next frame
+  /// sent on it before any coordinator reads it.
+  func reconnect() { carrier.withLock { $0 = Self.connection() } }
 
   /// Every operation carried or interfered with, in order.
   var operations: [String] { state.withLock { $0.operations } }
@@ -523,6 +547,7 @@ final class SessionPath: ClientTransport {
       }
     }
     state.withLock { $0.operations.append(operationID) }
+    let carrier = carrier.withLock { $0 }
     switch interference {
     case nil:
       return try await carrier.send(request, body: body, baseURL: baseURL, operationID: operationID)
@@ -563,6 +588,7 @@ final class AnswerRecorder: CoordinatorTransport, EnrollmentTransport {
   private let path: SessionPath
   private let given = Mutex<[(operation: String, answer: CoordinatorAnswer)]>([])
   private let planned = Mutex<[String: SessionPath.Interference]>([:])
+  private let sending = Mutex(0)
 
   init(_ transport: SessionCoordinatorTransport, path: SessionPath) {
     self.transport = transport
@@ -570,6 +596,9 @@ final class AnswerRecorder: CoordinatorTransport, EnrollmentTransport {
   }
 
   var answers: [(operation: String, answer: CoordinatorAnswer)] { given.withLock { $0 } }
+
+  /// The requests sent and not yet answered.
+  var inFlight: Int { sending.withLock { $0 } }
 
   /// The answers given to requests for `operation`, in order.
   func answers(to operation: String) -> [CoordinatorAnswer] {
@@ -582,6 +611,8 @@ final class AnswerRecorder: CoordinatorTransport, EnrollmentTransport {
   }
 
   func send(_ request: CoordinatorRequest) async -> CoordinatorAnswer {
+    sending.withLock { $0 += 1 }
+    defer { sending.withLock { $0 -= 1 } }
     guard planned.withLock({ $0[request.operation] }) != nil else {
       let answer = await transport.send(request)
       given.withLock { $0.append((request.operation, answer)) }
@@ -598,6 +629,8 @@ final class AnswerRecorder: CoordinatorTransport, EnrollmentTransport {
   func send<Made: Sendable>(
     making make: @Sendable () async throws -> (CoordinatorRequest, Made)
   ) async throws -> (CoordinatorAnswer, Made) {
+    sending.withLock { $0 += 1 }
+    defer { sending.withLock { $0 -= 1 } }
     let (answer, made) = try await transport.send(making: { [self] in
       let (request, made) = try await make()
       if let interference = planned.withLock({ $0.removeValue(forKey: request.operation) }) {
@@ -1119,6 +1152,33 @@ private func approveEnrollment(
   }
 }
 
+/// A worker whose roster no checkpoint has named within the 24-hour bound, with nothing newer in the directory, ends
+/// its session and opens no other: it counts each try as `roster_stale`, and reports what it would have sent in the
+/// session as never sent. What a stale roster blocks is listed once, in `blocked`.
+@Test(.timeLimit(.minutes(1))) func aWorkerWhoseRosterIsStaleOpensNoSession() async throws {
+  let blocked = ["heartbeat"]
+  let path = SessionPath()
+  try await EndToEnd.scenario(through: path) { pair in
+    let answers = try #require(pair.answers)
+    try await pair.until { path.operations.contains("openSession") }
+    try await pair.idle(running: false)
+    let before = blocked.map { answers.answers(to: $0).count }
+    pair.fleet.clock.advance(by: TimeInterval(RosterStaleness.otherWorkBound + 60))
+    try await pair.until {
+      zip(blocked, before).allSatisfy { answers.answers(to: $0).count >= $1 + 2 }
+    }
+    let closed = pair.workerLog.entries("session_closed").map { $0.metadata["reason"]?.description }
+    #expect(closed == ["client_roster_stale"])
+    #expect(try pair.reopenReasons().isEmpty)
+    #expect(try pair.counted("worker_sessions_opened_total", ["result": "roster_stale"]) >= 1)
+    #expect(path.operations.filter { $0 == "openSession" }.count == 1)
+    for (operation, count) in zip(blocked, before) {
+      let after = answers.answers(to: operation).dropFirst(count)
+      #expect(after.allSatisfy { $0 == .notSent }, "\(operation): \(after)")
+    }
+  }
+}
+
 /// A party on the path that answers the worker's heartbeat frames with plain answers of its own, a heartbeat's reply
 /// and a `session_unknown` refusal, each with the coordinator's times an hour ahead, changes nothing: no answer from
 /// outside the session reaches the engine, so no clock is measured from one. Each ends its session and is reported as
@@ -1156,26 +1216,45 @@ private func approveEnrollment(
   }
 }
 
-/// A coordinator restarted while a job runs has lost the worker's session: the worker's next frame finds it gone,
-/// the worker opens a new session, and the job runs once and succeeds.
+/// A coordinator restarted while a job runs has lost the worker's session: the worker's next frame, which the
+/// restarted coordinator reads, is answered `session_unknown`, the worker opens a new session, and the job runs once
+/// and succeeds.
 @Test(.timeLimit(.minutes(1))) func aSessionTheCoordinatorLostIsReopenedAndTheJobRunsOnce() async throws {
   let path = SessionPath()
   try await EndToEnd.scenario(through: path) { pair in
     let job = try await pair.submit(runSeconds: 60)
     try await pair.until { try await pair.isRunning(job) }
-    try await pair.quiescent(running: true)
+    try await pair.idle(running: true)
     await pair.stopCoordinator()
     try await pair.startCoordinator()
+    // A frame sent on a connection kept open to the stopped coordinator fails before the restarted one reads it,
+    // which ends the session as `unreachable`: that end is shown on its own below.
+    path.reconnect()
     try await pair.until { try await pair.state(job) == .succeeded }
     try await pair.answerRecorded(job)
-    let reasons = try SessionEndLabel.allCases.map {
-      ($0.rawValue, try pair.counted("worker_session_reopens_total", ["reason": $0.rawValue]))
-    }.filter { $0.1 > 0 }
-    // The restarted coordinator answers the next frame `session_unknown`, unless that frame's connection fails
-    // first, which ends the session as `unreachable`; either way the session ends once and is opened once more.
-    #expect(reasons.count == 1, "\(reasons)")
-    #expect(
-      reasons.allSatisfy { ["session_unknown", "unreachable"].contains($0.0) && $0.1 == 1 }, "\(reasons)")
+    #expect(try pair.reopenReasons() == ["session_unknown": 1])
+    #expect(path.operations.filter { $0 == "openSession" }.count == 2)
+    #expect(try await pair.events(.executing, of: job) == 1)
+    #expect(try await pair.job(job).attempts.map(\.number) == [1])
+  }
+}
+
+/// A connection that closes while a frame is exchanged, as one kept open to a stopped coordinator does, leaves the
+/// worker not knowing whether the frame was read: the request is reported as no answer and ends the session as
+/// `unreachable`, the worker opens one new session, and the job runs once and succeeds.
+@Test(.timeLimit(.minutes(1))) func aConnectionClosedMidExchangeReopensTheSessionOnce() async throws {
+  let path = SessionPath()
+  try await EndToEnd.scenario(through: path) { pair in
+    let answers = try #require(pair.answers)
+    let job = try await pair.submit(runSeconds: 60)
+    try await pair.until { try await pair.isRunning(job) }
+    try await pair.idle(running: true)
+    answers.interfere(.drop, withNext: "heartbeat")
+    try await pair.until { try await pair.state(job) == .succeeded }
+    try await pair.answerRecorded(job)
+    #expect(path.interfered == 1)
+    #expect(answers.answers(to: "heartbeat").filter { $0 == .unreachable }.count == 1)
+    #expect(try pair.reopenReasons() == ["unreachable": 1])
     #expect(path.operations.filter { $0 == "openSession" }.count == 2)
     #expect(try await pair.events(.executing, of: job) == 1)
     #expect(try await pair.job(job).attempts.map(\.number) == [1])
@@ -1183,8 +1262,8 @@ private func approveEnrollment(
 }
 
 /// A start whose answer is lost on the path, after the coordinator took it, is reported as no answer and ends its
-/// session: the worker sends the same start in a new session, the coordinator answers the repeat, and the job runs
-/// once.
+/// session: the worker sends the same start in a new session, and the coordinator answers the repeat, unless a
+/// heartbeat's reply says `started` first. Either way the job runs once.
 @Test(.timeLimit(.minutes(1))) func aStartWhoseAnswerIsLostRunsTheJobOnce() async throws {
   try await EndToEnd.scenario(through: SessionPath()) { pair in
     let answers = try #require(pair.answers)
@@ -1192,7 +1271,15 @@ private func approveEnrollment(
     let job = try await pair.submit(runSeconds: 5)
     try await pair.until { try await pair.state(job) == .succeeded }
     try await pair.answerRecorded(job)
-    #expect(answers.answers(to: "start") == [.unreachable, .accepted])
+    // A heartbeat that lists the attempt `started` may settle it first: then the start is not sent again, unless it
+    // already was, and the coordinator acknowledges that repeat too.
+    let told = try await pair.events().filter {
+      $0.event == .toldStarted && $0.reference == AttemptReference(jobID: job, attempt: 1)
+    }
+    #expect(told.count == 1)
+    let byHeartbeat = told.first?.reason == "heartbeat_started"
+    let starts = answers.answers(to: "start")
+    #expect(starts == [.unreachable, .accepted] || (byHeartbeat && starts == [.unreachable]), "\(starts)")
     #expect(try pair.counted("worker_session_reopens_total", ["reason": "unreachable"]) == 1)
     #expect(try await pair.events(.executing, of: job) == 1)
     #expect(try await pair.job(job).attempts.map(\.number) == [1])
