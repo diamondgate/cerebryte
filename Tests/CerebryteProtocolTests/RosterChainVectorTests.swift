@@ -31,7 +31,7 @@ import Testing
 // that adds a group to it updates the digest.
 @Test(.timeLimit(.minutes(1))) func rosterVectorsAreUnchangedByTheChainRule() throws {
   let digest = SHA256.hash(data: try Data(contentsOf: RosterVectorFile.url))
-  #expect(Data(digest).hex == "254db0bafee51845a78929724ff1b0dc15b42384de3b3f117eb7e2084a1fbea9")
+  #expect(Data(digest).hex == "742abecdbccdea0ad6688705dac1742008991c1c724d56b452fc4428109ce754")
 }
 
 @Test(

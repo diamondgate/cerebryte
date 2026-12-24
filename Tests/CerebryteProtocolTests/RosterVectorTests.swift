@@ -469,6 +469,9 @@ struct RosterVectorGenerator {
         expect)
     }
     func label(_ letter: String, _ count: Int) -> String { String(repeating: letter, count: count) }
+    let relayGenesis = try signed(genesis(), rosterVersion: 0)
+    let genesisWithNode = try signed(
+      genesis { $0.identities.append(identity(relayID, .node, fleet.worker)) }, rosterVersion: 0)
     // Three 63-byte labels, one of `last` bytes and `.example`: 200 + `last` bytes.
     func host(lastLabel last: Int) -> String {
       [label("a", 63), label("b", 63), label("c", 63), label("d", last), "example"].joined(separator: ".")
@@ -528,6 +531,66 @@ struct RosterVectorGenerator {
         "relay-numeric-last-label", "An origin whose last label is all digits.", ["https://relay.example.123"]
       ),
       withRelay("relay-hex-last-label", "An origin whose last label is 0x7f.", ["https://relay.0x7f"]),
+      withRelay(
+        "relay-label-leading-hyphen", "An origin whose first label starts with -.",
+        ["https://-relay.example.com"]),
+      withRelay(
+        "relay-uppercase-host", "An origin whose host has an uppercase letter.", ["https://Relay.example.com"]
+      ),
+      withRelay("relay-no-origins", "A relay record with no origins.", []),
+      withRelay(
+        "relay-duplicate-origins", "A relay record listing the same origin twice.",
+        ["https://relay.example.com", "https://relay.example.com"]),
+      single(
+        "relay-id-uppercase-hex", "A relay id of 32 hex digits, some of them uppercase.",
+        try signed(
+          genesis {
+            $0.relay = RosterRelay(id: relayID.uppercased(), origins: ["https://relay.example.com"])
+          },
+          rosterVersion: 0),
+        "invalid_relay"),
+      single(
+        "relay-and-scheduling-faults",
+        "An origin with port 443 and a queued_limit bound whose min is above its max: the bounds are checked first.",
+        try signed(
+          genesis {
+            $0.relay = RosterRelay(id: relayID, origins: ["https://relay.example.com:443"])
+            $0.scheduling = SchedulingBounds(queuedLimit: TuningBound(min: 5, max: 4))
+          }, rosterVersion: 0),
+        "invalid_scheduling_bounds"),
+      VectorCase(
+        name: "relay-and-liveness-faults",
+        description: [
+          "Version 2 suspends the only console and has an origin with port 443: the relay record is checked before",
+          "liveness.",
+        ].joined(separator: " "),
+        steps: [
+          try objects.step("relay-genesis", relayGenesis, "accepted"),
+          try objects.step(
+            "relay-and-liveness-faults",
+            try signed(
+              try next(after: relayGenesis) {
+                $0.identities[1].status = .suspended
+                $0.relay = RosterRelay(id: relayID, origins: ["https://relay.example.com:443"])
+              }, rosterVersion: 1),
+            "invalid_relay"),
+        ]),
+      VectorCase(
+        name: "relay-id-of-an-earlier-identity",
+        description: [
+          "A node whose id is the relay id is in version 1; version 2 drops it and adds a relay record with that",
+          "id.",
+        ].joined(separator: " "),
+        steps: [
+          try objects.step("relay-genesis-with-node", genesisWithNode, "accepted"),
+          try objects.step(
+            "relay-id-of-an-earlier-identity",
+            try signed(
+              try next(after: genesisWithNode) {
+                $0.relay = RosterRelay(id: relayID, origins: ["https://relay.example.com"])
+              }, rosterVersion: 1),
+            "invalid_relay"),
+        ]),
     ] + markCases(objects, relayID: relayID)
   }
 
@@ -569,6 +632,9 @@ struct RosterVectorGenerator {
         $0.identities.append(identity("agent-1", .agent, fleet.operatorKey, relay: [.client]))
       },
       marked("relay-client-on-node", "A node marked client.", worker([.client])),
+      marked("relay-push-on-agent", "An agent marked push.") {
+        $0.identities.append(identity("agent-1", .agent, fleet.operatorKey, relay: [.push]))
+      },
       marked("relay-route-on-vault-node", "The vault node marked route.") {
         $0.identities[0].relay = [.route]
       },
