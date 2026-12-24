@@ -54,7 +54,7 @@ How the engine judges time, and what each clock state means, is in [Time sync](o
 
 - **FileVault.** In System Settings, Privacy & Security, FileVault, click Turn on FileVault, then choose how the disk is unlocked if the password is forgotten ([Apple's guide](https://support.apple.com/guide/mac-help/mh11785/26/mac/26)). FileVault protects a Mac that is powered off ([vault.md](vault.md)). A recovery key, if you make one, belongs off the Mac and out of every repository.
 - **Firewall.** In System Settings, Network, Firewall, turn on Firewall ([Apple's guide](https://support.apple.com/guide/mac-help/mh34041/26/mac/26)). The engine needs no incoming connection allowed yet: the coordinator listens on a loopback address only ([section 4](#4-install-the-engine)).
-- **Automatic security updates.** In System Settings, General, Software Update, click the Info button next to Automatic Updates, turn on "Install Security Responses and system files", then click Done ([Apple's guide](https://support.apple.com/guide/mac-help/mchlpx1065/26/mac/26)). "Install macOS updates" restarts the Mac to install one; until service definitions start the engine at boot ([below](#run-the-engine)), a node runs nothing after a restart until you start it again.
+- **Automatic security updates.** In System Settings, General, Software Update, click the Info button next to Automatic Updates, turn on "Download new updates when available" and "Install Security Responses and system files", then click Done ([Apple's guide](https://support.apple.com/guide/mac-help/mchlpx1065/26/mac/26)). Leave "Install macOS updates" off and install those yourself, so you choose when each node is updated.
 - **A Touch ID keyboard of its own** on any Mac that may hold the deploy tier or be promoted to vault primary: connected to that Mac, not shared through a KVM, since Touch ID proves presence at the sensor only ([vault.md](vault.md#touch-id-rules)). Add a fingerprint in System Settings, Touch ID & Password, Add Fingerprint ([Apple's guide](https://support.apple.com/guide/mac-help/mchl16fbf90a/26/mac/26)).
 
 *The full guides for vault nodes and for the environment: to be written* ([Vault-node hardening](operations.md#vault-node-hardening), [Environment hardening](operations.md#environment-hardening)). For cluster mode, also turn on RDMA over Thunderbolt, as the [node bootstrap outline](operations.md#node-bootstrap-outline) describes.
@@ -65,11 +65,13 @@ Build the engine on one Mac and copy it to the others, as [section 4](#4-install
 
 ### Check the Mac with preflight
 
-On each Mac, once the engine is on it, run `preflight` as an administrator, from the directory you copied the engine to:
+Before enrolling a Mac, check it with `preflight`, run as an administrator. This step is required: `enroll` runs the same checks, but it runs as the node's own user, so it cannot read the network time setting, and only this check can.
 
 ```sh
-sudo ./cerebryte-worker preflight
+sudo <directory>/cerebryte-worker preflight
 ```
+
+`sudo` runs the executable as root, so run it only from a copy that only root can change: the file, and every directory above it, owned by root and writable by no one else. A copy the node's user can write lets that user run anything as root. If you have no such copy, read the setting with Apple's own tool, `sudo /usr/sbin/systemsetup -getusingnetworktime`, and run `preflight` without `sudo` for the other checks.
 
 `cerebryte-coordinator preflight` runs the same checks. Each prints one line per check, `<check>: <status>: <what it found>`, and then `preflight: <status>`, the most severe of them:
 
@@ -79,21 +81,21 @@ sudo ./cerebryte-worker preflight
 | `network_time` | network time is on | | network time is off |
 | `clock_offset` | the clock certainly within `clock_offset_warn_milliseconds` (1 s by default) of a time server | not certainly within it, or no answer from the server | certainly beyond `clock_offset_refuse_milliseconds` (5 s), or too uncertain to show within it |
 
-Only an administrator can read the network time setting. Run as any other user, `network_time` is `unknown`, neither passed nor failed, and the other checks run all the same. The clock is measured with the system's `sntp` against the server the Mac is set to use, which also only an administrator can read, and otherwise against `time.apple.com`; `--time-server <host>` names another. The limits are the coordinator's defaults: a coordinator started with others judges by those. `preflight` exits 1 when a check fails, and 0 otherwise. It only reads: it changes no setting and never sets the clock. `--json` prints the report as JSON ([cli.md](cli.md#node-preflight)).
+Only an administrator can read the network time setting. Run as any other user, `preflight` does not read it: `network_time` is `unknown`, neither passed nor failed, and the other checks run all the same. The clock is measured with the system's `sntp` against the server the Mac is set to use, which also only an administrator can read, and otherwise against `time.apple.com`; `--time-server <host>` names another. The limits are the coordinator's defaults: a coordinator started with others judges by those. `preflight` exits 1 when a check fails, and 0 otherwise. It only reads: it changes no setting and never sets the clock. `--json` prints the report as JSON ([cli.md](cli.md#node-preflight)).
 
-Run only `preflight` with `sudo`. Enroll and run each node as its own user, never as root.
-
-### Enroll the node
-
-Enroll each node as [section 5](#5-initialize-the-vault-and-enroll-nodes) describes. `cerebryte-worker enroll` and `cerebryte-coordinator enroll` run `preflight` first, as the user they run as, and write its report on standard error. A check that fails stops the enrollment before the bundle is read or anything is created. With `--accept-clock-risk`, a failure of the clock checks alone does not stop it: the enrollment goes on, logs `preflight_overridden` and says so. The coordinator still gives no work to a node whose clock is past its refuse limit, so fix the clock before relying on the node. A Mac below macOS 26 is never enrolled. `enroll` takes `--time-server <host>` too.
-
-*Initializing the vault: to be written (M2).*
+Run only `preflight` with `sudo`. Start, enroll and run each node as its own user, never as root: `enroll` refuses a state directory its user does not own.
 
 ### Run the engine
 
-Start the engine as the node's own user: `cerebryte-coordinator serve --state-dir <dir>` on the coordinator's Mac, and `cerebryte-worker run --state-dir <dir> --coordinator http://<ip>:<port>` for each worker, for now on the coordinator's Mac ([section 4](#4-install-the-engine)). Each runs in the foreground until stopped ([Getting started](getting-started.md#run-the-coordinator)).
+Start the engine as the node's own user, before enrolling it: `enroll` hands its bundle to the running service, which, not yet enrolled, waits for one. Run `cerebryte-coordinator serve --state-dir <dir>` on the coordinator's Mac, and `cerebryte-worker run --state-dir <dir> --coordinator http://<ip>:<port>` for each worker, for now on the coordinator's Mac ([section 4](#4-install-the-engine)). Each runs in the foreground until stopped ([Getting started](getting-started.md#run-the-coordinator)).
 
-*Service definitions that start the engine at boot, launchd property lists kept in your private ops repository ([section 2](#2-create-your-private-ops-repository)): to be written.*
+### Enroll the node
+
+With the engine running on it, enroll each node as [section 5](#5-initialize-the-vault-and-enroll-nodes) describes, as the node's own user. `cerebryte-worker enroll` and `cerebryte-coordinator enroll` run `preflight` first and write its report on standard error. A check that fails stops the enrollment before the bundle is read or anything is created. Run as the node's user, `enroll` cannot read the network time setting: it reports `network_time` as `unknown` and says to check it with `preflight` under `sudo`, as above, so network time off never stops it. With `--accept-clock-risk`, a failure of the clock checks alone does not stop it: the enrollment goes on, logs `preflight_overridden` and says so. The coordinator still gives no work to a node whose clock is past its refuse limit, so fix the clock before relying on the node. A Mac below macOS 26 is never enrolled. `enroll` takes `--time-server <host>` too.
+
+*Initializing the vault: to be written (M2).*
+
+*Service definitions that start the engine at boot, launchd property lists kept in your private ops repository ([section 2](#2-create-your-private-ops-repository)): to be written.* Until they exist, start the engine by hand after each restart.
 
 *GitHub JIT runners: to be written* ([Architecture](architecture.md#ci-runners)).
 

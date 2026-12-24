@@ -286,15 +286,15 @@ cerebryte: clock_offset: the coordinator's clock is <n> s from this one (bound <
 
 | Command | Does |
 |---|---|
-| `cerebryte-worker preflight [--time-server <host>] [--json]`, and `cerebryte-coordinator preflight` | Checks the macOS version floor, network time, and the clock's offset from a time server, and prints the report. Exit code 1 when a check fails, 0 otherwise, and 64 for a command line it refuses |
-| `cerebryte-worker enroll ... [--time-server <host>] [--accept-clock-risk]`, and `cerebryte-coordinator enroll` | Runs the same checks first and writes the report on standard error. A check that fails stops it with exit code 1, before the bundle is read or anything is created, unless every check that failed is a clock check, `network_time` or `clock_offset`, and `--accept-clock-risk` is given. It then logs `preflight_overridden`, a warning ([operations.md](operations.md#enrollment)), writes `preflight failed (<checks>); going on as --accept-clock-risk asks`, and goes on. A Mac below the version floor is never enrolled |
+| `cerebryte-worker preflight [--time-server <host>] [--json]`, and `cerebryte-coordinator preflight` | Checks the macOS version floor, network time, and the clock's offset from a time server, and prints the report. Exit code 1 when a check fails, 0 otherwise, and 64 for a command line it refuses. Network time is checked only under `sudo`, and must be before a node enrolls: only `preflight` can check it ([Deployment](deployment.md#check-the-mac-with-preflight), which also says what to run it from) |
+| `cerebryte-worker enroll ... [--time-server <host>] [--accept-clock-risk]`, and `cerebryte-coordinator enroll` | Runs the same checks first and writes the report on standard error. A check that fails stops it with exit code 1, before the bundle is read or anything is created, unless every check that failed is a clock check, `network_time` or `clock_offset`, and `--accept-clock-risk` is given. It then logs `preflight_overridden`, a warning ([operations.md](operations.md#enrollment)), writes `preflight failed (<checks>); going on as --accept-clock-risk asks`, and goes on. A Mac below the version floor is never enrolled. It runs as the node's user, as it must, since it refuses a state directory that user does not own, so it cannot read the network time setting: `network_time` is always `unknown` there, and network time off never stops it |
 
 Each check passes, warns, fails, or is unknown, neither passed nor failed:
 
 | Check | Passes | Warns | Fails | Unknown |
 |---|---|---|---|---|
 | `macos_version` | macOS 26 or later | | older | |
-| `network_time` | on, as `systemsetup -getusingnetworktime` reports it | | off | the setting could not be read: it needs administrator rights, so rerun with `sudo` |
+| `network_time` | on, as `systemsetup -getusingnetworktime` reports it | | off | the setting could not be read: it needs administrator rights, so `preflight` without them does not run systemsetup. Within `enroll`, which runs as the node's user and so always reports it unknown, the message says to check it with `sudo <executable> preflight` |
 | `clock_offset` | the clock certainly within `clock_offset_warn_milliseconds` of the server | not certainly within it, or no answer from the server | certainly beyond `clock_offset_refuse_milliseconds`, or too uncertain to show within it | |
 
 The text report is a line for each check, `<check>: <status>: <message>`, then `preflight: <status>`, the most severe status of the checks (`fail`, then `warn`, then `unknown`, then `pass`), with the checks that failed in parentheses.
