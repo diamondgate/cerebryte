@@ -291,6 +291,35 @@ private func recent(_ store: SessionStore, _ session: InitiatorSession) throws -
   #expect(late.recent == false)
 }
 
+/// A frame opened before its session's previous frame time was recorded, as a request whose close opened after it
+/// on another connection but took the lock first, is not recent, and leaves that time as it was.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (700, false, 1_000), (999, false, 1_000), (1_000, true, 1_000), (1_240, true, 1_240),
+    (1_241, false, 1_241),
+  ] as [(Int64, Bool, Int64)])
+func aFrameIsTimedOnlyForwardFromItsSessionsLast(opened: Int64, recent: Bool, last: Int64) {
+  let timing = SessionStore.frameTiming(openedAt: .seconds(opened), after: .seconds(1_000))
+  #expect(timing.recent == recent)
+  #expect(timing.last == .seconds(last))
+}
+
+/// The store takes a request that opened before the time it recorded for its session's last frame as not recent.
+@Test(.timeLimit(.minutes(1))) func aRequestOpenedBeforeTheLastFrameTimeIsNotRecent() throws {
+  let scene = try SessionScene()
+  let monotonic = HandMonotonic()
+  let store = timedStore(scene, monotonic)
+  let handshake = try scene.initiator(as: Fleet.mac)
+  let (session, finish) = try handshake.accept(try store.open(handshake.hello, as: scene.identity))
+  guard case .opened = try store.receive(finish) else { throw SessionSceneError.unexpected("not opened") }
+  monotonic.advance(by: .seconds(100))
+  #expect(try recent(store, session))
+  // Back past the time its response was sealed at, as no monotonic clock goes, to open the next request before it.
+  monotonic.advance(by: .seconds(-50))
+  #expect(try recent(store, session) == false)
+}
+
 /// A session's first request is timed from before its accept was made, which its peer opened before it sealed the
 /// finish and the request: a finish that came late moves it no later.
 @Test(.timeLimit(.minutes(1))) func aSessionsFirstRequestIsTimedFromItsAccept() throws {
