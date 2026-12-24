@@ -733,6 +733,37 @@ func noReservedIDCanBeARelayID(id: String) throws {
   _ = try verifyGenesis(genesis, fleet)
 }
 
+/// Nor an id an earlier roster of the chain gave an identity, once the identity is gone: when a roster arrives, and
+/// when a stored chain is verified again.
+@Test(.timeLimit(.minutes(1))) func aRelayIDThatAnEarlierRosterGaveAnIdentityIsRefused() throws {
+  let fleet = try RosterFixture()
+  let verifier = try fleet.developmentVerifier()
+  var genesis = try fleet.genesis()
+  genesis.identities[2].id = relayID
+  let firstObject = try fleet.signedByDevelopmentKey(genesis)
+  let first = try verifier.verify(firstObject, current: nil, highestEpochSeen: 0)
+  var removed = first.document
+  removed.version = 2
+  removed.previousHash = first.contentHash
+  removed.identities.remove(at: 2)
+  let secondObject = try fleet.signedByDevelopmentKey(removed, rosterVersion: 1)
+  let second = try verifier.verify(secondObject, current: first, highestEpochSeen: 1)
+  var relayed = second.document
+  relayed.version = 3
+  relayed.previousHash = second.contentHash
+  relayed.relay = RosterRelay(id: relayID, origins: ["https://relay.example.com"])
+  let third = try fleet.signedByDevelopmentKey(relayed, rosterVersion: 2)
+  #expect(throws: RosterRejection.invalidRelay) {
+    try verifier.verify(third, current: second, highestEpochSeen: 1)
+  }
+  let reloaded = try verifier.reverify(
+    secondObject, current: try verifier.reverify(firstObject, current: nil))
+  #expect(throws: RosterRejection.invalidRelay) { try verifier.reverify(third, current: reloaded) }
+  relayed.relay?.id = "f" + relayID.dropFirst()
+  _ = try verifier.verify(
+    try fleet.signedByDevelopmentKey(relayed, rosterVersion: 2), current: second, highestEpochSeen: 1)
+}
+
 /// Swift strings compare by canonical equivalence, so two spellings of one name are equal as strings; origins
 /// are compared as bytes.
 @Test(.timeLimit(.minutes(1))) func relayOriginsAreDistinctByTheirBytes() {

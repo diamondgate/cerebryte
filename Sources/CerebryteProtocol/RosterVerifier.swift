@@ -73,8 +73,9 @@ public enum RosterRejection: Error, Equatable, Sendable {
   /// A scheduling bound has `min` above `max`, allows more retries than the engine, or admits no valid pair
   /// of liveness timeouts.
   case invalidSchedulingBounds
-  /// The `relay` record's id is not 32 lowercase hex digits or is an identity's id, or its origins are not one to
-  /// four distinct origins of the grammar in docs/spec/roster.md, "Relay".
+  /// The `relay` record's id is not 32 lowercase hex digits or is the id of an identity in this roster or an earlier
+  /// one of its chain, or its origins are not one to four distinct origins of the grammar in docs/spec/roster.md,
+  /// "Relay".
   case invalidRelay
   /// An identity's `relay` mark is empty, out of order or repeats a use, or has a use its kind may not have.
   case invalidRelayUse
@@ -176,6 +177,8 @@ public struct VerifiedRoster: SignerDirectory {
   /// The signed header's issued-at, Unix seconds: the time its signers and liveness were judged at.
   public let issuedAt: Int64
   fileprivate let entries: [String: DirectoryEntry]
+  /// The UTF-8 bytes of every identity id this roster or an earlier one of its chain lists: no relay may take one.
+  fileprivate let listedIDs: Set<[UInt8]>
 
   public var rosterVersion: UInt64 { document.version }
   public var rosterContentHash: Data { contentHash }
@@ -330,12 +333,14 @@ public struct RosterVerifier: Sendable {
       guard document.version == 1, document.previousHash == nil else { throw .invalidGenesis }
       if case .production(let anchor?) = trust { try check(document, lists: anchor, at: header.issuedAt) }
     }
-    let entries = try validate(document, at: header.issuedAt)
+    // Every chain is verified from its first roster, so `current` carries the ids of all the rosters before it.
+    let listedIDs = (current?.listedIDs ?? []).union(document.identities.map { Array($0.id.utf8) })
+    let entries = try validate(document, at: header.issuedAt, listedIDs: listedIDs)
     return CheckedRoster(
       pending: VerifiedRoster(
         document: document, contentHash: checked.object.contentHash,
         acceptedUnderDevelopmentKey: isDevelopment,
-        encoded: encoded, issuedAt: header.issuedAt, entries: entries),
+        encoded: encoded, issuedAt: header.issuedAt, entries: entries, listedIDs: listedIDs),
       checked: checked, verifier: verifier, checkedBy: instance)
   }
 
@@ -458,8 +463,10 @@ public struct RosterVerifier: Sendable {
   }
 
   /// Structural checks; returns the parsed keys by identity id.
+  ///
+  /// - Parameter listedIDs: the identity ids of `document` and of every roster before it in the chain.
   private func validate(
-    _ document: RosterDocument, at issuedAt: Int64
+    _ document: RosterDocument, at issuedAt: Int64, listedIDs: Set<[UInt8]>
   ) throws(RosterRejection) -> [String: DirectoryEntry] {
     guard SignatureSuite.supported.contains(SignatureSuite(rawValue: document.minimumSuite)) else {
       throw .unsupportedMinimumSuite
@@ -526,7 +533,7 @@ public struct RosterVerifier: Sendable {
     for releaseKey in document.releaseKeys { _ = try keys.register(releaseKey.publicKey) }
     if let recoveryKey = document.recoveryKey { _ = try keys.register(recoveryKey.publicKey) }
     if let scheduling = document.scheduling { try check(scheduling) }
-    if let relay = document.relay { try check(relay, identities: document.identities) }
+    if let relay = document.relay { try check(relay, listedIDs: listedIDs) }
     try checkLiveness(document, at: issuedAt)
     return entries
   }
@@ -583,15 +590,15 @@ public struct RosterVerifier: Sendable {
     else { throw .invalidRelayUse }
   }
 
-  /// The record's grammar, on its bytes, then its id against every identity's: an id names either a relay or an
-  /// identity, never both.
-  private func check(_ relay: RosterRelay, identities: [RosterIdentity]) throws(RosterRejection) {
+  /// The record's grammar, on its bytes, then its id against every identity's of the chain: an id names either a
+  /// relay or an identity, never both, and never one after the other.
+  private func check(_ relay: RosterRelay, listedIDs: Set<[UInt8]>) throws(RosterRejection) {
     let id = Array(relay.id.utf8)
     guard id.count == 32, id.allSatisfy(RelayGrammar.isLowercaseHexDigit),
       (1...4).contains(relay.origins.count), relay.origins.allSatisfy(RelayGrammar.isOrigin),
       RelayGrammar.areDistinct(relay.origins)
     else { throw .invalidRelay }
-    guard !identities.contains(where: { Array($0.id.utf8) == id }) else { throw .invalidRelay }
+    guard !listedIDs.contains(id) else { throw .invalidRelay }
   }
 
   /// The dimensions a binding of `role` may narrow: those of its cataloged permissions. A permission outside

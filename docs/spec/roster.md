@@ -93,7 +93,7 @@ The optional top-level `relay` record names the fleet's relay, and an identity's
 
 The record is `{"id": string, "origins": [string]}`, with no other member (`unknown_field`; a missing one is `malformed_body`):
 
-- `id` is 32 lowercase hex digits. It may not be the id of any identity in the roster, the coordinator's included. `development_key`, `development-key` and `other` are ids with a meaning of their own ([issue #197](https://github.com/diamondgate/cerebryte/issues/197)), and none of them is 32 hex digits, so a relay can never have one.
+- `id` is 32 lowercase hex digits. It may not be the id of any identity in the roster, the coordinator's included, nor of any identity an earlier roster of the chain listed. `development_key`, `development-key` and `other` are ids with a meaning of their own ([issue #197](https://github.com/diamondgate/cerebryte/issues/197)), and none of them is 32 hex digits, so a relay can never have one.
 - `origins` is one to four strings, distinct byte for byte. Each is exactly `https://`, a host and an optional `:` and port, with nothing after it: no path, query, fragment or user information.
 - A host is two or more labels joined by `.`, at most 253 bytes, with no trailing dot.
 - A label is 1 to 63 of `a`–`z`, `0`–`9` and `-`, and neither starts nor ends with `-`. The last label starts with a letter, so no host reads as an IP address. There are no IP literals of either family, no uppercase and no non-ASCII. An `xn--` label is taken as its bytes and never decoded.

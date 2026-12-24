@@ -65,7 +65,7 @@ public struct RosterDocument: Codable, Equatable, Sendable {
 
 /// The fleet's relay (docs/spec/roster.md, "Relay"). Its strings are checked as bytes when the roster is loaded.
 public struct RosterRelay: Codable, Equatable, Sendable {
-  /// 32 lowercase hex digits, and no identity's id.
+  /// 32 lowercase hex digits, and no id an identity of this roster or an earlier one of its chain has.
   public var id: String
   /// One to four distinct origins, each `https://` and a host, with an optional port other than 443.
   public var origins: [String]
