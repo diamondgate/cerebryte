@@ -49,16 +49,20 @@ private final class EndToEnd {
   let path: SessionPath?
   private(set) var outside: OutsideRecorder?
   private(set) var answers: AnswerRecorder?
+  /// The worker's safety limits.
+  let limits: WorkerLimits
   private var coordinatorRun: Task<Void, any Error>?
   private var workerRun: Task<Void, Never>?
 
   /// A coordinator holding the genesis roster and its successor, which lists the worker's key, and a worker that
   /// has adopted it; or, `enrolling`, a worker with an empty state directory that enrolls as `node`, a node no
   /// roster lists yet.
-  fileprivate init(enrolling: Bool = false, node: String = "mac-10", through path: SessionPath? = nil)
-    async throws
-  {
+  fileprivate init(
+    enrolling: Bool = false, node: String = "mac-10", through path: SessionPath? = nil,
+    limits: WorkerLimits = .standard
+  ) async throws {
     self.path = path
+    self.limits = limits
     fleet = try Fleet()
     coordinatorDirectory = try TemporaryDirectory()
     workerDirectory = try TemporaryDirectory()
@@ -105,11 +109,13 @@ private final class EndToEnd {
     address = try CoordinatorAddress("http://127.0.0.1:\(port)")
   }
 
-  /// Runs `body` against a fresh pair, its worker's sessions through `path` when given, and stops both whether or not
-  /// it succeeds.
-  static func scenario(through path: SessionPath? = nil, _ body: (EndToEnd) async throws -> Void) async throws
-  {
-    let pair = try await EndToEnd(through: path)
+  /// Runs `body` against a fresh pair, its worker's sessions through `path` when given and its limits `limits`, and
+  /// stops both whether or not it succeeds.
+  static func scenario(
+    through path: SessionPath? = nil, limits: WorkerLimits = .standard,
+    _ body: (EndToEnd) async throws -> Void
+  ) async throws {
+    let pair = try await EndToEnd(through: path, limits: limits)
     do {
       try await pair.startCoordinator()
       for roster in pair.rosters { try await pair.publish(roster) }
@@ -249,13 +255,13 @@ private final class EndToEnd {
           (self.outside, self.answers) = (outside, answers)
           opened = try await WorkerStartup.open(
             stateDirectory: workerDirectory.path, coordinator: address, transport: answers,
-            systemReserveBytes: nil, alertThresholds: .standard, limits: .standard, detector: detector,
+            systemReserveBytes: nil, alertThresholds: .standard, limits: limits, detector: detector,
             memory: FakeMemoryWatch(), clocks: .worker(following: fleet.clock), clock: workerClock,
             logger: workerLog.logger)
         } else {
           opened = try await WorkerStartup.open(
             stateDirectory: workerDirectory.path, coordinator: address, systemReserveBytes: nil,
-            alertThresholds: .standard, limits: .standard, detector: detector, memory: FakeMemoryWatch(),
+            alertThresholds: .standard, limits: limits, detector: detector, memory: FakeMemoryWatch(),
             clocks: .worker(following: fleet.clock), clock: workerClock, logger: workerLog.logger)
         }
         return true
@@ -935,6 +941,8 @@ private func listening(on port: Int) throws -> Int32 {
       }
     }
     try await pair.until { await pair.engine?.heldRosterVersion == 3 }
+    // The refusal reaches the coordinator as the attempt's result, which may still be on its way.
+    try await pair.until { try await pair.job(job, of: Fleet.agent).attempts.map(\.state) == [.refused] }
     for _ in 0..<3 { try await pair.round() }
     let after = try await pair.job(job, of: Fleet.agent)
     #expect(after.state == .queued)
@@ -1264,20 +1272,22 @@ private let restartEnds: Set<String> = ["session_unknown", "unreachable"]
 
 /// A session the worker kept past the bound that grows too old while the directory cannot be reached ends as aged,
 /// and what it kept from leaving is not sent, not held back: the worker cannot tell the roster is all that stops it,
-/// so it raises `coordinator_unreachable`.
+/// so it raises `coordinator_unreachable`. The session is kept for the shortest maximum age, 300 s, so its heartbeats
+/// are answered up to its end and the outage is the one after it.
 @Test(.timeLimit(.minutes(1))) func aSessionAgedWhileTheDirectoryIsUnreachableRaisesTheOutage() async throws {
   let path = SessionPath()
-  try await EndToEnd.scenario(through: path) { pair in
+  let limits = try WorkerLimits(staleRosterSessionMaximumAgeSeconds: 300)
+  try await EndToEnd.scenario(through: path, limits: limits) { pair in
     let answers = try #require(pair.answers)
     try await pair.goStale()
-    try await pair.round()
     path.refuseDirectory()
     let before = answers.answers.count
-    pair.workerClock.advance(by: .seconds(WorkerLimits.standard.staleRosterSessionMaximumAgeSeconds))
+    try await pair.until { !pair.workerLog.entries("session_closed").isEmpty }
     try await pair.until { !pair.workerLog.entries("coordinator_unreachable").isEmpty }
     let closed = pair.workerLog.entries("session_closed").compactMap { $0.metadata["reason"]?.description }
     #expect(closed == ["client_session_aged"])
     let since = answers.answers.dropFirst(before).map(\.answer)
+    #expect(since.contains { if case .heartbeat = $0 { true } else { false } }, "\(since)")
     #expect(since.contains(.notSent), "\(since)")
     #expect(!since.contains(.heldBack), "\(since)")
     #expect(path.operations.filter { $0 == "openSession" }.count == 1)
