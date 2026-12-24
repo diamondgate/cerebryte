@@ -22,30 +22,129 @@ import Testing
   import Musl
 #endif
 
-// The coordinator listens on loopback only, until it has a direct listener (docs/operations.md).
+// The coordinator listens on one IP address of its Mac, written literally: a loopback address, or one address beyond
+// loopback, by the rules a client names its coordinator by (docs/operations.md, "Coordinator settings").
 
-@Test(.timeLimit(.minutes(1)))
-func onlyALiteralLoopbackAddressIsLoopback() {
-  for host in ["127.0.0.1", "127.255.255.254", "127.0.0.0", "127.1.2.3", "::1"] {
-    #expect(CoordinatorServer.isLoopback(host), "\(host)")
-  }
-  for host in [
-    "0.0.0.0", "::", "192.168.1.10", "10.0.0.1", "128.0.0.1", "126.0.0.1", "localhost", "", "127.0.0",
-    "127.0.0.1.1", "127.0.0.256", "127.0.0.01", "127.0.0.-1", "127.0.0.+1", "127.0.0.1 ", " 127.0.0.1",
-    "0x7f.0.0.1", "2130706433", "[::1]", "::ffff:127.0.0.1", "0:0:0:0:0:0:0:1", "127.0.0.1%lo0", "::1%lo0",
-    "127.0.0.١",
-  ] {
-    #expect(!CoordinatorServer.isLoopback(host), "\(host)")
+/// A loopback address keeps the listener to this Mac; the address of any one host beyond it is a direct listener.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    ("127.0.0.1", CoordinatorServer.ListenerHost.Scope.loopback), ("127.255.255.254", .loopback),
+    ("127.0.0.0", .loopback), ("127.1.2.3", .loopback), ("::1", .loopback), ("0:0:0:0:0:0:0:1", .loopback),
+    ("192.0.2.10", .direct), ("192.168.1.10", .direct), ("10.0.0.1", .direct), ("128.0.0.1", .direct),
+    ("126.0.0.1", .direct), ("169.254.10.20", .direct), ("255.255.255.254", .direct),
+    ("2001:db8::10", .direct),
+    ("2001:DB8::10", .direct), ("fd00::1", .direct),
+  ])
+func oneAddressOfOneHostIsListenedOn(host: String, scope: CoordinatorServer.ListenerHost.Scope) throws {
+  let listener = try CoordinatorServer.ListenerHost(host)
+  #expect(listener.host == host)
+  #expect(listener.scope == scope)
+}
+
+/// Only an IP address written literally is listened on: a name, `localhost` among them, says nothing of which
+/// interface it is, and shortened, numeric, zero-padded or bracketed forms are not taken, since readers disagree on
+/// them. A zone id, a wildcard, and an address that is not one host's are each refused for what they are.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    ("localhost", CoordinatorServer.RefusedHost.Reason.notAnAddressLiteral), ("", .notAnAddressLiteral),
+    ("coordinator.example", .notAnAddressLiteral), ("127.0.0", .notAnAddressLiteral),
+    ("127.0.0.1.1", .notAnAddressLiteral), ("127.0.0.256", .notAnAddressLiteral),
+    ("127.0.0.01", .notAnAddressLiteral), ("127.0.0.-1", .notAnAddressLiteral),
+    ("127.0.0.+1", .notAnAddressLiteral), ("127.0.0.1 ", .notAnAddressLiteral),
+    (" 127.0.0.1", .notAnAddressLiteral), ("0x7f.0.0.1", .notAnAddressLiteral),
+    ("2130706433", .notAnAddressLiteral), ("192.168.001.005", .notAnAddressLiteral),
+    ("127.0.0.١", .notAnAddressLiteral), ("[::1]", .notAnAddressLiteral),
+    ("[2001:db8::10]", .notAnAddressLiteral), ("localhost%lo0", .notAnAddressLiteral),
+    ("::1%lo0", .zoneID), ("127.0.0.1%lo0", .zoneID), ("fe80::1%en0", .zoneID), ("fe80::1%25en0", .zoneID),
+    ("0.0.0.0", .everyInterface), ("::", .everyInterface), ("0:0:0:0:0:0:0:0", .everyInterface),
+    ("0.1.2.3", .notOneHost), ("224.0.0.1", .notOneHost), ("239.255.255.250", .notOneHost),
+    ("255.255.255.255", .notOneHost), ("ff02::1", .notOneHost), ("::ffff:127.0.0.1", .notOneHost),
+    ("::ffff:192.168.1.10", .notOneHost), ("::192.168.1.10", .notOneHost),
+  ])
+func anythingButOneAddressOfOneHostIsRefused(host: String, reason: CoordinatorServer.RefusedHost.Reason) {
+  #expect(throws: CoordinatorServer.RefusedHost(host: host, reason: reason)) {
+    try CoordinatorServer.ListenerHost(host)
   }
 }
 
+/// Each refusal names the host it was given and says what the listener takes instead.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (
+      CoordinatorServer.RefusedHost(host: "localhost", reason: .notAnAddressLiteral),
+      "--host is localhost; give one IP address of this Mac, written out, such as 127.0.0.1, ::1 or 192.0.2.10: "
+        + "names, localhost among them, are refused"
+    ),
+    (
+      CoordinatorServer.RefusedHost(host: "", reason: .notAnAddressLiteral),
+      "--host is empty; give one IP address of this Mac, written out, such as 127.0.0.1, ::1 or 192.0.2.10: "
+        + "names, localhost among them, are refused"
+    ),
+    (
+      CoordinatorServer.RefusedHost(host: "fe80::1%en0", reason: .zoneID),
+      "--host is fe80::1%en0; an address with a zone id is refused: give one that needs none"
+    ),
+    (
+      CoordinatorServer.RefusedHost(host: "0.0.0.0", reason: .everyInterface),
+      "--host is 0.0.0.0, which listens on every interface; give the one address of this Mac to listen on"
+    ),
+    (
+      CoordinatorServer.RefusedHost(host: "224.0.0.1", reason: .notOneHost),
+      "--host is 224.0.0.1, which is not the address of one host: multicast and broadcast addresses, 0.0.0.0/8 "
+        + "and IPv4 addresses written as IPv6 are refused"
+    ),
+  ])
+func aRefusedHostSaysWhatTheListenerTakes(refusal: CoordinatorServer.RefusedHost, message: String) {
+  #expect(refusal.description == message)
+}
+
+/// The application is made only for a host the listener takes, beyond loopback as on it; building it binds nothing.
 @Test(.timeLimit(.minutes(1)))
-func theApplicationIsNotMadeForAnAddressOffLoopback() throws {
+func theApplicationIsMadeOnlyForAHostTheListenerTakes() throws {
   let coordinator = try Coordinator()
-  #expect(throws: CoordinatorServer.NonLoopbackHost(host: "0.0.0.0")) {
+  #expect(throws: CoordinatorServer.RefusedHost(host: "0.0.0.0", reason: .everyInterface)) {
     _ = try coordinator.application(.init(host: "0.0.0.0"))
   }
+  #expect(throws: CoordinatorServer.RefusedHost(host: "localhost", reason: .notAnAddressLiteral)) {
+    _ = try coordinator.application(.init(host: "localhost"))
+  }
   _ = try coordinator.application(.init(host: "::1"))
+  _ = try coordinator.application(.init(host: "192.0.2.10"))
+}
+
+/// Once it listens, the API's listener logs `listener_started` with its scope, and never its address or port.
+@Test(.timeLimit(.minutes(1))) func theLoopbackListenerLogsItsScopeOnceItListens() async throws {
+  try await expectListenerStarted(on: "127.0.0.1", scope: "loopback")
+}
+
+@Test(
+  .timeLimit(.minutes(1)),
+  .enabled(if: addressBeyondLoopback() != nil, "this host has no address beyond loopback to listen on"))
+func aDirectListenerLogsItsScopeOnceItListensAndAnswersThere() async throws {
+  try await expectListenerStarted(on: try #require(addressBeyondLoopback()), scope: "direct")
+}
+
+/// Runs the application on `host`, port 0, and checks its start line and that it answers the health check there.
+private func expectListenerStarted(on host: String, scope: String) async throws {
+  let coordinator = try Coordinator()
+  let log = CapturedLog()
+  let listening = Mutex<(any Channel)?>(nil)
+  let application = try coordinator.application(
+    .init(host: host, port: 0), log: log, onServerRunning: { socket in listening.withLock { $0 = socket } })
+  let running = Task { try await application.run() }
+  defer { running.cancel() }
+  try await eventually { listening.withLock { $0 } != nil }
+  let port = try #require(listening.withLock { $0 }?.localAddress?.port)
+  let started = log.all.filter { $0.1 == "listener_started" }
+  #expect(started.map(\.0) == [.info])
+  #expect(started.map(\.2) == [["listener": "api", "scope": "\(scope)"]])
+  let client = TestClient(host: host, port: port, configuration: .init(timeout: .seconds(20)))
+  client.connect()
+  #expect(try await client.get("/health").status == .ok)
+  try await client.shutdown()
 }
 
 /// Both of the coordinator's listeners, the control API's and the scrape listener, close a connection they let go

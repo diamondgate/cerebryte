@@ -14,25 +14,10 @@ import Synchronization
 
 /// Builds the coordinator's HTTP application.
 public enum CoordinatorServer {
-  /// Loopback by default: the API is reached through enrolled, encrypted sessions,
-  /// never by exposing the coordinator directly.
+  /// Loopback by default: listening beyond this Mac is the operator's choice of one address (``ListenerHost``).
   public static let defaultHost = "127.0.0.1"
   /// 23732 spells CEREB on a phone keypad.
   public static let defaultPort = 23732
-
-  /// A host the coordinator will not listen on: it listens on loopback only until it has a direct listener.
-  public struct NonLoopbackHost: Error, Equatable, CustomStringConvertible {
-    public let host: String
-
-    public init(host: String) { self.host = host }
-
-    public var description: String {
-      "--host is \(host); the coordinator listens on a loopback address only, such as 127.0.0.1 or ::1"
-    }
-  }
-
-  /// Whether `host` is a loopback address written literally (``LoopbackAddress/isLiteral(_:)``).
-  public static func isLoopback(_ host: String) -> Bool { LoopbackAddress.isLiteral(host) }
 
   public struct Configuration: Sendable {
     public var host: String
@@ -112,7 +97,7 @@ public enum CoordinatorServer {
     onScrapeListening: @escaping @Sendable (Int?) async -> Void,
     exemptingPeers: @escaping @Sendable (SocketAddress) -> Bool
   ) throws -> some ApplicationProtocol {
-    guard isLoopback(configuration.host) else { throw NonLoopbackHost(host: configuration.host) }
+    let listenerHost = try ListenerHost(configuration.host)
     try sessionSettings.validate()
     try connectionSettings.validate()
     try rateLimitSettings.validate()
@@ -204,6 +189,10 @@ public enum CoordinatorServer {
           logger: logger)),
       services: running,
       onServerRunning: { socket in
+        // Its scope, never its address: whether the listener reaches beyond this Mac is what an operator checks.
+        logger.info(
+          "listener_started",
+          metadata: ["listener": "\(ListenerLabel.api.rawValue)", "scope": "\(listenerHost.scope.rawValue)"])
         await acceptErrors.watch(socket)
         await onServerRunning(socket)
       },

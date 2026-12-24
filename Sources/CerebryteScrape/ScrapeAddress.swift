@@ -9,8 +9,8 @@ import CerebryteCore
 #endif
 
 /// Where the scrape listener listens: a literal loopback address and a port, written `127.0.0.1:9464`, or
-/// `[::1]:9464` for IPv6. The check is the listener's own: it stays on loopback whatever the control API's listener
-/// is later allowed to bind.
+/// `[::1]:9464` for IPv6. The check is the listener's own: it stays on loopback wherever the control API's listener
+/// binds.
 public struct ScrapeAddress: Equatable, Sendable, CustomStringConvertible {
   public let host: String
   public let port: Int

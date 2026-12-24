@@ -8,6 +8,7 @@ import HTTPTypes
 import Hummingbird
 import HummingbirdTesting
 import Logging
+import NIOCore
 import OpenAPIRuntime
 import Synchronization
 import Testing
@@ -224,6 +225,45 @@ func outsideASessionEachSignedOperationThatMustTravelInOneIsRefusedBeforeItsBody
       handlers, route, rule.operation, from: .direct, body: HTTPBody(Data("not a signed object".utf8)))
     #expect(reason != "transport_not_allowed", "\(rule.operation)")
     if reason != "session_required" { answered.insert(rule.operation) }
+  }
+  #expect(answered == neverInASession.union(answeredOutside))
+}
+
+/// On a listener bound beyond loopback, over HTTP, outside a session, every route but the decided ones is refused 401
+/// `session_required`, as on loopback: where the coordinator listens changes nothing it answers.
+@Test(
+  .timeLimit(.minutes(1)),
+  .enabled(if: addressBeyondLoopback() != nil, "this host has no address beyond loopback to listen on"))
+func onADirectListenerOnlyTheDecidedOperationsAreAnsweredOutsideASession() async throws {
+  let host = try #require(addressBeyondLoopback())
+  let coordinator = try Coordinator()
+  let listening = Mutex<Int?>(nil)
+  let application = try coordinator.application(
+    .init(host: host, port: 0), log: CapturedLog(),
+    onServerRunning: { socket in listening.withLock { $0 = socket.localAddress?.port } })
+  let running = Task { try await application.run() }
+  defer { running.cancel() }
+  try await eventually { listening.withLock { $0 } != nil }
+  let port = try #require(listening.withLock { $0 })
+  var answered: Set<String> = []
+  for (route, rule) in RecordedHandlers.routes {
+    var headers = HTTPFields()
+    if let mediaType = mediaType(of: route, rule.operation) { headers[.contentType] = mediaType }
+    // A client of its own for each request: a refusal may close its connection.
+    let client = TestClient(host: host, port: port, configuration: .init(timeout: .seconds(20)))
+    client.connect()
+    let response = try await client.execute(
+      .init(
+        path(route.path), method: route.method, headers: headers,
+        body: route.method == .get ? nil : ByteBuffer(string: "not a signed object")))
+    try await client.shutdown()
+    let reason = response.body.flatMap { try? JSONDecoder().decode(Problem.self, from: Data(buffer: $0)) }?
+      .reason
+    if reason == "session_required" {
+      #expect(response.status == .unauthorized, "\(rule.operation)")
+    } else {
+      answered.insert(rule.operation)
+    }
   }
   #expect(answered == neverInASession.union(answeredOutside))
 }

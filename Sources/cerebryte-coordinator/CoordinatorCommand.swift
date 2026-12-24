@@ -123,7 +123,12 @@ struct Serve: AsyncParsableCommand {
 
   @OptionGroup var clockGuard: ClockGuardOptions
 
-  @Option(help: "Address to listen on: a loopback address only, in 127.0.0.0/8 or ::1.")
+  @Option(
+    help: """
+      The one address to listen on, an IP address of this Mac written out: a loopback address, in 127.0.0.0/8 or \
+      ::1, or one beyond loopback, such as 192.0.2.10 or 2001:db8::10. Names, localhost among them, wildcards \
+      (0.0.0.0, ::), multicast and broadcast addresses, IPv4 addresses written as IPv6, and zone ids are refused.
+      """)
   var host = CoordinatorServer.defaultHost
 
   @Option(help: "Port to listen on.")
@@ -467,8 +472,10 @@ struct Serve: AsyncParsableCommand {
         "Going back to an older engine"
         """)
     }
-    guard CoordinatorServer.isLoopback(host) else {
-      throw ValidationError(CoordinatorServer.NonLoopbackHost(host: host).description)
+    do {
+      _ = try CoordinatorServer.ListenerHost(host)
+    } catch {
+      throw ValidationError(error.description)
     }
     try Self.check(
       "enrollment_alert_window_seconds", enrollmentAlertWindowSeconds, JobQueue.enrollmentLogWindowRange)
