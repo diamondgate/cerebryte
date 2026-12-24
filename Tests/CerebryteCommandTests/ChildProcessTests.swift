@@ -170,6 +170,102 @@ import Testing
   #expect(await isGone(pids.child, within: .seconds(20)))
 }
 
+/// A detached process that keeps the child's group, started by a double fork, is killed with the group, and so is
+/// the process below it: neither is below the child once the middle process has exited. Both ignore SIGHUP, as a
+/// detached process would, so that only the kill ends them, and sleep long enough that a test resumed late on a
+/// stalled runner still finds them running until it.
+@Test(.timeLimit(.minutes(1))) func childCanceledKillsADoubleForkedProcessInItsGroup() async throws {
+  let directory = try TemporaryDirectory()
+  let detached = directory.file("detached.sh")
+  let script = """
+    trap '' HUP
+    /bin/sleep 120 &
+    /bin/echo $! > '\(directory.file("sleeper"))'
+    /bin/echo $$ > '\(directory.file("detached"))'
+    wait
+
+    """
+  try Data(script.utf8).write(to: URL(fileURLWithPath: detached))
+  let noted = { (name: String) in pid(notedIn: directory.file(name)) }
+  defer {
+    if let sleeper = noted("sleeper"), isRunning(sleeper, as: "/bin/sleep") { _ = kill(sleeper, SIGKILL) }
+  }
+  let child = "/bin/echo $$ > '\(directory.file("child"))'; ( /bin/sh '\(detached)' & ); exec /bin/sleep 120"
+  let running = Task {
+    try await ChildProcess.run("/bin/sh", ["-c", child], environment: [:], timeout: .seconds(50))
+  }
+  let deadline = ContinuousClock.now + .seconds(45)
+  while [noted("child"), noted("detached"), noted("sleeper")].contains(nil), ContinuousClock.now < deadline {
+    try await Task.sleep(for: .milliseconds(10))
+  }
+  let leader = try #require(noted("child"))
+  let pids = try [#require(noted("detached")), #require(noted("sleeper"))]
+  try #require(pids.allSatisfy { getpgid($0) == leader && !isChild(of: leader, $0) })
+
+  running.cancel()
+  await #expect(throws: ChildProcessFailure.canceled) { try await running.value }
+
+  #expect(await areGone(pids, within: .seconds(20)))
+}
+
+/// A chain of processes, each starting the next and exiting at once, has a fork under way at almost any instant,
+/// and none of it is below the child once its second link has started: it is killed only once it is 20 links long.
+/// The group's kills leave none of it running. Each link ignores SIGHUP, which the system sends a group orphaned
+/// while stopped, so that only a kill ends it; and the chain ends itself once `stop` exists, or after a few tens of
+/// thousands of links, so that a chain that escaped would not run on past the test.
+@Test(.timeLimit(.minutes(1))) func childCanceledKillsAChainForkingAsItIsKilled() async throws {
+  let directory = try TemporaryDirectory()
+  let link = directory.file("link.sh")
+  let stop = directory.file("stop")
+  let started = directory.file("started")
+  let script = """
+    trap '' HUP
+    [ -e '\(stop)' ] && exit 0
+    [ "$1" -gt 0 ] || exit 0
+    [ "$1" -le 29980 ] && : > '\(started)'
+    /bin/sh '\(link)' $(($1 - 1)) &
+
+    """
+  try Data(script.utf8).write(to: URL(fileURLWithPath: link))
+  defer { FileManager.default.createFile(atPath: stop, contents: nil) }
+  let noted = directory.file("child")
+  let child = "/bin/echo $$ > '\(noted)'; /bin/sh '\(link)' 30000 & exec /bin/sleep 120"
+  let running = Task {
+    try await ChildProcess.run("/bin/sh", ["-c", child], environment: [:], timeout: .seconds(50))
+  }
+  let deadline = ContinuousClock.now + .seconds(45)
+  while !FileManager.default.fileExists(atPath: started), ContinuousClock.now < deadline {
+    try await Task.sleep(for: .milliseconds(10))
+  }
+  let leader = try #require(pid(notedIn: noted))
+  try #require(FileManager.default.fileExists(atPath: started))
+
+  running.cancel()
+  await #expect(throws: ChildProcessFailure.canceled) { try await running.value }
+
+  // Its members are no children of this process: launchd reaps them once they are killed.
+  let emptied = ContinuousClock.now + .seconds(20)
+  while !groupMembers(leader).isEmpty, ContinuousClock.now < emptied {
+    try await Task.sleep(for: .milliseconds(10))
+  }
+  #expect(groupMembers(leader).isEmpty)
+}
+
+/// A child that prints an answer but does not exit by the deadline is killed, and its answer is never given.
+@Test(.timeLimit(.minutes(1))) func childThatPrintsButDoesNotExitTimesOut() async throws {
+  let directory = try TemporaryDirectory()
+  let noted = directory.file("child")
+  defer { killLeftover(pidFile: noted) }
+  let child = "/bin/echo $$ > '\(noted)'; /usr/bin/printf fake-token; exec /bin/sleep 120"
+
+  await #expect(throws: ChildProcessFailure.timedOut) {
+    try await ChildProcess.run("/bin/sh", ["-c", child], environment: [:], timeout: .seconds(2))
+  }
+
+  let printing = try #require(pid(notedIn: noted))
+  #expect(await isGone(printing, within: .seconds(20)))
+}
+
 /// Only the child's own tree is killed: a process this one started beside it keeps running.
 @Test(.timeLimit(.minutes(1))) func childTimeoutLeavesOtherProcessesAlone() async throws {
   let bystander = Process()
@@ -592,6 +688,11 @@ func neverAppears(_ path: String, for duration: Duration) async -> Bool {
   return !FileManager.default.fileExists(atPath: path)
 }
 
+/// The pid a child noted in the file at `path`, once it has.
+private func pid(notedIn path: String) -> pid_t? {
+  (try? String(contentsOfFile: path, encoding: .utf8)).flatMap { pid_t($0.dropLast()) }
+}
+
 /// Kills the child whose pid `pidFile` holds if a test left it running, whatever became of the test.
 func killLeftover(pidFile: String) {
   if let pid = (try? String(contentsOfFile: pidFile, encoding: .utf8)).flatMap({ pid_t($0.dropLast()) }),
@@ -603,11 +704,21 @@ func killLeftover(pidFile: String) {
 
 /// Whether `pid` is a child of this process, as a child a test had `ChildProcess` start is, so that the test may
 /// kill it. Not its path: `/bin/sh` runs as the shell it selects, such as `/bin/bash`.
-func isChildOfThisProcess(_ pid: pid_t) -> Bool {
+func isChildOfThisProcess(_ pid: pid_t) -> Bool { isChild(of: getpid(), pid) }
+
+/// Whether `pid` is a child of `parent` now.
+private func isChild(of parent: pid_t, _ pid: pid_t) -> Bool {
   var info = proc_bsdinfo()
   let size = Int32(MemoryLayout<proc_bsdinfo>.size)
   guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return false }
-  return pid_t(info.pbi_ppid) == getpid()
+  return pid_t(info.pbi_ppid) == parent
+}
+
+/// The processes in process group `group` now, as the system lists them.
+private func groupMembers(_ group: pid_t) -> [pid_t] {
+  var pids = [pid_t](repeating: 0, count: 256)
+  let count = pids.withUnsafeMutableBytes { proc_listpgrppids(group, $0.baseAddress, Int32($0.count)) }
+  return count > 0 ? Array(pids[..<min(Int(count), pids.count)]) : []
 }
 
 /// Whether `pid` is a `program` that a test started and may kill: a pid is checked before it is killed, since once
@@ -733,7 +844,7 @@ private final class StopWatcher: Sendable {
   init(group: pid_t) {
     Thread.detachNewThread { [self] in
       while watching.load(ordering: .acquiring) {
-        let found = members(of: group).filter(isStopped)
+        let found = groupMembers(group).filter(isStopped)
         stopped.withLock { $0.formUnion(found) }
         looks.add(1, ordering: .releasing)
       }
@@ -757,12 +868,6 @@ private final class StopWatcher: Sendable {
     watching.store(false, ordering: .releasing)
     done.wait()
     return stopped.withLock { $0 }
-  }
-
-  private func members(of group: pid_t) -> [pid_t] {
-    var pids = [pid_t](repeating: 0, count: 256)
-    let count = pids.withUnsafeMutableBytes { proc_listpgrppids(group, $0.baseAddress, Int32($0.count)) }
-    return count > 0 ? Array(pids[..<min(Int(count), pids.count)]) : []
   }
 }
 
