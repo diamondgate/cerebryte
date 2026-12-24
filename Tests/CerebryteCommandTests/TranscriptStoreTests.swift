@@ -458,6 +458,39 @@ func unansweredEndIsReported(history: [ModelMessage], endsUnanswered: Bool) asyn
   #expect(try store.load(id).history == [asked, reply])
 }
 
+/// How a writer comes to let go of its transcript.
+enum LettingGo: CaseIterable {
+  case released, releasedAwaitingResults, failedLine, dropped
+}
+
+/// A child being started has a copy of every descriptor of this process until it execs, and a lock lasts as long as
+/// any copy does, unless it is given up. So a writer gives its lock up, however it lets go.
+@Test(.timeLimit(.minutes(1)), arguments: LettingGo.allCases)
+func transcriptCanBeTakenUpWhileACopyOfItsDescriptorIsOpen(way: LettingGo) async throws {
+  let state = try TemporaryDirectory()
+  // The third flush is the second line's, after the directory and the first line.
+  let store = keeping(in: state, flush: FailingFlush(failing: way == .failedLine ? 3 : .max).flush)
+  let id = UUID().uuidString
+  var writer: TranscriptWriter? = try store.writer(for: id)
+  writer?.append(asked)
+  await writer?.flush()
+  let copy = try copyOfWriterDescriptor(of: transcriptPath(id, in: state))
+  defer { close(copy) }
+
+  switch way {
+  case .released: await writer?.release()
+  case .releasedAwaitingResults:
+    writer?.append(calls)
+    await writer?.release()
+  case .failedLine:
+    writer?.append(reply)
+    await writer?.flush()
+  case .dropped: writer = nil
+  }
+
+  _ = try store.writer(for: id)
+}
+
 /// Two writers made for a conversation that has no transcript yet: the first to write makes it, and the other keeps
 /// nothing.
 @Test(.timeLimit(.minutes(1))) func secondNewWriterOfOneConversationKeepsNothing() async throws {

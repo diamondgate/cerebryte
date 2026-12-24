@@ -356,6 +356,13 @@ final class TranscriptWriter: Sendable {
     var answeredEnd: off_t
     /// Whether the last message written asks for tools whose results are not written yet.
     var awaitingResults = false
+
+    /// Gives up the lock, then closes the descriptor. Closing alone would leave the lock held while a child being
+    /// started still has its copy of the descriptor, which it does until it execs.
+    func letGo() {
+      flock(descriptor, LOCK_UN)
+      close(descriptor)
+    }
   }
 
   private struct State {
@@ -386,7 +393,7 @@ final class TranscriptWriter: Sendable {
   /// Releases the transcript's lock.
   deinit {
     state.withLock { state in
-      if let held = state.held { close(held.descriptor) }
+      state.held?.letGo()
     }
   }
 
@@ -446,7 +453,7 @@ final class TranscriptWriter: Sendable {
               destination.directory.release(
                 held, afterFailureOf: destination.fileName, flush: destination.flush)
             } else {
-              close(held.descriptor)
+              held.letGo()
             }
           }
           state.held = nil
@@ -661,7 +668,7 @@ private struct TranscriptDirectory: Sendable {
   /// for their results, and releases it: cut back to its last answered end, or removed when this writer made it and
   /// kept nothing in it.
   func release(_ held: TranscriptWriter.Held, afterFailureOf name: String, flush: (Int32) -> Bool) {
-    defer { close(held.descriptor) }
+    defer { held.letGo() }
     var info = stat()
     guard fstat(held.descriptor, &info) == 0 else { return }
     if held.made && held.answeredEnd == 0 {
