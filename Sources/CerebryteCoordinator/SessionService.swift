@@ -91,10 +91,10 @@ final class SessionService: Sendable {
 }
 
 /// Answers a session's request through the recorded handler of the operation it names, with the session's peer as
-/// the request's principal for as long as the handler runs. The handler makes every check it makes outside a
-/// session; a signed request is checked on its own signature, and the session adds nothing to it.
+/// the request's principal for as long as the handler runs. The handler makes every check of its operation; a signed
+/// request is checked on its own signature, and the session adds nothing to it.
 ///
-/// A claim is withdrawn once the connection of its frame closes, as it is outside a session (``FrameConnection``), and
+/// A claim is withdrawn once the connection of its frame closes (``FrameConnection``), and
 /// once its session ends while it waits, whatever ends it (``Withdrawal``): it then has no response, and its session
 /// is abandoned. Every other operation runs to completion and is answered, whether or not anything reads the answer.
 struct SessionDispatcher: Sendable {

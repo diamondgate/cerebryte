@@ -134,7 +134,7 @@ struct CatalogTests {
       "clock_events_total": ["event"],
       "clock_work_refused_total": ["operation"],
       "worker_sessions_opened_total": ["session", "result"],
-      "worker_session_reopens_total": ["reason"],
+      "worker_session_reopens_total": ["session", "reason"],
     ]
     for (name, labels) in expected {
       #expect(MetricCatalog.family(named: name)?.labels.map(\.name) == labels, "\(name)")

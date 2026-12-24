@@ -81,7 +81,25 @@ final class CapturedLog: LogHandler, @unchecked Sendable {
     entries.withLock { $0.append((event.level, event.message.description, event.metadata ?? [:])) }
   }
 
-  var logger: Logger { Logger(label: "test") { _ in self } }
+  /// A logger whose lines are captured here, each with the metadata set on the logger merged in: set on a copy, it
+  /// stays with that copy.
+  var logger: Logger { Logger(label: "test") { _ in Capturing(log: self) } }
+
+  private struct Capturing: LogHandler {
+    let log: CapturedLog
+    var metadata: Logger.Metadata = [:]
+    var logLevel: Logger.Level = .trace
+
+    subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+      get { metadata[key] }
+      set { metadata[key] = newValue }
+    }
+
+    func log(event: LogEvent) {
+      let merged = metadata.merging(event.metadata ?? [:]) { $1 }
+      log.entries.withLock { $0.append((event.level, event.message.description, merged)) }
+    }
+  }
 }
 
 /// The alerts a worker raised, in order.

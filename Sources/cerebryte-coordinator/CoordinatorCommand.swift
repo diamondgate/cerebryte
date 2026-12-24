@@ -253,14 +253,10 @@ struct Serve: AsyncParsableCommand {
       """)
   var metricsExportNodeReports = Switch.on
 
-  @Option(
-    help: """
-      on or off: whether the operations a session may carry are refused session_required outside one. The signed \
-      directory read and the roster, roster checkpoint and clock reset publications are answered outside a session \
-      either way. Workers send their requests outside a session, so turn it on only for a coordinator no worker \
-      uses.
-      """)
-  var requireSessions = Switch.off
+  /// The setting that turned sessions on, from before they were always required: refused, whatever it is given, so a
+  /// coordinator set up with it is not run with it silently ignored.
+  @Option(name: .customLong("require-sessions"), help: ArgumentHelp(visibility: .private))
+  var removedRequireSessions: String?
 
   @Option(help: "Seconds a pending session waits for its finish.")
   var sessionPendingSeconds = SessionSettings().pendingSeconds
@@ -436,6 +432,13 @@ struct Serve: AsyncParsableCommand {
   }
 
   func validate() throws {
+    guard removedRequireSessions == nil else {
+      throw ValidationError(
+        """
+        --require-sessions was removed: sessions are always required, so leave it out; see docs/operations.md, \
+        "Going back to an older engine"
+        """)
+    }
     guard CoordinatorServer.isLoopback(host) else {
       throw ValidationError(CoordinatorServer.NonLoopbackHost(host: host).description)
     }
@@ -540,7 +543,7 @@ struct Serve: AsyncParsableCommand {
       queue: queue, clockGuard: opened.clockGuard, alerts: alerts,
       configuration: .init(host: host, port: port),
       sessionSettings: sessionSettings, connectionSettings: connectionSettings,
-      rateLimitSettings: rateLimitSettings, requireSessions: requireSessions == .on,
+      rateLimitSettings: rateLimitSettings,
       responderKey: { _ in try NodeKey.load(in: stateDirectory) },
       scrape: scrape,
       clockResetRefusalLogWindow: clockResetRefusalLogWindowSeconds, logger: logger,

@@ -77,7 +77,7 @@ Every read is counted: `metrics_reads_total{operation,result}` for the three ses
 
 ## Worker reports
 
-Every `metrics_report_interval_seconds`, 60 s by default (15 to 600), the worker sends the coordinator a signed `node-metrics` with `reportNodeMetrics` (`PUT /nodes/metrics`), authorized by `node.heartbeat`, inside a session or not. Its body:
+Every `metrics_report_interval_seconds`, 60 s by default (15 to 600), the worker sends the coordinator a signed `node-metrics` with `reportNodeMetrics` (`PUT /nodes/metrics`), authorized by `node.heartbeat`, inside its control session ([worker.md](worker.md#sessions)). Its body:
 
 | Field | Meaning |
 |---|---|

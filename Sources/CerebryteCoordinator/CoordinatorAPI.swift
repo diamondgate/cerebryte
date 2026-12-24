@@ -34,7 +34,7 @@ public struct CoordinatorAPI: APIProtocol {
   /// Each identity's budgets and the cap on verifications, held here rather than through ``sessions``, so a signed
   /// request outside a session is bounded whether or not anything serves sessions.
   let limits: SignedRequestLimits
-  /// Whether the operations a session may carry are refused outside one.
+  /// Refuses outside a session each signed operation that must travel in one.
   let sessionRequirement: SessionRequirement
   let logger: Logger
 
@@ -55,11 +55,9 @@ public struct CoordinatorAPI: APIProtocol {
       logger: logger)
   }
 
-  /// - Parameter requiresSessions: whether the operations a session may carry are refused outside one, but for those
-  ///   answered outside a session whatever the setting (``SessionRequirement``).
   init(
     queue: JobQueue, clock: CoordinatorClock, sessions: SessionService?, limits: SignedRequestLimits,
-    requiresSessions: Bool = false, logger: Logger
+    logger: Logger
   ) {
     self.queue = queue
     self.clock = clock
@@ -67,7 +65,7 @@ public struct CoordinatorAPI: APIProtocol {
     self.limits = limits
     let clockGuard = clock.clockGuard
     sessionRequirement = SessionRequirement(
-      isRequired: requiresSessions, elapsed: { clockGuard.elapsed }, metrics: queue.metrics, logger: logger)
+      elapsed: { clockGuard.elapsed }, metrics: queue.metrics, logger: logger)
     self.logger = logger
   }
 

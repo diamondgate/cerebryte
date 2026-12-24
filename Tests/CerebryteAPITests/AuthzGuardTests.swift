@@ -48,8 +48,14 @@ struct AuthzGuardTests {
   ]
   /// The session operations (docs/spec/session.md): the responder's hint, the handshake and the frames.
   static let sessionOperations: Set<String> = ["getSessionResponder", "openSession", "exchangeSessionFrame"]
-  /// The long-poll: a signed request, which a session may carry, its wait holding the session's one exchange.
+  /// The long-poll: a signed request, which travels in a session only, its wait holding the session's one exchange.
   static let longPollOperations: Set<String> = ["claimJob"]
+  /// The four signed operations answered outside a session as well as inside one (docs/spec/session.md, "Use"): the
+  /// directory read, which a client needs before it can check a handshake, and the authority's publications, whose
+  /// signer holds no session. A fifth is a decision, never an edit of the spec alone.
+  static let answeredOutsideSessions: Set<String> = [
+    "readDirectory", "publishRoster", "publishRosterCheckpoint", "publishClockReset",
+  ]
   /// Operations any active node may make on its own signature for itself alone (docs/spec/sealed-box.md).
   static let prekeySignerOperations: Set<String> = ["publishPrekey"]
   /// Registry values that are not catalog permissions.
@@ -340,18 +346,30 @@ struct AuthzGuardTests {
     }
   }
 
-  /// A read is not signed, so only the session says who asks: every read but the public ones must travel in one.
-  @Test(.timeLimit(.minutes(1))) func readsMustTravelInASession() {
+  /// A read is not signed, so only the session says who asks: every read but the public ones must travel in one. So
+  /// must every signed request but the four answered outside a session, the long-poll among them.
+  @Test(.timeLimit(.minutes(1))) func readsAndSignedRequestsMustTravelInASession() {
     let required = Set(operations.filter { $0.authz?["session"] as? String == "required" }.map(\.id))
     let reads = Set(
       operations.filter { op in
         !Self.stateChangingMethods.contains(op.method) && op.authz?["permission"] as? String != "public"
       }.map(\.id))
-    #expect(required == reads)
     #expect(
-      required == [
+      reads == [
         "getJob", "listJobs", "getSchedulingTuning", "getMetrics", "getMetricsText", "getNodeMetricsReport",
       ])
+    let signed = Set(
+      operations.filter { $0.requestMediaTypes == [Self.signedObjectMediaType] }.map(\.id)
+    )
+    .subtracting(Self.sessionOperations).subtracting(Self.enrollmentOperations)
+    .subtracting(Self.answeredOutsideSessions)
+    #expect(
+      signed == [
+        "submitJob", "cancelJob", "claimJob", "startAttempt", "reportAttemptResult", "reportHeartbeat",
+        "reportNodeMetrics", "setSchedulingTuning", "publishPrekey",
+      ])
+    #expect(required == reads.union(signed))
+    #expect(Self.longPollOperations.isSubset(of: required))
   }
 
   /// The metrics reads, JSON, text and a node's signed report, rest on `metrics.read` alone: no scope, no condition,
@@ -383,14 +401,13 @@ struct AuthzGuardTests {
     #expect(never == Self.sessionOperations.union(Self.enrollmentOperations).union(["getHealth"]))
   }
 
-  /// Every other operation is signed by itself, so it may travel in a session or outside it while the coordinator
-  /// listens on loopback only. The long-poll is one of them.
-  @Test(.timeLimit(.minutes(1))) func signedOperationsMayTravelEitherWay() {
+  /// Only the four signed operations answered outside a session may travel either way: each is signed by itself.
+  @Test(.timeLimit(.minutes(1))) func onlyTheFourExceptionsMayTravelEitherWay() {
     for op in operations where op.authz?["session"] as? String == "optional" {
       #expect(op.requestMediaTypes == [Self.signedObjectMediaType], "\(op.id) is optional but not signed")
     }
     let optional = Set(operations.filter { $0.authz?["session"] as? String == "optional" }.map(\.id))
-    #expect(Self.longPollOperations.isSubset(of: optional))
+    #expect(optional == Self.answeredOutsideSessions)
   }
 
   /// The handshake rests on the hello's own signer, any active identity, and the frames on the session's peer; no

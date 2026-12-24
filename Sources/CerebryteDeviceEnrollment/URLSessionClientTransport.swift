@@ -6,10 +6,6 @@ import OpenAPIRuntime
 /// (no cookies, cache or credentials), goes through no proxy, never follows a redirect, which could lead off the
 /// device's host, and reads no reply larger than any the API sends.
 package final class URLSessionClientTransport: ClientTransport {
-  /// The largest request body the worker sends is a heartbeat, well under the coordinator's 64 KiB limit.
-  package static let requestBodyLimit = 64 * 1024
-  /// Above the largest reply: a heartbeat reply carries at most 1 MiB of rosters, base64-encoded in JSON.
-  package static let responseBodyLimit = 4 * 1024 * 1024
   /// How much longer than the longest claim wait a request may go unanswered, so a long poll is never cut short.
   package static let requestTimeoutMargin: TimeInterval = 35
   /// Above the longest request timeout the claim wait's range allows.
@@ -32,26 +28,10 @@ package final class URLSessionClientTransport: ClientTransport {
       self.resourceTimeout = resourceTimeout
     }
 
-    /// A worker's: its requests outlast `claimWaitMaximumSeconds`, the longest claim wait it asks for.
-    package static func worker(claimWaitMaximumSeconds: Int64) -> Limits {
-      Limits(
-        requestBodyBytes: requestBodyLimit, responseBodyBytes: responseBodyLimit,
-        requestTimeout: TimeInterval(claimWaitMaximumSeconds) + requestTimeoutMargin,
-        resourceTimeout: URLSessionClientTransport.resourceTimeout)
-    }
   }
 
   private let session: URLSession
   private let limits: Limits
-
-  /// - Parameters:
-  ///   - configuration: the base configuration, hardened before use.
-  ///   - claimWaitMaximumSeconds: the longest claim wait the worker asks for.
-  package convenience init(
-    configuration: URLSessionConfiguration = .ephemeral, claimWaitMaximumSeconds: Int64
-  ) {
-    self.init(configuration: configuration, limits: .worker(claimWaitMaximumSeconds: claimWaitMaximumSeconds))
-  }
 
   /// - Parameter configuration: the base configuration, hardened before use.
   package init(configuration: URLSessionConfiguration = .ephemeral, limits: Limits) {
@@ -62,12 +42,6 @@ package final class URLSessionClientTransport: ClientTransport {
   }
 
   deinit { session.finishTasksAndInvalidate() }
-
-  package static func hardened(
-    _ base: URLSessionConfiguration, claimWaitMaximumSeconds: Int64
-  ) -> URLSessionConfiguration {
-    hardened(base, limits: .worker(claimWaitMaximumSeconds: claimWaitMaximumSeconds))
-  }
 
   package static func hardened(_ base: URLSessionConfiguration, limits: Limits) -> URLSessionConfiguration {
     // A copy, so the caller's configuration is left as it was; failing that, a new ephemeral one, hardened alike.

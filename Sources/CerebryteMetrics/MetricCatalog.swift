@@ -347,8 +347,8 @@ public enum MetricCatalog {
     ])
   public static let workerSessionReopensTotal = MetricFamily(
     "worker_session_reopens_total", .counter,
-    "Sessions the worker opened after one ended, by why the one before ended.",
-    labels: [.enumeration("reason", SessionEndLabel.self)])
+    "Sessions the worker opened after one ended, by session and why the one before ended.",
+    labels: [.enumeration("session", WorkerSessionLabel.self), .enumeration("reason", SessionEndLabel.self)])
 
   // MARK: Conversational client
 

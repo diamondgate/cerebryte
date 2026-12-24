@@ -432,6 +432,8 @@ public enum RecoveryKind: String, MetricLabelEnum {
 public enum WorkerSessionLabel: String, MetricLabelEnum {
   /// The session its heartbeats, starts, results, prekeys and metrics reports travel in.
   case control
+  /// The session its claims travel in, each waiting there for work.
+  case claim
 }
 
 /// How a worker's attempt to hold a session with the coordinator came out (docs/spec/worker.md, "Sessions").

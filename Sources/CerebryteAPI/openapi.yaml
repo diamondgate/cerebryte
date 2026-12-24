@@ -26,18 +26,22 @@ info:
 
     Sessions. `openSession` and `exchangeSessionFrame` carry any other
     operation, sealed end to end: its request travels in a frame and is
-    answered by the same handler, with every check it makes outside a session.
-    The session says who asks a read, and adds no authority to anything else.
-    Each operation's `session` says how it travels: `required` for reads;
-    `optional` for signed requests and the claim long-poll, which
-    authenticate themselves either way while the coordinator listens on
-    loopback only; `never` for the session operations, enrollment and the
-    health check, which a session refuses with 400 `session_not_allowed`.
-    While the coordinator requires sessions (`require_sessions`,
-    docs/operations.md, "Coordinator settings"), every `optional` operation
-    outside a session is 401 `session_required`, before its body is read,
-    except `readDirectory`, `publishRoster`, `publishRosterCheckpoint` and
-    `publishClockReset`, answered either way. A claim in a session whose
+    answered by the operation's own handler, with every check it makes.
+    The session says who asks a read, and adds no authority to anything else:
+    a signed request is checked on its own signature. Each operation's
+    `session` says how it travels. `required`: only inside a session. That is
+    every read, and every signed request but four, the claim long-poll among
+    them; outside a session a read is 401 `session_required`, and a signed
+    request is too, from its operation alone, before its body is read, so
+    nothing of it is checked or charged. `optional`: inside a session or
+    outside it. These are the four exceptions, each a signed request that
+    authenticates itself either way: `readDirectory`, which a client needs
+    before it can check a handshake, and `publishRoster`,
+    `publishRosterCheckpoint` and `publishClockReset`, whose signer, the
+    fleet's authority, is no roster identity and can hold no session.
+    `never`: the session operations, enrollment and the health check, which
+    come before a session or need none, and which a session refuses with 400
+    `session_not_allowed`. A claim in a session whose
     connection closes is withdrawn, and its session ended. A response too
     large for a frame is answered 500 `response_too_large`. Only a request's method,
     path with query, content type and body travel, and a response's status,
@@ -56,7 +60,7 @@ info:
     Errors carry a `Problem` with a stable `reason`. Status codes: 400 malformed
     or out-of-policy requests (including `expired` and `not_yet_valid`); 401
     signatures and signers the roster cannot resolve, reads without a
-    session, signed requests without one while sessions are required, and frames of a session the coordinator does not hold
+    session, signed requests without one but the four `optional` ones, and frames of a session the coordinator does not hold
     (`session_unknown`); 403 signers or requests outside what the coordinator accepts from
     them, including requests the requester's grants do not allow, whose
     `reason` is the evaluator's denial reason; 404 unknown jobs, including jobs
@@ -158,7 +162,7 @@ paths:
         transport: any
         audit: log
         enforced: full
-        session: optional
+        session: required
       requestBody:
         $ref: "#/components/requestBodies/SignedObject"
       responses:
@@ -269,7 +273,7 @@ paths:
         transport: any
         audit: log
         enforced: full
-        session: optional
+        session: required
       parameters:
         - $ref: "#/components/parameters/JobID"
       requestBody:
@@ -303,15 +307,16 @@ paths:
         node's clock standing is `refused`, a claim is refused with 403
         `clock_offset_exceeded`, carrying the coordinator's reading, and a
         claim waiting when it turns `refused` ends with no work; while it is
-        `unmeasured`, a claim waits (docs/spec/time.md, "Limits"). A claim whose
-        connection closes while it waits is withdrawn and never offered a job,
-        inside a session or outside one; inside one, the session then ends
-        (`exchange_abandoned`), as its claim has no response: open a new one,
-        and re-send the same claim for an offer made meanwhile. A session that
-        ends for any other reason while its claim waits withdraws the claim
-        too, and its frame is answered 401 `session_unknown`. The answer to a
-        claim carries `Connection: close`, inside a session or outside one:
-        send the next request on a new connection.
+        `unmeasured`, a claim waits (docs/spec/time.md, "Limits"). A claim
+        travels only in a session, and holds it while it waits, so a worker
+        claims in a session of its own. A claim whose connection closes while
+        it waits is withdrawn and never offered a job, and its session then
+        ends (`exchange_abandoned`), as its claim has no response: open a new
+        one, and re-send the same claim for an offer made meanwhile. A session
+        that ends for any other reason while its claim waits withdraws the
+        claim too, and its frame is answered 401 `session_unknown`. The answer
+        to a claim carries `Connection: close`: send the next request on a new
+        connection.
       x-cerebryte-authz:
         permission: node.jobs.run
         scopes: [job_classes, node_labels]
@@ -320,7 +325,7 @@ paths:
         transport: any
         audit: log
         enforced: full
-        session: optional
+        session: required
       requestBody:
         $ref: "#/components/requestBodies/SignedObject"
       responses:
@@ -359,7 +364,7 @@ paths:
         transport: any
         audit: log
         enforced: full
-        session: optional
+        session: required
       parameters:
         - $ref: "#/components/parameters/JobID"
         - $ref: "#/components/parameters/Attempt"
@@ -397,7 +402,7 @@ paths:
         transport: any
         audit: log
         enforced: full
-        session: optional
+        session: required
       parameters:
         - $ref: "#/components/parameters/JobID"
         - $ref: "#/components/parameters/Attempt"
@@ -492,7 +497,7 @@ paths:
         transport: any
         audit: log
         enforced: full
-        session: optional
+        session: required
       requestBody:
         $ref: "#/components/requestBodies/SignedObject"
       responses:
@@ -534,7 +539,7 @@ paths:
         transport: any
         audit: log
         enforced: full
-        session: optional
+        session: required
       requestBody:
         $ref: "#/components/requestBodies/SignedObject"
       responses:
@@ -592,7 +597,7 @@ paths:
         transport: any
         audit: log
         enforced: full
-        session: optional
+        session: required
       requestBody:
         $ref: "#/components/requestBodies/SignedObject"
       responses:
@@ -624,8 +629,10 @@ paths:
         `roster.read`, so an identity with no roster yet signs under version 0,
         catches up and asks again. A
         request checked under a roster replaced before it was answered is
-        refused unrecorded with 409 `roster_changed`; send it again. Outside
-        a session, a read is charged to its signer's request budget once it
+        refused unrecorded with 409 `roster_changed`; send it again.
+        One of the four signed operations answered outside a session as well
+        as inside one (`session: optional`): a client needs it before it can
+        check a handshake. Outside a session, a read is charged to its signer's request budget once it
         verified and is authorized, as it is recorded against replay, so a
         copy, even one sent at the same moment, charges nothing; one over the
         budget is refused 429 `rate_limited` with `Retry-After`, unrecorded,
@@ -679,8 +686,10 @@ paths:
         Only the coordinator verifies a roster through this operation; workers
         verify each roster themselves when it reaches them in a heartbeat
         reply.
-        Outside a session its check takes one of the coordinator's
-        verifications: with none free it is refused 503 `verification_busy`,
+        One of the four signed operations answered outside a session as well
+        as inside one (`session: optional`): its signer is the fleet's
+        authority, which can hold no session. Outside a session its check
+        takes one of the coordinator's verifications: with none free it is refused 503 `verification_busy`,
         with `Retry-After` 1, unchecked and unrecorded, so the same bytes may
         be sent again. Its signers are the roster's authority, so it is
         charged to no identity's request budget (docs/operations.md, "Rate
@@ -720,8 +729,10 @@ paths:
         heartbeat reply; how current a node's roster is, is measured from it.
         Only the coordinator verifies a checkpoint through this operation;
         workers verify it themselves when it reaches them in a heartbeat reply.
-        Outside a session its check takes one of the coordinator's
-        verifications: with none free it is refused 503 `verification_busy`,
+        One of the four signed operations answered outside a session as well
+        as inside one (`session: optional`): its signer is the fleet's
+        authority, which can hold no session. Outside a session its check
+        takes one of the coordinator's verifications: with none free it is refused 503 `verification_busy`,
         with `Retry-After` 1, unchecked and unrecorded, so the same bytes may
         be sent again. Its signers are the roster's authority, so it is
         charged to no identity's request budget (docs/operations.md, "Rate
@@ -774,7 +785,7 @@ paths:
         transport: any
         audit: log
         enforced: full
-        session: optional
+        session: required
       requestBody:
         $ref: "#/components/requestBodies/SignedObject"
       responses:
@@ -1125,7 +1136,7 @@ paths:
         frame ends its session: both are answered 204. A `request` frame
         carries one API request, which the coordinator answers through the
         operation it names, for the session's peer (`session-peer`), with
-        every check that operation makes outside a session; the answer is a
+        every check that operation makes; the answer is a
         `response` frame. When the session ends as the frame arrives, because
         it was idle too long or is too old, or its peer's roster entry or the
         roster's epoch changed since the hello, the answer is a `close` frame.
@@ -1259,8 +1270,10 @@ paths:
         (`reportHeartbeat`). The same bytes again change nothing. The
         coordinator verifies a reset only to hold or apply it; the node it
         names verifies it again against its own roster.
-        Outside a session its check takes one of the coordinator's
-        verifications: with none free it is refused 503 `verification_busy`,
+        One of the four signed operations answered outside a session as well
+        as inside one (`session: optional`): its signer is the fleet's
+        authority, which can hold no session. Outside a session its check
+        takes one of the coordinator's verifications: with none free it is refused 503 `verification_busy`,
         with `Retry-After` 1, unchecked and unrecorded, so the same bytes may
         be sent again. Its signers are the fleet authority, so it is
         charged to no identity's request budget (docs/operations.md, "Rate

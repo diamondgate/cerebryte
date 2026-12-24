@@ -11,9 +11,12 @@ import Testing
 
 private func api() throws -> CoordinatorAPI { try Coordinator().api() }
 
+/// Refuses a request for `operation` with `problem`, as inside a session, which every signed operation but four needs.
 private func refuse(_ problem: APIProblem, in api: CoordinatorAPI, as operation: OperationLabel) async {
-  _ = await api.respond(operation, or: { status, _ in status }) { () async throws(APIProblem) -> Int in
-    throw problem
+  await inSession {
+    _ = await api.respond(operation, or: { status, _ in status }) { () async throws(APIProblem) -> Int in
+      throw problem
+    }
   }
 }
 
@@ -58,10 +61,12 @@ private func refuse(_ problem: APIProblem, in api: CoordinatorAPI, as operation:
 @Test(.timeLimit(.minutes(1))) func aRefusedRequestIsCountedOnceUnderItsRoute() async throws {
   let coordinator = try Coordinator()
   try await coordinator.application().test(.router) { client in
-    let first = try await client.post("/jobs", Data("not a signed object".utf8))
-    #expect(first.status == .badRequest)
-    let second = try await client.post("/nodes/heartbeat", Data("not a signed object".utf8))
-    #expect(second.status == .badRequest)
+    try await inSession {
+      let first = try await client.post("/jobs", Data("not a signed object".utf8))
+      #expect(first.status == .badRequest)
+      let second = try await client.post("/nodes/heartbeat", Data("not a signed object".utf8))
+      #expect(second.status == .badRequest)
+    }
   }
   let counted = coordinator.queue.metrics.series(MetricCatalog.queueRejectionsTotal)
   #expect(counted.values.reduce(0, +) == 2)

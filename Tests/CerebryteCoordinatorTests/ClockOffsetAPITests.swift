@@ -41,7 +41,7 @@ private func heartbeat(
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
   fleet.clock.advance(by: 0.25)
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     let answer = try await client.post("/nodes/heartbeat", try heartbeat(fleet, ahead: 0).object)
     #expect(answer.status == .ok)
     let times = try #require(try answer.json(Answered.self).clock)
@@ -56,7 +56,7 @@ private func heartbeat(
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
   let metrics = coordinator.queue.metrics
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     let first = try heartbeat(fleet, ahead: 2_000)
     let answer = try #require(
       try await client.post("/nodes/heartbeat", first.object).json(Answered.self).clock)
@@ -82,7 +82,7 @@ private func heartbeat(
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
   let metrics = coordinator.queue.metrics
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     let first = try heartbeat(fleet, ahead: 2_000)
     let answered = try #require(
       try await client.post("/nodes/heartbeat", first.object).json(Answered.self).clock)
@@ -112,7 +112,7 @@ private func heartbeat(
 @Test(.timeLimit(.minutes(1))) func anEchoOfAnAnswerTheCoordinatorDoesNotHoldIsUnmatched() async throws {
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     let start = wholeMilliseconds(fleet.clock.now())
     let echo = HeartbeatExchange(sentAtMilliseconds: start - 15_000, receivedAtMilliseconds: start - 14_990)
     let answer = try await client.post("/nodes/heartbeat", try heartbeat(fleet, ahead: 0, echo: echo).object)
@@ -131,7 +131,7 @@ private func heartbeat(
 {
   let coordinator = try Coordinator()
   let fleet = coordinator.fleet
-  try await coordinator.application().test(.router) { client in
+  try await coordinator.application().testInSession { client in
     #expect(try await client.post("/nodes/heartbeat", try fleet.heartbeat()).status == .ok)
     let stale = try await client.post(
       "/nodes/heartbeat", try heartbeat(fleet, ahead: 0, issuedAt: Fleet.start - 1).object)

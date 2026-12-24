@@ -4,9 +4,13 @@ import Synchronization
 
 /// How an operation travels in a session: its `x-cerebryte-authz` `session` (docs/permissions.md).
 enum SessionUse: String, Sendable {
-  /// Only inside a session: a read, which the session's peer asks.
+  /// Only inside a session: a read, which the session's peer asks, and every signed request but the ``optional``
+  /// ones. Outside a session a signed one is refused from its route alone (``SessionRequirement``), and a read for
+  /// want of a reader (``RequestPrincipal``).
   case required
-  /// Inside a session or outside it: a signed request, which authenticates itself either way.
+  /// Inside a session or outside it: the four signed requests a client sends before it can hold a session, or whose
+  /// signer can hold none: the directory read, and the authority's roster, roster checkpoint and clock reset. Each
+  /// authenticates itself either way.
   case optional
   /// Never inside a session: the session operations, enrollment and the health check.
   case never
@@ -64,23 +68,23 @@ final class RecordedHandlers: Sendable {
     return Dictionary(
       uniqueKeysWithValues: [
         route(.get, "/health", "getHealth", "public", .never),
-        route(.post, "/jobs", "submitJob", "jobs.submit", .optional),
+        route(.post, "/jobs", "submitJob", "jobs.submit", .required),
         route(.get, "/jobs", "listJobs", "jobs.status.read", .required),
         route(.get, "/jobs/{jobId}", "getJob", "jobs.status.read", .required),
-        route(.post, "/jobs/{jobId}/cancel", "cancelJob", "jobs.cancel", .optional),
-        route(.post, "/attempts/claim", "claimJob", "node.jobs.run", .optional),
-        route(.post, "/jobs/{jobId}/attempts/{attempt}/start", "startAttempt", "node.jobs.run", .optional),
+        route(.post, "/jobs/{jobId}/cancel", "cancelJob", "jobs.cancel", .required),
+        route(.post, "/attempts/claim", "claimJob", "node.jobs.run", .required),
+        route(.post, "/jobs/{jobId}/attempts/{attempt}/start", "startAttempt", "node.jobs.run", .required),
         route(
           .post, "/jobs/{jobId}/attempts/{attempt}/result", "reportAttemptResult", "node.results.report",
-          .optional),
-        route(.post, "/nodes/heartbeat", "reportHeartbeat", "node.heartbeat", .optional),
-        route(.put, "/nodes/metrics", "reportNodeMetrics", "node.heartbeat", .optional),
+          .required),
+        route(.post, "/nodes/heartbeat", "reportHeartbeat", "node.heartbeat", .required),
+        route(.put, "/nodes/metrics", "reportNodeMetrics", "node.heartbeat", .required),
         route(.get, "/scheduling/tuning", "getSchedulingTuning", "policy.read", .required),
-        route(.put, "/scheduling/tuning", "setSchedulingTuning", "schedule.tuning.write", .optional),
+        route(.put, "/scheduling/tuning", "setSchedulingTuning", "schedule.tuning.write", .required),
         route(.post, "/directory", "readDirectory", "roster.read", .optional),
         route(.put, "/roster", "publishRoster", "roster-signers", .optional),
         route(.put, "/roster/checkpoint", "publishRosterCheckpoint", "roster-signers", .optional),
-        route(.put, "/prekeys", "publishPrekey", "prekey-signers", .optional),
+        route(.put, "/prekeys", "publishPrekey", "prekey-signers", .required),
         route(.get, "/enrollment/authority", "getEnrollmentAuthority", "public", .never),
         route(.put, "/enrollment/authority", "publishEnrollmentPrekey", "roster-signers", .never),
         route(.put, "/enrollment/tokens/{tokenId}", "openEnrollmentToken", "roster-signers", .never),
