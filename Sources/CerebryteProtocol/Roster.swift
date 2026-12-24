@@ -23,12 +23,14 @@ public struct RosterDocument: Codable, Equatable, Sendable {
   public var recoveryKey: RosterRecoveryKey?
   /// The range the console allows for each queue setting. Absent, or a setting absent from it: not tunable.
   public var scheduling: SchedulingBounds?
+  /// The relay the fleet's identities may reach each other through. Absent: none.
+  public var relay: RosterRelay?
 
   public init(
     fleetID: UUID, version: UInt64, previousHash: Data?, epoch: UInt64, minimumEngineVersion: String,
     minimumSuite: UInt16, tiers: [RosterTier], roles: [RosterRole], identities: [RosterIdentity],
     vaultNodes: [String], releaseKeys: [RosterReleaseKey], recoveryKey: RosterRecoveryKey?,
-    scheduling: SchedulingBounds? = nil
+    scheduling: SchedulingBounds? = nil, relay: RosterRelay? = nil
   ) {
     self.fleetID = fleetID
     self.version = version
@@ -43,6 +45,7 @@ public struct RosterDocument: Codable, Equatable, Sendable {
     self.releaseKeys = releaseKeys
     self.recoveryKey = recoveryKey
     self.scheduling = scheduling
+    self.relay = relay
   }
 
   enum CodingKeys: String, CodingKey {
@@ -56,7 +59,20 @@ public struct RosterDocument: Codable, Equatable, Sendable {
     case vaultNodes = "vault_nodes"
     case releaseKeys = "release_keys"
     case recoveryKey = "recovery_key"
-    case scheduling
+    case scheduling, relay
+  }
+}
+
+/// The fleet's relay (docs/spec/roster.md, "Relay"). Its strings are checked as bytes when the roster is loaded.
+public struct RosterRelay: Codable, Equatable, Sendable {
+  /// 32 lowercase hex digits, and no id an identity of this roster or an earlier one of its chain has.
+  public var id: String
+  /// One to four distinct origins, each `https://` and a host, with an optional port other than 443.
+  public var origins: [String]
+
+  public init(id: String, origins: [String]) {
+    self.id = id
+    self.origins = origins
   }
 }
 
@@ -265,12 +281,14 @@ public struct RosterIdentity: Codable, Equatable, Sendable {
   public var expires: Int64?
   /// Required on `node` identities, and allowed on no others.
   public var capacityCaps: CapacityCaps?
+  /// What the identity may use the fleet's relay for. Absent: nothing.
+  public var relay: [RelayUse]?
 
   public init(
     id: String, kind: IdentityKind, owner: String, identityKey: RosterPublicKey,
     presenceKey: RosterPublicKey?,
     deviceClass: String, labels: [String], bindings: [RoleBinding], status: IdentityStatus, expires: Int64?,
-    capacityCaps: CapacityCaps? = nil
+    capacityCaps: CapacityCaps? = nil, relay: [RelayUse]? = nil
   ) {
     self.id = id
     self.kind = kind
@@ -283,6 +301,7 @@ public struct RosterIdentity: Codable, Equatable, Sendable {
     self.status = status
     self.expires = expires
     self.capacityCaps = capacityCaps
+    self.relay = relay
   }
 
   enum CodingKeys: String, CodingKey {
@@ -292,7 +311,14 @@ public struct RosterIdentity: Codable, Equatable, Sendable {
     case deviceClass = "device_class"
     case labels, bindings, status, expires
     case capacityCaps = "capacity_caps"
+    case relay
   }
+}
+
+/// A use of the relay an identity's mark allows (docs/spec/roster.md, "Relay"). A mark lists each use at most
+/// once, in the order of these cases.
+public enum RelayUse: String, Codable, CaseIterable, Sendable {
+  case client, route, push
 }
 
 /// The most of each resource the coordinator assumes a node has, whatever it reports. Memory and CPU are

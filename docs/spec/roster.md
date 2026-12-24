@@ -14,7 +14,7 @@ When a body breaks more than one rule, the verifier reports one reason, by this 
 2. Decoding into the roster model: `malformed_body`.
 3. `unknown_field`, then `integer_out_of_range`.
 4. Agreement with the header (`header_mismatch`), then the chain (`epoch_regressed`, `version_not_increasing`, `chain_broken`, `issued_before_predecessor`) or, for a first roster, `invalid_genesis`, `anchor_mismatch` and `anchor_not_active`.
-5. Structural checks: `unsupported_minimum_suite`; names (`invalid_name`, `duplicate_name`) for the minimum engine version, tiers, roles, identities, release keys and `vault_nodes`; `invalid_vault_node`; roles and their grants (each grant: its permission name, then its scope, then `scope_not_allowed`, then `condition_not_allowed`); then each identity in document order (names and labels; `invalid_capacity_caps` for caps on an identity that is not a node, `missing_capacity_caps`, then `invalid_capacity_caps` for caps out of range; then each binding: `unknown_role`, its scope, `scope_not_allowed`, console-only permissions, node-only permissions; then keys); release and recovery keys; `invalid_scheduling_bounds`; and finally liveness (`no_active_vault_node`, then `no_active_console`). A scope is checked in this order: `empty_scope_list`, `invalid_pattern`, `unknown_tier`, `invalid_scope`.
+5. Structural checks: `unsupported_minimum_suite`; names (`invalid_name`, `duplicate_name`) for the minimum engine version, tiers, roles, identities, release keys and `vault_nodes`; `invalid_vault_node`; roles and their grants (each grant: its permission name, then its scope, then `scope_not_allowed`, then `condition_not_allowed`); then each identity in document order (names and labels; `invalid_capacity_caps` for caps on an identity that is not a node, `missing_capacity_caps`, then `invalid_capacity_caps` for caps out of range; then each binding: `unknown_role`, its scope, `scope_not_allowed`, console-only permissions, node-only permissions; then its relay mark, `invalid_relay_use`; then keys); release and recovery keys; `invalid_scheduling_bounds`; `invalid_relay`, for the relay record and then for an identity with a relay id of the chain; and finally liveness (`no_active_vault_node`, then `no_active_console`). A scope is checked in this order: `empty_scope_list`, `invalid_pattern`, `unknown_tier`, `invalid_scope`.
 
 Checks on the signed object itself, and `not_based_on_current_roster` and `signers_not_authorized`, come before all of these ([signed-object.md](signed-object.md#rosters)). Unknown fields are refused, because an engine that ignored a newer roster's field could apply looser rules than the roster intends. Optional fields are omitted when absent, never `null`.
 
@@ -37,6 +37,7 @@ Binary values (public keys, hashes) are standard base64. Public keys are RFC 100
 | `release_keys` | array of `{id, public_key}` | Unique ids |
 | `recovery_key` | `{public_key}`, optional | Offline recovery signing key |
 | `scheduling` | scheduling bounds, optional | The range the console allows for each queue setting ([below](#scheduling-bounds)) |
+| `relay` | relay record, optional | The fleet's relay: its id and origins ([below](#relay)) |
 
 Every public key in the roster (identity, presence, release and recovery keys) must be well formed and appear only once.
 
@@ -64,6 +65,7 @@ Every roster must be replaceable: it must leave at least one active vault node i
 | `status` | string | `active`, `suspended` or `revoked`; only `active` identities may sign |
 | `expires` | integer, optional | Valid through this second |
 | `capacity_caps` | caps | Required on `node` identities (`missing_capacity_caps`), refused on any other (`invalid_capacity_caps`). The most of each resource the coordinator assumes the node has, whatever it reports |
+| `relay` | array of uses, optional | What the identity may use the relay for, by its kind ([below](#relay)) |
 
 A **key record** is `{"public_key": base64, "protection": {"mldsa": "hardware" or "software", "ecdsa": "hardware" or "software"}}`: the visible protection record for each half of the composite key.
 
@@ -84,6 +86,32 @@ The optional top-level `scheduling` object sets, for each queue setting, the ran
 Refused as `invalid_scheduling_bounds`: a `min` above its `max`; `max_steps` above 10; and `node_lost_after_seconds.max` not above `node_suspect_after_seconds.min` when both are present, since no valid pair would exist. The engine's own safety ranges still apply after the bounds and win over them, so a bound wider than its safety range, or outside it, is not refused here; values stay within a bound only where it overlaps its safety range. A roster that narrows the bounds below the current tuning, or drops a setting's bound, is accepted: the coordinator clamps the tuned values into the new bounds and logs each change ([job-queue.md](job-queue.md#tunable-values)).
 
 Older engines refuse a roster with a `scheduling` object as `unknown_field`, so raise `minimum_engine_version` when you first add one.
+
+## Relay
+
+The optional top-level `relay` record names the fleet's relay, and an identity's optional `relay` mark says what that identity may use it for. The record's strings are checked as UTF-8 bytes once JSON escapes are resolved, never as Unicode text.
+
+The record is `{"id": string, "origins": [string]}`, with no other member (`unknown_field`; a missing one is `malformed_body`):
+
+- `id` is 32 lowercase hex digits. It may not be the id of any identity in the roster, the coordinator's included, nor of any identity an earlier roster of the chain listed. The other way round, no identity may have the id of the relay of the roster or of an earlier roster of the chain, even once the relay is gone (`invalid_relay`, checked after the record). `development_key`, `development-key` and `other` are ids with a meaning of their own ([issue #197](https://github.com/diamondgate/cerebryte/issues/197)), and none of them is 32 hex digits, so a relay can never have one.
+- `origins` is one to four strings, distinct byte for byte. Each is exactly `https://`, a host and an optional `:` and port, with nothing after it: no path, query, fragment or user information.
+- A host is two or more labels joined by `.`, at most 253 bytes, with no trailing dot.
+- A label is 1 to 63 of `a`–`z`, `0`–`9` and `-`, and neither starts nor ends with `-`. The last label starts with a letter, so no host reads as an IP address. There are no IP literals of either family, no uppercase and no non-ASCII. An `xn--` label is taken as its bytes and never decoded.
+- A port is decimal, 1 to 65535, with no leading zero, and never `443`, so each origin has one spelling.
+
+Anything else is refused as `invalid_relay`, checked after `invalid_scheduling_bounds`.
+
+A mark is an array of `client`, `route` and `push`, each at most once, in that order, and never empty. An unknown use is `malformed_body`. Each use is allowed only on some kinds:
+
+| Use | Allowed on |
+|---|---|
+| `client` | An `operator-device` or a `client-device` |
+| `route` | A `node` that `vault_nodes` does not name |
+| `push` | Any `node`, a vault node included. A vault node signs push requests and never connects to a relay |
+
+No use is allowed on a `console` or an `agent`. Anything else is refused as `invalid_relay_use`, checked for each identity in document order, after its bindings. A mark is part of the identity's roster entry, which the responder compares for its initiator and the client for its responder, so adding or removing a use ends that identity's sessions as `roster_entry_changed` ([session.md](session.md#roster-changes)). Marking the coordinator `route` therefore ends every client's and worker's session with it, once.
+
+Older engines refuse a roster with a `relay` record or mark as `unknown_field`, so upgrade every engine before publishing one ([operations.md](../operations.md#going-back-to-an-older-engine)).
 
 ## Genesis anchor
 

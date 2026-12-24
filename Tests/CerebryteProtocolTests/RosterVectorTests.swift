@@ -43,7 +43,7 @@ private let everyRosterRejection: [RosterRejection] = [
   .emptyScopeList, .invalidBuiltinRole, .malformedKey, .duplicateKey, .invalidVaultNode,
   .consoleOnlyPermissionBoundRemotely, .noActiveVaultNode, .noActiveConsole, .invalidScope, .scopeNotAllowed,
   .nodeOnlyPermissionBoundToNonNode, .missingCapacityCaps, .invalidCapacityCaps, .conditionNotAllowed,
-  .invalidSchedulingBounds,
+  .invalidSchedulingBounds, .invalidRelay, .invalidRelayUse,
 ]
 
 private func isRosterLevel(_ rejection: RosterRejection) -> Bool {
@@ -59,7 +59,7 @@ private func isRosterLevel(_ rejection: RosterRejection) -> Bool {
     .emptyScopeList, .invalidBuiltinRole, .malformedKey, .duplicateKey, .invalidVaultNode,
     .consoleOnlyPermissionBoundRemotely, .noActiveVaultNode, .noActiveConsole, .invalidScope,
     .scopeNotAllowed, .nodeOnlyPermissionBoundToNonNode, .missingCapacityCaps, .invalidCapacityCaps,
-    .conditionNotAllowed, .invalidSchedulingBounds:
+    .conditionNotAllowed, .invalidSchedulingBounds, .invalidRelay, .invalidRelayUse:
     true
   }
 }
@@ -293,6 +293,7 @@ struct RosterVectorGenerator {
       try RosterVectorGenerator().anchoredFile { try $0.anchoredCases($1) },
       try RosterVectorGenerator().anchoredFile { try $0.repositoryScopeCases($1) },
       try RosterVectorGenerator().anchoredFile { try $0.repositoryPrefixCases($1) },
+      try RosterVectorGenerator().anchoredFile { try $0.relayCases($1) },
     ]
   }
 
@@ -449,6 +450,248 @@ struct RosterVectorGenerator {
         genesis { $0.roles = [role("reader", readGrant(GrantScope(repos: [pattern])))] }, rosterVersion: 0)
       return VectorCase(name: name, description: description, steps: [try objects.step(name, object, expect)])
     }
+  }
+
+  /// The relay record and the identities' relay marks: a group of its own.
+  private func relayCases(_ objects: VectorObjects) throws -> [VectorCase] {
+    let relayID = "5f0c8e2a9b7d4c31a6e8f2b0d9c7a514"
+    let genesisBody = try fleet.encode(genesis())
+    func single(_ name: String, _ description: String, _ object: Data, _ expect: String) throws -> VectorCase
+    {
+      VectorCase(name: name, description: description, steps: [try objects.step(name, object, expect)])
+    }
+    func withRelay(
+      _ name: String, _ description: String, _ origins: [String], _ expect: String = "invalid_relay"
+    ) throws -> VectorCase {
+      try single(
+        name, description,
+        try signed(genesis { $0.relay = RosterRelay(id: relayID, origins: origins) }, rosterVersion: 0),
+        expect)
+    }
+    func label(_ letter: String, _ count: Int) -> String { String(repeating: letter, count: count) }
+    let relayGenesis = try signed(genesis(), rosterVersion: 0)
+    let genesisWithRelay = try signed(
+      genesis { $0.relay = RosterRelay(id: relayID, origins: ["https://relay.example.com"]) },
+      rosterVersion: 0)
+    let genesisWithNode = try signed(
+      genesis { $0.identities.append(identity(relayID, .node, fleet.worker)) }, rosterVersion: 0)
+    // Three 63-byte labels, one of `last` bytes and `.example`: 200 + `last` bytes.
+    func host(lastLabel last: Int) -> String {
+      [label("a", 63), label("b", 63), label("c", 63), label("d", last), "example"].joined(separator: ".")
+    }
+    return try [
+      withRelay(
+        "relay-valid",
+        "A relay record with four origins: one with port 8443 and one whose first label is an xn-- label.",
+        [
+          "https://relay.example.com", "https://relay.example.net:8443", "https://xn--bcher-kva.example",
+          "https://r1.example.org",
+        ], "accepted"),
+      withRelay(
+        "relay-at-limits",
+        "Origins at the limits: a 63-byte label, a 253-byte host, and ports 1 and 65535.",
+        [
+          "https://\(label("a", 63)).example", "https://\(host(lastLabel: 53))",
+          "https://relay.example.com:1",
+          "https://relay.example.com:65535",
+        ], "accepted"),
+      single(
+        "relay-unknown-member", "A relay record with a member this engine does not know.",
+        try signed(
+          body: Data(
+            #"{"relay":{"id":"\#(relayID)","origins":["https://relay.example.com"],"port":8443},"#.utf8)
+            + genesisBody.dropFirst()),
+        "unknown_field"),
+      single(
+        "relay-id-collision", "The relay record's id is also the id of an identity in the roster.",
+        try signed(
+          genesis {
+            $0.identities.append(identity(relayID, .node, fleet.worker))
+            $0.relay = RosterRelay(id: relayID, origins: ["https://relay.example.com"])
+          }, rosterVersion: 0),
+        "invalid_relay"),
+      withRelay("relay-port-zero", "An origin with port 0.", ["https://relay.example.com:0"]),
+      withRelay("relay-port-too-high", "An origin with port 65536.", ["https://relay.example.com:65536"]),
+      withRelay("relay-port-leading-zero", "An origin with port 08443.", ["https://relay.example.com:08443"]),
+      withRelay(
+        "relay-port-443", "An origin with port 443, which has a shorter spelling.",
+        ["https://relay.example.com:443"]
+      ),
+      withRelay(
+        "relay-u-label", "An origin whose host has a non-ASCII label.", ["https://b\u{FC}cher.example"]),
+      withRelay("relay-single-label", "An origin whose host is a single label.", ["https://relay"]),
+      withRelay(
+        "relay-trailing-dot", "An origin whose host ends with a dot.", ["https://relay.example.com."]),
+      withRelay(
+        "relay-label-64-bytes", "An origin whose host has a 64-byte label.",
+        ["https://\(label("a", 64)).example"]),
+      withRelay(
+        "relay-host-254-bytes", "An origin whose host is 254 bytes.", ["https://\(host(lastLabel: 54))"]),
+      withRelay("relay-ipv6-literal", "An origin whose host is the IPv6 literal [::1].", ["https://[::1]"]),
+      withRelay(
+        "relay-ipv4-literal", "An origin whose host is the IPv4 literal 192.0.2.1.", ["https://192.0.2.1"]),
+      withRelay(
+        "relay-numeric-last-label", "An origin whose last label is all digits.", ["https://relay.example.123"]
+      ),
+      withRelay("relay-hex-last-label", "An origin whose last label is 0x7f.", ["https://relay.0x7f"]),
+      withRelay(
+        "relay-label-leading-hyphen", "An origin whose first label starts with -.",
+        ["https://-relay.example.com"]),
+      withRelay(
+        "relay-uppercase-host", "An origin whose host has an uppercase letter.", ["https://Relay.example.com"]
+      ),
+      withRelay("relay-no-origins", "A relay record with no origins.", []),
+      withRelay(
+        "relay-duplicate-origins", "A relay record listing the same origin twice.",
+        ["https://relay.example.com", "https://relay.example.com"]),
+      single(
+        "relay-id-uppercase-hex", "A relay id of 32 hex digits, some of them uppercase.",
+        try signed(
+          genesis {
+            $0.relay = RosterRelay(id: relayID.uppercased(), origins: ["https://relay.example.com"])
+          },
+          rosterVersion: 0),
+        "invalid_relay"),
+      single(
+        "relay-and-scheduling-faults",
+        "An origin with port 443 and a queued_limit bound whose min is above its max: the bounds are checked first.",
+        try signed(
+          genesis {
+            $0.relay = RosterRelay(id: relayID, origins: ["https://relay.example.com:443"])
+            $0.scheduling = SchedulingBounds(queuedLimit: TuningBound(min: 5, max: 4))
+          }, rosterVersion: 0),
+        "invalid_scheduling_bounds"),
+      VectorCase(
+        name: "relay-and-liveness-faults",
+        description: [
+          "Version 2 suspends the only console and has an origin with port 443: the relay record is checked before",
+          "liveness.",
+        ].joined(separator: " "),
+        steps: [
+          try objects.step("relay-genesis", relayGenesis, "accepted"),
+          try objects.step(
+            "relay-and-liveness-faults",
+            try signed(
+              try next(after: relayGenesis) {
+                $0.identities[1].status = .suspended
+                $0.relay = RosterRelay(id: relayID, origins: ["https://relay.example.com:443"])
+              }, rosterVersion: 1),
+            "invalid_relay"),
+        ]),
+      VectorCase(
+        name: "relay-id-of-an-earlier-identity",
+        description: [
+          "A node whose id is the relay id is in version 1; version 2 drops it and adds a relay record with that",
+          "id.",
+        ].joined(separator: " "),
+        steps: [
+          try objects.step("relay-genesis-with-node", genesisWithNode, "accepted"),
+          try objects.step(
+            "relay-id-of-an-earlier-identity",
+            try signed(
+              try next(after: genesisWithNode) {
+                $0.relay = RosterRelay(id: relayID, origins: ["https://relay.example.com"])
+              }, rosterVersion: 1),
+            "invalid_relay"),
+        ]),
+      VectorCase(
+        name: "relay-id-taken-by-a-later-identity",
+        description: [
+          "Version 1 has a relay record; version 2 drops it and adds a node whose id is the relay id."
+        ].joined(separator: " "),
+        steps: [
+          try objects.step("relay-genesis-with-relay", genesisWithRelay, "accepted"),
+          try objects.step(
+            "relay-id-taken-by-a-later-identity",
+            try signed(
+              try next(after: genesisWithRelay) {
+                $0.identities.append(identity(relayID, .node, fleet.worker))
+              },
+              rosterVersion: 1),
+            "invalid_relay"),
+        ]),
+    ] + markCases(objects, relayID: relayID)
+  }
+
+  /// The identities' relay marks, in the relay group.
+  private func markCases(_ objects: VectorObjects, relayID: String) throws -> [VectorCase] {
+    func marked(
+      _ name: String, _ description: String, expect: String = "invalid_relay_use",
+      _ change: (inout RosterDocument) -> Void
+    ) throws -> VectorCase {
+      VectorCase(
+        name: name, description: description,
+        steps: [try objects.step(name, try signed(genesis(change), rosterVersion: 0), expect)])
+    }
+    func worker(_ uses: [RelayUse]) -> (inout RosterDocument) -> Void {
+      { $0.identities.append(identity("worker-1", .node, fleet.worker, relay: uses)) }
+    }
+    return try [
+      marked(
+        "relay-uses-valid",
+        [
+          "Every use where it is allowed: route and push on a node, push on the vault node, and client on an",
+          "operator-device and a client-device, beside a relay record.",
+        ].joined(separator: " "), expect: "accepted"
+      ) {
+        $0.identities[0].relay = [.push]
+        $0.identities += [
+          identity("worker-1", .node, fleet.worker, relay: [.route, .push]),
+          identity("laptop", .operatorDevice, fleet.operatorKey, relay: [.client]),
+          identity("phone", .clientDevice, fleet.operatorPresence, relay: [.client]),
+        ]
+        $0.relay = RosterRelay(id: relayID, origins: ["https://relay.example.com"])
+      },
+      marked("relay-uses-empty", "A node whose relay mark is an empty list.", worker([])),
+      marked(
+        "relay-uses-out-of-order", "A node whose relay mark lists push before route.",
+        worker([.push, .route])),
+      marked("relay-uses-duplicate", "A node whose relay mark lists push twice.", worker([.push, .push])),
+      marked("relay-client-on-agent", "An agent marked client.") {
+        $0.identities.append(identity("agent-1", .agent, fleet.operatorKey, relay: [.client]))
+      },
+      marked("relay-client-on-node", "A node marked client.", worker([.client])),
+      marked("relay-push-on-agent", "An agent marked push.") {
+        $0.identities.append(identity("agent-1", .agent, fleet.operatorKey, relay: [.push]))
+      },
+      marked("relay-route-on-vault-node", "The vault node marked route.") {
+        $0.identities[0].relay = [.route]
+      },
+      marked("relay-route-on-operator-device", "An operator-device marked route.") {
+        $0.identities.append(identity("laptop", .operatorDevice, fleet.operatorKey, relay: [.route]))
+      },
+      marked("relay-push-on-console", "The console marked push.") { $0.identities[1].relay = [.push] },
+      marked(
+        "relay-mark-and-binding-faults",
+        "A node marked client and bound to a role the roster does not define: its bindings are checked first.",
+        expect: "unknown_role"
+      ) {
+        var node = identity("worker-1", .node, fleet.worker, relay: [.client])
+        node.bindings = [RoleBinding(role: "ghost", scope: nil, expires: nil)]
+        $0.identities.append(node)
+      },
+      marked(
+        "relay-mark-and-key-faults",
+        [
+          "A node marked client whose identity key is the vault node's: its mark is checked before its keys, so",
+          "before the relay record and anything after the identities.",
+        ].joined(separator: " ")
+      ) { $0.identities.append(identity("worker-1", .node, fleet.vaultNode, relay: [.client])) },
+    ]
+  }
+
+  /// An identity of `kind`, with the capacity caps a node needs.
+  private func identity(
+    _ id: String, _ kind: IdentityKind, _ key: SoftwareCompositeSigningKey, relay: [RelayUse]? = nil
+  ) -> RosterIdentity {
+    RosterIdentity(
+      id: id, kind: kind, owner: "operator",
+      identityKey: RosterPublicKey(
+        publicKey: key.publicKey.rawRepresentation,
+        protection: KeyProtection(mldsa: .hardware, ecdsa: .hardware)),
+      presenceKey: nil, deviceClass: "mac", labels: [], bindings: [], status: .active, expires: nil,
+      capacityCaps: kind == .node ? CapacityCaps(memoryBytes: 68_719_476_736, cpuMillis: 16_000) : nil,
+      relay: relay)
   }
 
   /// Scheduling bounds: added after the file's other cases, so verified against an anchor of their own.
