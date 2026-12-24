@@ -329,6 +329,21 @@ func serving(
   }
 }
 
+/// A copy of the descriptor this process holds the file at `path` open for writing with, sharing its open file
+/// description as the copy a child being started has does. The caller closes it.
+func copyOfWriterDescriptor(of path: String) throws -> Int32 {
+  var named = stat()
+  try #require(lstat(path, &named) == 0)
+  let held = (0..<getdtablesize()).first { descriptor in
+    var opened = stat()
+    return fstat(descriptor, &opened) == 0 && opened.st_dev == named.st_dev && opened.st_ino == named.st_ino
+      && fcntl(descriptor, F_GETFL) & O_ACCMODE == O_WRONLY
+  }
+  let copy = fcntl(try #require(held, "no writer holds \(path)"), F_DUPFD_CLOEXEC, 0)
+  try #require(copy >= 0)
+  return copy
+}
+
 /// The address of a live test server listening on `port`. The server binds `localhost`, which NIO resolves to the
 /// first address `getaddrinfo` gives with no hints, so this resolves it the same way. Trying each loopback address
 /// for a listener instead can find another process's, on the other address family with the same port number.
