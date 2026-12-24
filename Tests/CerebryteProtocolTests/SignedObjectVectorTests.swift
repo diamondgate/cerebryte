@@ -111,7 +111,7 @@ func write<File: VectorDocument>(_ file: File, to url: URL) throws {
 }
 
 /// The bytes ``write(_:to:)`` writes.
-func encodedVector<File: VectorDocument>(_ file: File) throws -> Data {
+func encodedVector<File: Encodable>(_ file: File) throws -> Data {
   try vectorEncoder.encode(file) + Data("\n".utf8)
 }
 

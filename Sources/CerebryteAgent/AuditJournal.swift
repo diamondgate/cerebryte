@@ -132,8 +132,11 @@ public final class AuditJournal: Sendable {
 
   private func append(_ line: Data, to file: FileHandle) throws {
     let descriptor = file.fileDescriptor
-    // Held until the file is closed, so that cutting a failed line off cannot cut off another process's.
+    // Held until this returns, so that cutting a failed line off cannot cut off another process's.
     try Self.lock(descriptor, waiting: lockWait)
+    // Given up before the file is closed: closing alone would leave the lock held while a child being started
+    // still has its copy of the descriptor, which it does until it execs.
+    defer { flock(descriptor, LOCK_UN) }
     var info = stat()
     guard fstat(descriptor, &info) == 0 else { throw AuditJournalError.cannotWrite }
     var line = line

@@ -401,6 +401,40 @@ final class LogRecord: Sendable {
   }
 }
 
+/// How an append to the journal ends.
+enum AppendEnd: CaseIterable {
+  case written, writeFails, flushFails
+}
+
+/// A child being started has a copy of every descriptor of this process until it execs, and a lock lasts as long as
+/// any copy does, unless it is given up. So an append gives its lock up, however it ends.
+@Test(.timeLimit(.minutes(1)), arguments: AppendEnd.allCases)
+func theJournalIsNotLeftLockedToACopyOfItsDescriptor(end: AppendEnd) async throws {
+  try await withTemporaryDirectory { directory in
+    let path = directory + "/audit.jsonl"
+    let copy = Mutex<Int32>(-1)
+    let journal = try AuditJournal(
+      path: path, sync: { _ in end != .flushFails },
+      write: { file, line in
+        copy.withLock { $0 = fcntl(file.fileDescriptor, F_DUPFD_CLOEXEC, 0) }
+        if end == .writeFails { throw AuditJournalError.cannotWrite }
+        try file.write(contentsOf: line)
+      })
+    if end == .written {
+      try await journal.record(entry(tool: "cancelJob", jobID: "first"))
+    } else {
+      await #expect(throws: AuditJournalError.cannotWrite) {
+        try await journal.record(entry(tool: "cancelJob", jobID: "first"))
+      }
+    }
+    let held = copy.withLock { $0 }
+    try #require(held >= 0)
+    defer { close(held) }
+
+    try await AuditJournal(path: path).record(entry(tool: "cancelJob", jobID: "next"))
+  }
+}
+
 /// Writing the journal holds no thread of Swift's shared pool. More callers than the pool has threads all reach
 /// `record` while another descriptor holds the lock, and none finishes, so other work still runs while lines wait.
 @Test(.timeLimit(.minutes(1))) func recordsWaitingOnALockLeaveThePoolFree() async throws {

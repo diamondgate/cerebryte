@@ -580,7 +580,8 @@ struct ResumeTests {
   }
 
   /// `/clear` and `/resume <n>` let go of the transcript of the conversation they leave before the next goes on, so
-  /// that another tui can take it up at once, and each conversation's messages go to its own transcript.
+  /// that another tui can take it up at once, even while a child being started still has a copy of its descriptor,
+  /// and each conversation's messages go to its own transcript.
   @Test(.timeLimit(.minutes(1)), arguments: ["/clear", "/resume 1"])
   func leavingAConversationLetsGoOfItsTranscript(command: String) async throws {
     let scene = try await CommandScene()
@@ -597,6 +598,8 @@ struct ResumeTests {
       #expect(await eventually { (try? store(of: scene).list(limit: 2).count) == 2 })
       let id = try #require(try store(of: scene).list(limit: 2).map(\.id).first { $0 != other })
       left.withLock { $0 = id }
+      let copy = try copyOfWriterDescriptor(of: transcriptPath(id, in: scene))
+      defer { close(copy) }
       if command == "/clear" {
         device.type("/clear\r")
         #expect(await device.waitForOutput(containing: "! a new conversation;"))
