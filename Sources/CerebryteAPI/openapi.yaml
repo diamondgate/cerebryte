@@ -455,7 +455,12 @@ paths:
         refused `stale_heartbeat` whose `clock` reports `holding` or `behind`
         a `high_water` at or past the node's last accepted heartbeat still
         counts toward the node's liveness, and toward nothing else
-        (docs/spec/job-queue.md). A heartbeat
+        (docs/spec/job-queue.md). So does one refused `expired` or
+        `not_yet_valid` that a recent frame of its signer's own session
+        carried, one that opened within 240 s of the session's frame before
+        it, when the current roster lets its signer heartbeat now: nothing of
+        its body is read, and its refusal is unchanged (docs/spec/session.md).
+        A heartbeat
         issued before the node's last accepted one is still accepted, once per
         reset, when its `clock` names as `applied_reset` a reset of the node
         held by the coordinator that no accepted heartbeat has named yet: the

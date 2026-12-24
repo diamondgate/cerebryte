@@ -625,20 +625,28 @@ public actor WorkerEngine {
   }
 
   /// Whether `problem`, refusing a heartbeat that reported the guard's `state`, is one the coordinator may count
-  /// toward the node's liveness: `stale_heartbeat` to a heartbeat signed while the worker was set back, `holding`
-  /// or `behind` its mark, as the coordinator judges it (docs/spec/job-queue.md, "Node liveness"). The coordinator
-  /// counts it only when, besides, the node is not lost, the heartbeat's mark is at or past the last heartbeat it
-  /// took and above its floor, and the credit is recorded, which the worker cannot tell.
+  /// toward the node's liveness (docs/spec/job-queue.md, "Node liveness"):
+  ///
+  /// - `stale_heartbeat` to a heartbeat signed while the worker was set back, `holding` or `behind` its mark, as the
+  ///   coordinator judges it. The coordinator counts it only when, besides, the node is not lost, the heartbeat's
+  ///   mark is at or past the last heartbeat it took and above its floor, and the credit is recorded.
+  /// - a refusal for its time, `expired` or `not_yet_valid`, whatever the state. Only a session carries a heartbeat
+  ///   to the coordinator, which judges no heartbeat's time outside one, so the refusal came in the session. The
+  ///   coordinator counts it only when, besides, its frame came soon enough after the one before, the node may
+  ///   heartbeat, is not lost, and the credit is recorded.
+  ///
+  /// Neither is anything the worker can tell.
   private static func countsTowardLiveness(
     _ problem: CoordinatorProblem, signedWhile state: HeartbeatClockState
   ) -> Bool {
-    problem.status == 409 && problem.reason == "stale_heartbeat" && (state == .holding || state == .behind)
+    (problem.status == 409 && problem.reason == "stale_heartbeat" && (state == .holding || state == .behind))
+      || isRefusedForItsTime(problem)
   }
 
   /// Ends any outage raised: the coordinator answered a heartbeat by taking it, by refusing it for the node's
-  /// standing, or by refusing it as stale when it was signed while this worker was set back, which it may count
-  /// toward the node's liveness. Any other refusal is not enough: the coordinator counts none of them, so to it the
-  /// node is suspect all the same.
+  /// standing, or by refusing it in a way it may count toward the node's liveness: as stale when it was signed while
+  /// this worker was set back, or for its time. Any other refusal is not enough: the coordinator counts none of them,
+  /// so to it the node is suspect all the same.
   private func coordinatorAnswered() {
     if unreachableRaised {
       unreachableRaised = false

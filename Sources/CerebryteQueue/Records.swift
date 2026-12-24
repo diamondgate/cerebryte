@@ -163,6 +163,17 @@ public enum QueueAlert: Equatable, Sendable {
   /// Some alive node, `nodes` of them as it is raised, has been heard `unmeasured` for longer than
   /// `clock_offset_unmeasured_after_seconds`. Raised once, until none does.
   case clockUnmeasuredNodes(nodes: Int64)
+  /// The node would be lost but for its refused heartbeats counted toward its liveness: `silentSeconds` have passed
+  /// since its last heartbeat taken, more than `lostAfterSeconds`. Meanwhile it hears no stop or cancel, since only a
+  /// heartbeat taken is answered (docs/spec/job-queue.md, "Node liveness"). Raised once, until a heartbeat is taken
+  /// from it or it is lost.
+  case nodeLivenessCredited(node: String, silentSeconds: Int64, lostAfterSeconds: Int64)
+}
+
+/// Why a node stopped being alive on credits alone, after `node_liveness_credited` was raised for it.
+public enum CreditedLivenessEnd: String, Sendable {
+  case heartbeatTaken = "heartbeat_taken"
+  case nodeLost = "node_lost"
 }
 
 /// The coordinator's current roster and how current it is.

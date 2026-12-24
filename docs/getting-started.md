@@ -136,11 +136,12 @@ F="$HOME/cerebryte-dev-fleet"
 swift run cerebryte-dev enrollment prekey --dir "$F" --send
 ```
 
-Then issue a token for the coordinator and hand the bundle to it, on its own state directory:
+Then issue a token for the coordinator and hand the bundle to it, on its own state directory. Give every device a random id: `enrollment random-id` prints one, alone on standard output, so that the shell keeps it and gives the same id to the token and to the device's `enroll`, and the bundle can be piped from one to the other. A roster id is readable by others: session hellos show it to anyone who can see them, such as a relay, and the rosters, which travel in the clear outside a session, show it to anyone who can see a direct connection's traffic, with each identity's owner, device class, labels and roles ([session.md](spec/session.md)). So keep anything you would not show there out of all of them. An id of your own that describes the device, such as `coordinator-1`, is for local development only. `enrollment token` without `--id` also issues the token for a random id, which it shows on standard error, but then the id must be carried to the device by hand.
 
 ```sh
-swift run cerebryte-dev enrollment token --dir "$F" --id coordinator-1 --role coordinator --send \
-  | swift run cerebryte-coordinator enroll --state-dir "$HOME/cerebryte-state" --bundle - --node-id coordinator-1
+coordinator=$(swift run cerebryte-dev enrollment random-id)
+swift run cerebryte-dev enrollment token --dir "$F" --id "$coordinator" --role coordinator --send \
+  | swift run cerebryte-coordinator enroll --state-dir "$HOME/cerebryte-state" --bundle - --node-id "$coordinator"
 ```
 
 `enroll` first runs `preflight` and writes its report on standard error, as `cerebryte-worker enroll` does too ([Deployment](deployment.md#check-the-mac-with-preflight)). `enroll` runs as your user, so it cannot read the network time setting: `network_time` is `unknown`, which does not stop it, and only `sudo … preflight` checks it; on a Mac that cannot reach `time.apple.com`, `clock_offset` warns after about 10 s, which does not stop it either. The coordinator service makes its node key, in the Secure Enclave unless `enroll` is given `--software-key`, and sends the request to its own queue; `enroll` then prints the 12 words. Compare and approve them with `enrollment pending` and `enrollment approve`, as for a worker ([Run a worker](#run-a-worker)). The coordinator logs `enrollment_completed` and pins its id in its database, and at every start after that it logs `coordinator_identity` with the id. It holds that identity for good: a bundle handed to it later is refused (`already_enrolled`). The `coordinator` role holds no `node.jobs.run`, so the coordinator is never sent a job.
@@ -159,8 +160,9 @@ swift run cerebryte-worker run --state-dir "$HOME/cerebryte-worker"
 In another terminal, issue a token for the node and hand its bundle to the worker. `enrollment token` binds the node to the built-in `worker` role, with its labels and capacity caps (by default 64 GiB and 16 cores), announces the token to the coordinator with `--send`, and prints the bundle as the only line on standard output. The bundle is a secret until used and valid for 10 minutes. The authority never writes it to a file, so pipe it straight to `enroll`, which keeps it in the worker's state directory (`enrollment-bundle.json`, mode 0600) only until the worker has made its request:
 
 ```sh
-swift run cerebryte-dev enrollment token --dir "$F" --id mac-1 --label macos --send \
-  | swift run cerebryte-worker enroll --state-dir "$HOME/cerebryte-worker" --bundle - --node-id mac-1
+node=$(swift run cerebryte-dev enrollment random-id)
+swift run cerebryte-dev enrollment token --dir "$F" --id "$node" --label macos --send \
+  | swift run cerebryte-worker enroll --state-dir "$HOME/cerebryte-worker" --bundle - --node-id "$node"
 ```
 
 The worker makes its node key in the Mac's Secure Enclave, unless `enroll` is given `--software-key` (needed on a Mac without one, such as a virtual machine), and reports the request as confirmed remotely, unless given `--confirmed-at-console`. `enroll` prints 12 words in four groups once the coordinator holds the request. Show the request at the authority:
@@ -196,11 +198,12 @@ An operator's Mac joins the fleet as an `operator-device` identity and works wit
 Issue a token for the device and hand its bundle to `enroll`, which, like the worker's, never takes the bundle on the command line. The device's key is made in the Secure Enclave unless `enroll` is given `--software-key`, and the words count as compared remotely unless it is given `--confirmed-at-console`; either keeps the approval under the [ceiling](spec/enrollment.md#ceiling), so hold the `operator-submit` binding to the `routine` tier:
 
 ```sh
-swift run cerebryte-dev enrollment token --dir "$F" --kind operator-device --id laptop-1 --tier routine --send \
-  | swift run cerebryte enroll --bundle - --id laptop-1
+device=$(swift run cerebryte-dev enrollment random-id)
+swift run cerebryte-dev enrollment token --dir "$F" --kind operator-device --id "$device" --tier routine --send \
+  | swift run cerebryte enroll --bundle - --id "$device"
 ```
 
-`enroll` prints the 12 words once the coordinator holds the request, and waits. In another terminal, compare and approve them with `enrollment pending` and `enrollment approve`, as for the worker. `enroll` then adopts the fleet's rosters and prints `Enrolled as laptop-1, an operator device, at roster version <n>.` Check what the device holds, and that a session opens:
+`enroll` prints the 12 words once the coordinator holds the request, and waits. In another terminal, compare and approve them with `enrollment pending` and `enrollment approve`, as for the worker. `enroll` then adopts the fleet's rosters and prints `Enrolled as <id>, an operator device, at roster version <n>.`, with the id in `$device`. Check what the device holds, and that a session opens:
 
 ```sh
 swift run cerebryte whoami
@@ -225,10 +228,10 @@ swift run cerebryte policy
 swift run cerebryte metrics
 ```
 
-`status` shows the job's state and attempts, and its result: `verified` only once the worker's signed result checks out against the device's roster, for this job and an attempt the job lists as that worker's, from a node the job was sealed to and allowed to run it, as the device's own record of the spec it signed says; `unverified` with the reason otherwise. The state is the coordinator's word; the verified result is the worker's. `policy` shows each scheduling setting in force with its bounds. `metrics` prints every series the coordinator counts, as Prometheus text, or as JSON with `--json`: the job you submitted shows in `cerebryte_queue_transitions_total`, and, once the worker has reported, in `cerebryte_worker_offers_total` with `node="mac-1"`. To read the worker's report checked against its own signature rather than on the coordinator's word:
+`status` shows the job's state and attempts, and its result: `verified` only once the worker's signed result checks out against the device's roster, for this job and an attempt the job lists as that worker's, from a node the job was sealed to and allowed to run it, as the device's own record of the spec it signed says; `unverified` with the reason otherwise. The state is the coordinator's word; the verified result is the worker's. `policy` shows each scheduling setting in force with its bounds. `metrics` prints every series the coordinator counts, as Prometheus text, or as JSON with `--json`: the job you submitted shows in `cerebryte_queue_transitions_total`, and, once the worker has reported, in `cerebryte_worker_offers_total` with the node's id, `node="<id>"`. To read the worker's report checked against its own signature rather than on the coordinator's word:
 
 ```sh
-swift run cerebryte metrics --node mac-1 --verify
+swift run cerebryte metrics --node "$node" --verify   # in the terminal that drew the node's id
 ```
 
 Cancel a job (the cancel is valid 5 minutes):
@@ -240,7 +243,7 @@ swift run cerebryte cancel <job id>
 
 A queued or offered job is canceled at once. For a running one, the coordinator relays the cancel with the worker's next heartbeat reply; the worker checks it was signed by the job's submitter, stops the task and reports it `canceled`. `cerebryte status` then shows it.
 
-Each command exits 0 when done, 1 when refused (with the reason on standard error), 2 for a usage error, 3 when the coordinator cannot be reached, 4 for a problem with the client's own state or trust, and 5 when a request left but no answer came back, so it may have been carried out ([cli.md](cli.md#exit-codes)). To see the sessions, add `--verbose`. To stop the device from acting, suspend it: `cerebryte-dev fleet set-status --dir "$F" --id laptop-1 --status suspended --send`. Its next command is refused (`signer_not_active`) until it is set `active` again.
+Each command exits 0 when done, 1 when refused (with the reason on standard error), 2 for a usage error, 3 when the coordinator cannot be reached, 4 for a problem with the client's own state or trust, and 5 when a request left but no answer came back, so it may have been carried out ([cli.md](cli.md#exit-codes)). To see the sessions, add `--verbose`. To stop the device from acting, suspend it: `cerebryte-dev fleet set-status --dir "$F" --id "$device" --status suspended --send`. Its next command is refused (`signer_not_active`) until it is set `active` again.
 
 ### Talk to the fleet
 
@@ -281,6 +284,6 @@ With an `ant` sign-in or `ANTHROPIC_API_KEY` set, skip the first command ([order
 | `Sources/cerebryte` | The `cerebryte` CLI ([cli.md](cli.md)). macOS only. |
 | `Sources/cerebryte-dev` | Insecure development tooling that plays a development fleet's authority: create the fleet, issue enrollment tokens and approve enrollments, set identities' status, and sign rosters and checkpoints with its development key, sending them on request to a coordinator on its own Mac, at a loopback address or an address of one of its interfaces. macOS only; never a release product. |
 | `Tests/` | Swift Testing suites, one per target. |
-| `scripts/` | `setup-dev.sh`, the one-time setup for committing, and `clock-reset-check.sh`, a local end-to-end check of clock resets on real processes, for development only ([Operations](operations.md#checking-clock-resets-end-to-end)). |
+| `scripts/` | `setup-dev.sh`, the one-time setup for committing, and `clock-reset-check.sh`, a local end-to-end check of clock resets, and of a running worker's clock stepped, on real processes, for development only ([Operations](operations.md#checking-clock-resets-end-to-end)). |
 | `docs/` | Design reference, this guide and the deployment guide. `docs/spec/` holds the wire-format specifications. |
 | `spec/vectors/` | Language-neutral JSON test vectors for the wire formats, loaded by the Swift tests. |

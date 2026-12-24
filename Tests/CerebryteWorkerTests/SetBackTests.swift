@@ -73,19 +73,22 @@ func aWorkerSetBackRaisesNoOutageWhileItsHeartbeatsAreRefusedStale(_ step: SetBa
 }
 
 /// A refusal the coordinator counts toward nothing is no answer: `stale_heartbeat` to a worker whose clock is `ok`,
-/// as when a heartbeat signed earlier arrives late, and any other refusal to a worker set back.
+/// as when a heartbeat signed earlier arrives late, any other refusal to a worker set back, and a time's reason under
+/// another status than the coordinator refuses for it with.
 enum UncountedRefusal: String, CaseIterable, CustomTestStringConvertible {
   case staleWhileOk
   case replayedWhileBehind
   case signedBeforeResetWhileBehind
   case staleHeartbeatAsAnotherStatusWhileBehind
+  case expiredAsAnotherStatusWhileBehind
 
   var testDescription: String { rawValue }
 
   var step: SetBackStep? {
     switch self {
     case .staleWhileOk: nil
-    case .replayedWhileBehind, .signedBeforeResetWhileBehind, .staleHeartbeatAsAnotherStatusWhileBehind:
+    case .replayedWhileBehind, .signedBeforeResetWhileBehind, .staleHeartbeatAsAnotherStatusWhileBehind,
+      .expiredAsAnotherStatusWhileBehind:
       .behind
     }
   }
@@ -96,6 +99,7 @@ enum UncountedRefusal: String, CaseIterable, CustomTestStringConvertible {
     case .replayedWhileBehind: (409, "replayed")
     case .signedBeforeResetWhileBehind: (409, "signed_before_reset")
     case .staleHeartbeatAsAnotherStatusWhileBehind: (400, "stale_heartbeat")
+    case .expiredAsAnotherStatusWhileBehind: (409, "expired")
     }
   }
 }
@@ -119,6 +123,33 @@ func aRefusalTheCoordinatorCountsTowardNothingStillRaisesTheOutage(_ refusal: Un
   setup.clock.advance(by: .seconds(1))
   try await refusedHeartbeat(
     engine, in: setup, status: refusal.problem.status, reason: refusal.problem.reason)
+  await engine.watch()
+  #expect(outages(setup) == 1)
+}
+
+/// A heartbeat refused for its time, `expired` or `not_yet_valid`, is an answer whatever the guard's state: only a
+/// session carries a heartbeat, the coordinator judges no heartbeat's time outside one, and it may count the refusal
+/// toward the node's liveness, as for a worker set back further than a heartbeat stays fresh, or ahead past the
+/// tolerance. No outage is raised while those refusals go on; once they stop, it is, as ever. Each episode of them
+/// still raises `clock_skew_suspected`, once.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [(nil, "expired"), (.behind, "expired"), (nil, "not_yet_valid")] as [(SetBackStep?, String)])
+func aHeartbeatRefusedForItsTimeIsAnAnswer(_ step: SetBackStep?, reason: String) async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  if let step { await turnBack(setup, engine, by: TimeInterval(step.rawValue)) }
+  let threshold = WorkerAlertThresholds.standard.coordinatorUnreachableAfterSeconds
+  for _ in 0..<3 {
+    setup.clock.advance(by: .seconds(threshold))
+    try await refusedHeartbeat(engine, in: setup, status: 400, reason: reason)
+    await engine.watch()
+  }
+  #expect(outages(setup) == 0)
+  #expect(
+    setup.alerts.all.filter { if case .clockSkewSuspected = $0 { true } else { false } }
+      == [.clockSkewSuspected(reason: reason)])
+  setup.clock.advance(by: .seconds(threshold + 1))
   await engine.watch()
   #expect(outages(setup) == 1)
 }
@@ -232,7 +263,8 @@ func theStateAHeartbeatWasSignedUnderDecidesWhetherItsStaleRefusalIsAnAnswer(sig
   #expect(fleet.clock.unixSeconds - taken > tuning.nodeLostAfter)
   #expect(try node() == "\(taken) alive")
   #expect(
-    queue.metrics.value(MetricCatalog.nodeHeartbeatsCreditedTotal, ["node": Fleet.mac]) == Double(credited))
+    queue.metrics.value(
+      MetricCatalog.nodeHeartbeatsCreditedTotal, ["node": Fleet.mac, "basis": "mark"]) == Double(credited))
   #expect(clockGuard.status.state == .ok)
   let reply = try await queue.heartbeat(try heartbeat())
   #expect(reply.attempts.map(\.attempt) == [offer.attempt])

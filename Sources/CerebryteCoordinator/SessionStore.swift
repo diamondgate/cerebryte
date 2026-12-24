@@ -70,6 +70,10 @@ struct SessionExchange: Sendable {
   let sessionID: SessionID
   /// The roster id of the session's peer: who the request is from.
   let peer: String
+  /// Whether the frame opened no later than ``JobQueue/heartbeatFreshness`` after its session's previous frame, either
+  /// way, by the coordinator's monotonic clock: the peer sealed it after it opened that frame, so it was alive that
+  /// recently (docs/spec/session.md, "Liveness").
+  let recent: Bool
   /// Called by whatever ends the session while the request is in flight.
   let withdrawal: Withdrawal
   fileprivate let session: ResponderSession
@@ -106,6 +110,8 @@ final class Withdrawal: Sendable {
 final class SessionStore: Sendable {
   let settings: SessionSettings
   private let clock: any VerifyingClock
+  /// The coordinator's monotonic clock, which times each session's frames for liveness.
+  private let elapsed: @Sendable () -> Duration
   /// What accepts are issued at: the coordinator's clock as it reads, not the guarded time it judges by.
   private let signingClock: any SigningClock
   /// The roster requests are checked against now.
@@ -140,10 +146,12 @@ final class SessionStore: Sendable {
     roster: @escaping @Sendable () -> RosterHolder.Trust?,
     replayStore: any ReplayStore, metrics: MetricRegistry, alerts: AlertSink, logger: Logger,
     rateLimits: RateLimits? = nil, verifications: VerificationSlots? = nil,
-    interleaving: Interleaving = Interleaving()
+    elapsed: (@Sendable () -> Duration)? = nil, interleaving: Interleaving = Interleaving()
   ) {
     self.settings = settings
     self.clock = clock
+    let start = ContinuousClock.now
+    self.elapsed = elapsed ?? { start.duration(to: .now) }
     self.signingClock = signingClock
     self.roster = roster
     self.replayStore = replayStore
@@ -172,6 +180,8 @@ final class SessionStore: Sendable {
     let peer: Peer
     let acceptedAt: Int64
     let started: ContinuousClock.Instant
+    /// The monotonic clock before its accept was made.
+    let accepting: Duration
     /// Whether a refusal of a copy of its hello has been logged.
     var refusalLogged = false
   }
@@ -181,6 +191,10 @@ final class SessionStore: Sendable {
     let peer: Peer
     let openedAt: Int64
     var lastFrameAt: Int64
+    /// The monotonic clock as its last frame either way opened, or before it was sealed; before its accept was made
+    /// until a request opens. Each request was sealed after this, as its peer seals one only once it has opened the
+    /// frame before, or the accept.
+    var lastFrameElapsed: Duration
     var framesIn = 0
     var framesOut = 0
     var refusalLogged = false
@@ -243,6 +257,8 @@ final class SessionStore: Sendable {
   /// takes one of the coordinator's verifications; with none free it is refused unchecked, and nothing is recorded.
   func open(_ hello: Data, as identity: SessionIdentity) throws(SessionRefusal) -> Data {
     let started = ContinuousClock.now
+    // Before the accept is made, so its first request, sealed after the accept opened, comes no sooner after this.
+    let accepting = elapsed()
     guard let trust = roster() else {
       refused("roster_unavailable", afterSignature: false)
       countHandshake(.refused)
@@ -293,7 +309,7 @@ final class SessionStore: Sendable {
       if let refusal = rateLimits?.spend(.handshake, by: peer.id) { return (.overBudget(refusal), ended) }
       ended += evict(evicting, from: &state)
       state.pending[pending.sessionID] = Pending(
-        pending: pending, peer: peer, acceptedAt: now, started: started)
+        pending: pending, peer: peer, acceptedAt: now, started: started, accepting: accepting)
       return (.held, ended)
     }
     log(ended)
@@ -427,8 +443,8 @@ final class SessionStore: Sendable {
     let opened = state.withLock { state -> Bool in
       guard let removed = state.pending.removeValue(forKey: id) else { return false }
       state.open[id] = Open(
-        session: session, peer: pending.peer, openedAt: now, lastFrameAt: now, framesIn: 1,
-        refusalLogged: removed.refusalLogged)
+        session: session, peer: pending.peer, openedAt: now, lastFrameAt: now,
+        lastFrameElapsed: pending.accepting, framesIn: 1, refusalLogged: removed.refusalLogged)
       return true
     }
     guard opened else {
@@ -449,6 +465,16 @@ final class SessionStore: Sendable {
     return .opened
   }
 
+  /// Whether a frame that opened at `opened` is recent after its session's previous frame at `previous`, both by the
+  /// monotonic clock, and the session's last frame time after it. A frame opened before `previous` was recorded, as a
+  /// request whose close, on another connection, opened after it but took the lock first, is not recent, and leaves
+  /// the time as it was: the session's frame time never moves backward.
+  static func frameTiming(openedAt opened: Duration, after previous: Duration) -> (
+    recent: Bool, last: Duration
+  ) {
+    (opened >= previous && opened - previous <= JobQueue.heartbeatFreshness, max(previous, opened))
+  }
+
   /// Opens a frame of an open session. Only a frame that opened is the session's activity: one refused before it opened
   /// changes nothing, so it neither holds an idle session open nor counts among `frames_in`.
   private func take(
@@ -456,14 +482,17 @@ final class SessionStore: Sendable {
   ) throws(SessionRefusal) -> FrameOutcome {
     do {
       let event = try open.session.open(frame)
+      let opened = elapsed()
       if case .request = event { interleaving.beforeRequestHeld() }
       let withdrawal = Withdrawal()
-      let held = state.withLock { state -> Bool in
-        guard state.open[id] != nil else { return false }
+      let (held, recent) = state.withLock { state -> (Bool, Bool) in
+        guard let previous = state.open[id]?.lastFrameElapsed else { return (false, false) }
+        let timing = Self.frameTiming(openedAt: opened, after: previous)
         state.open[id]?.lastFrameAt = now
+        state.open[id]?.lastFrameElapsed = timing.last
         state.open[id]?.framesIn += 1
         if case .request = event { state.open[id]?.inFlight = withdrawal }
-        return true
+        return (true, timing.recent)
       }
       switch event {
       case .closed:
@@ -474,7 +503,8 @@ final class SessionStore: Sendable {
         if !held { withdrawal.withdraw() }
         return .request(
           request,
-          SessionExchange(sessionID: id, peer: open.peer.id, withdrawal: withdrawal, session: open.session))
+          SessionExchange(
+            sessionID: id, peer: open.peer.id, recent: recent, withdrawal: withdrawal, session: open.session))
       }
     } catch {
       switch error {
@@ -512,6 +542,8 @@ final class SessionStore: Sendable {
     _ response: SessionResponse, to exchange: SessionExchange, fallback: SessionResponse
   ) throws(SessionRefusal) -> Data {
     let frame: Data
+    // Before the response is sealed, so the peer's next request, sealed after it opened this one, comes no sooner after.
+    let sealing = elapsed()
     do {
       frame = try Self.seal(response, or: fallback, in: exchange.session)
     } catch {
@@ -529,6 +561,7 @@ final class SessionStore: Sendable {
     let held = state.withLock { state -> Bool in
       guard state.open[exchange.sessionID] != nil else { return false }
       state.open[exchange.sessionID]?.lastFrameAt = now
+      state.open[exchange.sessionID]?.lastFrameElapsed = sealing
       state.open[exchange.sessionID]?.framesOut += 1
       state.open[exchange.sessionID]?.inFlight = nil
       return true

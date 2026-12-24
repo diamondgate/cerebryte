@@ -324,24 +324,29 @@ jobs:
           swift build "${release[@]}" --product cerebryte-worker
           bin=$(swift build "${release[@]}" --show-bin-path)
           refusal="The command line was not understood."
+          # $1 is the development option, $2 its value, and the rest the command.
           refuses_offset() {
+            option=$1
+            value=$2
+            shift 2
             code=0
-            output=$("$@" --state-dir /nonexistent --clock-offset-seconds 5 2>&1) || code=$?
+            output=$("$@" --state-dir /nonexistent "$option" "$value" 2>&1) || code=$?
             echo "$output"
             if [ "$code" -ne 64 ] || ! grep -qF "$refusal" <<<"$output"; then
-              echo "::error::$* took --clock-offset-seconds (exit $code); a release build must refuse it"
+              echo "::error::$* took $option (exit $code); a release build must refuse it"
               exit 1
             fi
             # It fails on the missing state directory, with any exit code, but must be read in full.
             output=$("$@" --state-dir /nonexistent 2>&1) || true
             echo "$output"
             if grep -qF "$refusal" <<<"$output"; then
-              echo "::error::$* is refused without --clock-offset-seconds too, so the check does not show the option is refused"
+              echo "::error::$* is refused without $option too, so the check does not show the option is refused"
               exit 1
             fi
           }
-          refuses_offset "$bin/cerebryte-coordinator" serve
-          refuses_offset "$bin/cerebryte-worker" run
+          refuses_offset --clock-offset-seconds 5 "$bin/cerebryte-coordinator" serve
+          refuses_offset --clock-offset-seconds 5 "$bin/cerebryte-worker" run
+          refuses_offset --clock-offset-file /nonexistent/clock-offset "$bin/cerebryte-worker" run
       - name: Save the release build
         if: >-
           steps.release-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'

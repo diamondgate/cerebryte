@@ -409,6 +409,12 @@ public enum ClockSampleResult: String, MetricLabelEnum {
   }
 }
 
+/// What earned a refused heartbeat its credit toward its node's liveness (docs/spec/job-queue.md, "Node liveness"):
+/// its signed mark, which showed its node set back, or the recent frame of its node's own session that carried it.
+public enum HeartbeatCreditBasis: String, MetricLabelEnum {
+  case mark, session
+}
+
 /// The outcome of an offer a worker was given.
 public enum OfferResult: String, MetricLabelEnum {
   case admitted, refused
@@ -512,6 +518,7 @@ public enum AlertLabel: String, MetricLabelEnum {
   case clockOffsetRefused = "clock_offset_refused"
   case clockOffsetRefusedShare = "clock_offset_refused_share"
   case clockUnmeasuredNodes = "clock_unmeasured_nodes"
+  case nodeLivenessCredited = "node_liveness_credited"
   case tuiAuditWriteFailed = "tui_audit_write_failed"
 }
 

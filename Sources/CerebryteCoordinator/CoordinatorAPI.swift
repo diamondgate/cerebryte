@@ -196,11 +196,14 @@ public struct CoordinatorAPI: APIProtocol {
       // later before its answer goes, the wider the exchange's bounds, never wrong (docs/spec/time.md, "Measurement").
       let received = clockGuard.rawReading()
       let object = try await collect(input.body, upTo: Self.requestBodyLimit)
+      // A recent frame of its signer's own session may count a heartbeat refused for its time toward the signer's
+      // liveness, and toward nothing else: the refusal is answered as ever (docs/spec/job-queue.md, "Node liveness").
+      let recentFrame = RequestPrincipal.recentFrame
       let reply = try await loggingRosterChange(of: Operations.reportHeartbeat.id, objectType: .heartbeat) {
         () async throws(APIProblem) in
         try await timed(from: received) { () async throws(APIProblem) in
           try await carryingRosters(object) { () async throws(QueueRejection) in
-            try await queue.heartbeat(object)
+            try await queue.heartbeat(object, inRecentFrameOf: recentFrame)
           }
         }
       }

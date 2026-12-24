@@ -86,7 +86,7 @@ private struct SetBack {
   }
 
   func credits(_ node: String = Fleet.mac) -> Double? {
-    harness.queue.metrics.value(MetricCatalog.nodeHeartbeatsCreditedTotal, ["node": node])
+    harness.queue.metrics.value(MetricCatalog.nodeHeartbeatsCreditedTotal, ["node": node, "basis": "mark"])
   }
 
   var creditNotices: [QueueNotice] {
@@ -172,7 +172,7 @@ private struct SetBack {
   harness.clock.advance(by: 15)
   await expectRejection(.object(.replayed)) { try await harness.queue.heartbeat(taken) }
   #expect(
-    harness.queue.metrics.value(MetricCatalog.nodeHeartbeatsCreditedTotal, ["node": Fleet.mac]) == nil)
+    harness.queue.metrics.series(MetricCatalog.nodeHeartbeatsCreditedTotal).isEmpty)
 }
 
 /// What a stale heartbeat's `clock` may say that does not show its node set back since the last heartbeat taken.

@@ -161,6 +161,7 @@ private let declaredInSources: Set<String> = [
   #expect(
     named.isSuperset(of: [
       "Sources/CerebryteStorage/SystemClockOffset.swift",
+      "Sources/CerebryteStorage/SystemClockOffsetFile.swift",
       "Sources/cerebryte-coordinator/CoordinatorCommand.swift",
       "Sources/cerebryte-worker/WorkerCommand.swift",
     ]))
@@ -190,13 +191,18 @@ private let declaredInSources: Set<String> = [
       let i = systemClockOffsetSeconds
     #endif
     let j = "--clock-offset-warning-seconds"
+    let k = "--clock-offset-file"
     """
-  #expect(clockOffsetMentionsOutsideDebug(in: source) == [8, 10, 12, 15, 20])
+  #expect(clockOffsetMentionsOutsideDebug(in: source) == [8, 10, 12, 15, 20, 23])
 }
 
 /// Whether `text` names the development clock offset: its option, or the library's declarations.
 private func namesTheClockOffset(_ text: some StringProtocol) -> Bool {
-  ["SystemClockOffset", "systemClockOffset", "OffsetSystemClock", "clock-offset-seconds"].contains {
+  [
+    "SystemClockOffset", "systemClockOffset", "OffsetSystemClock", "clock-offset-seconds",
+    "clock-offset-file",
+    "ClockOffsetFile",
+  ].contains {
     text.contains($0)
   }
 }

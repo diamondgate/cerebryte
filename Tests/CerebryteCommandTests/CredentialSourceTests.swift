@@ -558,7 +558,7 @@ private final class CredentialStore {
 
 /// An `ant` written into a temporary directory: it prints `prints` and exits with `exitStatus` when given
 /// `auth print-credentials --access-token`, and notes each run and the environment it got. One that `hangs` notes
-/// its pid, then sleeps for 30 s and notes that it finished. One `leaving` a holder starts a sleeper that holds its
+/// its pid, then sleeps for 120 s and notes that it finished. One `leaving` a holder starts a sleeper that holds its
 /// output open for 120 s, in its group or in a group of its own, and notes its pid and that group, before it exits.
 private final class FakeAnt {
   let directory: TemporaryDirectory
@@ -572,7 +572,7 @@ private final class FakeAnt {
     let pids = directory.file("pids")
     let ending =
       hangs
-      ? "/bin/echo $$ >> '\(pids)'\n/bin/sleep 30 >/dev/null 2>&1\n/bin/echo done > '\(directory.file("finished"))'"
+      ? "/bin/echo $$ >> '\(pids)'\n/bin/sleep 120 >/dev/null 2>&1\n/bin/echo done > '\(directory.file("finished"))'"
       : "exit \(exitStatus)"
     let holders = directory.file("holders")
     let ownGroup = directory.file("holder.sh")
