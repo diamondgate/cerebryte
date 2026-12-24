@@ -551,7 +551,7 @@ extension CoordinatorAPI {
       let held = try await loggingRosterChange(
         of: Operations.publishEnrollmentPrekey.id, objectType: .enrollmentPrekey
       ) { () async throws(APIProblem) in
-        try await queued { try await queue.publishEnrollmentPrekey(object) }
+        try await queued { try await queue.publishEnrollmentPrekey(object, outsideASession: admission) }
       }
       return .ok(.init(body: .json(.init(prekey_id: held.prekeyID.lowercased, expires_at: held.expiresAt))))
     }
@@ -568,7 +568,9 @@ extension CoordinatorAPI {
         of: Operations.openEnrollmentToken.id, objectType: .enrollmentToken
       ) {
         () async throws(APIProblem) in
-        try await queued { try await queue.openEnrollmentToken(object, tokenID: tokenID) }
+        try await queued {
+          try await queue.openEnrollmentToken(object, tokenID: tokenID, outsideASession: admission)
+        }
       }
       if slot.opened {
         logger.info(
@@ -611,7 +613,7 @@ extension CoordinatorAPI {
       let pending = try await loggingRosterChange(
         of: Operations.listPendingEnrollmentRequests.id, objectType: .enrollmentPending
       ) { () async throws(APIProblem) in
-        try await queued { try await queue.pendingEnrollmentRequests(object) }
+        try await queued { try await queue.pendingEnrollmentRequests(object, outsideASession: admission) }
       }
       return .ok(.init(body: .json(.init(requests: pending.map { Base64EncodedData($0.envelope) }))))
     }
@@ -627,7 +629,9 @@ extension CoordinatorAPI {
       let storage = try await loggingRosterChange(
         of: Operations.storeEnrollmentResponse.id, objectType: .enrollmentResponse
       ) { () async throws(APIProblem) in
-        try await queued { try await queue.storeEnrollmentResponse(object, requestID: requestID) }
+        try await queued {
+          try await queue.storeEnrollmentResponse(object, requestID: requestID, outsideASession: admission)
+        }
       }
       if storage.stored {
         logger.info("enrollment_response_stored", metadata: ["request_id": "\(requestID.lowercased)"])

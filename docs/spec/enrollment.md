@@ -394,9 +394,11 @@ The four operations that take the authority's signature can be called by anyone 
 
 - the body, read before any check and refused as `body_too_large` once it passes 64 KiB, or 4 MiB for a response;
 - a parse;
-- at most one signature check, against the key the object names: one the current roster lists, or the development key on a development fleet. Only a vault node's key, or the development key, is then authorized.
+- at most one signature check, against the key the object names: one the current roster lists, or the development key on a development fleet. Only a vault node's key, or the development key, is then authorized. A copy of the authority's own prekey, which anyone can read from `GET /enrollment/authority`, passes that check and is checked once more, as a device checks it, before it is answered with the prekey held.
 
-A refusal logs nothing: the coordinator logs only a roster change from these operations, and the failed check raises no alert and records nothing against replay. Each refusal is counted in `queue_rejections_total`.
+Each call's checks run in one of the coordinator's verifications, the slots it shares with hellos and with the signed operations answered outside a session ([operations.md](../operations.md#the-cap-on-verifications)), so a flood of these takes no more cores than `verifications_max`. While none is free, the call is refused at once with 503 `verification_busy` and `Retry-After: 1`, before any check: nothing of it is recorded, so the same bytes may be sent again once the wait is over. Each such refusal is counted in `verification_busy_total`, and logged at most once a minute per operation.
+
+A refusal logs nothing else: the coordinator logs only a roster change from these operations, and the failed check raises no alert and records nothing against replay. Each refusal is counted in `queue_rejections_total`.
 
 ## The coordinator
 

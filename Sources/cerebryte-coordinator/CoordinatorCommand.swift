@@ -356,9 +356,9 @@ struct Serve: AsyncParsableCommand {
 
   @Option(
     help: """
-      Checks of signatures nothing has authenticated yet run at once at most: a hello's, and outside a session a \
-      directory read's or a roster's, roster checkpoint's or clock reset's; past it, each is refused \
-      verification_busy. Twice the active cores by default. From 1 to 256.
+      Checks of signatures nothing has authenticated yet run at once at most: a hello's, an enrollment operation's \
+      the authority signs, and outside a session a directory read's or a roster's, roster checkpoint's or clock \
+      reset's; past it, each is refused verification_busy. Twice the active cores by default. From 1 to 256.
       """)
   var verificationsMax = RateLimitSettings().verificationsMaximum
 

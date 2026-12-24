@@ -863,7 +863,12 @@ paths:
         prekeys, and serves it through `getEnrollmentAuthority`. The same
         prekey published again is answered with what is held. A prekey checked
         under a roster replaced before it was applied is refused unrecorded
-        with 409 `roster_changed`; send it again.
+        with 409 `roster_changed`; send it again. Both of its checks take one
+        of the coordinator's verifications, as each operation the enrollment
+        authority signs does: with none free it is refused 503
+        `verification_busy`, with `Retry-After` 1, unchecked and unrecorded,
+        so the same bytes may be sent again (docs/operations.md, "Rate
+        limits").
       x-cerebryte-authz:
         permission: roster-signers
         scopes: []
@@ -896,7 +901,9 @@ paths:
         request slot for that token id until the object's expiry: the
         coordinator takes one enrollment request under it, and the slot stays
         closed to any other until it expires. The token itself never reaches
-        the coordinator. A slot already open is answered as it is.
+        the coordinator. A slot already open is answered as it is. Its check
+        takes one of the coordinator's verifications, as
+        `publishEnrollmentPrekey` says.
       x-cerebryte-authz:
         permission: roster-signers
         scopes: []
@@ -974,7 +981,8 @@ paths:
         `coordinator`; at most 120 s; body `{}`. It is recorded against
         replay. The answer is every request held whose slot has not expired
         and that has no response yet, oldest first, each envelope exact
-        bytes.
+        bytes. Its check takes one of the coordinator's verifications, as
+        `publishEnrollmentPrekey` says.
       x-cerebryte-authz:
         permission: roster-signers
         scopes: []
@@ -1008,7 +1016,8 @@ paths:
         `not_found`). The coordinator keeps it, exact bytes, until it
         expires, for the device to fetch; it cannot open the box. The same
         response again is answered as before; another for the same request is
-        409 `conflicting_resubmission`.
+        409 `conflicting_resubmission`. Its check takes one of the
+        coordinator's verifications, as `publishEnrollmentPrekey` says.
       x-cerebryte-authz:
         permission: roster-signers
         scopes: []
