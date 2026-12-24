@@ -44,7 +44,7 @@ TokenID   = the first 16 bytes of TokenHash
 
 The token id is public: the coordinator learns it, and the device names it. The token itself travels only in the bundle and inside the sealed request.
 
-A token is issued for a **grant**: everything the roster identity it adds will hold. That is the kind, a new id, the owner, the device class, labels, role bindings, capacity caps (on a node, and on no other kind), an optional expiry, whether the identity is a vault node, and optionally the id of the identity it replaces. The authority issues a token under the chain it holds: every roster from the first. It refuses a chain that is not [whole](#approval) (`chain_not_held`). It refuses an id that any roster of the chain lists (`id_reused`), as approval does. It records the version and content hash of the chain's head, the roster the token is issued under, and refuses a grant that does not fit that roster (`invalid_grant`), for any of these:
+A token is issued for a **grant**: everything the roster identity it adds will hold. That is the kind, a new id, the owner, the device class, labels, role bindings, capacity caps (on a node, and on no other kind), an optional expiry, whether the identity is a vault node, and optionally the id of the identity it replaces. A roster id is readable by others: every session hello shows it to anyone who can see the hello, a relay included, and every roster lists it, with the identity's owner, device class, labels and role bindings, in the clear to anyone who can see the traffic of a direct connection outside a session ([session.md](session.md)). So an id should tell nothing about the device, and its owner, device class and labels should hold nothing that may not be read there. In a development fleet, `cerebryte-dev enrollment random-id` draws a random id, to give both to the token's `--id` and to the device's `enroll`, and `enrollment token` without `--id` draws one itself. A random id is 16 characters, each drawn uniformly by the system's cryptographically secure generator from the 32 digits and lowercase letters but `i`, `l`, `o` and `u` (`0123456789abcdefghjkmnpqrstvwxyz`): 80 bits. An id that describes the device, such as `mac-1`, is for local development only. The authority issues a token under the chain it holds: every roster from the first. It refuses a chain that is not [whole](#approval) (`chain_not_held`). It refuses an id that any roster of the chain lists (`id_reused`), as approval does. It records the version and content hash of the chain's head, the roster the token is issued under, and refuses a grant that does not fit that roster (`invalid_grant`), for any of these:
 
 - an id that is not a token;
 - an owner or device class that is not a token, or a label that is not a token or contains `*`;
@@ -181,16 +181,16 @@ The authority checks a request in this order and stops at the first failure. A r
 | No request with that id is held | `duplicate_request` | no |
 | The identity the token replaces is still in the chain's head | `stale_grant` | no |
 | The box parses and has exactly one recipient | `invalid_sealed_payload` | no |
-| The box opens for the authority under the binding above | the opening reasons of [sealed-box.md](sealed-box.md#opening) | no |
+| The box opens for the authority under the binding above, which names the token's id: a request made for any other id, such as a mistyped one, does not open (`payload_unseal_failed`) | the opening reasons of [sealed-box.md](sealed-box.md#opening) | no |
 | The request and claim parse | `invalid_request` | no |
 | The claim holds the token, and the envelope names that token's id | `token_mismatch` | no |
 | The claim names this fleet, the authority's key hash and the envelope's request id | `request_mismatch` | yes |
-| The claim's kind is the token's, and any superseded id is the token's | `grant_mismatch` | yes |
+| The claim's kind and id are the token's, and any superseded id is the token's | `grant_mismatch` | yes |
 | The keys parse, the presence key is not the identity key, and the reply key passes the prekey key checks | `invalid_key` | yes |
 | The identity and presence proofs verify | `invalid_proof` | yes |
 | A replaced identity's proof, if present, verifies under that identity's key in the roster | `invalid_proof` | yes |
 
-An accepted request spends the token and waits for approval. The authority shows the operator the first two groups of the [fingerprint](#fingerprint), the grant, each key's protection, whether the ceiling applies, and for a replacement whether it was "proven by the old key" or "old key unavailable".
+A request made for another id than the token's, such as one mistyped at the device, is refused at the box, so the id it asked for is never read: the development authority's refusal names the id the token is for instead, and says to issue a new token (`Refused:  <request id> (payload_unseal_failed; the token is for <id>; issue a new token)`). The mistyped request used up the coordinator's one slot for the token ([Routing](#routing)), and a refused request is never answered, so the same bundle sent again under the right id is `token_used`: the fix is a new token for the right id, enrolled from a fresh device state directory. An accepted request spends the token and waits for approval. The authority shows the operator the first two groups of the [fingerprint](#fingerprint), the grant, each key's protection, whether the ceiling applies, and for a replacement whether it was "proven by the old key" or "old key unavailable".
 
 ## Fingerprint
 
