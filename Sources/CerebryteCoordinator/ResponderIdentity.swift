@@ -21,8 +21,8 @@ struct SessionUnavailable: Error, Equatable {
 /// taking its outcome. A key that cannot sign as the pin, for a definite reason (``KeyLoadFailure``), stays unusable
 /// until the coordinator restarts; one that failed to load for a reason that passes is loaded again at most once a
 /// second. Each failed load is counted in `coordinator_key_load_failures_total`, and logged once per cause per
-/// `failureLogWindow`, since anyone can cause one, with the number not logged since; a load that succeeds after
-/// failures is logged with their number.
+/// `failureLogWindow`, since anyone can cause one, with the number not logged since and the number so far; a load
+/// that succeeds after failures is logged with their number.
 final class ResponderIdentity: Sendable {
   typealias KeyLoader = @Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey
 
@@ -157,16 +157,16 @@ final class ResponderIdentity: Sendable {
   private func record(_ failure: KeyLoadFailure, of pinned: CoordinatorIdentity, at now: Int64) {
     let kind: KeyLoadFailureKind = failure.isTransient ? .transient : .definite
     queue.metrics.increment(MetricCatalog.coordinatorKeyLoadFailuresTotal, labels: [LabelValue(kind)])
-    let suppressed = failures.withLock { failures in
+    let (failed, suppressed) = failures.withLock { failures in
       failures.count += 1
-      return failures.logged.admit(failure.cause, at: now)
+      return (failures.count, failures.logged.admit(failure.cause, at: now))
     }
     guard let suppressed else { return }
     logger.log(
       level: failure.isTransient ? .warning : .error, "coordinator_key_load_failed",
       metadata: [
         "node_id": "\(pinned.nodeID)", "reason": "\(kind.rawValue)", "cause": "\(failure.cause)",
-        "suppressed": "\(suppressed)",
+        "suppressed": "\(suppressed)", "failures": "\(failed)",
       ])
   }
 }

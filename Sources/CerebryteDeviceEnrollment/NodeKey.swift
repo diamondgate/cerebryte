@@ -29,14 +29,13 @@ public enum NodeKey {
   }
 
   /// Where `load` takes the node key from: the Secure Enclave when anything is at its file's path, a link included,
-  /// and `node-key` only when nothing is. Any other failure to look is the Secure Enclave key file's, so one that
-  /// passes is not taken for a node with no such file.
+  /// and `node-key` only when nothing is. Any other failure to look is a failure to load the key file, by its errno
+  /// alone, so one that passes is not taken for a node with no such file, and a node that has none is not told of one.
   package static func storage(in stateDirectory: String) throws(NodeIdentityError) -> KeyStorage {
-    let path = HardwareNodeKey.path(in: stateDirectory)
     var info = stat()
-    guard lstat(path, &info) != 0 else { return .hardware }
+    guard lstat(HardwareNodeKey.path(in: stateDirectory), &info) != 0 else { return .hardware }
     let code = errno
-    guard code == ENOENT else { throw .hardwareKeyStorage(.io(path: path, errno: code)) }
+    guard code == ENOENT else { throw .keyFile(.io(errno: code)) }
     return .software
   }
 }

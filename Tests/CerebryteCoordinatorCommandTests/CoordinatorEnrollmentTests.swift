@@ -605,8 +605,11 @@ private func otherTrust() throws -> FleetTrust {
   #expect(warned.map(\.level) == [.warning, .warning])
   #expect(
     warned.map(\.metadata) == [
-      ["node_id": "\(Fleet.mac)", "reason": "transient", "cause": "EMFILE"],
-      ["node_id": "\(Fleet.mac)", "reason": "transient", "cause": "EIO"],
+      [
+        "node_id": "\(Fleet.mac)", "reason": "transient", "cause": "EMFILE", "suppressed": "0",
+        "failures": "1",
+      ],
+      ["node_id": "\(Fleet.mac)", "reason": "transient", "cause": "EIO", "suppressed": "0", "failures": "1"],
     ])
   let reported = enrolling.log.entries("coordinator_key_unusable")
   #expect(reported.map(\.level) == [.error])
@@ -684,7 +687,10 @@ func aNodeKeyServeCannotLoadForADefiniteReasonStaysUnusable(_ case: ServeKeyDire
   await #expect(throws: unusable) { try await responder.current() }
   #expect(
     enrolling.log.entries("coordinator_key_load_failed").map(\.metadata) == [
-      ["node_id": "\(Fleet.mac)", "reason": "definite", "cause": "\(`case`.cause)", "suppressed": "0"]
+      [
+        "node_id": "\(Fleet.mac)", "reason": "definite", "cause": "\(`case`.cause)", "suppressed": "0",
+        "failures": "1",
+      ]
     ])
   #expect(
     opened.queue.metrics.series(MetricCatalog.coordinatorKeyLoadFailuresTotal) == [["reason": "definite"]: 1])

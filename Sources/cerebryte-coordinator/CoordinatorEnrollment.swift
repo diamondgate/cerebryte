@@ -176,7 +176,10 @@ enum CoordinatorIdentityCheck {
     case .notLoaded(let cause):
       logger.warning(
         "coordinator_key_load_failed",
-        metadata: ["node_id": "\(pinned.nodeID)", "reason": "transient", "cause": "\(cause)"])
+        metadata: [
+          "node_id": "\(pinned.nodeID)", "reason": "transient", "cause": "\(cause)", "suppressed": "0",
+          "failures": "1",
+        ])
       return
     }
     let standing = await queue.coordinatorStanding(of: pinned)

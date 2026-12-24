@@ -140,33 +140,41 @@ func aKeyThatFailedToLoadForAReasonThatPassesIsLoadedAgain(code: Int32) async th
   #expect(lines.map(\.0) == [.error])
   #expect(
     lines.map(\.1) == [
-      ["node_id": SessionScene.coordinatorID, "reason": "definite", "cause": "malformed", "suppressed": "0"]
+      [
+        "node_id": SessionScene.coordinatorID, "reason": "definite", "cause": "malformed", "suppressed": "0",
+        "failures": "1",
+      ]
     ])
   #expect(
     !log.all.contains { $0.1.contains(directory.path) || $0.2.values.contains { "\($0)".contains(path) } })
 }
 
 /// A failure that passes is logged as a warning, by its errno's name; a key that is not the one pinned, as an error.
+/// Each line says how many loads failed so far, so the error after warnings not logged still tells of them.
 @Test(.timeLimit(.minutes(1))) func everyFailedLoadIsCountedAndLoggedByItsKindAndCause() async throws {
   let scene = try await ServedScene()
   let log = CapturedLog()
-  let loader = ScriptedKeyLoader(scene.fleet.key(Fleet.mac), failing: [SigningKeyFileError.io(errno: EINTR)])
+  let interrupted = Array(repeating: SigningKeyFileError.io(errno: EINTR), count: 2) as [any Error]
+  let loader = ScriptedKeyLoader(scene.fleet.key(Fleet.mac), failing: interrupted)
   let responder = responder(scene, log: log) { _ in try loader.load() }
+  for _ in 0..<3 {
+    await #expect(throws: keyUnusable) { try await responder.current() }
+    scene.fleet.clock.advance(by: 1)
+  }
   await #expect(throws: keyUnusable) { try await responder.current() }
-  scene.fleet.clock.advance(by: 1)
-  await #expect(throws: keyUnusable) { try await responder.current() }
-  scene.fleet.clock.advance(by: 1)
-  await #expect(throws: keyUnusable) { try await responder.current() }
-  #expect(loader.count == 2)
-  #expect(failures(scene) == [["reason": "transient"]: 1, ["reason": "definite"]: 1])
+  #expect(loader.count == 3)
+  #expect(failures(scene) == [["reason": "transient"]: 2, ["reason": "definite"]: 1])
   let lines = failureLines(log)
   #expect(lines.map(\.0) == [.warning, .error])
   #expect(
     lines.map(\.1) == [
-      ["node_id": SessionScene.coordinatorID, "reason": "transient", "cause": "EINTR", "suppressed": "0"],
+      [
+        "node_id": SessionScene.coordinatorID, "reason": "transient", "cause": "EINTR", "suppressed": "0",
+        "failures": "1",
+      ],
       [
         "node_id": SessionScene.coordinatorID, "reason": "definite", "cause": "key_not_pinned",
-        "suppressed": "0",
+        "suppressed": "0", "failures": "3",
       ],
     ])
   #expect(log.all.filter { $0.1 == "coordinator_key_loaded" }.isEmpty)
@@ -193,8 +201,14 @@ func aKeyThatFailedToLoadForAReasonThatPassesIsLoadedAgain(code: Int32) async th
   #expect(failures(scene) == [["reason": "transient"]: 4])
   #expect(
     failureLines(log).map(\.1) == [
-      ["node_id": SessionScene.coordinatorID, "reason": "transient", "cause": "EMFILE", "suppressed": "0"],
-      ["node_id": SessionScene.coordinatorID, "reason": "transient", "cause": "EMFILE", "suppressed": "2"],
+      [
+        "node_id": SessionScene.coordinatorID, "reason": "transient", "cause": "EMFILE", "suppressed": "0",
+        "failures": "1",
+      ],
+      [
+        "node_id": SessionScene.coordinatorID, "reason": "transient", "cause": "EMFILE", "suppressed": "2",
+        "failures": "4",
+      ],
     ])
   let recovered = log.all.filter { $0.1 == "coordinator_key_loaded" }
   #expect(recovered.map(\.0) == [.info])
@@ -202,6 +216,18 @@ func aKeyThatFailedToLoadForAReasonThatPassesIsLoadedAgain(code: Int32) async th
     recovered.map { $0.2.mapValues(\.description) } == [
       ["node_id": SessionScene.coordinatorID, "failures": "4"]
     ])
+}
+
+/// A key loaded at the first try ends no failures, so it is not logged as their end.
+@Test(.timeLimit(.minutes(1))) func aKeyLoadedAtTheFirstTryIsNotLoggedAsLoadedAfterFailures() async throws {
+  let scene = try await ServedScene()
+  let log = CapturedLog()
+  let loader = ScriptedKeyLoader(scene.fleet.key(SessionScene.coordinatorID), failing: [])
+  let responder = responder(scene, log: log) { _ in try loader.load() }
+  #expect(try await responder.current().id == SessionScene.coordinatorID)
+  #expect(loader.count == 1)
+  #expect(log.all.filter { $0.1 == "coordinator_key_loaded" }.isEmpty)
+  #expect(failureLines(log).isEmpty)
 }
 
 /// A pin the store could not read is not held against the next session: it reads the store again at once.
@@ -221,8 +247,13 @@ func aKeyThatFailedToLoadForAReasonThatPassesIsLoadedAgain(code: Int32) async th
   #expect(failures(scene).isEmpty)
 }
 
+/// How long a load waits to be let go on: as long as the test waits for anything.
+private let releaseWaitLimit = DispatchTimeInterval.seconds(Int(testWaitLimit.components.seconds))
+
 /// Starts `sessions` sessions at once on `responder`, whose load waits on `release`, and lets the load go on only
-/// once every one has read `clock`. Each reads the time as it decides, so by then all are waiting on the one load.
+/// once every one has read `clock`. Each reads the time as it decides, so by then all are waiting on the one load;
+/// a session reads it again once the load is done, should the load stop waiting first. Should they not all read it in
+/// time, the load is let go on all the same, so the test fails rather than waiting on it.
 private func firstSessions(
   _ sessions: Int, of responder: ResponderIdentity, reading clock: CountingClock, release: DispatchSemaphore
 ) async throws -> [Result<String, SessionUnavailable>] {
@@ -236,7 +267,12 @@ private func firstSessions(
         }
       }
     }
-    try await eventually { clock.count == sessions }
+    do {
+      try await eventually { clock.count >= sessions }
+    } catch {
+      release.signal()
+      throw error
+    }
     release.signal()
     var outcomes: [Result<String, SessionUnavailable>] = []
     for try await outcome in group { outcomes.append(outcome) }
@@ -253,7 +289,7 @@ private func firstSessions(
   let key = scene.fleet.key(SessionScene.coordinatorID)
   let responder = responder(scene, clock: clock) { _ in
     loads.withLock { $0 += 1 }
-    #expect(release.wait(timeout: .now() + 20) == .success)
+    #expect(release.wait(timeout: .now() + releaseWaitLimit) == .success)
     return key
   }
   let sessions = 8
@@ -270,7 +306,7 @@ private func firstSessions(
   let release = DispatchSemaphore(value: 0)
   let responder = responder(scene, clock: clock) { _ in
     loads.withLock { $0 += 1 }
-    #expect(release.wait(timeout: .now() + 20) == .success)
+    #expect(release.wait(timeout: .now() + releaseWaitLimit) == .success)
     throw SigningKeyFileError.io(errno: EMFILE)
   }
   let sessions = 8
