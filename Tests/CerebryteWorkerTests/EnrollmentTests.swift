@@ -476,6 +476,29 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
   #expect(enrolling.alerts.all.isEmpty)
 }
 
+/// Only the engine's version is excused from the alert: a chain roster refused for anything else is an altered
+/// answer.
+@Test(.timeLimit(.minutes(1))) func aChainRosterSignedWithAWrongKeyRaisesTheAlert() async throws {
+  let enrolling = try Enrolling()
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment()
+  try await enrolling.settle(&enrollment)
+  try enrolling.approve()
+  let requestID = try enrolling.pending().requestID
+  let genuine = try SignedObject(parsing: enrolling.fleet.roster.encoded)
+  let served = try SignedObject.sign(
+    header: genuine.header, body: genuine.body,
+    signers: [.identity(.developmentKey, try SoftwareCompositeSigningKey())]
+  ).encoded
+  enrolling.coordinator.state.withLock { $0.rosters[0] = served }
+  #expect(try await enrolling.settle(&enrollment) == .wait)
+  try expectNothingWritten(enrolling, reason: "invalid_signature")
+  #expect(
+    enrolling.alerts.all == [
+      .enrollmentResponseRefused(requestID: requestID, reason: "invalid_signature")
+    ])
+}
+
 // MARK: The clock offset at enrollment
 
 /// The `enrollment_clock_offset` entries logged, as their offset, bound and limit in milliseconds, and level.
