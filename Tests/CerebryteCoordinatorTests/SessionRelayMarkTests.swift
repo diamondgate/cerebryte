@@ -109,6 +109,20 @@ private func relayRefusals(_ sessions: SessionStore) -> Double? {
   }
 }
 
+/// A hello whose origin no listener set is taken as a relay's, so an unmarked identity's is refused 403
+/// `relay_not_allowed` as one through a relay is: the default fails closed, for the mark as for the origin.
+@Test(.timeLimit(.minutes(1)))
+func aHelloOfUnsetOriginFromAnUnmarkedIdentityIsRefusedAsARelays() async throws {
+  let scene = try await ServedScene()
+  let served = try ServedFromBothOrigins(scene)
+  try await served.test { client in
+    #expect(RequestOrigin.current == nil)
+    let refused = try await client.post("/sessions", try scene.initiator(as: Fleet.phone).hello)
+    #expect(refused.status == .forbidden)
+    #expect(refused.problem?.reason == "relay_not_allowed")
+  }
+}
+
 /// A node's `route` or `push` mark, or both, is no `client` mark: its hello through a relay is refused, and ends
 /// none of its sessions to make room, though it is at its own limit.
 @Test(.timeLimit(.minutes(1)), arguments: [[RelayUse.route], [.push], [.route, .push]])

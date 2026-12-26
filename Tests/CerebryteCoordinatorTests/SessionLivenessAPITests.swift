@@ -137,7 +137,8 @@ private func heard(_ coordinator: Coordinator) throws -> String? {
 /// Through a relay it counts for nothing: no credit, no notice, and when the coordinator last heard from the node is
 /// unchanged. A node can carry no `client` mark, so its hello through a relay is refused `relay_not_allowed`, and no
 /// relayed session of its own carries its heartbeat; the gate on a relayed session's frames is
-/// `onlyARecentFrameOfADirectSessionIsLivenessEvidence`'s.
+/// `onlyARecentFrameOfADirectSessionIsLivenessEvidence`'s in the store, and
+/// `onlyARecentFrameOfADirectSessionReachesAHandlerAsEvidence`'s in the dispatcher.
 @Test(.timeLimit(.minutes(1)), arguments: [RequestOrigin.direct, .relay])
 func aSetBackHeartbeatCountsOnlyInADirectSession(from origin: RequestOrigin) async throws {
   let notices = Notices()
