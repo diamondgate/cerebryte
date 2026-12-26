@@ -3,6 +3,7 @@ import CerebryteProtocol
 import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
+import Synchronization
 import Testing
 
 @testable import CerebryteQueue
@@ -49,6 +50,21 @@ private func restarted(_ harness: Harness) async throws -> (JobQueue, AlertLog) 
   return (queue, alerts)
 }
 
+/// An admission that refuses every check of signatures as busy, as a coordinator whose verifications are all taken
+/// does, and counts the checks it was asked to run.
+private final class BusyAdmission: OutsideSessionAdmission {
+  let asked = Mutex(0)
+
+  func verifying<T>(
+    _ operation: OperationLabel, _ check: () throws(QueueRejection) -> T
+  ) throws(QueueRejection) -> T {
+    asked.withLock { $0 += 1 }
+    throw .verificationBusy
+  }
+
+  func charge(_ signer: AdmittedSigner) throws(QueueRejection) {}
+}
+
 // MARK: - Keeping
 
 @Test(.timeLimit(.minutes(1)), arguments: [Fleet.Trust.development, .production])
@@ -86,6 +102,91 @@ func aRecordOfTheCurrentRosterIsKeptExactly(trust: Fleet.Trust) async throws {
   #expect(kept(harness.queue) == 1)
   #expect(rejections(harness.queue).isEmpty)
   #expect(harness.alerts.all.isEmpty)
+}
+
+/// The exact bytes held, sent again, are answered as a repeat before any check of signatures, so they take no
+/// verification; a mirrored copy, other bytes, is checked and takes one. Once a roster is adopted, the bytes held
+/// before are checked, and the record kept for the new roster is answered so in turn.
+@Test(.timeLimit(.minutes(1))) func anExactRepeatTakesNoVerification() async throws {
+  let (harness, relay) = try await relayHarness(trust: .production)
+  let record = try harness.fleet.relayAdmission(of: relay)
+  _ = try await harness.queue.publishRelayAdmission(record)
+  let busy = BusyAdmission()
+  let publication = try await harness.queue.publishRelayAdmission(record, outsideASession: busy)
+  #expect(!publication.kept && publication.held.record.encoded == record)
+  #expect(publication.relayID == Fleet.relayID)
+  #expect(busy.asked.withLock { $0 } == 0)
+  await expectRejection(.verificationBusy) {
+    try await harness.queue.publishRelayAdmission(try mirrored(record), outsideASession: busy)
+  }
+  #expect(busy.asked.withLock { $0 } == 1)
+  let (next, _) = try await adoptingSuccessor(of: relay, in: harness)
+  await expectRejection(.verificationBusy) {
+    try await harness.queue.publishRelayAdmission(record, outsideASession: busy)
+  }
+  #expect(busy.asked.withLock { $0 } == 2)
+  let newer = try harness.fleet.relayAdmission(of: next)
+  #expect(try await harness.queue.publishRelayAdmission(newer).kept)
+  #expect(!(try await harness.queue.publishRelayAdmission(newer, outsideASession: busy).kept))
+  #expect(busy.asked.withLock { $0 } == 2)
+  #expect(kept(harness.queue) == 2)
+}
+
+/// Bytes held that would no longer verify as a repeat, expired past the tolerance, are checked as any record is, and
+/// refused for it.
+@Test(.timeLimit(.minutes(1))) func anExactRepeatOfAnExpiredRecordIsChecked() async throws {
+  let (harness, relay) = try await relayHarness(trust: .production)
+  let record = try harness.fleet.relayAdmission(of: relay, lifetime: 600)
+  _ = try await harness.queue.publishRelayAdmission(record)
+  harness.clock.advance(by: 600 + 120)
+  #expect(!(try await harness.queue.publishRelayAdmission(record).kept))
+  harness.clock.advance(by: 1)
+  let busy = BusyAdmission()
+  await expectRejection(.verificationBusy) {
+    try await harness.queue.publishRelayAdmission(record, outsideASession: busy)
+  }
+  await expectRejection(.relayAdmission(.object(.expired))) {
+    try await harness.queue.publishRelayAdmission(record)
+  }
+  #expect(busy.asked.withLock { $0 } == 1)
+}
+
+/// Bytes held whose signer has expired in the roster since are checked as any record is, and refused for it.
+@Test(.timeLimit(.minutes(1))) func anExactRepeatAfterItsSignerExpiredIsChecked() async throws {
+  let (harness, relay) = try await relayHarness(trust: .production)
+  let expiring = try harness.fleet.successor(of: relay) { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.vault {
+      document.identities[index].expires = harness.clock.unixSeconds + 600
+    }
+  }
+  _ = try await harness.queue.publishRoster(expiring.encoded)
+  let record = try harness.fleet.relayAdmission(of: expiring)
+  _ = try await harness.queue.publishRelayAdmission(record)
+  harness.clock.advance(by: 600)
+  #expect(!(try await harness.queue.publishRelayAdmission(record).kept))
+  harness.clock.advance(by: 1)
+  let busy = BusyAdmission()
+  await expectRejection(.verificationBusy) {
+    try await harness.queue.publishRelayAdmission(record, outsideASession: busy)
+  }
+  await expectRejection(.relayAdmission(.object(.signerExpired))) {
+    try await harness.queue.publishRelayAdmission(record)
+  }
+}
+
+/// A record checked twice as newer, then held twice, is kept by the first hold and answered as a repeat by the
+/// second, which records nothing.
+@Test(.timeLimit(.minutes(1))) func aCopyKeptSinceItWasCheckedIsARepeat() async throws {
+  let (harness, relay) = try await relayHarness()
+  let record = try harness.fleet.relayAdmission(of: relay)
+  let trust = try #require(harness.roster.current)
+  let first = harness.queue.checkRelayAdmission(record, against: trust, held: nil)
+  let second = harness.queue.checkRelayAdmission(record, against: trust, held: nil)
+  #expect(try await harness.queue.hold(first, encoded: record, checkedAgainst: relay, admission: nil).kept)
+  let repeated = try await harness.queue.hold(second, encoded: record, checkedAgainst: relay, admission: nil)
+  #expect(!repeated.kept && repeated.held.record.encoded == record)
+  #expect(kept(harness.queue) == 1)
+  #expect(rejections(harness.queue).isEmpty)
 }
 
 @Test(.timeLimit(.minutes(1))) func aNewerRecordReplacesTheHeldOne() async throws {
@@ -218,6 +319,39 @@ func aRecordKeptMeanwhileIsOrderedAgainAsTheCheckedOneIsRecorded() async throws 
   #expect(rejections(harness.queue) == [published("stale_admission"): 1])
 }
 
+/// The record held is ordered as the database holds it inside the transaction that records a newer one: a record
+/// newer than the one a queue holds in memory, but older than the one stored since by another, is refused as stale,
+/// and the stored one stays.
+@Test(.timeLimit(.minutes(1))) func aRecordIsOrderedAgainstTheRowStored() async throws {
+  let (harness, relay) = try await relayHarness()
+  _ = try await harness.queue.publishRelayAdmission(try harness.fleet.relayAdmission(of: relay))
+  let (other, _) = try await restarted(harness)
+  let later = try harness.fleet.relayAdmission(of: relay, issuedAt: Fleet.start + 2)
+  #expect(try await harness.queue.publishRelayAdmission(later).kept)
+  await expectRejection(.relayAdmission(.staleAdmission)) {
+    try await other.publishRelayAdmission(
+      try harness.fleet.relayAdmission(of: relay, issuedAt: Fleet.start + 1))
+  }
+  #expect(try storedRow(harness)?.object == later)
+}
+
+/// A record checked against one roster and held after another was adopted is checked again against the new one:
+/// refused as of a roster no longer current, and, a genuine record of the roster before, not raised.
+@Test(.timeLimit(.minutes(1)))
+func aRecordCheckedBeforeARosterChangeIsCheckedAgainstTheNewRoster() async throws {
+  let (harness, relay) = try await relayHarness()
+  let record = try harness.fleet.relayAdmission(of: relay)
+  let trust = try #require(harness.roster.current)
+  let checked = harness.queue.checkRelayAdmission(record, against: trust, held: nil)
+  _ = try await adoptingSuccessor(of: relay, in: harness)
+  await expectRejection(.relayAdmission(.rosterNotCurrent)) {
+    try await harness.queue.hold(checked, encoded: record, checkedAgainst: relay, admission: nil)
+  }
+  #expect(await harness.queue.heldRelayAdmission() == nil)
+  #expect(try storedRow(harness) == nil)
+  #expect(harness.alerts.all.isEmpty)
+}
+
 /// The same record published at once is kept once; the rest are repeats.
 @Test(.timeLimit(.minutes(1))) func concurrentPublishesOfOneRecordKeepItOnce() async throws {
   let (harness, relay) = try await relayHarness()
@@ -279,6 +413,28 @@ func aRecordOfAnOlderRosterIsRaisedUnlessItCouldBeACopy(trust: Fleet.Trust) asyn
   #expect(harness.alerts.all == [refused("roster_not_current")])
 }
 
+/// The vault signs each record at the epoch of the roster it names, so a record of the roster before at the epoch
+/// of a newer one is no copy, even backdated before that roster: raised. A genuine one at the old epoch is a copy:
+/// refused, and not raised.
+@Test(.timeLimit(.minutes(1)), arguments: [Fleet.Trust.development, .production])
+func aRecordOfAnOlderRosterAtANewerEpochIsRaised(trust: Fleet.Trust) async throws {
+  let (harness, relay) = try await relayHarness(trust: trust)
+  let genuine = try harness.fleet.relayAdmission(of: relay)
+  let raisedEpoch = relay.document.epoch + 1
+  let forged = try harness.fleet.relayAdmission(of: relay, epoch: raisedEpoch)
+  harness.clock.advance(by: 60)
+  let raised = try harness.fleet.successor(of: relay) { $0.epoch = raisedEpoch }
+  _ = try await harness.queue.publishRoster(raised.encoded)
+  await expectRejection(.relayAdmission(.rosterNotCurrent)) {
+    try await harness.queue.publishRelayAdmission(genuine)
+  }
+  #expect(harness.alerts.all.isEmpty)
+  await expectRejection(.relayAdmission(.rosterNotCurrent)) {
+    try await harness.queue.publishRelayAdmission(forged)
+  }
+  #expect(harness.alerts.all == [refused("roster_not_current")])
+}
+
 // MARK: - Roster changes and the quarantine
 
 /// A record names the roster it lists, so adopting a newer roster drops it, from the database and from memory.
@@ -308,6 +464,43 @@ func aRecordOfAnOlderRosterIsRaisedUnlessItCouldBeACopy(trust: Fleet.Trust) asyn
   #expect(try await harness.queue.publishRelayAdmission(try harness.fleet.relayAdmission(of: relay)).kept)
 }
 
+/// A record the quarantine dropped, sent again once it is valid, is refused as `replayed`, its replay record being
+/// kept; it is no repeat of the record held since, which is another.
+@Test(.timeLimit(.minutes(1))) func aCopyOfARecordTheQuarantineDroppedIsReplayed() async throws {
+  let (harness, relay) = try await relayHarness()
+  harness.clock.advance(by: 1000)
+  let ahead = try harness.fleet.relayAdmission(of: relay)
+  _ = try await harness.queue.publishRelayAdmission(ahead)
+  harness.clock.advance(by: -999)
+  let reset = coordinatorReset(lowered: 999, appliedAt: harness.clock.unixSeconds)
+  harness.latestReset.set(reset)
+  _ = try await harness.queue.quarantineDatedAhead(after: reset)
+  let since = try harness.fleet.relayAdmission(of: relay)
+  #expect(try await harness.queue.publishRelayAdmission(since).kept)
+  harness.clock.advance(by: 999)
+  await expectRejection(.relayAdmission(.object(.replayed))) {
+    try await harness.queue.publishRelayAdmission(ahead)
+  }
+  #expect(await harness.queue.heldRelayAdmission() == since)
+}
+
+/// The exact bytes of a record the quarantine dropped, with none held since, are checked, not answered as the record
+/// held: refused as `replayed`.
+@Test(.timeLimit(.minutes(1))) func theExactBytesOfARecordTheQuarantineDroppedAreChecked() async throws {
+  let (harness, relay) = try await relayHarness()
+  harness.clock.advance(by: 1000)
+  let ahead = try harness.fleet.relayAdmission(of: relay)
+  _ = try await harness.queue.publishRelayAdmission(ahead)
+  harness.clock.advance(by: -999)
+  let reset = coordinatorReset(lowered: 999, appliedAt: harness.clock.unixSeconds)
+  harness.latestReset.set(reset)
+  _ = try await harness.queue.quarantineDatedAhead(after: reset)
+  harness.clock.advance(by: 999)
+  await expectRejection(.relayAdmission(.object(.replayed))) {
+    try await harness.queue.publishRelayAdmission(ahead)
+  }
+}
+
 @Test(.timeLimit(.minutes(1))) func theQuarantineKeepsARecordNotDatedAhead() async throws {
   let (harness, relay) = try await relayHarness()
   let record = try harness.fleet.relayAdmission(of: relay)
@@ -333,12 +526,13 @@ func theHeldRecordIsVerifiedAgainAtStart(trust: Fleet.Trust) async throws {
 
 /// A change to the stored row, and the reason the record is then dropped for at start.
 enum StoredRowChange: CaseIterable, Sendable {
-  case signature, issuedAt, contentHash, expiresAt
+  case signature, rosterVersion, issuedAt, contentHash, expiresAt
 
   var sql: StaticString {
     switch self {
     case .signature:
       "UPDATE relay_admission SET object = CAST(substr(object, 1, length(object) - 1) || x'00' AS BLOB)"
+    case .rosterVersion: "UPDATE relay_admission SET roster_version = roster_version + 1"
     case .issuedAt: "UPDATE relay_admission SET issued_at = issued_at - 1"
     case .contentHash: "UPDATE relay_admission SET content_hash = zeroblob(32)"
     case .expiresAt: "UPDATE relay_admission SET expires_at = expires_at + 1"
@@ -379,7 +573,7 @@ func aStoredRecordThatFailsAtStartIsDroppedAndRaised(change: StoredRowChange) as
 /// cleared by one; the age of the record held is set at each sweep.
 @Test(.timeLimit(.minutes(1))) func aSweepRaisesStalenessOncePerCrossingAndSetsTheAge() async throws {
   let (harness, relay) = try await relayHarness()
-  try await harness.sweep(after: 1)
+  try await harness.sweep(after: 121)
   try await harness.sweep(after: 1)
   #expect(harness.alerts.all == [.relayAdmissionStale(rosterVersion: 2, heldExpiresAt: nil)])
   #expect(harness.queue.metrics.series(MetricCatalog.relayAdmissionAgeSeconds).isEmpty)
@@ -399,6 +593,21 @@ func aStoredRecordThatFailsAtStartIsDroppedAndRaised(change: StoredRowChange) as
       .relayAdmissionStale(rosterVersion: 2, heldExpiresAt: expiresAt),
     ])
   #expect(harness.queue.metrics.series(MetricCatalog.relayAdmissionAgeSeconds) == [[:]: 722])
+}
+
+/// For the clock tolerance after a roster is adopted, the record the vault signs with it is not yet stale; after
+/// it, it is. A roster loaded at start waits for nothing.
+@Test(.timeLimit(.minutes(1))) func noRecordIsStaleForTheToleranceAfterARosterIsAdopted() async throws {
+  let (harness, relay) = try await relayHarness()
+  _ = try await harness.queue.publishRelayAdmission(try harness.fleet.relayAdmission(of: relay))
+  _ = try await adoptingSuccessor(of: relay, in: harness)
+  try await harness.sweep(after: 120)
+  #expect(harness.alerts.all.isEmpty)
+  try await harness.sweep(after: 1)
+  #expect(harness.alerts.all == [.relayAdmissionStale(rosterVersion: 3, heldExpiresAt: nil)])
+  let (queue, alerts) = try await restarted(harness)
+  try await queue.sweep()
+  #expect(alerts.all == [.relayAdmissionStale(rosterVersion: 3, heldExpiresAt: nil)])
 }
 
 @Test(.timeLimit(.minutes(1))) func aRosterWithoutARelayIsNeverStaleForARecord() async throws {

@@ -162,18 +162,18 @@ public struct Fleet: Sendable {
 
   /// A `relay-admission` of `roster` for its relay, signed as the vault would sign it: by the development key, or
   /// the vault node alone, or `signer` alone under production trust. Its body is the roster's projection at its
-  /// issue time unless `body` is given.
+  /// issue time unless `body` is given, and its header names the roster's epoch unless `epoch` is given.
   public func relayAdmission(
     of roster: VerifiedRoster, issuedAt: Int64? = nil, lifetime: Int64 = 3600, body: Data? = nil,
-    signer: String = Fleet.vault
+    signer: String = Fleet.vault, epoch: UInt64? = nil
   ) throws -> Data {
     let issued = issuedAt ?? clock.unixSeconds
     let reference: SignerReference = trust == .development ? .developmentKey : .rosterKey(signer)
     let header = SignedObjectHeader(
       protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: .relayAdmission,
       fleetID: Self.fleetID, uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: issued,
-      expiresAt: issued + lifetime, epoch: roster.document.epoch, rosterVersion: roster.rosterVersion,
-      signer: reference,
+      expiresAt: issued + lifetime, epoch: epoch ?? roster.document.epoch,
+      rosterVersion: roster.rosterVersion, signer: reference,
       audience: RelayAdmission.audience(relayID: roster.document.relay?.id ?? Self.relayID))
     let body = try body ?? encode(RelayAdmission.projection(of: roster.document, at: issued))
     let key = trust == .development ? developmentKey : key(signer)

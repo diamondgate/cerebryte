@@ -27,7 +27,15 @@ public actor JobQueue {
   var checkpoint: VerifiedCheckpoint?
   /// The newest relay admission record of the current roster, kept in the coordinator database
   /// (docs/spec/relay.md, "Admission"); changed only in the turn that writes it.
-  var relayAdmission: HeldRelayAdmission?
+  var relayAdmission: HeldRelayAdmission? {
+    didSet { heldRelayAdmissionCopy.withLock { $0 = relayAdmission } }
+  }
+  /// `relayAdmission`, read off the queue: set in every turn that changes it, as it changes, so a publication
+  /// answers an exact repeat, and checks any other record, without waiting for the queue.
+  let heldRelayAdmissionCopy = Mutex<HeldRelayAdmission?>(nil)
+  /// When the current roster was adopted, by the coordinator's clock; nil for a roster loaded at start.
+  /// `relay_admission_stale` waits the clock tolerance after it, for the record the vault signs with each roster.
+  var rosterAdoptedAt: Int64?
   /// Whether `relay_admission_stale` stands raised: from its crossing until an unexpired record is held, or the
   /// roster names no relay.
   var relayAdmissionStaleRaised = false
@@ -221,7 +229,7 @@ public actor JobQueue {
   /// From two heartbeat intervals, so one lost exchange is not reported, to an hour.
   public static let clockUnmeasuredAfterRange: ClosedRange<Int64> = (2 * JobObjects.heartbeatInterval)...3_600
 
-  var now: Int64 { wholeSeconds(clock.now()) }
+  nonisolated var now: Int64 { wholeSeconds(clock.now()) }
 
   /// Whole seconds of ``elapsed``.
   nonisolated var elapsedSeconds: Int64 { elapsed().components.seconds }
@@ -1577,6 +1585,7 @@ public actor JobQueue {
     gate.roster.replace(with: RosterHolder.Trust(roster: roster, highestEpochSeen: roster.document.epoch))
     checkpoint = nil
     relayAdmission = nil
+    rosterAdoptedAt = now
     try refreshPolicy()
     try dropJobsOfInactiveSubmitters(under: roster)
     // The roster is adopted: a failure here is noticed, and the sweep drops the prekeys again.

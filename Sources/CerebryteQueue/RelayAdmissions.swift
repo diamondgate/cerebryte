@@ -9,6 +9,24 @@ public struct HeldRelayAdmission: Equatable, Sendable {
   public let record: VerifiedRelayAdmission
   /// Unix seconds, from its header.
   public let expiresAt: Int64
+  /// The last second its exact bytes, sent again, verify as a repeat under the roster it was held under: its expiry
+  /// plus the clock tolerance, or its signers' expiry in that roster when sooner.
+  let answerableThrough: Int64
+
+  /// `record`, whose header is `header`, held under `roster`, the roster it was checked against.
+  init(record: VerifiedRelayAdmission, header: SignedObjectHeader, under roster: VerifiedRoster) {
+    self.record = record
+    expiresAt = header.expiresAt
+    let signers = [header.signer] + (header.presenceSigner.map { [$0] } ?? [])
+    let signersExpireAt = signers.map { signer -> Int64 in
+      guard case .rosterKey(let id) = signer else { return .max }
+      // A signer the roster does not list is none whose bytes verify: never answered unverified.
+      guard let identity = roster.document.identities.first(where: { $0.id == id }) else { return .min }
+      return identity.expires ?? .max
+    }
+    answerableThrough = min(
+      SignedObjectHeader.lastFreshSecond(expiringAt: expiresAt), signersExpireAt.min() ?? .max)
+  }
 }
 
 /// What publishing a relay admission record came to.
@@ -31,19 +49,39 @@ enum RelayAdmissionCheck: Sendable {
 
 extension JobQueue {
   /// Keeps a signed `relay-admission` record of the current roster if it is newer than the one held, or answers a
-  /// repeat of the one held, which changes nothing (docs/spec/relay.md, "Admission"). Verified off the queue, as a
-  /// checkpoint is; outside a session, `admission` bounds the check of its signatures, and its authority is charged as
-  /// it is kept, which charges no identity's budget. A refusal after its signatures verified is raised, once per
-  /// content hash, unless the record could be a copy of a genuine one.
+  /// repeat of the one held, which changes nothing (docs/spec/relay.md, "Admission"). The exact bytes held are
+  /// answered before any check, off the queue; any other bytes are verified off the queue, as a checkpoint is.
+  /// Outside a session, `admission` bounds the check of its signatures, and its authority is charged as it is kept,
+  /// which charges no identity's budget. A refusal after its signatures verified is raised, once per content hash,
+  /// unless the record could be a copy of a genuine one.
   public nonisolated func publishRelayAdmission(
     _ encoded: Data, outsideASession admission: (any OutsideSessionAdmission)? = nil
   ) async throws(QueueRejection) -> RelayAdmissionPublication {
     guard let head = gate.roster.current else { throw .rosterUnavailable }
-    let held = await relayAdmission?.record
+    let held = heldRelayAdmissionCopy.withLock { $0 }
+    if let held, held.record.encoded == encoded, let repeated = exactRepeat(of: held, under: head) {
+      return repeated
+    }
     let checked = try verifying(.publishRelayAdmission, by: admission) { () throws(QueueRejection) in
-      checkRelayAdmission(encoded, against: head, held: held)
+      checkRelayAdmission(encoded, against: head, held: held?.record)
     }
     return try await hold(checked, encoded: encoded, checkedAgainst: head.roster, admission: admission)
+  }
+
+  /// The answer to the exact bytes of `held` sent again, without checking their signatures again, when they would
+  /// verify as a repeat of it now under `trust`: of its roster, still the current one, since adopting any roster
+  /// drops the record held; at an epoch not below the highest seen; and, by the coordinator's clock, issued no
+  /// later than the tolerance ahead, and not past the second they are answerable through. Nil otherwise, and the
+  /// bytes are checked as any record is.
+  private nonisolated func exactRepeat(
+    of held: HeldRelayAdmission, under trust: RosterHolder.Trust
+  ) -> RelayAdmissionPublication? {
+    let now = self.now
+    guard let relay = trust.roster.document.relay, held.record.rosterVersion == trust.roster.rosterVersion,
+      held.record.epoch >= trust.highestEpochSeen,
+      held.record.issuedAt <= now + SignedObjectVerifier.clockTolerance, now <= held.answerableThrough
+    else { return nil }
+    return RelayAdmissionPublication(held: held, relayID: relay.id, kept: false)
   }
 
   /// The exact bytes of the relay admission record held, expired or not, for the relay to be given; nil when none is.
@@ -74,9 +112,9 @@ extension JobQueue {
   /// Keeps a record checked against `head`, or answers a repeat; a refusal is counted and raised here, against the
   /// record held now. A roster adopted since dropped the record held, so the record is checked again against the
   /// roster held now. Otherwise only the record held may have changed since: a record refused as `replayed` that is
-  /// now the one held was kept meanwhile, a repeat; and a newer one is ordered against it again inside the transaction
-  /// that records it, so of two newer records checked at once, the second kept is kept only above the first, and is
-  /// refused otherwise, its replay record rolled back.
+  /// now the one held was kept meanwhile, a repeat; and a newer one is ordered again, against the row stored as read
+  /// inside the transaction that records it and against the record in memory, so of two newer records checked at
+  /// once, the second kept is kept only above the first, and is refused otherwise, its replay record rolled back.
   func hold(
     _ result: Result<RelayAdmissionCheck, RelayAdmissionRejection>, encoded: Data,
     checkedAgainst head: VerifiedRoster, admission: (any OutsideSessionAdmission)?
@@ -106,7 +144,7 @@ extension JobQueue {
     case .repeated(let repeated):
       guard let held = relayAdmission, repeated.order(againstHeld: held.record) == .repeat else {
         throw refused(
-          Self.refusal(ordering: repeated, against: relayAdmission?.record), of: encoded, against: roster,
+          Self.refusal(repeated.order(againstHeld: relayAdmission?.record)), of: encoded, against: roster,
           source: .publish)
       }
       return RelayAdmissionPublication(held: held, relayID: relay.id, kept: false)
@@ -121,20 +159,21 @@ extension JobQueue {
     let kept = try write { connection -> HeldRelayAdmission in
       // Its signer is the vault, whatever identity names it.
       try admission?.charge(.authority)
+      let stored = try connection.storedRelayAdmissionKey()
       let record: VerifiedRelayAdmission
       do throws(RelayAdmissionRejection) {
         record = try relayAdmissions.commit(newer) { key, retainUntil, at in
           try SQLiteReplayStore.insert(key, retainUntil: retainUntil, at: at, in: connection)
         }
-        // The record held changes only in this actor's turns, each of which writes it before it ends, so this
-        // orders the record against the one stored.
-        if record.order(againstHeld: relayAdmission?.record) != .newer {
-          throw Self.refusal(ordering: record, against: relayAdmission?.record)
-        }
+        // Ordered against the record held as read inside this transaction, and as held in memory, which only
+        // this actor's turns change, each writing it before it ends: both must have it newer.
+        let order = RelayAdmissionKey.order(of: record, against: stored)
+        let held = record.order(againstHeld: relayAdmission?.record)
+        if order != .newer || held != .newer { throw Self.refusal(order != .newer ? order : held) }
       } catch {
         throw refused(error, of: encoded, against: roster, source: .publish)
       }
-      let held = HeldRelayAdmission(record: record, expiresAt: newer.object.header.expiresAt)
+      let held = HeldRelayAdmission(record: record, header: newer.object.header, under: roster)
       try connection.keepRelayAdmission(held, at: now)
       if record.acceptedUnderDevelopmentKey {
         try connection.recordDevelopmentKeyAcceptance(
@@ -148,11 +187,10 @@ extension JobQueue {
     return RelayAdmissionPublication(held: kept, relayID: relay.id, kept: true)
   }
 
-  /// Why `record` is refused against `held` when it is not the order it was checked in, as the verifier refuses it.
-  private static func refusal(
-    ordering record: VerifiedRelayAdmission, against held: VerifiedRelayAdmission?
-  ) -> RelayAdmissionRejection {
-    switch record.order(againstHeld: held) {
+  /// Why a record is refused when it stands in `order` against the record held, and that is not the order it was
+  /// checked in, as the verifier refuses it.
+  private static func refusal(_ order: RelayAdmissionOrder) -> RelayAdmissionRejection {
+    switch order {
     case .older: .staleAdmission
     case .conflict: .admissionConflict
     case .newer, .repeat: .object(.replayed)
@@ -203,9 +241,10 @@ extension JobQueue {
     let reason: String
     do throws(RelayAdmissionRejection) {
       let record = try relayAdmissions.reverify(stored.object, current: head)
-      // The bytes parsed as they verified, so only a defect leaves the expiry unread.
-      if let expiresAt = try? SignedObject(parsing: stored.object).header.expiresAt,
-        case let held = HeldRelayAdmission(record: record, expiresAt: expiresAt), stored.agrees(with: held)
+      // The bytes parsed as they verified, so only a defect leaves the header unread.
+      if let header = try? SignedObject(parsing: stored.object).header,
+        case let held = HeldRelayAdmission(record: record, header: header, under: head),
+        stored.agrees(with: held)
       {
         relayAdmission = held
         return
@@ -224,6 +263,8 @@ extension JobQueue {
 
   /// At each sweep: the age of the record held, and `relay_admission_stale`, raised once each time the current roster
   /// names a relay and no unexpired record is held for it, and again only after one has been or the relay is gone.
+  /// For the clock tolerance after a roster is adopted, a record not yet held is not stale: the vault signs one with
+  /// every roster, and publishes it after the roster.
   func sweepRelayAdmission(at now: Int64) {
     if let held = relayAdmission {
       metrics.set(
@@ -237,10 +278,35 @@ extension JobQueue {
       relayAdmissionStaleRaised = false
       return
     }
+    if relayAdmission == nil, let adoptedAt = rosterAdoptedAt,
+      (0...SignedObjectVerifier.clockTolerance).contains(now - adoptedAt)
+    {
+      return
+    }
     guard !relayAdmissionStaleRaised else { return }
     relayAdmissionStaleRaised = true
     alerts(
       .relayAdmissionStale(rosterVersion: roster.rosterVersion, heldExpiresAt: relayAdmission?.expiresAt))
+  }
+}
+
+/// What orders the record held, as stored: its roster version, issue time and content hash.
+struct RelayAdmissionKey {
+  let rosterVersion: UInt64
+  let issuedAt: Int64
+  let contentHash: Data
+
+  /// How `record` stands against the record of key `stored`, as ``VerifiedRelayAdmission/order(againstHeld:)``
+  /// orders it: by roster version, then issue time, then content hash; newer than none.
+  static func order(
+    of record: VerifiedRelayAdmission, against stored: RelayAdmissionKey?
+  ) -> RelayAdmissionOrder {
+    guard let stored else { return .newer }
+    let pair = (record.rosterVersion, record.issuedAt)
+    let heldPair = (stored.rosterVersion, stored.issuedAt)
+    if pair > heldPair { return .newer }
+    if pair < heldPair { return .older }
+    return record.contentHash == stored.contentHash ? .repeat : .conflict
   }
 }
 
@@ -267,6 +333,15 @@ extension Connection {
       StoredRelayAdmission(
         rosterVersion: try row.integer(0), issuedAt: try row.integer(1), expiresAt: try row.integer(2),
         contentHash: try row.blob(3), object: try row.blob(4))
+    }
+  }
+
+  /// The order key of the record stored, read without its bytes.
+  func storedRelayAdmissionKey() throws -> RelayAdmissionKey? {
+    try row("SELECT roster_version, issued_at, content_hash FROM relay_admission WHERE slot = 1") { row in
+      RelayAdmissionKey(
+        rosterVersion: UInt64(clamping: try row.integer(0)), issuedAt: try row.integer(1),
+        contentHash: try row.blob(2))
     }
   }
 
