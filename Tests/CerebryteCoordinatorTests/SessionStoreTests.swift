@@ -477,6 +477,140 @@ private func brokenPadding(_ session: InitiatorSession) throws -> Data {
   #expect(log.closeReasons == ["evicted"])
 }
 
+/// A read the store took and has not answered: its request in flight.
+private func takeRequest(_ store: SessionStore, _ session: InitiatorSession) throws -> SessionExchange {
+  guard
+    case .request(_, let exchange) = try store.receive(
+      try session.seal(SessionRequest(method: "GET", path: "/jobs")), from: .direct)
+  else { throw SessionSceneError.unexpected("no request") }
+  return exchange
+}
+
+/// Whether `exchange` has been withdrawn, from now on.
+private func withdrawal(of exchange: SessionExchange) -> @Sendable () -> Bool {
+  let withdrawn = Mutex(false)
+  exchange.withdrawal.onWithdrawal { withdrawn.withLock { $0 = true } }
+  return { withdrawn.withLock { $0 } }
+}
+
+/// At its limit, a hello ends the identity's longest-idle session of those with no request in flight: one whose
+/// request is still being answered, as a claim waiting for work is, is spared however long ago its frame came, and its
+/// request is not withdrawn.
+@Test(.timeLimit(.minutes(1))) func atItsLimitAHelloSparesASessionWhoseRequestIsInFlight() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  var settings = SessionSettings()
+  settings.perIdentity = 2
+  let sessions = store(scene, settings, log: log)
+  let claiming = try openSession(sessions, scene)
+  let claim = try takeRequest(sessions, claiming)
+  let withdrawn = withdrawal(of: claim)
+  scene.clock.advance(by: 1)
+  let stale = try openSession(sessions, scene)
+  scene.clock.advance(by: 1)
+  _ = try openSession(sessions, scene)
+  #expect(log.closeReasons == ["evicted"])
+  #expect(log.lines("session_closed").first?["session_id"]?.description == stale.sessionID.description)
+  #expect(!withdrawn())
+  let answer = try sessions.respond(
+    SessionResponse(status: 200), to: claim, fallback: SessionResponse(status: 500))
+  #expect(try claiming.open(answer) == .response(SessionResponse(status: 200)))
+}
+
+/// At its limit with a request in flight in each of its sessions, a hello still ends the identity's longest-idle one,
+/// so the identity is never locked out by its own requests; the request of the session it ends is withdrawn.
+@Test(.timeLimit(.minutes(1))) func atItsLimitWithEveryRequestInFlightTheLongestIdleSessionIsEvicted() throws
+{
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  var settings = SessionSettings()
+  settings.perIdentity = 2
+  let sessions = store(scene, settings, log: log)
+  let older = try openSession(sessions, scene)
+  let olderRequest = try takeRequest(sessions, older)
+  let withdrawn = withdrawal(of: olderRequest)
+  scene.clock.advance(by: 1)
+  let newer = try openSession(sessions, scene)
+  let newerRequest = try takeRequest(sessions, newer)
+  scene.clock.advance(by: 1)
+  _ = try openSession(sessions, scene)
+  #expect(log.closeReasons == ["evicted"])
+  #expect(log.lines("session_closed").first?["session_id"]?.description == older.sessionID.description)
+  #expect(withdrawn())
+  #expect(throws: SessionRefusal.unknown) {
+    try sessions.respond(
+      SessionResponse(status: 200), to: olderRequest, fallback: SessionResponse(status: 500))
+  }
+  let answer = try sessions.respond(
+    SessionResponse(status: 200), to: newerRequest, fallback: SessionResponse(status: 500))
+  #expect(try newer.open(answer) == .response(SessionResponse(status: 200)))
+}
+
+/// How a request in flight ends.
+enum RequestEnd: String, CaseIterable, Sendable {
+  /// Its response is sealed, as a claim's is once its wait runs out or it is offered a job.
+  case answered
+  /// The response does not fit a frame, and the fallback is sealed instead.
+  case answeredWithFallback
+  /// Withdrawn as its connection closed or its task was canceled: its session is abandoned.
+  case abandoned
+  /// The peer's `close` arrives while it is answered.
+  case peerClosed
+  /// Its session passes its maximum age while it is answered.
+  case maximumAge
+}
+
+/// However its request ends, a session no longer counts as having one in flight: one still held is the longest-idle
+/// again, and the next hello at the limit ends it; one the end took with it is gone, and its request withdrawn.
+@Test(.timeLimit(.minutes(1)), arguments: RequestEnd.allCases)
+func aSessionWhoseRequestEndedHasNoneInFlight(end: RequestEnd) throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  var settings = SessionSettings()
+  settings.perIdentity = 2
+  settings.maximumAgeSeconds = 300
+  let sessions = store(scene, settings, log: log)
+  let session = try openSession(sessions, scene)
+  let request = try takeRequest(sessions, session)
+  let withdrawn = withdrawal(of: request)
+  switch end {
+  case .answered:
+    _ = try sessions.respond(
+      SessionResponse(status: 200), to: request, fallback: SessionResponse(status: 500))
+  case .answeredWithFallback:
+    let huge = SessionResponse(status: 200, contentType: "application/json", body: Data(count: 4 << 20))
+    _ = try sessions.respond(huge, to: request, fallback: SessionResponse(status: 500))
+  case .abandoned:
+    sessions.abandon(request)
+  case .peerClosed:
+    guard case .closed = try sessions.receive(try #require(session.close()), from: .direct) else {
+      throw SessionSceneError.unexpected("not closed")
+    }
+  case .maximumAge:
+    scene.clock.advance(by: 301)
+    sessions.sweep()
+  }
+  let ended: [String] =
+    switch end {
+    case .answered, .answeredWithFallback: []
+    case .abandoned: ["exchange_abandoned"]
+    case .peerClosed: ["peer_closed"]
+    case .maximumAge: ["max_age"]
+    }
+  #expect(log.closeReasons == ended, "\(end)")
+  scene.clock.advance(by: 1)
+  let newer = try openSession(sessions, scene)
+  scene.clock.advance(by: 1)
+  _ = try openSession(sessions, scene)
+  let held = ended.isEmpty
+  #expect(log.closeReasons == ended + (held ? ["evicted"] : []), "\(end)")
+  if held {
+    #expect(log.lines("session_closed").last?["session_id"]?.description == session.sessionID.description)
+  }
+  #expect(withdrawn() == !held, "\(end)")
+  #expect(try exchange(sessions, newer) == .response(SessionResponse(status: 200)), "\(end)")
+}
+
 /// No more sessions are held than the total limit, pending ones included, nor more pending than their own limit.
 @Test(.timeLimit(.minutes(1))) func helloesBeyondTheTotalOrPendingLimitAreRefused() throws {
   let scene = try SessionScene()

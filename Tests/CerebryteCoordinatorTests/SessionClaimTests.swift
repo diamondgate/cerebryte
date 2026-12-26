@@ -238,6 +238,20 @@ private struct SessionsServed {
   #expect(log.closeReasons.isEmpty)
 }
 
+/// Where a handler holds its request: `reached` once one is held, until ``open()``.
+private final class Gate: Sendable {
+  private let state = Mutex((reached: false, open: false))
+
+  var reached: Bool { state.withLock { $0.reached } }
+
+  func open() { state.withLock { $0.open = true } }
+
+  func pass() async throws {
+    state.withLock { $0.reached = true }
+    try await eventually { state.withLock { $0.open } }
+  }
+}
+
 /// One session per identity is refused as the application is made, with its range: a worker may hold a session for
 /// its claim beside one for its other requests.
 @Test(.timeLimit(.minutes(1))) func oneSessionPerIdentityIsRefusedAtStart() throws {
@@ -263,7 +277,8 @@ enum ClaimSessionEnd: String, CaseIterable, Sendable {
 
 /// A session that ends while a claim in it waits withdraws the claim, whatever ends it, so a job submitted after is
 /// never offered to it: it stays queued. The claim's frame is answered `session_unknown`. The sleeper never moves, so
-/// only the session's end can end the wait.
+/// only the session's end can end the wait. A hello ends the claim's session only when every other session of the
+/// identity has a request in flight too, here a read held until the hello is taken.
 @Test(.timeLimit(.minutes(1)), arguments: ClaimSessionEnd.allCases)
 func aSessionEndedWhileItsClaimWaitsWithdrawsTheClaim(end: ClaimSessionEnd) async throws {
   let scene = try await ServedScene()
@@ -274,6 +289,13 @@ func aSessionEndedWhileItsClaimWaitsWithdrawsTheClaim(end: ClaimSessionEnd) asyn
   settings.perIdentity = 2
   let served = try SessionsServed(scene, settings: settings)
   let (store, log) = (served.store, served.log)
+  let read = Gate()
+  let listJobs = try #require(served.handlers.match(.get, "/jobs")).handler
+  try served.handlers.record(
+    { request, body, metadata in
+      try await read.pass()
+      return try await listJobs(request, body, metadata)
+    }, for: RecordedHandlers.Route(method: .get, path: "/jobs"))
   try await Application(router: served.router).test(.router) { client in
     _ = try await queue.heartbeat(try fleet.heartbeat())
     await queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
@@ -288,8 +310,12 @@ func aSessionEndedWhileItsClaimWaitsWithdrawsTheClaim(end: ClaimSessionEnd) asyn
       store.sweep()
     case .evicted:
       fleet.clock.advance(by: 1)
+      let other = try await client.openSession(try scene.initiator(as: Fleet.mac))
+      let reading = Task { try await client.read("/jobs", in: other) }
+      try await eventually { read.reached }
       _ = try await client.openSession(try scene.initiator(as: Fleet.mac))
-      _ = try await client.openSession(try scene.initiator(as: Fleet.mac))
+      read.open()
+      #expect(try await value(of: reading) != nil)
     case .peerClosed:
       let close = try await client.post(
         "/sessions/frames", try #require(session.close()), mediaType: sessionFrameMediaType)
@@ -340,6 +366,82 @@ func aSessionEndedWhileItsClaimWaitsWithdrawsTheClaim(end: ClaimSessionEnd) asyn
     #expect(try JSONDecoder().decode(AssignmentBody.self, from: response.body).job_id == job.jobID)
   }
   #expect(log.closeReasons.isEmpty)
+}
+
+/// A worker that reopens its control session at its identity's least limit, the coordinator still holding the old one,
+/// ends that stale control session, not its claim session, though the claim's frame is the older: the claim waiting
+/// there is not withdrawn, and the job submitted after is offered to it in its session. The sleeper never moves, so
+/// only the job can end the wait.
+@Test(.timeLimit(.minutes(1))) func aReopenAtTheLimitEndsTheStaleControlSessionNotTheWaitingClaim()
+  async throws
+{
+  let scene = try await ServedScene()
+  let fleet = scene.fleet
+  let queue = scene.coordinator.queue
+  var settings = SessionSettings()
+  settings.perIdentity = 2
+  let served = try SessionsServed(scene, settings: settings)
+  let log = served.log
+  try await Application(router: served.router).test(.router) { client in
+    _ = try await queue.heartbeat(try fleet.heartbeat())
+    await queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
+    let claimSession = try await client.openSession(try scene.initiator(as: Fleet.mac))
+    let claim = try fleet.claim(waitSeconds: 20)
+    let claimed = Task { try await client.send(signed("POST", "/attempts/claim", claim), in: claimSession) }
+    try await eventually { await queue.waitingClaims == 1 }
+    fleet.clock.advance(by: 1)
+    let control = try await client.openSession(try scene.initiator(as: Fleet.mac))
+    #expect(
+      try await client.send(signed("POST", "/nodes/heartbeat", try fleet.heartbeat()), in: control)?.status
+        == 200)
+    fleet.clock.advance(by: 1)
+
+    _ = try await client.openSession(try scene.initiator(as: Fleet.mac))
+    #expect(log.closeReasons == ["evicted"])
+    #expect(log.lines("session_closed").first?["session_id"]?.description == control.sessionID.description)
+    #expect(await queue.waitingClaims == 1)
+    let stale = try await client.post(
+      "/sessions/frames", try #require(control.close()), mediaType: sessionFrameMediaType)
+    #expect(stale.problem?.reason == "session_unknown")
+
+    guard case .created(let job) = try await queue.submit(try fleet.jobSpec()) else {
+      throw CoordinatorTestError.notCreated
+    }
+    let response = try #require(try await value(of: claimed))
+    #expect(response.status == 200)
+    #expect(try JSONDecoder().decode(AssignmentBody.self, from: response.body).job_id == job.jobID)
+  }
+  #expect(log.closeReasons == ["evicted"])
+}
+
+/// A claim answered once its wait runs out no longer holds its session: the next hello at the limit ends it as the
+/// longest-idle session.
+@Test(.timeLimit(.minutes(1))) func aClaimWhoseWaitRanOutLeavesItsSessionEvictable() async throws {
+  let scene = try await ServedScene()
+  let fleet = scene.fleet
+  let queue = scene.coordinator.queue
+  var settings = SessionSettings()
+  settings.perIdentity = 2
+  let served = try SessionsServed(scene, settings: settings)
+  let log = served.log
+  try await Application(router: served.router).test(.router) { client in
+    _ = try await queue.heartbeat(try fleet.heartbeat())
+    await queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
+    let claimSession = try await client.openSession(try scene.initiator(as: Fleet.mac))
+    #expect(
+      try await client.send(
+        signed("POST", "/attempts/claim", try fleet.claim(waitSeconds: 0)), in: claimSession)?
+        .status == 204)
+    fleet.clock.advance(by: 1)
+    let control = try await client.openSession(try scene.initiator(as: Fleet.mac))
+    fleet.clock.advance(by: 1)
+
+    _ = try await client.openSession(try scene.initiator(as: Fleet.mac))
+    #expect(log.closeReasons == ["evicted"])
+    #expect(
+      log.lines("session_closed").first?["session_id"]?.description == claimSession.sessionID.description)
+    #expect(try await client.read("/jobs", in: control) != nil)
+  }
 }
 
 /// A session that ends after a claim's frame opened but before the store holds the claim as in flight leaves no
