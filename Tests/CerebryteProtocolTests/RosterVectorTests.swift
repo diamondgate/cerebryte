@@ -294,6 +294,7 @@ struct RosterVectorGenerator {
       try RosterVectorGenerator().anchoredFile { try $0.repositoryScopeCases($1) },
       try RosterVectorGenerator().anchoredFile { try $0.repositoryPrefixCases($1) },
       try RosterVectorGenerator().anchoredFile { try $0.relayCases($1) },
+      try RosterVectorGenerator().anchoredFile { try $0.relayRecordCases($1) },
     ]
   }
 
@@ -676,6 +677,167 @@ struct RosterVectorGenerator {
           "A node marked client whose identity key is the vault node's: its mark is checked before its keys, so",
           "before the relay record and anything after the identities.",
         ].joined(separator: " ")
+      ) { $0.identities.append(identity("worker-1", .node, fleet.vaultNode, relay: [.client])) },
+    ]
+  }
+
+  /// Relay marks need the roster's relay record: added after the relay group, so a group of its own.
+  private func relayRecordCases(_ objects: VectorObjects) throws -> [VectorCase] {
+    let record = RosterRelay(id: "8d3b6f1e0a2c4e7f9b5d1c3a7e0f2b64", origins: ["https://relay.example.com"])
+    func single(_ name: String, _ description: String, _ document: RosterDocument, _ expect: String) throws
+      -> VectorCase
+    {
+      VectorCase(
+        name: name, description: description,
+        steps: [try objects.step(name, try signed(document, rosterVersion: 0), expect)])
+    }
+    func markedRoute(_ document: inout RosterDocument) {
+      document.identities.append(identity("worker-1", .node, fleet.worker, relay: [.route]))
+    }
+    // An identity of a kind each use is allowed on, marked with it.
+    let uses: [(String, (inout RosterDocument) -> Void)] = [
+      (
+        "client",
+        { $0.identities.append(identity("laptop", .operatorDevice, fleet.operatorKey, relay: [.client])) }
+      ),
+      ("route", markedRoute),
+      ("push", { $0.identities[0].relay = [.push] }),
+    ]
+    let perUse = try uses.flatMap { use, mark in
+      [
+        try single(
+          "relay-record-missing-for-\(use)", "An identity marked \(use) in a roster with no relay record.",
+          genesis(mark), "invalid_relay_use"),
+        try single(
+          "relay-record-present-for-\(use)", "The same identity marked \(use), beside a relay record.",
+          genesis {
+            mark(&$0)
+            $0.relay = record
+          }, "accepted"),
+      ]
+    }
+    func markEveryUse(_ document: inout RosterDocument) {
+      for (_, mark) in uses { mark(&document) }
+    }
+    let marked = try signed(
+      genesis {
+        markEveryUse(&$0)
+        $0.relay = record
+      }, rosterVersion: 0)
+    return try perUse + [
+      VectorCase(
+        name: "relay-record-dropped-marks-kept",
+        description: [
+          "Version 1 has a relay record and a mark of each use; version 2 drops the record and keeps every",
+          "mark.",
+        ].joined(separator: " "),
+        steps: [
+          try objects.step("relay-record-marked-genesis", marked, "accepted"),
+          try objects.step(
+            "relay-record-dropped-marks-kept",
+            try signed(try next(after: marked) { markEveryUse(&$0) }, rosterVersion: 1), "invalid_relay_use"),
+        ]),
+      VectorCase(
+        name: "relay-record-dropped-marks-cleared",
+        description: [
+          "Version 1 has a relay record and a mark of each use; version 2 drops the record and clears every",
+          "mark.",
+        ].joined(separator: " "),
+        steps: [
+          try objects.step("relay-record-marked-genesis", marked, "accepted"),
+          try objects.step(
+            "relay-record-dropped-marks-cleared",
+            try signed(
+              try next(after: marked) {
+                markEveryUse(&$0)
+                for index in $0.identities.indices { $0.identities[index].relay = nil }
+              }, rosterVersion: 1),
+            "accepted"),
+        ]),
+      single(
+        "relay-record-missing-and-earlier-fault",
+        [
+          "The vault node with a label of two words, then a node marked route, in a roster with no relay record:",
+          "the earlier identity is checked first.",
+        ].joined(separator: " "),
+        genesis {
+          $0.identities[0].labels = ["two words"]
+          markedRoute(&$0)
+        }, "invalid_name"),
+      single(
+        "relay-record-missing-and-later-fault",
+        [
+          "A node marked route, then an operator-device with a label of two words, in a roster with no relay",
+          "record: the marked identity is refused first.",
+        ].joined(separator: " "),
+        genesis {
+          markedRoute(&$0)
+          var laptop = identity("laptop", .operatorDevice, fleet.operatorKey)
+          laptop.labels = ["two words"]
+          $0.identities.append(laptop)
+        }, "invalid_relay_use"),
+      single(
+        "relay-record-malformed-beside-mark",
+        [
+          "A node marked route beside a relay record whose origin has port 443: a record that is there carries",
+          "the marks, and is refused as itself.",
+        ].joined(separator: " "),
+        genesis {
+          markedRoute(&$0)
+          $0.relay = RosterRelay(id: record.id, origins: ["https://relay.example.com:443"])
+        }, "invalid_relay"),
+      single(
+        "relay-record-present-and-mark-fault",
+        "The vault node marked route, beside a relay record: a mark's own rules hold with the record there.",
+        genesis {
+          $0.identities[0].relay = [.route]
+          $0.relay = record
+        }, "invalid_relay_use"),
+    ] + markFaultsBeside(record, objects)
+  }
+
+  /// The relay group's mark faults again, each beside a relay record, so that each is refused by the mark's own
+  /// rules rather than by the record rule alone. The vault node marked route is
+  /// `relay-record-present-and-mark-fault`.
+  private func markFaultsBeside(_ record: RosterRelay, _ objects: VectorObjects) throws -> [VectorCase] {
+    func beside(_ name: String, _ description: String, _ change: (inout RosterDocument) -> Void) throws
+      -> VectorCase
+    {
+      let name = "relay-record-present-and-" + name
+      return VectorCase(
+        name: name, description: description + ", beside a relay record.",
+        steps: [
+          try objects.step(
+            name,
+            try signed(
+              genesis {
+                change(&$0)
+                $0.relay = record
+              }, rosterVersion: 0), "invalid_relay_use")
+        ])
+    }
+    func worker(_ uses: [RelayUse]) -> (inout RosterDocument) -> Void {
+      { $0.identities.append(identity("worker-1", .node, fleet.worker, relay: uses)) }
+    }
+    return try [
+      beside("uses-empty", "A node whose relay mark is an empty list", worker([])),
+      beside(
+        "uses-out-of-order", "A node whose relay mark lists push before route", worker([.push, .route])),
+      beside("uses-duplicate", "A node whose relay mark lists push twice", worker([.push, .push])),
+      beside("client-on-agent", "An agent marked client") {
+        $0.identities.append(identity("agent-1", .agent, fleet.operatorKey, relay: [.client]))
+      },
+      beside("client-on-node", "A node marked client", worker([.client])),
+      beside("push-on-agent", "An agent marked push") {
+        $0.identities.append(identity("agent-1", .agent, fleet.operatorKey, relay: [.push]))
+      },
+      beside("route-on-operator-device", "An operator-device marked route") {
+        $0.identities.append(identity("laptop", .operatorDevice, fleet.operatorKey, relay: [.route]))
+      },
+      beside("push-on-console", "The console marked push") { $0.identities[1].relay = [.push] },
+      beside(
+        "mark-and-key-faults",
+        "A node marked client whose identity key is the vault node's: its mark is checked before its keys"
       ) { $0.identities.append(identity("worker-1", .node, fleet.vaultNode, relay: [.client])) },
     ]
   }
