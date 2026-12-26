@@ -222,8 +222,10 @@ jobs:
           SHARD_INDEX: ${{ strategy.job-index }}
           SHARD_TOTAL: ${{ strategy.job-total }}
           # Swift Testing otherwise starts every test of the shard at once, and their synchronous work queues on the
-          # runner's 3-thread pool, so no test ends until that first round drains: 15 to 43 s of silence that fails
-          # unrelated 30 s waits (#209). Experimental: its effect on the runner is measured in the PR that adds it.
+          # runner's 3-thread pool, so no test ends until that first round drains. On main that was 21 to 29 s from
+          # the first test's start to the first result, which fails unrelated 30 s waits (#209); with at most 12
+          # tests at once it was 1 to 6 s, and the shards took as long. The variable is experimental: if a toolchain
+          # drops it, that silence returns, as the shard's timing shows.
           SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: "12"
         run: |
           shard=$((SHARD_INDEX + 1))
