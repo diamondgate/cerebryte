@@ -131,7 +131,7 @@ extension Operations.reportAttemptResult.Input.Path {
   }
 }
 
-/// Whether the coordinator's last request went unanswered, shared by every request.
+/// Whether the coordinator's last request went unanswered, shared by every request of the session that holds it.
 final class Outage: Sendable {
   private let unanswered = Mutex(false)
 
