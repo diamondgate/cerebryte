@@ -12,8 +12,8 @@ import Testing
 
 // A hello through a relay is held only for an identity whose roster entry is marked `client`; any other is refused
 // `relay_not_allowed` once its signatures verified, it was recorded against replay and it was charged
-// (docs/spec/session.md, "Origin"). The test roster marks the laptop `client` (``SessionScene``) and has no `relay`
-// record; the phone, a client device, has no mark, and a node may carry only `route` and `push`.
+// (docs/spec/session.md, "Origin"). The test roster marks the laptop `client` (``SessionScene``) beside the `relay`
+// record every mark needs; the phone, a client device, has no mark, and a node may carry only `route` and `push`.
 
 private func store(
   _ scene: SessionScene, _ settings: SessionSettings = SessionSettings(), handshakesPerMinute: Int64? = nil,
