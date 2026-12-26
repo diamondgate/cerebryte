@@ -170,6 +170,7 @@ public struct RosterCheckpointVerifier: Sendable {
     time: TimeRule
   ) throws(RosterCheckpointRejection) -> CheckedCheckpoint {
     guard current.acceptedUnderDevelopmentKey == (developmentKey != nil) else { throw .trustModeMismatch }
+    let signers = AuthoritySigners(roster: current, developmentKey: developmentKey)
     let verifier = SignedObjectVerifier(
       policy: VerifierPolicy(
         fleetID: fleetID, audiences: [RosterVerifier.audience],
@@ -179,19 +180,13 @@ public struct RosterCheckpointVerifier: Sendable {
     let checked: CheckedObject
     do {
       checked = try verifier.check(
-        encoded, expecting: .rosterCheckpoint,
-        signers: AuthoritySigners(roster: current, developmentKey: developmentKey),
-        highestEpochSeen: highestEpochSeen, presenceMayBeAnotherSigner: false, replay: replay, time: time)
+        encoded, expecting: .rosterCheckpoint, signers: signers, highestEpochSeen: highestEpochSeen,
+        presenceMayBeAnotherSigner: false, replay: replay, time: time)
     } catch {
       throw .object(error)
     }
     let header = checked.object.header
-    guard header.presenceSigner == nil else { throw .signersNotAuthorized }
-    switch (header.signer, developmentKey) {
-    case (.developmentKey, .some): break
-    case (.rosterKey(let id), .none) where current.document.vaultNodes.contains(id): break
-    default: throw .signersNotAuthorized
-    }
+    guard signers.isAuthoritySigned(header) else { throw .signersNotAuthorized }
     let body: CheckpointBody
     do {
       body = try StrictJSONBody.decode(CheckpointBody.self, from: checked.object.body)
@@ -242,6 +237,18 @@ package struct AuthoritySigners: SignerDirectory {
     guard case .developmentKey = reference else { return roster.entry(for: reference) }
     return developmentKey.map {
       DirectoryEntry(identityKey: $0, presenceKey: nil, isActive: true, expiresAt: nil)
+    }
+  }
+
+  /// Whether `header` is signed as a checkpoint is: one identity signature and no presence signature, by a vault node
+  /// of the roster under production trust, or by the development key under development trust. Its signatures are
+  /// already verified against this directory.
+  package func isAuthoritySigned(_ header: SignedObjectHeader) -> Bool {
+    guard header.presenceSigner == nil else { return false }
+    switch (header.signer, developmentKey) {
+    case (.developmentKey, .some): return true
+    case (.rosterKey(let id), .none): return roster.document.vaultNodes.contains(id)
+    default: return false
     }
   }
 }

@@ -244,6 +244,10 @@ struct VectorCase: Codable {
   var heldIssuedAt: Int64? = nil
   /// Sealed-box vectors only: who opens the case's boxes, and how.
   var opening: VectorOpening? = nil
+  /// Relay admission vectors only: the roster the case runs against, in place of the last of its trust's chain.
+  var roster: String? = nil
+  /// Relay admission vectors only: the object whose record is held after the steps.
+  var held: String? = nil
 
   enum CodingKeys: String, CodingKey {
     case name, description, steps
@@ -251,7 +255,7 @@ struct VectorCase: Codable {
     case engineVersion = "engine_version"
     case trust
     case heldIssuedAt = "held_issued_at"
-    case opening
+    case opening, roster, held
   }
 }
 
@@ -268,11 +272,13 @@ struct VectorStep: Codable {
   var plaintext: String? = nil
   /// Roster vectors only: the versions an `engine_too_old` step's refusal names.
   var detail: VectorEngineDetail? = nil
+  /// Relay admission vectors only: for a refused step, whether it raises an alert.
+  var alert: Bool? = nil
 
   enum CodingKeys: String, CodingKey {
     case object, expect
     case contentHash = "content_hash"
-    case now, plaintext, detail
+    case now, plaintext, detail, alert
   }
 }
 
@@ -291,7 +297,9 @@ final class VectorObjects {
   private(set) var byName: [String: String] = [:]
   private var names: [Data: String] = [:]
 
-  func step(_ name: String, _ object: Data, _ expect: String, now: Int64? = nil) throws -> VectorStep {
+  func step(
+    _ name: String, _ object: Data, _ expect: String, now: Int64? = nil, alert: Bool? = nil
+  ) throws -> VectorStep {
     let stored: String
     if let existing = names[object] {
       stored = existing
@@ -302,7 +310,7 @@ final class VectorObjects {
       stored = name
     }
     let contentHash = expect == "accepted" ? try SignedObject(parsing: object).contentHash.hex : nil
-    return VectorStep(object: stored, expect: expect, contentHash: contentHash, now: now)
+    return VectorStep(object: stored, expect: expect, contentHash: contentHash, now: now, alert: alert)
   }
 }
 

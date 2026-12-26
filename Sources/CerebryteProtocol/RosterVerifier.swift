@@ -781,7 +781,7 @@ extension RelayUse {
 /// Whether every object key in `value` also appears at the same place in `known`.
 extension RosterIdentity {
   /// Active status and not past its expiry, if any, at `now` (Unix seconds).
-  fileprivate func isActive(at now: Int64) -> Bool {
+  package func isActive(at now: Int64) -> Bool {
     status == .active && (expires.map { now <= $0 } ?? true)
   }
 }
