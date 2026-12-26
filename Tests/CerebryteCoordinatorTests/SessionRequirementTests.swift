@@ -16,14 +16,14 @@ import Testing
 @testable import CerebryteCoordinator
 @testable import CerebryteQueue
 
-// Sessions are always required (docs/spec/session.md, "Use"): each read, and each signed operation but four, is refused
-// outside a session from its operation, before its body is read. The four exceptions, the session operations,
+// Sessions are always required (docs/spec/session.md, "Use"): each read, and each signed operation but five, is refused
+// outside a session from its operation, before its body is read. The five exceptions, the session operations,
 // enrollment and the health check are answered outside a session.
 
 /// The signed operations answered outside a session as well as inside one: the directory read, and the authority's
-/// roster, roster checkpoint and clock reset.
+/// roster, roster checkpoint, clock reset and relay admission record.
 private let answeredOutside: Set<String> = [
-  "readDirectory", "publishRoster", "publishRosterCheckpoint", "publishClockReset",
+  "readDirectory", "publishRoster", "publishRosterCheckpoint", "publishClockReset", "publishRelayAdmission",
 ]
 
 /// The signed operations refused outside a session, from their operation.
@@ -46,10 +46,12 @@ private let neverInASession: Set<String> = [
   "getEnrollmentResponse", "getHealth",
 ]
 
-/// The operations answered only from the direct listener, never through a relay: enrollment's.
+/// The operations answered only from the direct listener, never through a relay: enrollment's, and the relay admission
+/// record, which says whom the relay admits.
 private let directOnly: Set<String> = [
   "getEnrollmentAuthority", "publishEnrollmentPrekey", "openEnrollmentToken", "submitEnrollmentRequest",
   "listPendingEnrollmentRequests", "storeEnrollmentResponse", "getEnrollmentResponse",
+  "publishRelayAdmission",
 ]
 
 /// The media type `operation`'s request takes, so that its request reaches its handler; nil for a read.
@@ -365,7 +367,7 @@ func onADirectListenerOnlyTheDecidedOperationsAreAnsweredOutsideASession() async
 /// A request the coordinator's own listener takes arrives as the direct listener's, through the router the coordinator
 /// serves: outside a session, each operation a relay could not ask there (the signed exceptions and enrollment) is
 /// answered, never refused `transport_not_allowed`; inside a session the listener opened, an operation a relay may not
-/// carry is refused only as one no session carries.
+/// carry is refused only as one no session carries, or answered, as the relay admission record is.
 @Test(.timeLimit(.minutes(1))) func theDirectListenersRequestsArriveAsDirect() async throws {
   let scene = try await ServedScene()
   let relayed = RecordedHandlers.routes.filter { !$0.value.admits(from: .relay, inSession: false) }
@@ -387,10 +389,13 @@ func onADirectListenerOnlyTheDecidedOperationsAreAnsweredOutsideASession() async
         contentType: mediaType(of: route, rule.operation),
         body: Data(route.method == .get ? [] : Array("not a signed object".utf8)))
       let inside = try #require(try await client.send(request, in: session), "\(rule.operation)")
+      let reason = (try? JSONDecoder().decode(Problem.self, from: inside.body))?.reason
       #expect(inside.status == 400, "\(rule.operation)")
-      #expect(
-        (try? JSONDecoder().decode(Problem.self, from: inside.body))?.reason == "session_not_allowed",
-        "\(rule.operation)")
+      if rule.use == .never {
+        #expect(reason == "session_not_allowed", "\(rule.operation)")
+      } else {
+        #expect(reason != "session_not_allowed" && reason != "transport_not_allowed", "\(rule.operation)")
+      }
     }
     #expect(try await client.read("/jobs", in: session)?.status == 200)
   }

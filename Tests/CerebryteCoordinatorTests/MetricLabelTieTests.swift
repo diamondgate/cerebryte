@@ -44,6 +44,8 @@ struct MetricLabelTieTests {
       "QueueRejection": everyQueueRejection.map(\.reason),
       "RosterRejection": everyRosterRejection.map(\.reason),
       "RosterCheckpointRejection": everyCheckpointRejection.map(\.reason),
+      "RelayAdmissionRejection": everyRelayAdmissionRejection.map(\.reason),
+      "RelayAdmissionLoad": [JobQueue.storedColumnsDisagree],
       "PrekeyRejection": everyPrekeyRejection.map(\.reason),
       "ClockResetRejection": everyClockResetRejection.map(\.reason),
       "ClockResetRefusal": ClockResetRefusal.allCases.map(\.rawValue),
@@ -69,6 +71,7 @@ struct MetricLabelTieTests {
     #expect(Set(everyQueueRejection.map(caseName)).count == everyQueueRejection.count)
     #expect(Set(everyRosterRejection.map(caseName)).count == everyRosterRejection.count)
     #expect(Set(everyCheckpointRejection.map(caseName)).count == everyCheckpointRejection.count)
+    #expect(Set(everyRelayAdmissionRejection.map(caseName)).count == everyRelayAdmissionRejection.count)
     #expect(Set(everyPrekeyRejection.map(caseName)).count == everyPrekeyRejection.count)
     #expect(Set(everyClockResetRejection.map(caseName)).count == everyClockResetRejection.count)
     #expect(Set(everyAuthorityRejection.map(caseName)).count == everyAuthorityRejection.count)

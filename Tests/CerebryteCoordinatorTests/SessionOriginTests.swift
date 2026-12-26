@@ -147,8 +147,10 @@ func aFrameFromAnotherOriginIsAnsweredAsOneOfNoSession(opened origin: RequestOri
 }
 
 /// In a relayed session, each operation a relay may not carry is refused 400 `transport_not_allowed`, before anything
-/// of it runs, and the session goes on; in a direct one, none is. Every such operation the coordinator compiles in is
-/// tried, so the guard `everyOperationARelayMayNotCarryIsRefusedOnTheRelay` holds for what the dispatcher does.
+/// of it runs, and the session goes on; in a direct one, none is: one a session never carries is refused
+/// `session_not_allowed`, and the relay admission record, which a session may carry, is answered. Every such operation
+/// the coordinator compiles in is tried, so the guard `everyOperationARelayMayNotCarryIsRefusedOnTheRelay` holds for
+/// what the dispatcher does.
 @Test(.timeLimit(.minutes(1)))
 func inARelayedSessionEachOperationARelayMayNotCarryIsRefusedAndTheSessionGoesOn() async throws {
   let scene = try await ServedScene()
@@ -167,9 +169,17 @@ func inARelayedSessionEachOperationARelayMayNotCarryIsRefusedAndTheSessionGoesOn
         let response = try #require(
           try await arriving(on: origin) { try await client.send(request, in: session) }, "\(rule.operation)")
         #expect(response.status == 400, "\(origin) \(rule.operation)")
-        #expect(
-          response.reason == (origin == .relay ? "transport_not_allowed" : "session_not_allowed"),
-          "\(origin) \(rule.operation)")
+        switch (origin, rule.use) {
+        case (.relay, _):
+          #expect(response.reason == "transport_not_allowed", "\(origin) \(rule.operation)")
+        case (.direct, .never):
+          #expect(response.reason == "session_not_allowed", "\(origin) \(rule.operation)")
+        case (.direct, _):
+          // Answered, and refused for its body, a directory request, never for where it came from.
+          #expect(
+            !["transport_not_allowed", "session_not_allowed"].contains(response.reason),
+            "\(origin) \(rule.operation)")
+        }
         let read = try await arriving(on: origin) { try await client.read("/jobs", in: session) }
         #expect(read?.status == 200, "\(origin) \(rule.operation)")
       }
@@ -225,8 +235,13 @@ func inARelayedSessionEachOperationARelayMayNotCarryIsRefusedAndTheSessionGoesOn
   let served = try ServedFromBothOrigins(scene)
   // In this order: the checkpoint is of the roster published before it.
   let optional = ["readDirectory", "publishRoster", "publishRosterCheckpoint", "publishClockReset"]
+  // The relay admission record is `optional` too, but `direct`, so never through a relay, in a session or not
+  // (`theRelayAdmissionRecordIsAnsweredDirectBothWaysAndRefusedOnTheRelayBothWays`).
   #expect(
-    Set(optional) == Set(RecordedHandlers.routes.values.filter { $0.use == .optional }.map(\.operation)))
+    Set(optional)
+      == Set(
+        RecordedHandlers.routes.values.filter { $0.use == .optional && $0.transport == .any }
+          .map(\.operation)))
   @Sendable func request(for operation: String) throws -> SessionRequest {
     switch operation {
     case "readDirectory": signed("POST", "/directory", try fleet.directoryRequest(rosterVersion: 2))
@@ -257,4 +272,44 @@ func inARelayedSessionEachOperationARelayMayNotCarryIsRefusedAndTheSessionGoesOn
       #expect(response.status == 200, "\(operation) \(response.reason ?? "")")
     }
   }
+}
+
+/// The relay admission record says whom the relay admits, so it is `direct`: answered on the direct listener in a
+/// session and outside one, and refused 400 `transport_not_allowed` through a relay in a session and outside one,
+/// before anything of it runs.
+@Test(.timeLimit(.minutes(1)))
+func theRelayAdmissionRecordIsAnsweredDirectBothWaysAndRefusedOnTheRelayBothWays() async throws {
+  let scene = try await ServedScene()
+  let served = try ServedFromBothOrigins(scene)
+  let roster = try scene.held.roster
+  let first = try scene.fleet.relayAdmission(of: roster)
+  let second = try scene.fleet.relayAdmission(of: roster, issuedAt: Fleet.start + 1)
+  try await served.test { client in
+    let relayed = try await arriving(on: .relay) { try await client.openSession(try scene.initiator()) }
+    let direct = try await arriving(on: .direct) { try await client.openSession(try scene.initiator()) }
+    for record in [first, second] {
+      let outside = try await arriving(on: .relay) { try await client.put("/relay/admission", record) }
+      #expect(outside.status == .badRequest)
+      #expect(outside.problem?.reason == "transport_not_allowed")
+      let inside = try #require(
+        try await arriving(on: .relay) {
+          try await client.send(signed("PUT", "/relay/admission", record), in: relayed)
+        })
+      #expect(inside.status == 400)
+      #expect(inside.reason == "transport_not_allowed")
+    }
+    #expect(await scene.coordinator.queue.heldRelayAdmission() == nil)
+    let outside = try await arriving(on: .direct) { try await client.put("/relay/admission", first) }
+    #expect(outside.status == .ok)
+    #expect(await scene.coordinator.queue.heldRelayAdmission() == first)
+    let inside = try #require(
+      try await arriving(on: .direct) {
+        try await client.send(signed("PUT", "/relay/admission", second), in: direct)
+      })
+    #expect(inside.status == 200)
+    #expect(await scene.coordinator.queue.heldRelayAdmission() == second)
+  }
+  #expect(
+    scene.coordinator.queue.metrics.value(
+      MetricCatalog.transportRefusalsTotal, ["operation": "publishRelayAdmission"]) == 4)
 }

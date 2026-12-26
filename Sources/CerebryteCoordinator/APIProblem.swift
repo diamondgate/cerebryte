@@ -83,6 +83,7 @@ enum APIProblem: Error {
     case .queue(.object(let rejection)): Self.status(of: rejection)
     case .queue(.roster(let rejection)): Self.status(of: rejection)
     case .queue(.checkpoint(let rejection)): Self.status(of: rejection)
+    case .queue(.relayAdmission(let rejection)): Self.status(of: rejection)
     case .queue(.prekey(let rejection)): Self.status(of: rejection)
     case .queue(.enrollmentPrekey(let rejection)): Self.status(of: rejection)
     case .queue(.body), .queue(.invalidBody), .queue(.sealedPayload), .queue(.pathBodyMismatch),
@@ -179,6 +180,21 @@ enum APIProblem: Error {
     case .body, .invalidRosterHash: 400
     case .trustModeMismatch, .signersNotAuthorized: 403
     case .rosterNotCurrent, .rosterMismatch: 409
+    }
+  }
+
+  /// As docs/spec/relay.md, "Admission", gives them: the body 400; the trust mode and the signers 403; the roster,
+  /// the list and the record held 409. A request over its size limit is refused 413 before any of these.
+  private static func status(of rejection: RelayAdmissionRejection) -> Int {
+    switch rejection {
+    case .object(let rejection): status(of: rejection)
+    case .trustModeMismatch, .signersNotAuthorized: 403
+    case .body, .bodyTooLarge, .tooManyIdentities, .invalidName, .duplicateName, .identitiesNotSorted,
+      .malformedKey, .invalidRelayUse:
+      400
+    case .noRelay, .rosterNotCurrent, .rosterMismatch, .admissionMismatch, .admissionConflict,
+      .staleAdmission:
+      409
     }
   }
 

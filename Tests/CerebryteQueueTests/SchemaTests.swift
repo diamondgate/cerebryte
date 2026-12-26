@@ -27,7 +27,8 @@ import Testing
       "table enrollment_requests", "table enrollment_tokens", "table job_events", "table job_recipients",
       "table job_refusals", "table jobs", "table node_events", "table node_prekeys",
       "table node_request_floors",
-      "table node_request_high_water", "table nodes", "table replay_entries", "table roster_checkpoint",
+      "table node_request_high_water", "table nodes", "table relay_admission", "table replay_entries",
+      "table roster_checkpoint",
       "table rosters", "table scheduling_policy_events", "table scheduling_tunings",
       "table schema_migrations",
       "trigger attempts_ended_are_final", "trigger attempts_no_replace",
@@ -82,6 +83,7 @@ import Testing
       "9 ae29fcc3de3e512e5d167d1e00e3057421fb5732c6501760a235ee253e4ff3d7",
       "10 4d6b18a6b3a1dba480be3e17c170894ac7af47211c06271b4673e7d067fcfdad",
       "11 ab580c0f8cf41ea43e0c5950c43442b01262ab27edaea04e9e51f27ff083ba23",
+      "12 436c1e5e99cd88e864618f514bbba9d3fb5ed4281f8d927d77296a750325154d",
     ])
 }
 
@@ -207,7 +209,7 @@ private let fourteenDays: Int64 = 14 * 86_400
         ALTER TABLE attempts DROP COLUMN refused_seconds; DROP TABLE clock_reset_reports; DROP TABLE clock_resets;
         DROP TABLE node_request_floors; DROP TABLE node_request_high_water; DROP TRIGGER jobs_no_replace;
         DROP TRIGGER jobs_no_replacing_update; DROP TRIGGER attempts_no_replace;
-        DROP TRIGGER attempts_no_replacing_update
+        DROP TRIGGER attempts_no_replacing_update; DROP TABLE relay_admission
         """)
       try connection.run(
         """
@@ -301,7 +303,7 @@ private func schema(of database: Database) throws -> [String] {
         "table clock_reset_reports", "table clock_resets", "table coordinator_identity",
         "table enrollment_prekey",
         "table enrollment_requests", "table enrollment_tokens", "table job_recipients", "table node_prekeys",
-        "table node_request_floors", "table node_request_high_water",
+        "table node_request_floors", "table node_request_high_water", "table relay_admission",
         "table roster_checkpoint", "table rosters", "trigger attempts_no_replace",
         "trigger attempts_no_replacing_update", "trigger clock_events_no_delete",
         "trigger clock_events_no_replace", "trigger clock_events_no_update",
@@ -323,7 +325,8 @@ private func schema(of database: Database) throws -> [String] {
         "trigger rosters_chain", "trigger rosters_no_delete", "trigger rosters_no_replace",
         "trigger rosters_no_update", "trigger scheduling_policy_events_no_replace",
         "trigger scheduling_tunings_no_replace", "clock 1", "queue 4",
-        "queue 5", "queue 6", "queue 7", "queue 8", "queue 9", "queue 10", "queue 11", "request_floor 1",
+        "queue 5", "queue 6", "queue 7", "queue 8", "queue 9", "queue 10", "queue 11", "queue 12",
+        "request_floor 1",
         "roster 1", "roster 2",
       ])
   let queue = JobQueue(

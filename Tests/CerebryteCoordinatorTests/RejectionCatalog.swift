@@ -26,6 +26,13 @@ let everyCheckpointRejection: [RosterCheckpointRejection] = [
   .rosterNotCurrent, .rosterMismatch,
 ]
 
+let everyRelayAdmissionRejection: [RelayAdmissionRejection] = [
+  .object(.expired), .trustModeMismatch, .noRelay, .signersNotAuthorized, .bodyTooLarge,
+  .body(.malformedBody), .tooManyIdentities, .invalidName, .duplicateName, .identitiesNotSorted,
+  .malformedKey, .invalidRelayUse, .rosterNotCurrent, .rosterMismatch, .admissionMismatch, .admissionConflict,
+  .staleAdmission,
+]
+
 let everyClockResetRejection: [ClockResetRejection] = [
   .object(.expired), .trustModeMismatch, .signersNotAuthorized, .body(.malformedBody), .invalidBody,
 ]
@@ -61,7 +68,8 @@ let everyQueueRejection: [QueueRejection] = [
   .storeUnavailable, .invalidQuery("x"), .settingNotTunable("x"), .tuningOutOfBounds("x"),
   .invalidTuning("x"),
   .tuningChainBroken, .rosterChanged(checked: 1, current: 2), .roster(.chainBroken),
-  .rosterOutOfOrder(basedOn: 1, current: 2), .checkpoint(.rosterMismatch), .prekey(.invalidPublicKey),
+  .rosterOutOfOrder(basedOn: 1, current: 2), .checkpoint(.rosterMismatch), .relayAdmission(.staleAdmission),
+  .prekey(.invalidPublicKey),
   .sealedPayload(.notSealed), .signersNotAuthorized, .enrollmentPrekey(.invalidConsole),
   .enrollmentRequest(.invalidProof), .tokenNotOpen, .tokenUsed, .clockReset(.invalidBody),
   .resetPredatesCoordinatorReset, .rateLimited(retryAfterSeconds: 1), .verificationBusy,
@@ -108,6 +116,7 @@ func caseName(_ value: QueueRejection) -> String {
   case .roster: "roster"
   case .rosterOutOfOrder: "rosterOutOfOrder"
   case .checkpoint: "checkpoint"
+  case .relayAdmission: "relayAdmission"
   case .prekey: "prekey"
   case .sealedPayload: "sealedPayload"
   case .signersNotAuthorized: "signersNotAuthorized"
@@ -178,6 +187,28 @@ func caseName(_ value: RosterCheckpointRejection) -> String {
   case .invalidRosterHash: "invalidRosterHash"
   case .rosterNotCurrent: "rosterNotCurrent"
   case .rosterMismatch: "rosterMismatch"
+  }
+}
+
+func caseName(_ value: RelayAdmissionRejection) -> String {
+  switch value {
+  case .object: "object"
+  case .trustModeMismatch: "trustModeMismatch"
+  case .noRelay: "noRelay"
+  case .signersNotAuthorized: "signersNotAuthorized"
+  case .bodyTooLarge: "bodyTooLarge"
+  case .body: "body"
+  case .tooManyIdentities: "tooManyIdentities"
+  case .invalidName: "invalidName"
+  case .duplicateName: "duplicateName"
+  case .identitiesNotSorted: "identitiesNotSorted"
+  case .malformedKey: "malformedKey"
+  case .invalidRelayUse: "invalidRelayUse"
+  case .rosterNotCurrent: "rosterNotCurrent"
+  case .rosterMismatch: "rosterMismatch"
+  case .admissionMismatch: "admissionMismatch"
+  case .admissionConflict: "admissionConflict"
+  case .staleAdmission: "staleAdmission"
   }
 }
 

@@ -8,9 +8,10 @@ enum SessionUse: String, Sendable {
   /// ones. Outside a session each is refused from its route, before its body is read (``SessionRequirement``); a read
   /// is refused again for want of a reader (``RequestPrincipal``).
   case required
-  /// Inside a session or outside it: the four signed requests a client sends before it can hold a session, or whose
-  /// signer can hold none: the directory read, and the authority's roster, roster checkpoint and clock reset. Each
-  /// authenticates itself either way. Through a relay, only inside a session (``SessionRoute/admits(from:inSession:)``).
+  /// Inside a session or outside it: the five signed requests a client sends before it can hold a session, or whose
+  /// signer can hold none: the directory read, and the authority's roster, roster checkpoint, clock reset and relay
+  /// admission record. Each authenticates itself either way. Through a relay, only inside a session, and the relay
+  /// admission record, being `direct`, never (``SessionRoute/admits(from:inSession:)``).
   case optional
   /// Never inside a session: the session operations, enrollment and the health check.
   case never
@@ -124,6 +125,7 @@ final class RecordedHandlers: Sendable {
         route(.post, "/directory", "readDirectory", "roster.read", .optional),
         route(.put, "/roster", "publishRoster", "roster-signers", .optional),
         route(.put, "/roster/checkpoint", "publishRosterCheckpoint", "roster-signers", .optional),
+        route(.put, "/relay/admission", "publishRelayAdmission", "roster-signers", .optional, .direct),
         route(.put, "/prekeys", "publishPrekey", "prekey-signers", .required),
         route(.get, "/enrollment/authority", "getEnrollmentAuthority", "public", .never, .direct),
         route(.put, "/enrollment/authority", "publishEnrollmentPrekey", "roster-signers", .never, .direct),

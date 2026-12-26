@@ -92,6 +92,7 @@ Every token minted in a window is logged against the touch that opened it. Provi
 - Every promotion starts a new epoch. Nodes refuse leases from older epochs. Signed requests carry a reserved epoch field.
 - The journal also records the minimum engine version and minimum crypto suite. Retention is indefinite by default.
 - The primary signs a roster checkpoint with its identity key every 5 minutes and with every roster, and publishes both to the coordinator ([roster.md](spec/roster.md#checkpoints)). A standby never does.
+- When the roster names a relay, the primary also signs a relay admission record of it with its identity key every hour and with every roster, and publishes it to the coordinator ([relay.md](spec/relay.md#admission)). A standby never does.
 - An append-only, hash-chained audit log records lease grants (names and metadata, never values).
 
 ## Recovery key and break-glass

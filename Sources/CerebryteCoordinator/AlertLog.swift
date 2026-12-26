@@ -111,6 +111,8 @@ extension QueueAlert {
     case .rosterRefused: .rosterRefused
     case .rosterForkDetected: .rosterForkDetected
     case .rosterStale: .rosterStale
+    case .relayAdmissionRefused: .relayAdmissionRefused
+    case .relayAdmissionStale: .relayAdmissionStale
     case .nodeWithoutPrekey: .nodeWithoutPrekey
     case .jobWithoutRecipient: .jobWithoutRecipient
     case .sealingCheckFailed: .sealingCheckFailed
@@ -146,6 +148,13 @@ extension QueueAlert {
       ["version": "\(version)", "held_hash": "\(held)", "published_hash": "\(published)"]
     case .rosterStale(let age, let bound):
       ["age_seconds": "\(age.map(String.init) ?? "none")", "bound_seconds": "\(bound)"]
+    case .relayAdmissionRefused(let reason, let source):
+      ["reason": "\(reason)", "source": "\(source.rawValue)"]
+    case .relayAdmissionStale(let rosterVersion, let heldExpiresAt):
+      [
+        "roster_version": "\(rosterVersion)",
+        "held_expires_at": "\(heldExpiresAt.map(String.init) ?? "none")",
+      ]
     case .nodeWithoutPrekey(let node, let missing):
       ["node_id": "\(node)", "missing_seconds": "\(missing)"]
     case .jobWithoutRecipient(let jobID):

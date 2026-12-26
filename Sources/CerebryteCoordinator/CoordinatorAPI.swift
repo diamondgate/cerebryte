@@ -18,6 +18,8 @@ public struct CoordinatorAPI: APIProtocol {
   static let jobSpecBodyLimit = 1 << 20
   static let rosterBodyLimit = 1 << 20
   static let requestBodyLimit = 64 << 10
+  /// A relay admission record's body is up to 1 MiB; the signed object around it is larger.
+  static let relayAdmissionBodyLimit = RelayAdmission.maximumBodySize + requestBodyLimit
   /// An enrollment response carries a roster, which is up to 1 MiB, twice encoded.
   static let enrollmentResponseBodyLimit = EnrollmentResponse.maximumCount
   static let enrollmentRequestBodyLimit = EnrollmentEnvelope.maximumCount
@@ -699,7 +701,7 @@ extension CoordinatorAPI {
 
   /// Logs a refusal as ``logged(_:_:)`` does, but at most once a minute per reason, with `suppressed`, the refusals
   /// for it not logged since: for what anyone who reaches the listener can send, as often as they like.
-  fileprivate func loggedOnceAMinute<T>(
+  func loggedOnceAMinute<T>(
     _ message: Logger.Message, _ body: () async throws(APIProblem) -> T
   ) async throws(APIProblem) -> T {
     do {

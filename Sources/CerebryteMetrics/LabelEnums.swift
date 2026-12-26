@@ -140,6 +140,16 @@ public enum Reason: String, MetricLabelEnum {
   case duplicateName = "duplicate_name"
   case rosterNotCurrent = "roster_not_current"
   case rosterMismatch = "roster_mismatch"
+  // A relay admission's own refusals (CerebryteProtocol's `RelayAdmissionRejection`), and a stored one whose columns
+  // say other than its bytes.
+  case noRelay = "no_relay"
+  case bodyTooLarge = "body_too_large"
+  case tooManyIdentities = "too_many_identities"
+  case identitiesNotSorted = "identities_not_sorted"
+  case admissionMismatch = "admission_mismatch"
+  case admissionConflict = "admission_conflict"
+  case staleAdmission = "stale_admission"
+  case storedColumnsDisagree = "stored_columns_disagree"
   case invalidRosterHash = "invalid_roster_hash"
   case invalidConsole = "invalid_console"
   case authorityKeyMismatch = "authority_key_mismatch"
@@ -298,6 +308,7 @@ public enum OperationLabel: String, MetricLabelEnum {
   case openEnrollmentToken, submitEnrollmentRequest, listPendingEnrollmentRequests
   case storeEnrollmentResponse, getEnrollmentResponse, getSessionResponder, openSession
   case exchangeSessionFrame, getMetrics, getMetricsText, getNodeMetricsReport, publishClockReset
+  case publishRelayAdmission
 }
 
 /// One of the queue's sealing checks.
@@ -493,6 +504,8 @@ public enum AlertLabel: String, MetricLabelEnum {
   case rosterCheckpointRefused = "roster_checkpoint_refused"
   case rosterForkDetected = "roster_fork_detected"
   case rosterStale = "roster_stale"
+  case relayAdmissionRefused = "relay_admission_refused"
+  case relayAdmissionStale = "relay_admission_stale"
   case sealingCheckFailed = "sealing_check_failed"
   case nodeWithoutPrekey = "node_without_prekey"
   case jobWithoutRecipient = "job_without_recipient"
