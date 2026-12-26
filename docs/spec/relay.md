@@ -28,7 +28,7 @@ The body follows the signed-body rules of [roster.md](roster.md): I-JSON checked
 
 Entries are sorted by id, comparing the UTF-8 bytes as unsigned values, a shorter id before any id it starts; no two ids are the same.
 
-**Projection.** A record lists exactly the identities of the current roster that carry a relay mark, have status `active` and are not past their `expires` at the record's `issued_at` (valid through that second): for each, its id, its identity key and its mark, and nothing else from the roster. An empty list is valid and admits no one. Since a roster marks at most 256 identities, a current roster's projection never exceeds the limit. Entries carry no expiry, so an identity whose `expires` passes while a record lists it stays admitted until the record is replaced or expires; the relay only carries its traffic, and every verifier still refuses its objects.
+**Projection.** A record lists exactly the identities of the current roster that carry a relay mark, have status `active` and are not past their `expires` at the record's `issued_at` (valid through that second): for each, its id, its identity key and its mark, and nothing else from the roster. An empty list is valid and admits no one. Entries carry no expiry, so an identity whose `expires` passes while a record lists it stays admitted until the record is replaced or expires; the relay only carries its traffic, and every verifier still refuses its objects.
 
 A holder verifies a record in this order and stops at the first failure:
 
