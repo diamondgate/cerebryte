@@ -187,6 +187,7 @@ private struct SessionsServed {
       handlers: handlers, logger: logger)
     router = Router()
     if let answered { router.add(middleware: CountingMiddleware(answered: answered)) }
+    router.add(middleware: DirectListenerMiddleware())
     router.add(middleware: FrameConnectionMiddleware(path: "/sessions/frames"))
     try CoordinatorAPI(
       queue: queue, clock: testClock(coordinator.clockGuard), sessions: sessions,
