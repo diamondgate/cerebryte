@@ -249,6 +249,8 @@ The rule is the same wherever the coordinator listens, on loopback or beyond it,
 
 Every request has an origin: the listener it arrived on, the coordinator's own (`direct`) or a relay's (`relay`). The coordinator knows it from where it took the request, never from anything the request or its client says, so no header, body or signature can claim one. It is never sent or signed, and nothing on the wire changes with it. A request the coordinator's own process makes of its handlers, as its own enrollment does, is direct. A request whose origin nothing set is answered as a relay's, so a way in that forgets to set one fails closed. No relay ingress exists yet: today every request the coordinator answers arrives on its direct listener.
 
+Only an identity whose roster entry is marked `client` ([roster.md](roster.md#relay)) shakes hands through a relay. Any other's hello there is refused 403 `relay_not_allowed` once its signatures verified, it was recorded against replay, it was within the coordinator's session limits and it was charged to its signer's handshake budget; nothing is held or ended for it. The `route` and `push` marks do not count, and only an operator or client device can be marked `client`, so no other kind of identity opens a session through a relay. A direct hello needs no mark.
+
 A session has the origin of its hello, and keeps it. A finish or a frame from any other origin finds no session: it is answered `session_unknown` exactly as a frame naming no session is, the same status and bytes, and counted the same way, and it changes nothing of the session: not its turn, its counters, its activity or the time of its previous frame. The session goes on on its own origin.
 
 An operation's `transport` and `session` say which origins may ask it ([permissions.md](../permissions.md)):
@@ -276,7 +278,8 @@ The session a frame belongs to is read from its header. Refusals carry a `Proble
 |---|---|---|
 | a hello's or finish's reason ([Handshake](#handshake)) | 400, 403, 409 as for a signed request; 401 for `pending_ended` | the hello or finish was refused. A refused finish ends its pending session |
 | `session_capacity` | 503, with `Retry-After` | the coordinator holds as many sessions, or pending sessions, as its settings allow |
-| `rate_limited` | 429, with `Retry-After` | the hello's signer is over its handshake budget ([operations.md](../operations.md#rate-limits)), charged only once the hello would be held. Nothing is held for the hello |
+| `rate_limited` | 429, with `Retry-After` | the hello's signer is over its handshake budget ([operations.md](../operations.md#rate-limits)), charged only once the hello is within the coordinator's session limits. Nothing is held for the hello |
+| `relay_not_allowed` | 403 | the hello came through a relay, and its signer's roster entry has no `client` mark ([Origin](#origin)). It was recorded against replay and charged to its signer's handshake budget; nothing is held or ended for it |
 | `verification_busy` | 503, with `Retry-After` 1 | the coordinator runs as many checks of signatures nothing has authenticated yet as it allows ([operations.md](../operations.md#the-cap-on-verifications)). The hello was not checked or recorded: send the same bytes again |
 | `session_unknown` | 401 | the frame names no session the coordinator holds: never opened, ended, held before a restart, or held for another origin ([Origin](#origin)). Open a new session |
 | `frame_refused` | 400 | the frame was refused before it opened, at any of the first five checks of [Opening a frame](#opening-a-frame). Its session goes on. A client that resends, whose own frame is refused, opens a new session and sends the same bytes again ([The client](#the-client)) |
