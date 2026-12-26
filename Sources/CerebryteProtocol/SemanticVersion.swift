@@ -4,10 +4,11 @@ import CerebryteCore
 /// pre-release sorts below its release, and build metadata is ignored, so two versions that differ only in it
 /// are equal. Numbers have no size limit, so they are kept and compared as digits.
 public struct SemanticVersion: Comparable, Sendable, CustomStringConvertible {
-  /// ``CerebryteVersion/current``.
+  /// ``CerebryteVersion/current``, which a roster must be able to name as its minimum: a token.
   public static let engine: SemanticVersion = {
-    guard let version = SemanticVersion(CerebryteVersion.current) else {
-      preconditionFailure("CerebryteVersion.current is not a SemVer 2.0.0 version")
+    guard Token.isValid(CerebryteVersion.current), let version = SemanticVersion(CerebryteVersion.current)
+    else {
+      preconditionFailure("CerebryteVersion.current is not a SemVer 2.0.0 version of at most 255 bytes")
     }
     return version
   }()

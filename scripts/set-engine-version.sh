@@ -23,8 +23,10 @@ fail() {
   exit 1
 }
 
-require_semver() {
+# 255 bytes is the most a roster's minimum_engine_version may be (docs/spec/roster.md, "Engine version").
+require_version() {
   [[ $1 =~ $semver ]] || fail "'$1' is not a SemVer 2.0.0 version"
+  ((${#1} <= 255)) || fail "the version is longer than 255 bytes"
 }
 
 [[ $# -eq 1 ]] || fail "usage: set-engine-version.sh X.Y.Z | --show"
@@ -32,12 +34,12 @@ require_semver() {
 
 if [[ $1 == --show ]]; then
   version="$(sed -nE "s/$declaration/\1/p" "$file")"
-  require_semver "$version"
+  require_version "$version"
   printf '%s\n' "$version"
   exit
 fi
 
-require_semver "$1"
+require_version "$1"
 # Through a copy, as BSD and GNU sed disagree on editing in place; written back into the file to keep its mode.
 updated="$(mktemp)"
 trap 'rm -f "$updated"' EXIT

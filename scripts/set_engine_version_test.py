@@ -62,6 +62,18 @@ class SetEngineVersionTests(unittest.TestCase):
                 self.assertIn("not a SemVer 2.0.0 version", result.stderr)
                 self.assertEqual(self.read(), SOURCE % "0.1.0-dev")
 
+    def test_a_version_longer_than_a_roster_may_require_is_refused(self):
+        longest = "1.0.0+" + "a" * 249
+        self.assertEqual(self.run_script(longest).returncode, 0)
+        self.assertEqual(self.read(), SOURCE % longest)
+        for arguments, constant in [([longest + "a"], longest), (["--show"], longest + "a")]:
+            with self.subTest(arguments=arguments):
+                self.write(SOURCE % constant)
+                result = self.run_script(*arguments)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("longer than 255 bytes", result.stderr)
+                self.assertEqual(self.read(), SOURCE % constant)
+
     def test_it_takes_exactly_one_argument(self):
         for arguments in [[], ["1.0.0", "2.0.0"]]:
             with self.subTest(arguments=arguments):
