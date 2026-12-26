@@ -1,3 +1,4 @@
+import CerebryteCore
 import CerebryteJobs
 import CerebryteProtocol
 import CerebryteQueue
@@ -226,8 +227,12 @@ public struct Fleet: Sendable {
   }
 
   /// Signs with the development key as the signer.
-  public func signByDevelopmentKey(_ type: ObjectType, body: Data) throws -> Data {
-    try sign(type, body: body, signer: .developmentKey, key: developmentKey)
+  public func signByDevelopmentKey(
+    _ type: ObjectType, body: Data, audience: String? = nil, rosterVersion: UInt64 = 1
+  ) throws -> Data {
+    try sign(
+      type, body: body, signer: .developmentKey, key: developmentKey, audience: audience,
+      rosterVersion: rosterVersion)
   }
 
   private func sign(
@@ -482,7 +487,8 @@ public struct Fleet: Sendable {
         expires: nil, capacityCaps: kind == .node ? defaultCaps : nil)
     }
     return RosterDocument(
-      fleetID: fleetID, version: 1, previousHash: nil, epoch: 1, minimumEngineVersion: "0.1.0",
+      fleetID: fleetID, version: 1, previousHash: nil, epoch: 1,
+      minimumEngineVersion: CerebryteVersion.current,
       minimumSuite: 1,
       tiers: [RosterTier(name: "routine", ceremony: .auto)], roles: roles,
       identities: [

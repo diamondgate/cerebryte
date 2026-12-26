@@ -24,6 +24,22 @@ public struct RosterFork: Equatable, Sendable {
   public let published: Data?
 }
 
+/// Where a refused roster puts itself in the chain, read without the rest of its body, which a roster for a newer
+/// engine may write in ways this one cannot decode.
+private struct ClaimedPlace: Decodable {
+  let fleetID: UUID
+  let version: UInt64
+  let previousHash: Data?
+  let epoch: UInt64
+
+  enum CodingKeys: String, CodingKey {
+    case fleetID = "fleet_id"
+    case version
+    case previousHash = "previous_hash"
+    case epoch
+  }
+}
+
 extension RosterStore {
   /// How a roster refused by ``check(_:after:)`` is reported. A roster is a copy when a roster with its content
   /// hash is stored.
@@ -37,11 +53,12 @@ extension RosterStore {
         (try? read { try Self.storesRoster(contentHash: object.contentHash, in: $0) }) ?? false
       } ?? false
     guard !isCopy, let head,
-      let claimed = object.flatMap({ try? JSONDecoder().decode(RosterDocument.self, from: $0.body) })
+      let header = object?.header,
+      let claimed = object.flatMap({ try? JSONDecoder().decode(ClaimedPlace.self, from: $0.body) })
     else { return RosterRefusalAssessment(isCopy: isCopy, followsSignatures: followsSignatures, fork: nil) }
     return RosterRefusalAssessment(
       isCopy: false, followsSignatures: followsSignatures,
-      fork: fork(rejection, claimed: claimed, encoded: encoded, head: head))
+      fork: fork(rejection, claimed: claimed, header: header, encoded: encoded, head: head))
   }
 
   /// How a checkpoint refused by ``checkCheckpoint(_:of:)`` is reported.
@@ -62,16 +79,27 @@ extension RosterStore {
       fork: fork(rejection, checkpoint: object.header, naming: named, head: head))
   }
 
-  /// A fork: a roster whose signatures verified, naming another roster at a version held here. Both reasons
-  /// come after the signature checks.
+  /// A fork: a roster whose signatures verified, naming another roster at a version held here. Every reason
+  /// here comes after the signature checks.
   private func fork(
-    _ rejection: RosterRejection, claimed: RosterDocument, encoded: Data, head: VerifiedRoster
+    _ rejection: RosterRejection, claimed: ClaimedPlace, header: SignedObjectHeader, encoded: Data,
+    head: VerifiedRoster
   ) -> RosterFork? {
     switch rejection {
     case .chainBroken:
       return RosterFork(version: head.rosterVersion, held: head.contentHash, published: claimed.previousHash)
     case .versionNotIncreasing:
       return heldElsewhere(claimed.version, encoded)
+    case .engineTooOld, .invalidEngineVersion:
+      // Both reported before the chain is checked, so what would have shown a fork under the two reasons above,
+      // and the checks that come before them, are made here.
+      let limit = UInt64(RosterVerifier.maximumInteger)
+      guard claimed.version <= limit, claimed.epoch <= limit, claimed.fleetID == header.fleetID,
+        claimed.epoch == header.epoch, claimed.epoch >= head.document.epoch
+      else { return nil }
+      if claimed.version <= head.rosterVersion { return heldElsewhere(claimed.version, encoded) }
+      guard claimed.previousHash != head.contentHash else { return nil }
+      return RosterFork(version: head.rosterVersion, held: head.contentHash, published: claimed.previousHash)
     case .notBasedOnCurrentRoster, .object(.replayed):
       // Both come before the signers are checked: any identity of the roster can sign such an object. Not a
       // copy, a replay reuses a genuine object's unique id.

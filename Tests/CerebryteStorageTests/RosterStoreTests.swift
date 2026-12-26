@@ -29,7 +29,7 @@ private struct Node {
     var rosters = [fleet.roster]
     while rosters.count < count {
       rosters.append(
-        try fleet.successor(of: rosters[rosters.count - 1]) { $0.minimumEngineVersion = "0.1.\($0.version)" })
+        try fleet.successor(of: rosters[rosters.count - 1]) { $0.minimumEngineVersion = "0.0.\($0.version)" })
     }
     return rosters
   }
@@ -186,7 +186,7 @@ private let storedRosters: StaticString = """
   let firstRelease = DatabaseKind(
     name: rosterNodeKind.name, applicationID: rosterNodeKind.applicationID,
     migrations: SQLiteReplayStore.migrations + Array(RosterStore.migrations.prefix(1)))
-  let rosters = [fleet.roster, try fleet.successor(of: fleet.roster) { $0.minimumEngineVersion = "0.1.2" }]
+  let rosters = [fleet.roster, try fleet.successor(of: fleet.roster) { $0.minimumEngineVersion = "0.0.2" }]
   let stored: [String]
   do {
     let database = try StateDatabase.open(firstRelease, in: directory.path, at: Fleet.start)
@@ -317,7 +317,7 @@ private let storedRosters: StaticString = """
 @Test(.timeLimit(.minutes(1))) func aHeldRosterKeepsOnlyACheckpointNamingIt() throws {
   let node = try Node()
   let rosters = try node.chain(2)
-  let fork = try node.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.9.0" }
+  let fork = try node.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.0.90" }
   let checkpoint = try node.fleet.fleetTrust
     .checkpointVerifier(clock: node.fleet.clock, replayStore: InMemoryReplayStore())
     .verify(try node.fleet.checkpoint(of: rosters[1]), current: rosters[1], highestEpochSeen: 1)
@@ -429,4 +429,13 @@ func everyStoredColumnMustAgreeWithItsRoster(tampering: StaticString) throws {
   #expect(loaded.held?.head.rosterVersion == 2)
   #expect(loaded.checkpointRefusal == .object(.rosterStale))
   #expect(loaded.held?.staleness.age(at: Fleet.start) == nil)
+}
+
+/// What a node that went back to an older engine prints when its stored chain is refused.
+@Test(.timeLimit(.minutes(1))) func aLoadRefusedForTheEngineVersionNamesBothVersions() {
+  let error = RosterLoadError(
+    version: 3, reason: .refused(.engineTooOld(minimum: "2.0.0", engine: "1.0.0")))
+  #expect(
+    error.description
+      == "roster version 3: engine_too_old (the roster needs engine 2.0.0 or later; this engine is 1.0.0)")
 }

@@ -263,7 +263,8 @@ struct RelayAdmissionVectorFile: VectorDocument {
     let rosterVerifier = RosterVerifier(
       fleetID: verifier.fleetID, audiences: [RosterVerifier.audience], trust: trust,
       consoleOnlyPermissions: Set(verifier.consoleOnlyPermissions), clock: clock,
-      replayStore: InMemoryReplayStore())
+      replayStore: InMemoryReplayStore(),
+      engineVersion: try #require(SemanticVersion(unnamedVectorEngineVersion)))
     var rosters: [String: VerifiedRoster] = [:]
     var current: VerifiedRoster?
     for name in names {

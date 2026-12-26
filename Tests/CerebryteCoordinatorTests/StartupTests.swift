@@ -220,7 +220,7 @@ private func changedSettings(
 
 @Test(.timeLimit(.minutes(1))) func theCoordinatorStartsOnItsStoredChainsHead() async throws {
   let fleet = try Fleet()
-  let second = try fleet.successor(of: fleet.roster) { $0.minimumEngineVersion = "0.1.2" }
+  let second = try fleet.successor(of: fleet.roster) { $0.minimumEngineVersion = "0.0.2" }
   let directory = try stateDirectory(fleet, storing: [fleet.roster, second])
   let queue = try await open(directory, fleet)
   // Signed requests are checked under version 2, and its policy was logged at start, before any request.

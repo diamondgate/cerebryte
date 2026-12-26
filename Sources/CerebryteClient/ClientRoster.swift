@@ -168,9 +168,10 @@ public final class ClientRoster: SessionRoster {
   /// Logs a refused roster, at warning when a key the roster names made it; a fork at error.
   private func refused(_ rejection: RosterRejection, of encoded: Data, after head: VerifiedRoster) {
     let assessment = store.assess(rejection, of: encoded, after: head)
+    var metadata: Logger.Metadata = ["reason": "\(rejection.reason)", "source": "directory"]
+    if let detail = rejection.detail { metadata["detail"] = "\(detail)" }
     logger.log(
-      level: assessment.raisesAlert ? .warning : .info, "roster_delivery_refused",
-      metadata: ["reason": "\(rejection.reason)", "source": "directory"])
+      level: assessment.raisesAlert ? .warning : .info, "roster_delivery_refused", metadata: metadata)
     if let fork = assessment.fork { logFork(fork) }
   }
 

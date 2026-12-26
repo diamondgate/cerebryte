@@ -172,6 +172,8 @@ public enum QueueRejection: Error, Equatable, Sendable {
     case .roster(.notBasedOnCurrentRoster):
       "Not based on the current roster: publish the rosters it follows first, or sign it again as the "
         + "current roster's successor."
+    case .roster(let rejection):
+      rejection.detail
     case .rosterOutOfOrder(let basedOn, let current) where basedOn > current:
       "ahead: based on roster version \(basedOn); the coordinator holds version \(current). Publish the versions "
         + "after \(current) first."

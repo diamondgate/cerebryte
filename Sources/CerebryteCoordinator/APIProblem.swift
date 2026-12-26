@@ -137,8 +137,8 @@ enum APIProblem: Error {
       .issuedBeforePredecessor:
       409
     case .malformedBody, .duplicateMemberName, .nonASCIIMemberName, .nonIntegerNumber, .unknownField,
-      .integerOutOfRange, .headerMismatch, .invalidGenesis, .unsupportedMinimumSuite, .invalidName,
-      .duplicateName,
+      .integerOutOfRange, .headerMismatch, .invalidGenesis, .unsupportedMinimumSuite, .invalidEngineVersion,
+      .engineTooOld, .invalidName, .duplicateName,
       .unknownRole, .unknownTier, .invalidPattern, .emptyScopeList, .invalidScope, .scopeNotAllowed,
       .conditionNotAllowed, .invalidBuiltinRole, .malformedKey, .duplicateKey, .invalidVaultNode,
       .consoleOnlyPermissionBoundRemotely, .nodeOnlyPermissionBoundToNonNode, .missingCapacityCaps,

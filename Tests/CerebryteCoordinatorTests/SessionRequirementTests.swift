@@ -424,7 +424,7 @@ func onADirectListenerOnlyTheDecidedOperationsAreAnsweredOutsideASession() async
     #expect(try await client.send(heartbeat, in: node)?.status == 200)
 
     #expect(try await client.post("/directory", try fleet.directoryRequest(rosterVersion: 2)).status == .ok)
-    let successor = try scene.successor { $0.minimumEngineVersion = "0.1.2" }
+    let successor = try scene.successor { $0.minimumEngineVersion = "0.0.2" }
     #expect(try await client.put("/roster", successor).status == .ok)
     let checkpoint = try fleet.checkpoint(of: try scene.held.roster)
     #expect(try await client.put("/roster/checkpoint", checkpoint).status == .ok)

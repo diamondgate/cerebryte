@@ -12,8 +12,9 @@ let everyRosterRejection: [RosterRejection] = [
   .object(.expired), .notBasedOnCurrentRoster, .signersNotAuthorized, .trustModeMismatch, .genesisNotAnchored,
   .anchorMismatch, .anchorNotActive, .malformedBody, .duplicateMemberName, .nonASCIIMemberName,
   .nonIntegerNumber, .unknownField, .integerOutOfRange, .headerMismatch, .epochRegressed, .invalidGenesis,
-  .versionNotIncreasing, .chainBroken, .issuedBeforePredecessor, .unsupportedMinimumSuite, .invalidName,
-  .duplicateName, .unknownRole, .unknownTier, .invalidPattern, .emptyScopeList, .invalidScope,
+  .versionNotIncreasing, .chainBroken, .issuedBeforePredecessor, .unsupportedMinimumSuite,
+  .invalidEngineVersion, .engineTooOld(minimum: "2.0.0", engine: "1.0.0"), .invalidName, .duplicateName,
+  .unknownRole, .unknownTier, .invalidPattern, .emptyScopeList, .invalidScope,
   .scopeNotAllowed, .conditionNotAllowed, .invalidBuiltinRole, .malformedKey, .duplicateKey,
   .invalidVaultNode, .consoleOnlyPermissionBoundRemotely, .nodeOnlyPermissionBoundToNonNode,
   .missingCapacityCaps, .invalidCapacityCaps, .invalidSchedulingBounds, .invalidRelay, .invalidRelayUse,
@@ -153,6 +154,8 @@ func caseName(_ value: RosterRejection) -> String {
   case .chainBroken: "chainBroken"
   case .issuedBeforePredecessor: "issuedBeforePredecessor"
   case .unsupportedMinimumSuite: "unsupportedMinimumSuite"
+  case .invalidEngineVersion: "invalidEngineVersion"
+  case .engineTooOld: "engineTooOld"
   case .invalidName: "invalidName"
   case .duplicateName: "duplicateName"
   case .unknownRole: "unknownRole"

@@ -841,7 +841,8 @@ struct GrantRoster {
 
   init(tiers: [RosterTier] = [], roles: [RosterRole], identities: [RosterIdentity]) {
     document = RosterDocument(
-      fleetID: Fixture.fleet, version: 1, previousHash: nil, epoch: 1, minimumEngineVersion: "0.1.0",
+      fleetID: Fixture.fleet, version: 1, previousHash: nil, epoch: 1,
+      minimumEngineVersion: SemanticVersion.engine.description,
       minimumSuite: 1, tiers: tiers, roles: roles, identities: identities, vaultNodes: [], releaseKeys: [],
       recoveryKey: nil)
   }

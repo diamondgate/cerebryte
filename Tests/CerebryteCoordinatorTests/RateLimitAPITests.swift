@@ -254,7 +254,7 @@ private func reason(of response: SessionResponse?) -> String? {
       ("/roster/checkpoint", try fleet.checkpoint(of: try scene.held.roster)),
       ("/nodes/\(Fleet.mac)/clock-reset", try fleet.clockReset(for: Fleet.mac, replaces: Fleet.start + 600)),
       ("/relay/admission", try fleet.relayAdmission(of: try scene.held.roster)),
-      ("/roster", try scene.successor { $0.minimumEngineVersion = "0.1.2" }),
+      ("/roster", try scene.successor { $0.minimumEngineVersion = "0.0.2" }),
     ]
     #expect(limits.verifications.take(.openSession))
     for (path, object) in publications {
@@ -279,7 +279,7 @@ private func reason(of response: SessionResponse?) -> String? {
         try fleet.clockReset(for: Fleet.linux, replaces: Fleet.start + 600)
       ),
       ("/relay/admission", try fleet.relayAdmission(of: try scene.held.roster)),
-      ("/roster", try scene.successor { $0.minimumEngineVersion = "0.1.3" }),
+      ("/roster", try scene.successor { $0.minimumEngineVersion = "0.0.3" }),
     ]
     for (path, object) in inSession {
       let request = SessionRequest(
@@ -345,7 +345,7 @@ private func reason(of response: SessionResponse?) -> String? {
     }
     let spent = try await client.post("/directory", try fleet.directoryRequest(by: Fleet.vault))
     #expect(spent.status == .tooManyRequests)
-    let next = try fleet.successor(of: fleet.roster) { $0.minimumEngineVersion = "0.1.2" }
+    let next = try fleet.successor(of: fleet.roster) { $0.minimumEngineVersion = "0.0.2" }
     #expect(try await client.put("/roster", next.encoded).status == .ok)
     #expect(try await client.put("/roster/checkpoint", try fleet.checkpoint(of: next)).status == .ok)
     let reset = try fleet.clockReset(for: Fleet.mac, replaces: Fleet.start + 600, rosterVersion: 2)
