@@ -1483,6 +1483,40 @@ private let restartEnds: Set<String> = ["session_unknown", "unreachable"]
   }
 }
 
+/// The claim session reopens early enough that the longest claim wait fits in it, and the control session, whose
+/// requests wait for no work, by its margin alone: with 300 s stated, a 5 s margin and a 55 s longest claim wait, and a
+/// heartbeat and a claim each 50 s, the claim session is reopened 250 s after it opened, with 50 s left, and the control
+/// session 300 s after.
+@Test(.timeLimit(.minutes(1))) func theClaimSessionReopensEarlyEnoughForItsLongestClaimWait() async throws {
+  let path = SessionPath()
+  var settings = SessionSettings()
+  settings.maximumAgeSeconds = 300
+  let limits = try WorkerLimits(claimWaitMaximumSeconds: 55, sessionReopenMarginSeconds: 5)
+  try await EndToEnd.scenario(through: path, limits: limits, sessionSettings: settings) { pair in
+    let claimPath = try #require(pair.claimPath)
+    try await pair.until { claimPath.operations.contains("openSession") }
+    try await pair.idle(running: false)
+    // The steps at which each session was reopened as expiring.
+    var reopenedAt: [WorkerSessionLabel: [Int]] = [:]
+    for step in 1...14 {
+      pair.workerClock.advance(by: .seconds(50))
+      try await pair.idle(running: false)
+      for label in WorkerSessionLabel.allCases {
+        let reopens = Int(try pair.reopenReasons(of: label)["expiring"] ?? 0)
+        if reopens > reopenedAt[label, default: []].count { reopenedAt[label, default: []].append(step) }
+      }
+    }
+    let gaps = { (label: WorkerSessionLabel) in
+      let steps = reopenedAt[label, default: []]
+      return zip(steps, steps.dropFirst()).map { $1 - $0 }
+    }
+    #expect(Set(gaps(.claim)) == [5], "\(reopenedAt)")
+    #expect(Set(gaps(.control)) == [6], "\(reopenedAt)")
+    #expect(Set(try pair.reopenReasons(of: .claim).keys) == ["expiring"])
+    #expect(Set(try pair.reopenReasons().keys) == ["expiring"])
+  }
+}
+
 /// A checkpoint of the roster held, reaching the directory once the worker's session has ended past the bound, makes
 /// the roster fresh again: the worker opens a new session and claims as before.
 @Test(.timeLimit(.minutes(1))) func aFreshCheckpointReopensTheSessionAndClaimsResume() async throws {

@@ -41,10 +41,10 @@ public enum ClientSessionEnd: String, CaseIterable, Sendable {
 /// responder the hint names once its own roster lists that responder as an active node holding `node.route`. It
 /// carries one request at a time, in the order they were made. When the coordinator no longer holds the session or a
 /// frame is refused, it opens a new one once and sends the request again, unless made to leave every resend to its
-/// caller. Before each request it closes the session, then opens a new one, once less than its margin is left of the
-/// maximum age the accept stated. It refreshes a roster past the bound, and closes the session if the coordinator's entry
-/// in its roster or the roster's epoch changed since the handshake, or the coordinator no longer holds `node.route`. ``close()`` sends `close`. Nothing of a session is
-/// written anywhere.
+/// caller. Before each request it closes the session, then opens a new one, once less than its margin and lead is left
+/// of the maximum age the accept stated. It refreshes a roster past the bound, and closes the session if the
+/// coordinator's entry in its roster or the roster's epoch changed since the handshake, or the coordinator no longer
+/// holds `node.route`. ``close()`` sends `close`. Nothing of a session is written anywhere.
 public actor SessionClient {
   /// The range of a reopen margin, in seconds, that a setting of it is held to.
   public static let reopenMarginSecondsRange: ClosedRange<Int64> = 5...300
@@ -83,6 +83,7 @@ public actor SessionClient {
   private let resends: Bool
   private let staleRosterSessionMaximumAge: Duration?
   private let reopenMargin: Duration
+  private let reopenLead: Duration
   private let onSessionOpened: (@Sendable (OpenedSession) -> Void)?
   private let onSessionEnded: (@Sendable (ClientSessionEnd) -> Void)?
   private var current: OpenSession?
@@ -122,13 +123,16 @@ public actor SessionClient {
   ///   - reopenMargin: how much of the maximum age an accept states must be left for the session to carry a
   ///     request: with less, the client closes it, then opens a new one. It is capped at a tenth of the stated age,
   ///     so a short session keeps most of its life. A setting of it is held to ``reopenMarginSecondsRange``.
+  ///   - reopenLead: how much more must be left beside the margin, such as the longest a request may wait for its
+  ///     answer, so that wait fits in the session. It is dropped when it is at least half the stated age, so a short
+  ///     session is not reopened after almost every request.
   ///   - onSessionEnded: handed why each session ended, as it ends.
   public init(
     identity: SessionIdentity, roster: any SessionRoster, carrier: any SessionCarrier,
     clock: any VerifyingClock, signingClock: any SigningClock, logger: Logger,
     monotonic: any Clock<Duration> = ContinuousClock(), resends: Bool = true,
     staleRosterSessionMaximumAge: Duration? = nil,
-    reopenMargin: Duration = .seconds(defaultReopenMarginSeconds),
+    reopenMargin: Duration = .seconds(defaultReopenMarginSeconds), reopenLead: Duration = .zero,
     onSessionOpened: (@Sendable (OpenedSession) -> Void)? = nil,
     onSessionEnded: (@Sendable (ClientSessionEnd) -> Void)? = nil
   ) {
@@ -142,6 +146,7 @@ public actor SessionClient {
     self.resends = resends
     self.staleRosterSessionMaximumAge = staleRosterSessionMaximumAge
     self.reopenMargin = reopenMargin
+    self.reopenLead = reopenLead
     self.onSessionOpened = onSessionOpened
     self.onSessionEnded = onSessionEnded
   }
@@ -189,11 +194,11 @@ public actor SessionClient {
     return OpenedSession(try await openSession().session)
   }
 
-  /// Closes the open session and opens a new one when it has less than its margin left of the maximum age its accept
-  /// stated, as a request would before it is sent, so a session left idle is renewed before the coordinator ends it.
-  /// While a call holds the turn, as a request waiting for its answer does, it does nothing: a request in flight, such
-  /// as a claim waiting for work, is never cut, and the next request checks again before it is sent. Throws only when
-  /// it closed the session and could not open the next.
+  /// Closes the open session and opens a new one when it has less than its margin and lead left of the maximum age its
+  /// accept stated, as a request would before it is sent, so a session left idle is renewed before the coordinator
+  /// ends it. While a call holds the turn, as a request waiting for its answer does, it does nothing: a request in
+  /// flight, such as a claim waiting for work, is never cut, and the next request checks again before it is sent.
+  /// Throws only when it closed the session and could not open the next.
   public func renewIfExpiring() async throws(ClientFailure) {
     guard !isBusy, !isClosed, let current, isExpiring(current) else { return }
     isBusy = true
@@ -250,11 +255,13 @@ public actor SessionClient {
     }
   }
 
-  /// Whether `session` has less than the reopen margin left of the maximum age its accept stated, the margin capped
-  /// at a tenth of that age. Never for an accept that stated none: that session is left to the coordinator's refusal.
+  /// Whether `session` has less than the reopen margin and the lead left of the maximum age its accept stated, the
+  /// margin capped at a tenth of that age and the lead dropped when it is at least half of it. Never for an accept that
+  /// stated none: that session is left to the coordinator's refusal.
   private func isExpiring(_ session: OpenSession) -> Bool {
     guard let maximumAge = session.maximumAge else { return false }
-    return maximumAge - session.sinceAccept() < min(reopenMargin, maximumAge / 10)
+    let lead = reopenLead < maximumAge / 2 ? reopenLead : .zero
+    return maximumAge - session.sinceAccept() < min(reopenMargin, maximumAge / 10) + lead
   }
 
   /// Why `session` must close under `held`: the epoch, or the responder's entry, is not the one at the handshake,

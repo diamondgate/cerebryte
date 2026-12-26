@@ -89,6 +89,8 @@ public final class SessionCoordinatorTransport: CoordinatorTransport, Enrollment
       signingClock: environment.clockGuard.rawClock, logger: logger, monotonic: environment.clock,
       resends: false, staleRosterSessionMaximumAge: staleRosterSessionMaximumAge,
       reopenMargin: .seconds(environment.limits.sessionReopenMarginSeconds),
+      // A claim waits for work for up to its longest wait, so the claim session reopens early enough that one fits.
+      reopenLead: label == .claim ? .seconds(environment.limits.claimWaitMaximumSeconds) : .zero,
       onSessionOpened: { _ in
         metrics.increment(
           MetricCatalog.workerSessionsOpenedTotal,

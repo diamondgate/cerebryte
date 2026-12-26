@@ -39,6 +39,7 @@ private struct Connected {
   ///   - maximumAgeSeconds: what the coordinator's accepts state as the session's maximum age; nil for none, as a
   ///     coordinator of an older release.
   ///   - reopenMargin: the client's reopen margin; nil for the client's default, which the command-line client takes.
+  ///   - reopenLead: the client's reopen lead, given only with `reopenMargin`, as a worker gives both.
   ///   - carrier: what the client reaches the coordinator through, the coordinator itself unless given.
   init(
     scene: ClientFleet? = nil, coordinatorRoster: VerifiedRoster? = nil,
@@ -46,7 +47,7 @@ private struct Connected {
     onSessionOpened: (@Sendable (OpenedSession) -> Void)? = nil, resends: Bool = true,
     onSessionEnded: (@Sendable (ClientSessionEnd) -> Void)? = nil,
     staleRosterSessionMaximumAge: Duration? = nil, maximumAgeSeconds: Int64? = nil,
-    reopenMargin: Duration? = nil,
+    reopenMargin: Duration? = nil, reopenLead: Duration = .zero,
     carrier: ((SessionCoordinator) -> any SessionCarrier)? = nil
   ) throws {
     let scene = try scene ?? ClientFleet()
@@ -74,7 +75,7 @@ private struct Connected {
           identity: identity, roster: roster, carrier: carrier, clock: scene.clock,
           signingClock: scene.clock,
           logger: log.logger, monotonic: monotonic, resends: resends,
-          staleRosterSessionMaximumAge: maximumAge, reopenMargin: margin,
+          staleRosterSessionMaximumAge: maximumAge, reopenMargin: margin, reopenLead: reopenLead,
           onSessionOpened: onSessionOpened, onSessionEnded: onSessionEnded)
       case (let maximumAge?, nil):
         SessionClient(
@@ -88,6 +89,7 @@ private struct Connected {
           identity: identity, roster: roster, carrier: carrier, clock: scene.clock,
           signingClock: scene.clock,
           logger: log.logger, monotonic: monotonic, resends: resends, reopenMargin: margin,
+          reopenLead: reopenLead,
           onSessionOpened: onSessionOpened, onSessionEnded: onSessionEnded)
       case (nil, nil):
         SessionClient(
@@ -688,6 +690,37 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
   let connected = try Connected(maximumAgeSeconds: 300, reopenMargin: .seconds(60))
   #expect(try await connected.client.send(listing).status == 200)
   connected.monotonic.advance(by: .seconds(270))
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.hellos.count == 1)
+  connected.monotonic.advance(by: .milliseconds(1))
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.hellos.count == 2)
+  #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["expiring"])
+}
+
+/// A lead, as a worker gives its claim session for the longest claim wait, is kept free beside the margin: with 300 s
+/// stated, a 5 s margin and a 25 s lead, the session carries a request with 30 s left, and one with 24 s left, as a
+/// claim sent at 276 s, is sent in a new session.
+@Test(.timeLimit(.minutes(1))) func aLeadIsKeptFreeBesideTheMargin() async throws {
+  let connected = try Connected(maximumAgeSeconds: 300, reopenMargin: .seconds(5), reopenLead: .seconds(25))
+  #expect(try await connected.client.send(listing).status == 200)
+  connected.monotonic.advance(by: .seconds(270))
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.hellos.count == 1)
+  connected.monotonic.advance(by: .seconds(6))
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.hellos.count == 2)
+  #expect(connected.coordinator.closes == 1)
+  #expect(connected.coordinator.openAtHello == [false, false])
+  #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["expiring"])
+}
+
+/// A lead of at least half the stated age is dropped, so a short session is not reopened after almost every request:
+/// with 50 s stated and a 25 s lead, the session is reopened by its 5 s margin alone.
+@Test(.timeLimit(.minutes(1))) func aLeadOfHalfTheStatedAgeOrMoreIsDropped() async throws {
+  let connected = try Connected(maximumAgeSeconds: 50, reopenMargin: .seconds(5), reopenLead: .seconds(25))
+  #expect(try await connected.client.send(listing).status == 200)
+  connected.monotonic.advance(by: .seconds(45))
   #expect(try await connected.client.send(listing).status == 200)
   #expect(connected.coordinator.hellos.count == 1)
   connected.monotonic.advance(by: .milliseconds(1))
