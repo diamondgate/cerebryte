@@ -322,7 +322,9 @@ private let largeAnswer = 4 << 20
 /// A listener serving `GET /large`, `size` bytes, built as the listeners are, its sockets as theirs, with the bounds
 /// `closings` gives and an idle bound of a minute; run for `body` with its port.
 private func servingLarge(
-  _ closings: Closings, size: Int = largeAnswer, _ body: (_ port: Int) async throws -> Void
+  _ closings: Closings, size: Int = largeAnswer,
+  probing: @escaping @Sendable () -> [any RemovableChannelHandler] = { [] },
+  _ body: (_ port: Int) async throws -> Void
 ) async throws {
   let router = Router()
   router.get("/large") { _, _ in ByteBuffer(repeating: 0x61, count: size) }
@@ -334,7 +336,9 @@ private func servingLarge(
     server: HTTPServerBuilder { responder in
       ClosingUnservedConnections(
         base: ClosingStalledConnections(
-          base: HTTP1Channel(responder: responder, configuration: .init(idleTimeout: .seconds(60))),
+          base: HTTP1Channel(
+            responder: responder,
+            configuration: .init(additionalChannelHandlers: probing(), idleTimeout: .seconds(60))),
           stalls: closings.stalls),
         unserved: UnservedConnections(
           listener: .scrape, metrics: closings.metrics, clock: closings.clock, logger: logger))
@@ -382,6 +386,7 @@ private let readerBytesPerSecond: Int64 = 512 << 10
 /// allowance, and the client would no longer read at its pace.
 private func readAtItsPace(
   _ connection: RawConnection, answer: Int, since requested: ContinuousClock.Instant,
+  reporting: @escaping @Sendable (_ received: Int) -> Void = { _ in },
   closed: @escaping @Sendable () -> Bool
 ) async throws -> Reading {
   try await withCheckedThrowingContinuation { continuation in
@@ -403,6 +408,7 @@ private func readAtItsPace(
               ? connection.read(atMost: min(allowed, 64 << 10)) : connection.drain()
             reading.bytes += read.bytes
             reading.ending = read.ending
+            reporting(reading.bytes.count)
             if read.bytes.isEmpty { Thread.sleep(forTimeInterval: 0.001) }
           }
           return reading
@@ -418,17 +424,180 @@ private func paced(_ elapsed: Duration) -> Int {
     readerBytesPerSecond * seconds + readerBytesPerSecond * (attoseconds / 1_000_000_000) / 1_000_000_000)
 }
 
+// TEMPORARY DIAGNOSTIC (#196, Linux): samples the delivery of the twice-rate test's answer, to tell whether the
+// listener's kernel holds bytes the client's has not taken, or the channel holds bytes its kernel would take. It is
+// reverted before the change merges.
+
+/// Where ``DeliveryProbe`` writes, and the client's count of bytes read.
+private final class DeliveryLog: Sendable {
+  let started = ContinuousClock.now
+  let received = Atomic<Int>(0)
+
+  /// Writes `line` to standard output at once, with the milliseconds since the log began.
+  func write(_ line: String) {
+    let (seconds, attoseconds) = (ContinuousClock.now - started).components
+    let milliseconds = seconds * 1_000 + attoseconds / 1_000_000_000_000_000
+    FileHandle.standardOutput.write(Data("delivery-probe t_ms=\(milliseconds) \(line)\n".utf8))
+  }
+}
+
+/// Every 250 ms, writes the channel's unsent bytes, as the write bound reads them, the listener's socket's kernel send
+/// queue and send buffer, the client's socket's receive queue and receive buffer, and the client's bytes read; and
+/// each change of the channel's writability as it happens.
+private final class DeliveryProbe: ChannelInboundHandler, RemovableChannelHandler {
+  /// It unwraps nothing, and passes every request part on as it came.
+  typealias InboundIn = Never
+  private let log: DeliveryLog
+  private var sockets: (server: Int32, client: Int32)?
+  private var sample: Scheduled<Void>?
+  private var sampling = true
+
+  init(log: DeliveryLog) { self.log = log }
+
+  func handlerAdded(context: ChannelHandlerContext) {
+    if context.channel.isActive { sampleNow(context) }
+  }
+
+  func channelActive(context: ChannelHandlerContext) {
+    sampleNow(context)
+    context.fireChannelActive()
+  }
+
+  func channelInactive(context: ChannelHandlerContext) {
+    log.write("inactive \(describe(context))")
+    stopSampling()
+    context.fireChannelInactive()
+  }
+
+  func handlerRemoved(context: ChannelHandlerContext) { stopSampling() }
+
+  func channelWritabilityChanged(context: ChannelHandlerContext) {
+    log.write("writability writable=\(context.channel.isWritable) \(describe(context))")
+    context.fireChannelWritabilityChanged()
+  }
+
+  private func stopSampling() {
+    sampling = false
+    sample?.cancel()
+    sample = nil
+  }
+
+  private func sampleNow(_ context: ChannelHandlerContext) {
+    guard sampling, sample == nil else { return }
+    log.write("sample \(describe(context))")
+    sample = context.eventLoop.assumeIsolated().scheduleTask(in: .milliseconds(250)) {
+      self.sample = nil
+      self.sampleNow(context)
+    }
+  }
+
+  private func describe(_ context: ChannelHandlerContext) -> String {
+    let unsent = (try? context.channel.syncOptions?.getOption(.bufferedWritableBytes)).flatMap { $0 } ?? -1
+    if sockets == nil, let listening = context.channel.localAddress?.port,
+      let client = context.channel.remoteAddress?.port
+    {
+      sockets = probedSockets(listening: listening, client: client)
+    }
+    var line = "unsent=\(unsent) writable=\(context.channel.isWritable)"
+    if let (server, client) = sockets {
+      line +=
+        " server_outq=\(probedQueue(server, sendQueueRequest)) server_sndbuf=\(probedBuffer(server, SO_SNDBUF))"
+      line +=
+        " client_inq=\(probedQueue(client, receiveQueueRequest)) client_rcvbuf=\(probedBuffer(client, SO_RCVBUF))"
+    } else {
+      line += " sockets=unfound"
+    }
+    return line + " client_read=\(log.received.load(ordering: .relaxed))"
+  }
+}
+
+#if os(Linux)
+  /// SIOCOUTQ (TIOCOUTQ): the bytes in a TCP socket's send queue, unsent or unacknowledged.
+  private let sendQueueRequest: CUnsignedLong = 0x5411
+  /// SIOCINQ (FIONREAD): the bytes in a TCP socket's receive queue, unread.
+  private let receiveQueueRequest: CUnsignedLong = 0x541B
+  private let descriptorDirectory = "/proc/self/fd"
+#else
+  private let sendQueueRequest: CUnsignedLong = 0
+  private let receiveQueueRequest: CUnsignedLong = 0x4004_667F
+  private let descriptorDirectory = "/dev/fd"
+#endif
+private let probeIoctl: @convention(c) (CInt, CUnsignedLong, UnsafeMutableRawPointer) -> CInt = ioctl
+private let probeSockname:
+  @convention(c) (CInt, UnsafeMutablePointer<sockaddr>?, UnsafeMutablePointer<socklen_t>?) -> CInt =
+    getsockname
+private let probePeername:
+  @convention(c) (CInt, UnsafeMutablePointer<sockaddr>?, UnsafeMutablePointer<socklen_t>?) -> CInt =
+    getpeername
+
+/// The process's descriptors of the listener's side and the client's side of the connection between `listening` and
+/// `client`, by their ports.
+private func probedSockets(listening: Int, client: Int) -> (server: Int32, client: Int32)? {
+  let descriptors = ((try? FileManager.default.contentsOfDirectory(atPath: descriptorDirectory)) ?? [])
+    .compactMap(Int32.init)
+  var server: Int32?
+  var clientSide: Int32?
+  for descriptor in descriptors {
+    guard let local = probedPort(descriptor, probeSockname), let peer = probedPort(descriptor, probePeername)
+    else {
+      continue
+    }
+    if local == listening, peer == client { server = descriptor }
+    if local == client, peer == listening { clientSide = descriptor }
+  }
+  guard let server, let clientSide else { return nil }
+  return (server, clientSide)
+}
+
+private func probedPort(
+  _ descriptor: Int32,
+  _ name: @convention(c) (CInt, UnsafeMutablePointer<sockaddr>?, UnsafeMutablePointer<socklen_t>?) -> CInt
+) -> Int? {
+  var address = sockaddr_in()
+  var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+  let named = withUnsafeMutablePointer(to: &address) {
+    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { name(descriptor, $0, &length) }
+  }
+  guard named == 0, Int32(address.sin_family) == AF_INET else { return nil }
+  return Int(UInt16(bigEndian: address.sin_port))
+}
+
+/// A socket's queue, by `request`, or -1 when the request fails.
+private func probedQueue(_ descriptor: Int32, _ request: CUnsignedLong) -> Int32 {
+  var bytes: Int32 = 0
+  return probeIoctl(descriptor, request, &bytes) == 0 ? bytes : -1
+}
+
+/// A socket's buffer size, by `option`, or -1 when it cannot be read.
+private func probedBuffer(_ descriptor: Int32, _ option: Int32) -> Int32 {
+  var bytes: Int32 = 0
+  var length = socklen_t(MemoryLayout<Int32>.size)
+  return getsockopt(descriptor, SOL_SOCKET, option, &bytes, &length) == 0 ? bytes : -1
+}
+
 /// A client reading a large answer at twice the rate gets all of it, over several allowances, whatever steps its
 /// kernel and the listener's buffer bytes in: a byte counts as sent once the listener's kernel takes it, which is
 /// never after the client reads it, so the bytes sent never fall behind the client. On Linux too, where the progress
 /// rule this replaced closed such a reader partway.
 @Test(.timeLimit(.minutes(1))) func aReaderAtTwiceTheRateGetsALargeAnswerWhole() async throws {
   let closings = Closings(allowance: 1, rate: readerBytesPerSecond / 2, cap: 60)
-  try await servingLarge(closings) { port in
+  let probe = DeliveryLog()
+  #if os(Linux)
+    let probing: @Sendable () -> [any RemovableChannelHandler] = { [DeliveryProbe(log: probe)] }
+  #else
+    let probing: @Sendable () -> [any RemovableChannelHandler] = { [] }
+  #endif
+  try await servingLarge(closings, probing: probing) { port in
     let connection = try RawConnection(port: port)
     #expect(try await connection.write("GET /large HTTP/1.1\r\nHost: localhost\r\n\r\n"))
     let requested = ContinuousClock.now
-    let reading = try await readAtItsPace(connection, answer: largeAnswer, since: requested) { false }
+    let reading = try await readAtItsPace(
+      connection, answer: largeAnswer, since: requested,
+      reporting: { probe.received.store($0, ordering: .relaxed) }
+    ) { false }
+    #if os(Linux)
+      probe.write("reader done ending \(reading.ending) bytes \(reading.bytes.count)")
+    #endif
     #expect(reading.ending == .open)
     #expect(bodyCount(of: reading.bytes) == largeAnswer)
     #expect(ContinuousClock.now - requested > .seconds(4 * closings.stalls.allowanceSeconds))
