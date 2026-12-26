@@ -49,14 +49,14 @@ An engine's version and `minimum_engine_version` are [SemVer 2.0.0](https://semv
 
 A roster whose minimum is above the version of the engine verifying it is refused as `engine_too_old`; the refusal's detail names both versions. "Above" is SemVer precedence (its section 11):
 
-- `MAJOR`, `MINOR` and `PATCH` compare as numbers, in that order.
+- `MAJOR`, `MINOR` and `PATCH` compare as numbers of any size, in that order.
 - A pre-release sorts below its release: `0.2.0-dev` is below `0.2.0`.
-- Pre-releases compare identifier by identifier: numbers as numbers and below any identifier that is not one, the others in ASCII order, and a pre-release that runs out first is the lower.
+- Pre-releases compare identifier by identifier: numeric identifiers as numbers of any size and below any identifier that is not one, the others in ASCII order, and a pre-release that runs out first is the lower.
 - Build metadata is ignored: `1.0.0+x` and `1.0.0` are equal.
 
-Every component that verifies a roster applies this: the coordinator, the workers and the clients, to each roster they accept and to each stored one they verify again at start. An engine built from a release reports that release; any other build reports the next release with `-dev`, such as `0.2.1-dev`, which is below `0.2.1`. So a roster requiring `0.2.1` is refused by every engine older than that release, development builds included.
+Every engine component that verifies a roster applies this: the coordinator, the workers, and the CLI and the TUI, to each roster they accept and to each stored one they verify again at start. A client built separately from the engine states the engine version it implements; how it does so is not yet specified. An engine built from a release reports that release; any other build reports the next release with `-dev`, such as `0.2.1-dev`, which is below `0.2.1`. So a roster requiring `0.2.1` is refused by every engine older than that release, development builds included.
 
-A vector case in [`spec/vectors/roster.json`](../../spec/vectors/roster.json) with an `engine_version` is verified by an engine of that version; one without holds under any version from `0.1.1` up.
+A vector case in [`spec/vectors/roster.json`](../../spec/vectors/roster.json) with an `engine_version` is verified by an engine of that version; one without holds under any version from `0.1.1` up. A step there expecting `engine_too_old` has a `detail` with the `minimum_engine_version` and the `engine_version` its refusal names.
 
 ## Tiers, roles and grants
 

@@ -76,12 +76,13 @@ Merge it with a merge commit, never squashed, so that the release commit stays o
 
 ```sh
 git fetch origin
-release=$(git log origin/main --format=%H --grep '^chore: release 0.2.0$' -n 1)
+release=$(git log origin/main --no-merges --format='%H %s' |
+  awk '$2 == "chore:" && $3 == "release" && $4 == "0.2.0" && NF == 4 { print $1; exit }')
 git tag -a v0.2.0 -m "Release 0.2.0" "$release"
 git push origin v0.2.0
 ```
 
-The `version` workflow fails on a `v*` tag that is not `v` followed by the constant at that commit, and on a pull request or `main` whose constant does not end in `-dev`. It is not a required check.
+The `version` workflow fails on a `v*` tag that is not `v` followed by the constant at that commit. On a pull request or a push to `main` that changes the constant or the script, it fails when the constant does not end in `-dev`. It is not a required check.
 
 ## Issues
 
