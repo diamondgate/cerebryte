@@ -72,10 +72,12 @@ scripts/set-engine-version.sh 0.2.1-dev  # development of the next one
 git commit -s -am "chore: start 0.2.1-dev"
 ```
 
-Merge it with a merge commit, never squashed, so that the release commit stays on `main` as it is. Then tag the release commit and push the tag:
+Merge it with a merge commit, never squashed, so that the release commit stays on `main` as it is. Then tag the release commit itself, the `chore: release 0.2.0` one, not the merge commit (whose constant ends in `-dev`), and push the tag:
 
 ```sh
-git tag v0.2.0 <release commit>
+git fetch origin
+release=$(git log origin/main --format=%H --grep '^chore: release 0.2.0$' -n 1)
+git tag -a v0.2.0 -m "Release 0.2.0" "$release"
 git push origin v0.2.0
 ```
 
