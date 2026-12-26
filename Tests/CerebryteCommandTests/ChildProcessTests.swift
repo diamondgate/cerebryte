@@ -737,6 +737,54 @@ private let leaders: [pid_t] = [pid_t.max - 1, pid_t.max - 2]
   #expect(groups.reserve() == nil)
 }
 
+/// The ending repeats the kill of a group while it reaches a process, as one being started as its group was killed
+/// is reached only by a later one, and stops once it reaches none. The leader is not reaped meanwhile, so that the
+/// group's id stays its own.
+@Test(.timeLimit(.minutes(1))) func endingRepeatsTheKillWhileItReachesAProcess() throws {
+  let leader = try spawnInThisGroup(["/usr/bin/true"])
+  defer { killAndReap(leader) }
+  try #require(waitUntilExited(leader))
+  let unreapedAtEachKill = Mutex<[Bool]>([])
+  // A limit a stalled runner does not reach between two rounds, so that the ending stops only as a kill reaches
+  // nothing.
+  let groups = ChildGroups(
+    signals: ProcessSignals(
+      process: { _, _ in },
+      group: { _, _ in
+        unreapedAtEachKill.withLock {
+          $0.append(isUnreaped(leader))
+          return $0.count < 3
+        }
+      }), endingLimit: .seconds(50))
+  let slot = try #require(groups.reserve())
+  groups.hold(leader, in: slot)
+  try #require(groups.park(slot))
+
+  groups.killAll()
+
+  #expect(unreapedAtEachKill.withLock { $0 } == [true, true, true])
+  #expect(!isUnreaped(leader))
+}
+
+/// A group that every kill still reaches, as one with a process that cannot end, holds the ending up only until its
+/// limit: without one this test would not end.
+@Test(.timeLimit(.minutes(1))) func endingStopsRepeatingAtItsLimit() throws {
+  let kills = Atomic(0)
+  let groups = ChildGroups(
+    signals: ProcessSignals(
+      process: { _, _ in },
+      group: { _, _ in
+        kills.add(1, ordering: .relaxed)
+        return true
+      }), endingLimit: .milliseconds(50))
+  let slot = try #require(groups.reserve())
+  groups.hold(leaders[0], in: slot)
+
+  groups.killAll()
+
+  #expect(kills.load(ordering: .relaxed) > 1)
+}
+
 /// A group being signaled is not forgotten, and so its leader not reaped, until the signal is sent.
 @Test(.timeLimit(.minutes(1))) func forgettingWaitsOutASignalUnderWay() throws {
   let recorder = SignalRecorder(holdingTheFirst: true)
@@ -1192,7 +1240,7 @@ private final class SignalRecorder: Sendable {
 
   var signals: ProcessSignals {
     ProcessSignals(
-      process: { [self] in note(.process($0, $1)) }, group: { [self] in note(.group($0, $1)) })
+      process: { [self] in _ = note(.process($0, $1)) }, group: { [self] in note(.group($0, $1)) })
   }
 
   var sent: [Sent] { record.withLock { $0 } }
@@ -1203,16 +1251,18 @@ private final class SignalRecorder: Sendable {
 
   func releaseTheFirst() { released.signal() }
 
-  private func note(_ signal: Sent) {
+  /// Records `signal`, and sends it on when forwarding: whether it reached a process, which one only recorded
+  /// never does.
+  private func note(_ signal: Sent) -> Bool {
     record.withLock { $0.append(signal) }
     if holding, first.exchange(false, ordering: .acquiringAndReleasing) {
       arrived.signal()
       released.wait()
     }
-    guard forwarding else { return }
-    switch signal {
-    case .process(let pid, let number): _ = kill(pid, number)
-    case .group(let group, let number): _ = killpg(group, number)
+    guard forwarding else { return false }
+    return switch signal {
+    case .process(let pid, let number): kill(pid, number) == 0
+    case .group(let group, let number): killpg(group, number) == 0
     }
   }
 }

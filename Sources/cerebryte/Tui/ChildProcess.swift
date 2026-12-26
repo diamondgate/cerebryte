@@ -307,7 +307,7 @@ enum ChildProcess {
   static func killTree(from root: pid_t, maximumPasses: Int = 32, signals: ProcessSignals = .system) {
     guard isKillable(root) else { return }
     let group = group(ledBy: root)
-    if let group { signals.group(group, SIGSTOP) }
+    if let group { _ = signals.group(group, SIGSTOP) }
     var tree: [pid_t] = []
     func take(_ pid: pid_t) {
       if getpgid(pid) != getpgrp() { signals.process(pid, SIGSTOP) }
@@ -329,7 +329,7 @@ enum ChildProcess {
       quietPasses = grew ? 0 : quietPasses + 1
     }
     for pid in tree.dropFirst().reversed() { signals.process(pid, SIGKILL) }
-    if let group { signals.group(group, SIGKILL) }
+    if let group { _ = signals.group(group, SIGKILL) }
     signals.process(root, SIGKILL)
   }
 
@@ -467,8 +467,8 @@ final class RunningChild: Sendable {
 /// exited on its own, unreaped (``park(_:)``). A parked group whose leader is its only member is let go, and the
 /// leader reaped, as a slot is reserved (``reserve()``). A slot holds a group only until it is killed, by the
 /// ending or once the run that killed its child sees the child exit (``killAndForget(_:)``), forgotten, or let go,
-/// so that it is killed once, and never once its leader is reaped. The slots take no lock and allocate nothing as
-/// the client ends, so that its ending never waits on a run.
+/// so that only one of them kills it, and it is never signaled once its leader is reaped. The slots take no lock
+/// and allocate nothing as the client ends, so that its ending never waits on a run.
 final class ChildGroups: Sendable {
   private typealias Slots = InlineArray<64, Atomic<Int>>
 
@@ -484,6 +484,14 @@ final class ChildGroups: Sendable {
   /// The most children held at once, running or parked.
   static let capacity = Slots.count
 
+  /// How long the ending goes on repeating its kills, over all groups together, unless a test says otherwise. A
+  /// process still being started as its group is killed can miss that kill, and is in the group within moments, so
+  /// the next one reaches it. The bound is far longer than starting a process takes, even on a busy Mac, and short
+  /// enough not to be felt as the client quits.
+  static let standardEndingLimit = Duration.milliseconds(200)
+  /// The wait between two rounds of the ending's kills, in microseconds.
+  private static let endingPause: useconds_t = 1_000
+
   private static let free = 0
   private static let reserved = -1
   /// While the slot's group is signaled, or looked at to be let go, so that the group is not forgotten, and its
@@ -496,10 +504,12 @@ final class ChildGroups: Sendable {
   /// Set once ``killAll()`` has begun, for good.
   private let ending = Atomic(false)
   private let signals: ProcessSignals
+  private let endingLimit: Duration
 
-  init(signals: ProcessSignals = .system) {
+  init(signals: ProcessSignals = .system, endingLimit: Duration = ChildGroups.standardEndingLimit) {
     slots = Slots { _ in Atomic(Self.free) }
     self.signals = signals
+    self.endingLimit = endingLimit
   }
 
   /// A free slot, now reserved; nil when every one is taken, or once the client is ending. Parked groups with no
@@ -518,7 +528,7 @@ final class ChildGroups: Sendable {
     guard let group = ChildProcess.group(ledBy: leader) else { return }
     // Sequentially consistent with the ending's, so that one of the two sees the other.
     slots[slot].store(Int(group), ordering: .sequentiallyConsistent)
-    if ending.load(ordering: .sequentiallyConsistent) { killAndForget(slot) }
+    if ending.load(ordering: .sequentiallyConsistent) { kill(slot..<slot + 1, repeatingFor: endingLimit) }
   }
 
   /// Parks the group held in `slot`, whose leader has exited on its own and is not reaped, and gives the slot up:
@@ -548,32 +558,60 @@ final class ChildGroups: Sendable {
   }
 
   /// Kills every group held, parked ones too, and from now on every group as it is held, and refuses new
-  /// children. What left a child's group is not reached. Two endings may run at once, as two terminating signals
-  /// can: a group the other is signaling is waited for, so that neither ends the process before it is killed.
+  /// children. The kill of a group is repeated until it reaches no process, for at most ``endingLimit`` in all.
+  /// What left a child's group is not reached. Two endings may run at once, as two terminating signals can: a
+  /// group the other is signaling is waited for, so that neither ends the process before it is killed.
   func killAll() {
     ending.store(true, ordering: .sequentiallyConsistent)
-    for slot in slots.indices { killAndForget(slot) }
+    kill(slots.indices, repeatingFor: endingLimit)
   }
 
-  /// Kills the group held in `slot` and forgets it, waiting out a signal to it under way; nothing when the slot
-  /// holds none, as when the group was killed already. Its leader must not yet be reaped, though it may have
-  /// exited: until it is reaped its pid is no other process's, so no other group can have that id. The leader of a
-  /// parked group is reaped then, and its slot freed, as no run holds either.
-  func killAndForget(_ slot: Int) {
+  /// Kills the group held in `slot` once and forgets it, as `kill(_:repeatingFor:)` does.
+  func killAndForget(_ slot: Int) { kill(slot..<slot + 1, repeatingFor: .zero) }
+
+  /// Kills the groups held in `range` and forgets them, waiting out a signal to one under way; a slot that holds
+  /// none, as when its group was killed already, is left alone. Each leader must not yet be reaped, though it may
+  /// have exited: until it is reaped its pid is no other process's, so no other group can have that id. So each
+  /// slot stays busy, which keeps its leader from being reaped, until the last signal is sent. While a signal
+  /// reaches a process in any of them, all are signaled again, for at most `limit`: at least once when that is not
+  /// zero, however long the first round took. A group with only zombies left, as its unreaped leader is, is
+  /// reached by none. The leader of a parked group is reaped at the end, and its slot freed, as no run holds
+  /// either.
+  private func kill(_ range: Range<Int>, repeatingFor limit: Duration) {
+    // What each slot held as it was taken, or `free`: a fixed array, as the ending allocates nothing.
+    var taken = InlineArray<64, Int>(repeating: Self.free)
+    var reached = false
+    for slot in range {
+      guard let held = take(slot) else { continue }
+      taken[slot] = held
+      if signals.group(pid_t(held % Self.parked), SIGKILL) { reached = true }
+    }
+    let deadline = ContinuousClock.now + limit
+    while reached, limit > .zero {
+      usleep(Self.endingPause)
+      reached = false
+      for slot in range where taken[slot] != Self.free {
+        if signals.group(pid_t(taken[slot] % Self.parked), SIGKILL) { reached = true }
+      }
+      if ContinuousClock.now >= deadline { break }
+    }
+    for slot in range where taken[slot] != Self.free {
+      guard taken[slot] > Self.parked else {
+        slots[slot].store(Self.reserved, ordering: .sequentiallyConsistent)
+        continue
+      }
+      ChildProcess.reapExited(pid_t(taken[slot] - Self.parked))
+      slots[slot].store(Self.free, ordering: .sequentiallyConsistent)
+    }
+  }
+
+  /// Marks `slot` busy and gives what it held, waiting while it is busy already; nil when it holds no group.
+  private func take(_ slot: Int) -> Int? {
     while true {
       let held = slots[slot].load(ordering: .sequentiallyConsistent)
       if held == Self.busy { continue }
-      guard held > 1 else { return }
-      guard exchange(slot, from: held, to: Self.busy) else { continue }
-      let group = pid_t(held % Self.parked)
-      signals.group(group, SIGKILL)
-      guard held > Self.parked else {
-        slots[slot].store(Self.reserved, ordering: .sequentiallyConsistent)
-        return
-      }
-      ChildProcess.reapExited(group)
-      slots[slot].store(Self.free, ordering: .sequentiallyConsistent)
-      return
+      guard held > 1 else { return nil }
+      if exchange(slot, from: held, to: Self.busy) { return held }
     }
   }
 
@@ -605,8 +643,9 @@ final class ChildGroups: Sendable {
 struct ProcessSignals: Sendable {
   /// Sends a signal to one process.
   var process: @Sendable (pid_t, Int32) -> Void
-  /// Sends a signal to every process in a group.
-  var group: @Sendable (pid_t, Int32) -> Void
+  /// Sends a signal to every process in a group, and gives whether it reached one: not when the group is gone,
+  /// nor, on macOS, when only zombies are left in it.
+  var group: @Sendable (pid_t, Int32) -> Bool
 
-  static let system = ProcessSignals(process: { _ = kill($0, $1) }, group: { _ = killpg($0, $1) })
+  static let system = ProcessSignals(process: { _ = kill($0, $1) }, group: { killpg($0, $1) == 0 })
 }
