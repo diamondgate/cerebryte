@@ -42,17 +42,25 @@ private final class ScriptedKeyLoader: Sendable {
   }
 }
 
-/// A clock that counts its readings.
-private final class CountingClock: VerifyingClock {
+/// A clock that signals `release` at its `last` reading.
+private final class ReleasingClock: VerifyingClock {
   private let clock: ManualClock
+  private let release: DispatchSemaphore
+  private let last: Int
   private let readings = Mutex(0)
 
-  init(_ clock: ManualClock) { self.clock = clock }
-
-  var count: Int { readings.withLock { $0 } }
+  init(_ clock: ManualClock, signaling release: DispatchSemaphore, atReading last: Int) {
+    self.clock = clock
+    self.release = release
+    self.last = last
+  }
 
   func now() -> Date {
-    readings.withLock { $0 += 1 }
+    let reading = readings.withLock { count in
+      count += 1
+      return count
+    }
+    if reading == last { release.signal() }
     return clock.now()
   }
 }
@@ -250,16 +258,25 @@ func aKeyThatFailedToLoadForAReasonThatPassesIsLoadedAgain(code: Int32) async th
 /// How long a load waits to be let go on: as long as the test waits for anything.
 private let releaseWaitLimit = DispatchTimeInterval.seconds(Int(testWaitLimit.components.seconds))
 
-/// Starts `sessions` sessions at once on `responder`, whose load waits on `release`, and lets the load go on only
-/// once every one has read `clock`. Each reads the time as it decides, so by then all are waiting on the one load;
-/// a session reads it again once the load is done, should the load stop waiting first. Should they not all read it in
-/// time, the load is let go on all the same, so the test fails rather than waiting on it.
+/// Runs tasks on the threads of a concurrent queue of its own, off the cooperative pool.
+private final class OwnThreads: TaskExecutor {
+  private let queue = DispatchQueue(label: "cerebryte.test.first-sessions", attributes: .concurrent)
+
+  func enqueue(_ job: consuming ExecutorJob) {
+    let job = UnownedJob(job)
+    queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
+  }
+}
+
+/// Starts `sessions` sessions at once on `responder`. The load blocks the thread it runs on, as the real one does,
+/// and on a one-thread pool that is the only one, so the sessions run off the pool.
 private func firstSessions(
-  _ sessions: Int, of responder: ResponderIdentity, reading clock: CountingClock, release: DispatchSemaphore
-) async throws -> [Result<String, SessionUnavailable>] {
-  try await withThrowingTaskGroup(of: Result<String, SessionUnavailable>.self) { group in
+  _ sessions: Int, of responder: ResponderIdentity
+) async -> [Result<String, SessionUnavailable>] {
+  let threads = OwnThreads()
+  return await withTaskGroup(of: Result<String, SessionUnavailable>.self) { group in
     for _ in 0..<sessions {
-      group.addTask {
+      group.addTask(executorPreference: threads) {
         do throws(SessionUnavailable) {
           return .success(try await responder.current().id)
         } catch {
@@ -267,15 +284,8 @@ private func firstSessions(
         }
       }
     }
-    do {
-      try await eventually { clock.count >= sessions }
-    } catch {
-      release.signal()
-      throw error
-    }
-    release.signal()
     var outcomes: [Result<String, SessionUnavailable>] = []
-    for try await outcome in group { outcomes.append(outcome) }
+    for await outcome in group { outcomes.append(outcome) }
     return outcomes
   }
 }
@@ -283,17 +293,18 @@ private func firstSessions(
 /// Sessions that ask while the first load runs wait for it and take its key, rather than each loading it.
 @Test(.timeLimit(.minutes(1))) func concurrentFirstSessionsShareOneLoad() async throws {
   let scene = try await ServedScene()
-  let clock = CountingClock(scene.fleet.clock)
-  let loads = Mutex(0)
+  let sessions = 8
   let release = DispatchSemaphore(value: 0)
+  // Each session reads the time as it decides, so by the last reading all are waiting on the one load.
+  let clock = ReleasingClock(scene.fleet.clock, signaling: release, atReading: sessions)
+  let loads = Mutex(0)
   let key = scene.fleet.key(SessionScene.coordinatorID)
   let responder = responder(scene, clock: clock) { _ in
     loads.withLock { $0 += 1 }
     #expect(release.wait(timeout: .now() + releaseWaitLimit) == .success)
     return key
   }
-  let sessions = 8
-  let outcomes = try await firstSessions(sessions, of: responder, reading: clock, release: release)
+  let outcomes = await firstSessions(sessions, of: responder)
   #expect(outcomes == Array(repeating: .success(SessionScene.coordinatorID), count: sessions))
   #expect(loads.withLock { $0 } == 1)
 }
@@ -301,16 +312,16 @@ private func firstSessions(
 /// Sessions that ask while the first load runs take its failure, rather than each loading the key again.
 @Test(.timeLimit(.minutes(1))) func concurrentFirstSessionsShareOneLoadThatFails() async throws {
   let scene = try await ServedScene()
-  let clock = CountingClock(scene.fleet.clock)
-  let loads = Mutex(0)
+  let sessions = 8
   let release = DispatchSemaphore(value: 0)
+  let clock = ReleasingClock(scene.fleet.clock, signaling: release, atReading: sessions)
+  let loads = Mutex(0)
   let responder = responder(scene, clock: clock) { _ in
     loads.withLock { $0 += 1 }
     #expect(release.wait(timeout: .now() + releaseWaitLimit) == .success)
     throw SigningKeyFileError.io(errno: EMFILE)
   }
-  let sessions = 8
-  let outcomes = try await firstSessions(sessions, of: responder, reading: clock, release: release)
+  let outcomes = await firstSessions(sessions, of: responder)
   #expect(outcomes == Array(repeating: .failure(keyUnusable), count: sessions))
   #expect(loads.withLock { $0 } == 1)
   #expect(failures(scene) == [["reason": "transient"]: 1])
