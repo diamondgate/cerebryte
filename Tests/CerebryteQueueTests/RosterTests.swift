@@ -232,6 +232,51 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
     ])
 }
 
+/// A roster this engine is too old for, and where it puts itself: on another version 2 (`forked`) or the held one.
+struct NewerRoster: CustomTestStringConvertible, Sendable {
+  let testDescription: String
+  var version: UInt64 = 3
+  var forked = true
+  var epoch: UInt64 = 1
+  /// Whether it shows a fork: of the previous hash it names, or of its own content when its version is held.
+  let fork: Bool
+}
+
+/// The minimum is reported before the chain is checked, so a high one must not hide a fork.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    NewerRoster(testDescription: "after another version 2", fork: true),
+    NewerRoster(testDescription: "another version 2", version: 2, fork: true),
+    NewerRoster(testDescription: "the next version", forked: false, fork: false),
+    NewerRoster(testDescription: "a version skipped ahead", version: 9, forked: false, fork: false),
+    NewerRoster(testDescription: "an epoch its header does not have", epoch: 2, fork: false),
+  ])
+func aForkThatNeedsANewerEngineIsStillRaised(newer: NewerRoster) async throws {
+  let harness = try Harness(published: false)
+  let rosters = try chain(harness, 2)
+  try await publish(rosters, to: harness)
+  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.0.90" }
+  var document = rosters[1].document
+  document.version = newer.version
+  document.previousHash =
+    newer.version == 2 ? rosters[0].contentHash : (newer.forked ? other : rosters[1]).contentHash
+  document.epoch = newer.epoch
+  document.minimumEngineVersion = "999.0.0"
+  let encoded = try harness.fleet.signByDevelopmentKey(
+    .roster, body: try harness.fleet.encode(document), audience: RosterVerifier.audience, rosterVersion: 2)
+  await expectRejection(
+    .roster(.engineTooOld(minimum: "999.0.0", engine: SemanticVersion.engine.description))
+  ) { try await harness.queue.publishRoster(encoded) }
+  let published = newer.version == 2 ? try SignedObject(parsing: encoded).contentHash : other.contentHash
+  let raised = QueueAlert.rosterForkDetected(
+    version: 2, held: rosters[1].contentHash.lowercaseHex, published: published.lowercaseHex)
+  #expect(
+    harness.alerts.all
+      == [.rosterRefused(reason: "engine_too_old", source: .publish, claimedVersion: newer.version)]
+      + (newer.fork ? [raised] : []))
+}
+
 /// An older roster at a held version is a fork only when the vault node and a console signed it; any other
 /// identity of the roster can sign such an object, and is only refused.
 @Test(.timeLimit(.minutes(1))) func anOlderRosterAtAHeldVersionIsAForkOnlyFromTheRosterSigners() async throws
