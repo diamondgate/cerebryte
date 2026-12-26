@@ -49,7 +49,8 @@ Any other refusal ends the enrollment. The worker removes every enrollment file,
 - `enrollment_state_malformed`: an enrollment file that does not parse, or a reply key file that is not one by its tag or length;
 - `invalid_answer`: an answer the API does not define;
 - `node_route_held`: the roster binds the node to a role holding `node.route`, which only the coordinator's own identity holds ([enrollment.md](enrollment.md#the-coordinator));
-- the response's refusal reasons ([enrollment.md](enrollment.md#adoption)), which also raise the alert `enrollment_response_refused` (`request_id`, `reason`).
+- the response's refusal reasons ([enrollment.md](enrollment.md#adoption)), which also raise the alert `enrollment_response_refused` (`request_id`, `reason`);
+- `engine_too_old`: a roster of the chain needs a newer engine than the worker's. `enrollment_failed` carries a `detail` naming both versions, and no alert is raised. Upgrade the engine, then hand over a new bundle.
 
 A file the worker cannot read or write, for its permissions, its owner or the file system, ends nothing: the worker stops, naming it, and keeps every file, so it resumes once started again. So does a Secure Enclave key it made but could not write, after which it may ask the Secure Enclave again. Once the node id is pinned the enrollment cannot end at all, so a damaged `enrollment-adopted.json` stops the worker too, and the file is kept for the operator.
 

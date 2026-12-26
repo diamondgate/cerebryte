@@ -455,6 +455,27 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
   #expect(enrolling.log.messages.suffix(2) == ["enrollment_failed", "awaiting_enrollment"])
 }
 
+/// A chain whose minimum this engine does not meet means an outdated binary, not an altered answer: the
+/// enrollment ends as any refusal does, so another bundle is needed, naming both versions and raising no alert.
+@Test(.timeLimit(.minutes(1))) func aRosterNeedingANewerEngineEndsTheEnrollmentWithoutAnAlert() async throws {
+  let enrolling = try Enrolling()
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment()
+  try await enrolling.settle(&enrollment)
+  try enrolling.approve()
+  var genesis = enrolling.fleet.roster.document
+  genesis.minimumEngineVersion = "99.0.0"
+  let served = try enrolling.fleet.signByDevelopmentKey(
+    .roster, body: JSONEncoder().encode(genesis), audience: RosterVerifier.audience, rosterVersion: 0)
+  enrolling.coordinator.state.withLock { $0.rosters[0] = served }
+  #expect(try await enrolling.settle(&enrollment) == .wait)
+  try expectNothingWritten(enrolling, reason: "engine_too_old")
+  #expect(
+    enrolling.log.entries("enrollment_failed").last?.metadata["detail"].map { "\($0)" }
+      == "the roster needs engine 99.0.0 or later; this engine is \(SemanticVersion.engine)")
+  #expect(enrolling.alerts.all.isEmpty)
+}
+
 // MARK: The clock offset at enrollment
 
 /// The `enrollment_clock_offset` entries logged, as their offset, bound and limit in milliseconds, and level.
