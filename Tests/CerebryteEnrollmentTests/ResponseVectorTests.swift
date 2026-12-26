@@ -72,7 +72,7 @@ struct ResponseVectorFile: EnrollmentVectorDocument {
     let replyKey = try PrekeyPrivateKey(seed: decodeBase64(reply.seed, "reply seed"))
     guard reply.id == claim.requestID else { return ["reply: not named by the claim's request id"] }
     // A fixed engine version, so that the vectors do not depend on the version of the engine checking them.
-    let engineVersion = try #require(SemanticVersion("1.0.0"))
+    let engineVersion = try #require(SemanticVersion("0.1.1"))
     var found: [String] = []
     for vectorCase in responses {
       let response = try decodeBase64(vectorCase.response, vectorCase.name)

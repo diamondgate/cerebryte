@@ -269,7 +269,7 @@ extension SessionVectorFile {
           rawRepresentation: decodeBase64(developmentPublicKey, "development public key"))),
       consoleOnlyPermissions: ["roster.change"], clock: clock, replayStore: InMemoryReplayStore(),
       // A fixed engine version, so that the vectors do not depend on the version of the engine checking them.
-      engineVersion: try #require(SemanticVersion("1.0.0")))
+      engineVersion: try #require(SemanticVersion("0.1.1")))
     var current: VerifiedRoster?
     for name in rosters {
       current = try verifier.verify(

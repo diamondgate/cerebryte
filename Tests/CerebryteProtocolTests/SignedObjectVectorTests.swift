@@ -599,4 +599,4 @@ extension Data {
 
 /// The engine version the tests verify a vector case as when it names none: fixed, so that the vectors do not
 /// depend on the version of the engine checking them.
-let unnamedVectorEngineVersion = "1.0.0"
+let unnamedVectorEngineVersion = "0.1.1"
