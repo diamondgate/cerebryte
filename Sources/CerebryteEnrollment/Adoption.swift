@@ -269,10 +269,3 @@ extension OpenedEnrollmentResponse {
     guard held == presenceKey.rawRepresentation else { throw .consoleMismatch }
   }
 }
-
-extension RosterIdentity {
-  /// Active status and not past its expiry, if any, at `now` (Unix seconds).
-  fileprivate func isActive(at now: Int64) -> Bool {
-    status == .active && (expires.map { now <= $0 } ?? true)
-  }
-}

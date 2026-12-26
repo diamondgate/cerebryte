@@ -280,6 +280,7 @@ public enum ObjectTypeLabel: String, MetricLabelEnum {
   case clockReset = "clock-reset"
   case nodeMetrics = "node-metrics"
   case prekey
+  case relayAdmission = "relay-admission"
   case roster
   case rosterCheckpoint = "roster-checkpoint"
   case schedulingTuning = "scheduling-tuning"
