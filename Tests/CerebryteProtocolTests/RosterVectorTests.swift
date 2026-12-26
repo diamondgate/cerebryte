@@ -103,6 +103,13 @@ func writeRosterVectors() throws {
   #expect(file.groups().count == generated.count)
   #expect(try encodedVector(try RosterVectorFile(keeping: file, generated: generated)) == encodedVector(file))
 
+  // A description that changed re-signs nothing.
+  var redescribed = file
+  redescribed.description += " Changed."
+  #expect(
+    try encodedVector(try RosterVectorFile(keeping: redescribed, generated: generated)) == encodedVector(file)
+  )
+
   // A group added after the others.
   let groups = file.groups()
   var withoutLast = groups[0]
@@ -215,6 +222,7 @@ struct RosterVectorFile: VectorDocument {
         let encoded = try object(step.object)
         var result = "accepted"
         var contentHash: String?
+        var detail: VectorEngineDetail?
         do {
           let roster = try rosterVerifier.verify(
             encoded, current: current, highestEpochSeen: highestEpochSeen)
@@ -223,8 +231,11 @@ struct RosterVectorFile: VectorDocument {
           highestEpochSeen = max(highestEpochSeen, roster.document.epoch)
         } catch {
           result = error.reason
+          if case .engineTooOld(let minimum, let engine) = error {
+            detail = VectorEngineDetail(minimumEngineVersion: minimum, engineVersion: engine)
+          }
         }
-        if result != step.expect || contentHash != step.contentHash {
+        if result != step.expect || contentHash != step.contentHash || detail != step.detail {
           found.append("\(vectorCase.name) step \(index): expected \(step.expect), got \(result)")
         }
       }
@@ -235,19 +246,29 @@ struct RosterVectorFile: VectorDocument {
 
 extension RosterVectorFile {
   /// The file from the generated groups, in order, keeping each existing group with the same cases and settings
-  /// whose objects still verify, wherever it was in the file, so adding a group never re-signs another.
+  /// whose objects still verify, wherever it was in the file, so adding a group never re-signs another. The
+  /// description is the generator's: it belongs to no group.
   init(keeping existing: RosterVectorFile?, generated: [RosterVectorFile]) throws {
     let existingGroups = existing?.groups() ?? []
     var file: RosterVectorFile?
     for group in generated {
       // Matched by its cases and settings, so a group missing or moved never re-signs the others.
-      let manifest = try encodedVector(group.manifest)
-      let match = try existingGroups.first { try encodedVector($0.manifest) == manifest }
-      let keptGroup = try kept(match, else: group)
+      let manifest = try encodedVector(group.groupManifest)
+      let match = try existingGroups.first { try encodedVector($0.groupManifest) == manifest }
+      let keptGroup = try match.flatMap { try $0.mismatches().isEmpty ? $0 : nil } ?? group
       file = try file.map { try $0.merged(with: keptGroup) } ?? keptGroup
     }
-    guard let file else { throw VectorError(description: "no roster vector groups") }
+    guard var file, let description = generated.first?.description else {
+      throw VectorError(description: "no roster vector groups")
+    }
+    file.description = description
     self = file
+  }
+
+  private var groupManifest: RosterVectorFile {
+    var copy = manifest
+    copy.description = ""
+    return copy
   }
 }
 
@@ -327,6 +348,9 @@ struct RosterVectorGenerator {
         "the enrollment anchor below. Run each case with a fresh replay store, no current roster and a highest",
         "epoch seen of 0; every accepted step becomes the current roster and raises the highest epoch seen to",
         "its epoch. Each step names a base64 entry in objects and expects \"accepted\" or a rejection reason.",
+        "A case with an engine_version is run by an engine of that version; a case without one assumes an",
+        "engine at 0.1.1 or later. A step expecting engine_too_old has a detail with the versions its refusal",
+        "names.",
         "Keys are throwaway; only public keys are included.",
       ].joined(separator: " "),
       verifier: RosterVectorVerifier(
@@ -692,6 +716,14 @@ struct RosterVectorGenerator {
     func requiring(_ minimum: String) throws -> Data {
       try signed(genesis { $0.minimumEngineVersion = minimum }, rosterVersion: 0)
     }
+    /// `step` with the versions its refusal names, when it expects the engine to be too old.
+    func refusing(_ step: VectorStep, minimum: String, engine: String) -> VectorStep {
+      var step = step
+      if step.expect == "engine_too_old" {
+        step.detail = VectorEngineDetail(minimumEngineVersion: minimum, engineVersion: engine)
+      }
+      return step
+    }
     func single(_ name: String, minimum: String, engine: String, _ expect: String, _ why: String) throws
       -> VectorCase
     {
@@ -705,7 +737,9 @@ struct RosterVectorGenerator {
         name: name,
         description:
           "minimum_engine_version \"\(minimum)\" on an engine at \(engine): \(outcome). \(why)",
-        steps: [try objects.step(name, try requiring(minimum), expect)], engineVersion: engine)
+        steps: [
+          refusing(try objects.step(name, try requiring(minimum), expect), minimum: minimum, engine: engine)
+        ], engineVersion: engine)
     }
     let comparisons: [(String, String, String, String, String)] = [
       ("engine-minimum-equal", "0.2.0", "0.2.0", "accepted", "The minimum is the engine's own version."),
@@ -714,6 +748,15 @@ struct RosterVectorGenerator {
       (
         "engine-minimum-compared-as-numbers", "0.10.0", "0.9.0", "engine_too_old",
         "Minor version 10 is above 9."
+      ),
+      (
+        "engine-minimum-core-number-beyond-64-bits", "100000000000000000000.0.0", "99999999999999999999.0.0",
+        "engine_too_old", "A version number has no size limit: 10^20 is above 10^20 - 1."
+      ),
+      (
+        "engine-minimum-pre-release-number-beyond-64-bits", "1.0.0-100000000000000000000",
+        "1.0.0-99999999999999999999", "engine_too_old",
+        "A numeric pre-release identifier has no size limit and compares as a number."
       ),
       (
         "engine-pre-release-below-its-release", "0.2.0", "0.2.0-dev", "engine_too_old",
@@ -774,10 +817,11 @@ struct RosterVectorGenerator {
           ].joined(separator: " "),
           steps: [
             try objects.step("engine-first", first, "accepted"),
-            try objects.step(
-              "engine-minimum-raised-above",
-              try signed(try next(after: first) { $0.minimumEngineVersion = "0.3.0" }, rosterVersion: 1),
-              "engine_too_old"),
+            refusing(
+              try objects.step(
+                "engine-minimum-raised-above",
+                try signed(try next(after: first) { $0.minimumEngineVersion = "0.3.0" }, rosterVersion: 1),
+                "engine_too_old"), minimum: "0.3.0", engine: "0.2.0"),
           ], engineVersion: "0.2.0")
       ]
   }

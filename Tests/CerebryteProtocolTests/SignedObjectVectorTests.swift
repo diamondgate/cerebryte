@@ -266,11 +266,23 @@ struct VectorStep: Codable {
   var now: Int64? = nil
   /// Sealed-box vectors only: what an `opened` step yields, base64.
   var plaintext: String? = nil
+  /// Roster vectors only: the versions an `engine_too_old` step's refusal names.
+  var detail: VectorEngineDetail? = nil
 
   enum CodingKeys: String, CodingKey {
     case object, expect
     case contentHash = "content_hash"
-    case now, plaintext
+    case now, plaintext, detail
+  }
+}
+
+struct VectorEngineDetail: Codable, Equatable {
+  var minimumEngineVersion: String
+  var engineVersion: String
+
+  enum CodingKeys: String, CodingKey {
+    case minimumEngineVersion = "minimum_engine_version"
+    case engineVersion = "engine_version"
   }
 }
 
