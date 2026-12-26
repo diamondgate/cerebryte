@@ -217,7 +217,10 @@ public struct RelayAdmissionVerifier: Sendable {
     }
   }
 
-  /// Records a checked record against replay in the verifier's replay store.
+  /// Records a checked record against replay in the verifier's replay store. It checks nothing against the held
+  /// record: another record may have been kept since the check, so the caller must call
+  /// ``VerifiedRelayAdmission/order(againstHeld:)`` on the result again, against the record held as read inside the
+  /// transaction that commits, and keep it only when that is ``RelayAdmissionOrder/newer``.
   public func commit(
     _ checked: CheckedRelayAdmission
   ) throws(RelayAdmissionRejection) -> VerifiedRelayAdmission {
@@ -226,8 +229,9 @@ public struct RelayAdmissionVerifier: Sendable {
     }
   }
 
-  /// Records a checked record against replay through `insert`, inside the caller's transaction. Package-internal
-  /// for the reason ``SignedObjectVerifier/commit(_:recording:)`` is.
+  /// Records a checked record against replay through `insert`, inside the caller's transaction, which must order the
+  /// result against the held record again as ``commit(_:)`` says. Package-internal for the reason
+  /// ``SignedObjectVerifier/commit(_:recording:)`` is.
   package func commit(
     _ checked: CheckedRelayAdmission,
     recording insert: (ReplayKey, _ retainUntil: Date, _ now: Date) throws -> Bool
