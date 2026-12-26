@@ -1121,7 +1121,9 @@ paths:
         arrives through `exchangeSessionFrame`, within the pending limit. 503
         `session_capacity` when the coordinator holds as many sessions as it
         allows, or as many pending; at an identity's own limit its longest-idle
-        session is ended instead (docs/operations.md, "Coordinator settings").
+        session with no request being answered, or its longest-idle one when
+        each has one, is ended instead (docs/operations.md, "Coordinator
+        settings").
         429 `rate_limited`, with `Retry-After`, once its signer is over its
         handshake budget: charged only once the hello verified, was recorded
         and is within the session limits, so a hello refused
