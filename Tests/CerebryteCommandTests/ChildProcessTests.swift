@@ -766,23 +766,43 @@ private let leaders: [pid_t] = [pid_t.max - 1, pid_t.max - 2]
   #expect(!isUnreaped(leader))
 }
 
-/// A group that every kill still reaches, as one with a process that cannot end, holds the ending up only until its
-/// limit: without one this test would not end.
-@Test(.timeLimit(.minutes(1))) func endingStopsRepeatingAtItsLimit() throws {
-  let kills = Atomic(0)
+/// A group that every kill still reaches, as one with a process that cannot end, is killed until the first round
+/// at or past the limit, and at least twice: here by a clock that moves only as the ending pauses, `step` each time.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [(Duration.milliseconds(70), 4), (.milliseconds(100), 3), (.milliseconds(300), 2)])
+func endingStopsRepeatingAtItsLimit(step: Duration, expected: Int) throws {
+  let clock = SteppedClock(step: step)
+  let kills = KillCount()
   let groups = ChildGroups(
-    signals: ProcessSignals(
-      process: { _, _ in },
-      group: { _, _ in
-        kills.add(1, ordering: .relaxed)
-        return true
-      }), endingLimit: .milliseconds(50))
+    signals: reachingEveryTime(kills), timer: clock.timer, endingLimit: .milliseconds(200))
   let slot = try #require(groups.reserve())
   groups.hold(leaders[0], in: slot)
 
   groups.killAll()
 
-  #expect(kills.load(ordering: .relaxed) > 1)
+  #expect(kills.count.load(ordering: .relaxed) == expected)
+}
+
+/// The limit runs from the first ending: neither a second ending nor a group held afterward starts its own.
+@Test(.timeLimit(.minutes(1))) func endingRepeatsShareOneLimit() throws {
+  let clock = SteppedClock(step: .milliseconds(30))
+  let kills = KillCount()
+  let groups = ChildGroups(
+    signals: reachingEveryTime(kills), timer: clock.timer, endingLimit: .milliseconds(200))
+  let within = try #require(groups.reserve())
+  let past = try #require(groups.reserve())
+
+  groups.killAll()
+  clock.advance(by: .milliseconds(150))
+  groups.killAll()
+  groups.hold(leaders[0], in: within)
+
+  // At 150 ms, 180 ms and 210 ms.
+  #expect(kills.count.load(ordering: .relaxed) == 3)
+  groups.hold(leaders[1], in: past)
+  // Past the limit: the kill and its one repeat.
+  #expect(kills.count.load(ordering: .relaxed) == 5)
 }
 
 /// A group being signaled is not forgotten, and so its leader not reaped, until the signal is sent.
@@ -1265,6 +1285,34 @@ private final class SignalRecorder: Sendable {
     case .group(let group, let number): killpg(group, number) == 0
     }
   }
+}
+
+/// Signals that are never sent, each to a group counted in `kills` and taken to have reached a process.
+private func reachingEveryTime(_ kills: KillCount) -> ProcessSignals {
+  ProcessSignals(
+    process: { _, _ in },
+    group: { _, _ in
+      kills.count.add(1, ordering: .relaxed)
+      return true
+    })
+}
+
+private final class KillCount: Sendable {
+  let count = Atomic(0)
+}
+
+/// A clock of a test's own for the ending's limit, which each of the ending's pauses moves on by `step`.
+private final class SteppedClock: Sendable {
+  private let elapsed = Mutex(Duration.zero)
+  private let step: Duration
+
+  init(step: Duration) { self.step = step }
+
+  var timer: EndingTimer {
+    EndingTimer(now: { [self] in elapsed.withLock { $0 } }, pause: { [self] in advance(by: step) })
+  }
+
+  func advance(by duration: Duration) { elapsed.withLock { $0 += duration } }
 }
 
 /// Runs `body` on a thread of its own, and gives what is signaled once it returns.

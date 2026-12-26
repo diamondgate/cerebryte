@@ -470,7 +470,9 @@ final class RunningChild: Sendable {
 /// so that only one of them kills it, and it is never signaled once its leader is reaped. The slots take no lock
 /// and allocate nothing as the client ends, so that its ending never waits on a run.
 final class ChildGroups: Sendable {
-  private typealias Slots = InlineArray<64, Atomic<Int>>
+  /// One element for each slot.
+  private typealias PerSlot<Value: ~Copyable> = InlineArray<64, Value>
+  private typealias Slots = PerSlot<Atomic<Int>>
 
   /// The groups of the children ``ChildProcess`` runs, killed as the client exits, or as a terminating signal
   /// ends it through the terminal's ending hook. Making the environment of any command run with a terminal on its
@@ -484,13 +486,17 @@ final class ChildGroups: Sendable {
   /// The most children held at once, running or parked.
   static let capacity = Slots.count
 
-  /// How long the ending goes on repeating its kills, over all groups together, unless a test says otherwise. A
+  /// How long the ending goes on repeating its kills, over all groups and callers together, unless a test says
+  /// otherwise. A
   /// process still being started as its group is killed can miss that kill, and is in the group within moments, so
   /// the next one reaches it. The bound is far longer than starting a process takes, even on a busy Mac, and short
   /// enough not to be felt as the client quits.
   static let standardEndingLimit = Duration.milliseconds(200)
-  /// The wait between two rounds of the ending's kills, in microseconds.
-  private static let endingPause: useconds_t = 1_000
+  /// The wait before looking again at a slot found busy, in microseconds: a slot stays busy while its group's kill
+  /// is repeated.
+  private static let busyPause: useconds_t = 50
+  /// ``endingDeadline`` until the client is ending.
+  private static let notEnding = Int.min
 
   private static let free = 0
   private static let reserved = -1
@@ -501,21 +507,27 @@ final class ChildGroups: Sendable {
   private static let parked = 1 << 32
 
   private let slots: Slots
-  /// Set once ``killAll()`` has begun, for good.
-  private let ending = Atomic(false)
+  /// When the ending stops repeating its kills, in nanoseconds by ``timer``: set once, for good, as
+  /// ``killAll()`` first begins, so that it also says the client is ending.
+  private let endingDeadline = Atomic(ChildGroups.notEnding)
   private let signals: ProcessSignals
+  private let timer: EndingTimer
   private let endingLimit: Duration
 
-  init(signals: ProcessSignals = .system, endingLimit: Duration = ChildGroups.standardEndingLimit) {
+  init(
+    signals: ProcessSignals = .system, timer: EndingTimer = .system,
+    endingLimit: Duration = ChildGroups.standardEndingLimit
+  ) {
     slots = Slots { _ in Atomic(Self.free) }
     self.signals = signals
+    self.timer = timer
     self.endingLimit = endingLimit
   }
 
   /// A free slot, now reserved; nil when every one is taken, or once the client is ending. Parked groups with no
   /// member left but their leader are let go first.
   func reserve() -> Int? {
-    guard !ending.load(ordering: .sequentiallyConsistent) else { return nil }
+    guard endingDeadline.load(ordering: .sequentiallyConsistent) == Self.notEnding else { return nil }
     letGoOfEmptyGroups()
     for slot in slots.indices where exchange(slot, from: Self.free, to: Self.reserved) { return slot }
     return nil
@@ -523,12 +535,14 @@ final class ChildGroups: Sendable {
 
   /// Holds the group `leader` leads in `slot`, unless no group may be signaled for it
   /// (``ChildProcess/group(ledBy:)``). Once the client is ending, the group is killed at once, as the ending may
-  /// have looked at the slot before it was held. `leader` must not yet be reaped.
+  /// have looked at the slot before it was held: on this thread, which the ending does not wait for, so that the
+  /// process can exit before those kills are over. `leader` must not yet be reaped.
   func hold(_ leader: pid_t, in slot: Int) {
     guard let group = ChildProcess.group(ledBy: leader) else { return }
     // Sequentially consistent with the ending's, so that one of the two sees the other.
     slots[slot].store(Int(group), ordering: .sequentiallyConsistent)
-    if ending.load(ordering: .sequentiallyConsistent) { kill(slot..<slot + 1, repeatingFor: endingLimit) }
+    let deadline = endingDeadline.load(ordering: .sequentiallyConsistent)
+    if deadline != Self.notEnding { kill(slot..<slot + 1, repeatingUntil: deadline) }
   }
 
   /// Parks the group held in `slot`, whose leader has exited on its own and is not reaped, and gives the slot up:
@@ -537,7 +551,10 @@ final class ChildGroups: Sendable {
   func park(_ slot: Int) -> Bool {
     while true {
       let held = slots[slot].load(ordering: .sequentiallyConsistent)
-      if held == Self.busy { continue }
+      if held == Self.busy {
+        usleep(Self.busyPause)
+        continue
+      }
       guard held > 1, held < Self.parked else { return false }
       if exchange(slot, from: held, to: held + Self.parked) { return true }
     }
@@ -547,7 +564,11 @@ final class ChildGroups: Sendable {
   func forget(_ slot: Int) {
     while true {
       let held = slots[slot].load(ordering: .sequentiallyConsistent)
-      if held != Self.busy, exchange(slot, from: held, to: Self.reserved) { return }
+      if held == Self.busy {
+        usleep(Self.busyPause)
+        continue
+      }
+      if exchange(slot, from: held, to: Self.reserved) { return }
     }
   }
 
@@ -558,42 +579,44 @@ final class ChildGroups: Sendable {
   }
 
   /// Kills every group held, parked ones too, and from now on every group as it is held, and refuses new
-  /// children. The kill of a group is repeated until it reaches no process, for at most ``endingLimit`` in all.
+  /// children. The kill of a group is repeated until it reaches no process, until ``endingLimit`` after the first
+  /// ending began, a limit that every ending and every group held after it share.
   /// What left a child's group is not reached. Two endings may run at once, as two terminating signals can: a
   /// group the other is signaling is waited for, so that neither ends the process before it is killed.
   func killAll() {
-    ending.store(true, ordering: .sequentiallyConsistent)
-    kill(slots.indices, repeatingFor: endingLimit)
+    let limit = (timer.now() + endingLimit).wholeNanoseconds
+    let (first, earlier) = endingDeadline.compareExchange(
+      expected: Self.notEnding, desired: limit, ordering: .sequentiallyConsistent)
+    kill(slots.indices, repeatingUntil: first ? limit : earlier)
   }
 
-  /// Kills the group held in `slot` once and forgets it, as `kill(_:repeatingFor:)` does.
-  func killAndForget(_ slot: Int) { kill(slot..<slot + 1, repeatingFor: .zero) }
+  /// Kills the group held in `slot` once and forgets it, as `kill(_:repeatingUntil:)` does.
+  func killAndForget(_ slot: Int) { kill(slot..<slot + 1, repeatingUntil: nil) }
 
   /// Kills the groups held in `range` and forgets them, waiting out a signal to one under way; a slot that holds
   /// none, as when its group was killed already, is left alone. Each leader must not yet be reaped, though it may
   /// have exited: until it is reaped its pid is no other process's, so no other group can have that id. So each
   /// slot stays busy, which keeps its leader from being reaped, until the last signal is sent. While a signal
-  /// reaches a process in any of them, all are signaled again, for at most `limit`: at least once when that is not
-  /// zero, however long the first round took. A group with only zombies left, as its unreaped leader is, is
-  /// reached by none. The leader of a parked group is reaped at the end, and its slot freed, as no run holds
+  /// reaches a process in any of them, all are signaled again, until `deadline` when there is one: at least once,
+  /// even past it, as the first round may have taken that long. A group with only zombies left, as its unreaped
+  /// leader is, is reached by none. The leader of a parked group is reaped at the end, and its slot freed, as no run holds
   /// either.
-  private func kill(_ range: Range<Int>, repeatingFor limit: Duration) {
+  private func kill(_ range: Range<Int>, repeatingUntil deadline: Int?) {
     // What each slot held as it was taken, or `free`: a fixed array, as the ending allocates nothing.
-    var taken = InlineArray<64, Int>(repeating: Self.free)
+    var taken = PerSlot<Int>(repeating: Self.free)
     var reached = false
     for slot in range {
       guard let held = take(slot) else { continue }
       taken[slot] = held
       if signals.group(pid_t(held % Self.parked), SIGKILL) { reached = true }
     }
-    let deadline = ContinuousClock.now + limit
-    while reached, limit > .zero {
-      usleep(Self.endingPause)
+    while reached, let deadline {
+      timer.pause()
       reached = false
       for slot in range where taken[slot] != Self.free {
         if signals.group(pid_t(taken[slot] % Self.parked), SIGKILL) { reached = true }
       }
-      if ContinuousClock.now >= deadline { break }
+      if timer.now().wholeNanoseconds >= deadline { break }
     }
     for slot in range where taken[slot] != Self.free {
       guard taken[slot] > Self.parked else {
@@ -609,7 +632,10 @@ final class ChildGroups: Sendable {
   private func take(_ slot: Int) -> Int? {
     while true {
       let held = slots[slot].load(ordering: .sequentiallyConsistent)
-      if held == Self.busy { continue }
+      if held == Self.busy {
+        usleep(Self.busyPause)
+        continue
+      }
       guard held > 1 else { return nil }
       if exchange(slot, from: held, to: Self.busy) { return held }
     }
@@ -648,4 +674,23 @@ struct ProcessSignals: Sendable {
   var group: @Sendable (pid_t, Int32) -> Bool
 
   static let system = ProcessSignals(process: { _ = kill($0, $1) }, group: { killpg($0, $1) == 0 })
+}
+
+/// The time the ending's repeated kills are bounded by, and the pause between two rounds of them: the system's, or a
+/// test's own.
+struct EndingTimer: Sendable {
+  /// The time passed since a fixed instant.
+  var now: @Sendable () -> Duration
+  var pause: @Sendable () -> Void
+
+  static let system: EndingTimer = {
+    let start = ContinuousClock.now
+    return EndingTimer(now: { ContinuousClock.now - start }, pause: { _ = usleep(1_000) })
+  }()
+}
+
+extension Duration {
+  fileprivate var wholeNanoseconds: Int {
+    Int(components.seconds) * 1_000_000_000 + Int(components.attoseconds / 1_000_000_000)
+  }
 }

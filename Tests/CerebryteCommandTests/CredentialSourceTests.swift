@@ -288,8 +288,7 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
 
 /// A quit ends the client through `exit`, which kills the process groups of its credential helpers: here one that
 /// answered and left a process in its group, and one still running and starting more, so that the kill falls while
-/// one is being started. The client is the exit test's process, which
-/// holds them in the client's own registry, and tells each group and its fake's directory on its standard output.
+/// one is being started. The client is the exit test's process, which holds them in the client's own registry, and tells each group and its fake's directory on its standard output.
 /// Every sleep is 120 s, longer than the test's limit, so only that kill empties a group in time.
 @Test(.timeLimit(.minutes(1))) func quittingKillsTheCredentialHelpersGroups() async throws {
   let client = try #require(
@@ -300,7 +299,10 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
     .matches(of: /helper (\d+) ([^\n]+)\n/)
   let groups = told.compactMap { pid_t($0.1) }
   defer {
-    for group in groups where !groupMembers(group).isEmpty { _ = killpg(group, SIGKILL) }
+    // Only a group that still holds one of the fakes' sleepers: an emptied group's id may be another's by now.
+    for group in groups where groupMembers(group).contains(where: { isRunning($0, as: "/bin/sleep") }) {
+      _ = killpg(group, SIGKILL)
+    }
     for helper in told { try? FileManager.default.removeItem(atPath: String(helper.2)) }
   }
 
@@ -607,8 +609,9 @@ private final class CredentialStore {
 /// An `ant` written into a temporary directory: it prints `prints` and exits with `exitStatus` when given
 /// `auth print-credentials --access-token`, and notes each run and the environment it got. One that `hangs` notes
 /// its pid, then sleeps for 120 s and notes that it finished; one `forking` too has eight subshells of its group
-/// start 25 sleepers of 120 s each, one after another, in place of the one sleep. One `leaving` a holder starts a sleeper that holds its
-/// output open for 120 s, in its group or in a group of its own, and notes its pid and that group, before it exits.
+/// start 25 sleepers of 120 s each, one after another, in place of the one sleep. One `leaving` a holder starts a
+/// sleeper that holds its output open for 120 s, in its group or in a group of its own, and notes its pid and that
+/// group, before it exits.
 private final class FakeAnt {
   let directory: TemporaryDirectory
 
