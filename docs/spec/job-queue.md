@@ -319,7 +319,7 @@ A heartbeat reply also carries `prekey_id`, the id of the prekey the coordinator
 
 **Staleness.** The coordinator acts on no work itself, so it refuses nothing on a stale roster ([permissions.md](../permissions.md#roster-staleness)). Each sweep it measures the age of its checkpoint and raises `roster_stale` once each time the age crosses 15 minutes or 24 hours, or when it holds a roster and no checkpoint for it.
 
-**Relay admission.** When the current roster names a relay, the vault also publishes a `relay-admission` record of it with `PUT /relay/admission`: the list of the identities the relay admits, at most 1 MiB and 64 KiB (413 beyond), checked as [relay.md](relay.md#admission) says, with its statuses. The coordinator keeps the newest, exact bytes, written in one transaction with its replay record, and orders a record against the one held again inside that transaction, so of two published at once the later is held. Adopting a roster drops it in the transaction that stores the roster, since it names the previous roster. Each sweep raises `relay_admission_stale` once when the current roster names a relay and no unexpired record is held for it ([relay.md](relay.md#the-coordinator)).
+**Relay admission.** When the current roster names a relay, the vault also publishes a `relay-admission` record of it with `PUT /relay/admission`: the list of the identities the relay admits, at most 1 MiB and 64 KiB (413 beyond), checked as [relay.md](relay.md#admission) says, with its statuses. The coordinator keeps the newest, exact bytes, written in one transaction with its replay record, and orders a record against the one held again inside that transaction, so of two published at once the later is held. Adopting a roster drops it in the transaction that stores the roster, since it names the previous roster. Each sweep raises `relay_admission_stale` once when the current roster names a relay and no unexpired record is held for it, from 120 s after the roster was adopted ([relay.md](relay.md#the-coordinator)).
 
 ## Repeats and idempotency
 
@@ -334,7 +334,7 @@ A signed object is accepted once. Sending the same object again, or a copy with 
 | `attempt-result` | Returns the job, if it is the result already recorded. |
 | `heartbeat` | Refused as `replayed`. |
 | `roster`, `roster-checkpoint` | The exact bytes already stored return the roster state; any other copy is `replayed` ([Rosters](#rosters)). |
-| `relay-admission` | The record held, under any signature bytes, returns its state; a copy of a record no longer held is `replayed` ([relay.md](relay.md#ordering-repeats-and-conflicts)). |
+| `relay-admission` | The record held, under any signature bytes, returns its state. An older copy is `stale_admission`, and only a copy of a record the quarantine dropped is `replayed` ([relay.md](relay.md#ordering-repeats-and-conflicts)). |
 
 Anything else is refused as `replayed` (HTTP 409). A repeat is answered only while its signer is still active in the roster, and only under the roster it was checked against: one checked before a roster was adopted is refused as `roster_changed`, as a first copy is.
 
