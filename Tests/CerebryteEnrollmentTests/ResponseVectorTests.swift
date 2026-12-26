@@ -71,6 +71,8 @@ struct ResponseVectorFile: EnrollmentVectorDocument {
     let claim = try EncodedClaim(parsing: decodeBase64(claim, "claim")).claim
     let replyKey = try PrekeyPrivateKey(seed: decodeBase64(reply.seed, "reply seed"))
     guard reply.id == claim.requestID else { return ["reply: not named by the claim's request id"] }
+    // A fixed engine version, so that the vectors do not depend on the version of the engine checking them.
+    let engineVersion = try #require(SemanticVersion("1.0.0"))
     var found: [String] = []
     for vectorCase in responses {
       let response = try decodeBase64(vectorCase.response, vectorCase.name)
@@ -86,7 +88,8 @@ struct ResponseVectorFile: EnrollmentVectorDocument {
       do {
         let adoption = try OpenedEnrollmentResponse.open(
           response, authority: authority, claim: claim, replyKey: replyKey, clock: clock
-        ).adopt(chain: chain, clock: clock)
+        ).adopt(
+          chain: chain, clock: clock, engineVersion: engineVersion)
         hashes = adoption.rosters.map { $0.contentHash.hex }
         id = adoption.id
       } catch {

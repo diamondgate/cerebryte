@@ -1,4 +1,5 @@
 import CerebryteCoordinator
+import CerebryteCore
 import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
@@ -21,7 +22,7 @@ private struct RosterStateBody: Decodable, Equatable {
 @Test(.timeLimit(.minutes(1))) func rostersAndCheckpointsArePublishedOverTheAPI() async throws {
   let coordinator = try Coordinator(published: false)
   let fleet = coordinator.fleet
-  let next = try fleet.successor(of: fleet.roster) { $0.minimumEngineVersion = "0.1.2" }
+  let next = try fleet.successor(of: fleet.roster) { $0.minimumEngineVersion = "0.0.2" }
   try await coordinator.application().test(.router) { client in
     let first = try await client.put("/roster", fleet.roster.encoded)
     #expect(first.status == .ok)
@@ -46,7 +47,7 @@ private struct RosterStateBody: Decodable, Equatable {
     chain.append(first)
     for version in 2...3 {
       chain.append(
-        try fleet.successor(of: chain[chain.count - 1]) { $0.minimumEngineVersion = "0.1.\(version)" })
+        try fleet.successor(of: chain[chain.count - 1]) { $0.minimumEngineVersion = "0.0.\(version)" })
     }
   }
   try await coordinator.application().test(.router) { client in
@@ -90,7 +91,7 @@ private struct RosterStateBody: Decodable, Equatable {
         == true)
     #expect(try await client.put("/roster", rosters[1].encoded).status == .ok)
     let behind = try await client.put(
-      "/roster", try fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.9.0" }.encoded)
+      "/roster", try fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.0.90" }.encoded)
     #expect(behind.problem?.reason == "not_based_on_current_roster")
     #expect(
       behind.problem?.detail?.hasPrefix("behind: based on roster version 1; the coordinator holds version 2")
@@ -98,6 +99,26 @@ private struct RosterStateBody: Decodable, Equatable {
     let outdated = try await client.put("/roster/checkpoint", try fleet.checkpoint(of: rosters[0]))
     #expect(outdated.status == .conflict)
     #expect(outdated.problem?.reason == "roster_not_current")
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func aRosterForANewerEngineIsRefusedNamingBothVersions() async throws {
+  let coordinator = try Coordinator(published: false)
+  let fleet = coordinator.fleet
+  var next = fleet.roster.document
+  next.version = 2
+  next.previousHash = fleet.roster.contentHash
+  next.minimumEngineVersion = "999.0.0"
+  let newer = try fleet.signByDevelopmentKey(
+    .roster, body: fleet.encode(next), audience: RosterVerifier.audience)
+  try await coordinator.application().test(.router) { client in
+    #expect(try await client.put("/roster", fleet.roster.encoded).status == .ok)
+    let response = try await client.put("/roster", newer)
+    #expect(response.status == .badRequest)
+    #expect(response.problem?.reason == "engine_too_old")
+    #expect(
+      response.problem?.detail
+        == "the roster needs engine 999.0.0 or later; this engine is \(CerebryteVersion.current)")
   }
 }
 

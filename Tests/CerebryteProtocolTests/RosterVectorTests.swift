@@ -38,7 +38,8 @@ private let everyRosterRejection: [RosterRejection] = [
   .anchorNotActive, .malformedBody, .duplicateMemberName, .nonASCIIMemberName, .nonIntegerNumber,
   .unknownField,
   .integerOutOfRange, .headerMismatch, .epochRegressed, .invalidGenesis, .versionNotIncreasing, .chainBroken,
-  .issuedBeforePredecessor, .unsupportedMinimumSuite, .invalidName, .duplicateName, .unknownRole,
+  .issuedBeforePredecessor, .unsupportedMinimumSuite, .invalidEngineVersion,
+  .engineTooOld(minimum: "2.0.0", engine: "1.0.0"), .invalidName, .duplicateName, .unknownRole,
   .unknownTier, .invalidPattern,
   .emptyScopeList, .invalidBuiltinRole, .malformedKey, .duplicateKey, .invalidVaultNode,
   .consoleOnlyPermissionBoundRemotely, .noActiveVaultNode, .noActiveConsole, .invalidScope, .scopeNotAllowed,
@@ -55,7 +56,8 @@ private func isRosterLevel(_ rejection: RosterRejection) -> Bool {
     .unknownField,
     .integerOutOfRange, .headerMismatch, .epochRegressed, .invalidGenesis, .versionNotIncreasing,
     .chainBroken, .issuedBeforePredecessor,
-    .unsupportedMinimumSuite, .invalidName, .duplicateName, .unknownRole, .unknownTier, .invalidPattern,
+    .unsupportedMinimumSuite, .invalidEngineVersion, .engineTooOld, .invalidName, .duplicateName,
+    .unknownRole, .unknownTier, .invalidPattern,
     .emptyScopeList, .invalidBuiltinRole, .malformedKey, .duplicateKey, .invalidVaultNode,
     .consoleOnlyPermissionBoundRemotely, .noActiveVaultNode, .noActiveConsole, .invalidScope,
     .scopeNotAllowed, .nodeOnlyPermissionBoundToNonNode, .missingCapacityCaps, .invalidCapacityCaps,
@@ -204,7 +206,9 @@ struct RosterVectorFile: VectorDocument {
         fleetID: settings.fleetID, audiences: Set(settings.audiences),
         trust: .production(genesisAnchor: anchor),
         consoleOnlyPermissions: Set(settings.consoleOnlyPermissions), clock: ManualClock(settings.now),
-        replayStore: InMemoryReplayStore())
+        replayStore: InMemoryReplayStore(),
+        engineVersion: try #require(
+          SemanticVersion(vectorCase.engineVersion ?? unnamedVectorEngineVersion)))
       var current: VerifiedRoster?
       var highestEpochSeen: UInt64 = 0
       for (index, step) in vectorCase.steps.enumerated() {
@@ -295,6 +299,7 @@ struct RosterVectorGenerator {
       try RosterVectorGenerator().anchoredFile { try $0.repositoryPrefixCases($1) },
       try RosterVectorGenerator().anchoredFile { try $0.relayCases($1) },
       try RosterVectorGenerator().anchoredFile { try $0.relayRecordCases($1) },
+      try RosterVectorGenerator().anchoredFile { try $0.engineVersionCases($1) },
     ]
   }
 
@@ -679,6 +684,102 @@ struct RosterVectorGenerator {
         ].joined(separator: " ")
       ) { $0.identities.append(identity("worker-1", .node, fleet.vaultNode, relay: [.client])) },
     ]
+  }
+
+  /// The minimum engine version against the engine's, by SemVer precedence: a group of its own. Every case names
+  /// the engine version it is verified as.
+  private func engineVersionCases(_ objects: VectorObjects) throws -> [VectorCase] {
+    func requiring(_ minimum: String) throws -> Data {
+      try signed(genesis { $0.minimumEngineVersion = minimum }, rosterVersion: 0)
+    }
+    func single(_ name: String, minimum: String, engine: String, _ expect: String, _ why: String) throws
+      -> VectorCase
+    {
+      let outcome =
+        switch expect {
+        case "accepted": "accepted"
+        case "engine_too_old": "refused, the engine is too old"
+        default: "refused, the minimum is not a SemVer 2.0.0 version"
+        }
+      return VectorCase(
+        name: name,
+        description:
+          "minimum_engine_version \"\(minimum)\" on an engine at \(engine): \(outcome). \(why)",
+        steps: [try objects.step(name, try requiring(minimum), expect)], engineVersion: engine)
+    }
+    let comparisons: [(String, String, String, String, String)] = [
+      ("engine-minimum-equal", "0.2.0", "0.2.0", "accepted", "The minimum is the engine's own version."),
+      ("engine-minimum-below", "0.1.9", "0.2.0", "accepted", "The minimum is lower."),
+      ("engine-minimum-above", "0.2.1", "0.2.0", "engine_too_old", "The minimum is higher."),
+      (
+        "engine-minimum-compared-as-numbers", "0.10.0", "0.9.0", "engine_too_old",
+        "Minor version 10 is above 9."
+      ),
+      (
+        "engine-pre-release-below-its-release", "0.2.0", "0.2.0-dev", "engine_too_old",
+        "A pre-release sorts below its release."
+      ),
+      (
+        "engine-release-above-its-pre-release", "0.2.0-dev", "0.2.0", "accepted",
+        "A release sorts above its pre-release."
+      ),
+      (
+        "engine-numeric-identifier-below-word", "1.0.0-alpha.1", "1.0.0-alpha.beta", "accepted",
+        "A numeric identifier sorts below an alphanumeric one."
+      ),
+      (
+        "engine-word-identifier-above-number", "1.0.0-alpha.beta", "1.0.0-alpha.1", "engine_too_old",
+        "An alphanumeric identifier sorts above a numeric one."
+      ),
+      (
+        "engine-release-candidate-below-release", "1.0.0", "1.0.0-rc.1", "engine_too_old",
+        "A release candidate sorts below the release."
+      ),
+      (
+        "engine-release-above-release-candidate", "1.0.0-rc.1", "1.0.0", "accepted",
+        "The release sorts above its candidate."
+      ),
+      (
+        "engine-minimum-build-metadata", "1.0.0+x", "1.0.0", "accepted",
+        "The minimum's build metadata is ignored."
+      ),
+      (
+        "engine-own-build-metadata", "1.0.0", "1.0.0+x", "accepted",
+        "The engine's build metadata is ignored."
+      ),
+      (
+        "engine-different-build-metadata", "1.0.0+b", "1.0.0+a", "accepted",
+        "Build metadata is ignored on both sides."
+      ),
+    ]
+    let malformed: [(String, String, String)] = [
+      ("engine-minimum-two-numbers", "1.2", "It has two numbers."),
+      ("engine-minimum-leading-zero", "01.2.3", "A number has a leading zero."),
+      ("engine-minimum-empty-pre-release", "1.2.3-", "Its pre-release is empty."),
+      ("engine-minimum-v-prefix", "v1.2.3", "It starts with v, as a tag does."),
+      ("engine-minimum-empty", "", "It is empty."),
+    ]
+    let first = try requiring("0.1.0")
+    return try comparisons.map { name, minimum, engine, expect, why in
+      try single(name, minimum: minimum, engine: engine, expect, why)
+    }
+      + malformed.map { name, minimum, why in
+        try single(name, minimum: minimum, engine: "9.0.0", "invalid_engine_version", why)
+      } + [
+        VectorCase(
+          name: "engine-minimum-raised-above",
+          description: [
+            "Version 1 with minimum_engine_version 0.1.0 is accepted by an engine at 0.2.0; version 2 raises it to",
+            "0.3.0 and is refused, the engine is too old.",
+          ].joined(separator: " "),
+          steps: [
+            try objects.step("engine-first", first, "accepted"),
+            try objects.step(
+              "engine-minimum-raised-above",
+              try signed(try next(after: first) { $0.minimumEngineVersion = "0.3.0" }, rosterVersion: 1),
+              "engine_too_old"),
+          ], engineVersion: "0.2.0")
+      ]
   }
 
   /// Relay marks need the roster's relay record: added after the relay group, so a group of its own.

@@ -589,7 +589,11 @@ public struct RosterLoadError: Error, Equatable, Sendable, CustomStringConvertib
     }
   }
 
-  public var description: String { version.map { "roster version \($0): \(token)" } ?? token }
+  public var description: String {
+    var text = version.map { "roster version \($0): \(token)" } ?? token
+    if case .refused(let rejection) = reason, let detail = rejection.detail { text += " (\(detail))" }
+    return text
+  }
 }
 
 /// A stored roster as a checkpoint of it sees it.

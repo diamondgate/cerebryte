@@ -235,6 +235,9 @@ struct VectorCase: Codable {
   var steps: [VectorStep]
   /// Roster vectors only: the anchor this case is verified against, in place of the file's.
   var genesisAnchor: VectorAnchor? = nil
+  /// Roster vectors only: the engine version this case is verified as. A case without one holds under any engine
+  /// version from 0.1.1 up.
+  var engineVersion: String? = nil
   /// Roster chain vectors only: "development" for a case verified under the file's development key.
   var trust: String? = nil
   /// Checkpoint vectors only: issued-at of the checkpoint a node holds after the steps.
@@ -245,6 +248,7 @@ struct VectorCase: Codable {
   enum CodingKeys: String, CodingKey {
     case name, description, steps
     case genesisAnchor = "genesis_anchor"
+    case engineVersion = "engine_version"
     case trust
     case heldIssuedAt = "held_issued_at"
     case opening
@@ -580,3 +584,7 @@ struct VectorGenerator {
 extension Data {
   var hex: String { map { String(format: "%02x", $0) }.joined() }
 }
+
+/// The engine version the tests verify a vector case as when it names none: fixed, so that the vectors do not
+/// depend on the version of the engine checking them.
+let unnamedVectorEngineVersion = "1.0.0"

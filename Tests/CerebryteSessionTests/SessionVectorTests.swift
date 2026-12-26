@@ -259,7 +259,9 @@ extension SessionVectorFile {
       trust: .insecureDevelopment(
         developmentKey: try CompositePublicKey(
           rawRepresentation: decodeBase64(developmentPublicKey, "development public key"))),
-      consoleOnlyPermissions: ["roster.change"], clock: clock, replayStore: InMemoryReplayStore())
+      consoleOnlyPermissions: ["roster.change"], clock: clock, replayStore: InMemoryReplayStore(),
+      // A fixed engine version, so that the vectors do not depend on the version of the engine checking them.
+      engineVersion: try #require(SemanticVersion("1.0.0")))
     var current: VerifiedRoster?
     for name in rosters {
       current = try verifier.verify(

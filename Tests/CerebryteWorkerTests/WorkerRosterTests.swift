@@ -1,3 +1,4 @@
+import CerebryteCore
 import CerebryteDeviceEnrollment
 import CerebryteJobs
 import CerebryteProtocol
@@ -123,6 +124,28 @@ import Testing
   let reason = try #require(refusals.first?.metadata["reason"]?.description)
   #expect(roster.counters.rejections == [.heartbeat: [reason: 2]])
   #expect(setup.alerts.all == [.rosterRefused(reason: reason, claimedVersion: 3, source: .heartbeat)])
+}
+
+/// A worker older than a roster asks for stays on the roster it holds and says which versions disagree.
+@Test(.timeLimit(.minutes(1))) func aRosterForANewerEngineIsRefusedAndBothVersionsAreLogged() throws {
+  let fleet = try Fleet()
+  var next = fleet.roster.document
+  next.version = 2
+  next.previousHash = fleet.roster.contentHash
+  next.minimumEngineVersion = "999.0.0"
+  let newer = try fleet.signByDevelopmentKey(
+    .roster, body: fleet.encode(next), audience: RosterVerifier.audience)
+  let setup = try RosterSetup(fleet)
+  var roster = setup.roster()
+  try roster.load()
+  _ = roster.receive(
+    DeliveredRosters(rosters: [fleet.roster.encoded, newer], rosterVersion: 2, checkpoint: nil))
+  #expect(roster.held?.head.rosterVersion == 1)
+  let refusal = try #require(setup.log.entries("roster_delivery_refused").first)
+  #expect(refusal.metadata["reason"] == "engine_too_old")
+  #expect(
+    refusal.metadata["detail"]?.description
+      == "the roster needs engine 999.0.0 or later; this engine is \(CerebryteVersion.current)")
 }
 
 /// Two rosters with valid signatures at one version: a fork, raised every time it is delivered.

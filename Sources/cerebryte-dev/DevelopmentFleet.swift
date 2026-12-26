@@ -1,3 +1,4 @@
+import CerebryteCore
 import CerebryteProtocol
 import CerebryteStorage
 import Foundation
@@ -170,7 +171,8 @@ enum DevelopmentFleet {
         publicKey: try SoftwareCompositeSigningKey().publicKey.rawRepresentation, protection: software)
     }
     return RosterDocument(
-      fleetID: fleetID, version: 1, previousHash: nil, epoch: 1, minimumEngineVersion: "0.1.0",
+      fleetID: fleetID, version: 1, previousHash: nil, epoch: 1,
+      minimumEngineVersion: CerebryteVersion.current,
       minimumSuite: 1,
       tiers: [RosterTier(name: "routine", ceremony: .auto)], roles: builtinRoles,
       identities: [

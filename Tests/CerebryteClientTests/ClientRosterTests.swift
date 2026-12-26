@@ -44,7 +44,7 @@ import Testing
 @Test(.timeLimit(.minutes(1))) func theClientCatchesUpThroughTheSignedDirectory() async throws {
   let scene = try ClientFleet()
   let version3 = try scene.changingCoordinator(of: scene.roster) { $0.labels = ["dispatch"] }
-  let version4 = try scene.successor(of: version3) { $0.minimumEngineVersion = "0.1.1" }
+  let version4 = try scene.successor(of: version3) { $0.minimumEngineVersion = "0.0.1" }
   let coordinator = DirectoryCoordinator(
     rosters: [scene.fleet.roster, scene.roster, version3, version4],
     checkpoint: try scene.fleet.checkpoint(of: version4))
@@ -145,7 +145,7 @@ import Testing
 /// A roster that does not verify is refused and logged; the client keeps what it held.
 @Test(.timeLimit(.minutes(1))) func aRosterThatDoesNotVerifyIsRefusedAndTheHeldOneKept() async throws {
   let scene = try ClientFleet()
-  var forged = try scene.successor(of: scene.roster) { $0.minimumEngineVersion = "0.1.1" }.encoded
+  var forged = try scene.successor(of: scene.roster) { $0.minimumEngineVersion = "0.0.1" }.encoded
   forged[forged.count - 1] ^= 0x01
   let coordinator = DirectoryCoordinator(rosters: [scene.fleet.roster, scene.roster])
   coordinator.state.withLock { [forged] in $0.rosters.append(forged) }
