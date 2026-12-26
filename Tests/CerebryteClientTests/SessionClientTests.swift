@@ -417,7 +417,7 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
   async throws
 {
   let scene = try ClientFleet()
-  let version3 = try scene.successor(of: scene.roster) { $0.minimumEngineVersion = "0.1.1" }
+  let version3 = try scene.successor(of: scene.roster) { $0.minimumEngineVersion = "0.0.1" }
   let connected = try Connected(scene: scene)
   connected.coordinator.adopt(version3, checkpoint: try scene.fleet.checkpoint(of: version3))
   #expect(try await connected.client.send(listing).status == 200)
@@ -842,7 +842,7 @@ private final class HoldingCarrier: SessionCarrier {
   let scene = try ClientFleet()
   let connected = try Connected(scene: scene)
   #expect(try await connected.client.send(listing).status == 200)
-  let version3 = try scene.successor(of: scene.roster) { $0.minimumEngineVersion = "0.1.1" }
+  let version3 = try scene.successor(of: scene.roster) { $0.minimumEngineVersion = "0.0.1" }
   try connected.roster.receive(
     DeliveredRosters(
       rosters: [version3.encoded], rosterVersion: 3, checkpoint: try scene.fleet.checkpoint(of: version3)))

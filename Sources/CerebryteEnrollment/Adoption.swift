@@ -133,10 +133,11 @@ extension OpenedEnrollmentResponse {
   /// its chain, up to the roster the checkpoint names; rosters after it are left for the node's own catch-up. Then
   /// the roster that adds the device must name the authority (production) and the device, carry the fingerprinted
   /// console's presence signature (production), and the checkpoint must verify against it.
-  public func adopt(chain: [Data], clock: any VerifyingClock) throws(EnrollmentResponseRejection)
-    -> EnrollmentAdoption
-  {
-    let rosters = try Self.verifiedChain(chain, through: rosterVersion, trust: trust, clock: clock)
+  public func adopt(
+    chain: [Data], clock: any VerifyingClock, engineVersion: SemanticVersion = .engine
+  ) throws(EnrollmentResponseRejection) -> EnrollmentAdoption {
+    let rosters = try Self.verifiedChain(
+      chain, through: rosterVersion, trust: trust, clock: clock, engineVersion: engineVersion)
     guard let head = rosters.last, head.rosterVersion == rosterVersion, head.contentHash == rosterHash else {
       throw .chainMismatch
     }
@@ -232,9 +233,11 @@ extension OpenedEnrollmentResponse {
   /// Every roster in turn from the trust, as a node verifies its chain, recording only in a store of its own, until
   /// one reaches `version`.
   private static func verifiedChain(
-    _ encoded: [Data], through version: UInt64, trust: FleetTrust, clock: any VerifyingClock
+    _ encoded: [Data], through version: UInt64, trust: FleetTrust, clock: any VerifyingClock,
+    engineVersion: SemanticVersion
   ) throws(EnrollmentResponseRejection) -> [VerifiedRoster] {
-    let verifier = trust.rosterVerifier(clock: clock, replayStore: InMemoryReplayStore())
+    let verifier = trust.rosterVerifier(
+      clock: clock, replayStore: InMemoryReplayStore(), engineVersion: engineVersion)
     var rosters: [VerifiedRoster] = []
     for roster in encoded where (rosters.last?.rosterVersion ?? 0) < version {
       do {

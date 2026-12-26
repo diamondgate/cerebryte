@@ -19,7 +19,7 @@ private func directoryHarness(rosters count: Int = 1) async throws -> (Harness, 
     let version = rosters.count + 1
     rosters.append(
       try harness.fleet.successor(of: rosters[rosters.count - 1]) {
-        $0.minimumEngineVersion = "0.1.\(version)"
+        $0.minimumEngineVersion = "0.0.\(version)"
       })
   }
   for roster in rosters { _ = try await harness.queue.publishRoster(roster.encoded) }

@@ -448,7 +448,7 @@ struct AuthorityHarness {
   let (pending, _, _) = try harness.pending()
   let second = try harness.fleet.successor(of: harness.fleet.roster) { _ in }
   let otherSecond = try harness.fleet.successor(of: harness.fleet.roster) {
-    $0.minimumEngineVersion = "0.1.1"
+    $0.minimumEngineVersion = "0.0.1"
   }
   let otherThird = try harness.fleet.successor(of: otherSecond) { _ in }
   for chain in [
@@ -529,7 +529,7 @@ struct AuthorityHarness {
 @Test(.timeLimit(.minutes(1))) func approvalNeedsTheRosterTheTokenWasIssuedUnder() throws {
   var harness = try AuthorityHarness()
   let second = try harness.fleet.successor(of: harness.genesis) { _ in }
-  let otherSecond = try harness.fleet.successor(of: harness.genesis) { $0.minimumEngineVersion = "0.1.1" }
+  let otherSecond = try harness.fleet.successor(of: harness.genesis) { $0.minimumEngineVersion = "0.0.1" }
   let third = try harness.fleet.successor(of: second) { _ in }
   let pending = try harness.device(
     harness.issue(chain: [harness.genesis, second]), replyKey: PrekeyPrivateKey())
@@ -632,7 +632,8 @@ struct AuthorityHarness {
     ]
   ) -> Bool {
     var roster = RosterDocument(
-      fleetID: Fleet.fleetID, version: 1, previousHash: nil, epoch: 1, minimumEngineVersion: "0.1.0",
+      fleetID: Fleet.fleetID, version: 1, previousHash: nil, epoch: 1,
+      minimumEngineVersion: SemanticVersion.engine.description,
       minimumSuite: 1, tiers: tiers, roles: [], identities: [], vaultNodes: [], releaseKeys: [],
       recoveryKey: nil)
     roster.roles = [
@@ -672,7 +673,8 @@ struct AuthorityHarness {
 @Test(.timeLimit(.minutes(1))) func theCeilingRefusesAConsoleAndAVaultNode() {
   let roster = Fleet.roles
   let document = RosterDocument(
-    fleetID: Fleet.fleetID, version: 1, previousHash: nil, epoch: 1, minimumEngineVersion: "0.1.0",
+    fleetID: Fleet.fleetID, version: 1, previousHash: nil, epoch: 1,
+    minimumEngineVersion: SemanticVersion.engine.description,
     minimumSuite: 1, tiers: [], roles: roster, identities: [], vaultNodes: [], releaseKeys: [],
     recoveryKey: nil)
   var grant = AuthorityFixture.grant()
@@ -690,7 +692,8 @@ struct AuthorityHarness {
     name: "reader", builtin: false,
     grants: [Grant(permission: "policy.read", scope: GrantScope(), condition: .none)])
   let document = RosterDocument(
-    fleetID: Fleet.fleetID, version: 1, previousHash: nil, epoch: 1, minimumEngineVersion: "0.1.0",
+    fleetID: Fleet.fleetID, version: 1, previousHash: nil, epoch: 1,
+    minimumEngineVersion: SemanticVersion.engine.description,
     minimumSuite: 1, tiers: [], roles: Fleet.roles + [reader], identities: [], vaultNodes: [],
     releaseKeys: [],
     recoveryKey: nil)
@@ -707,7 +710,8 @@ struct AuthorityHarness {
 /// level needs no condition; a permission whose floor does not depend on the tier is judged by that floor alone.
 @Test(.timeLimit(.minutes(1))) func theCeilingReadsTierRulesFromTheFloors() {
   let document = RosterDocument(
-    fleetID: Fleet.fleetID, version: 1, previousHash: nil, epoch: 1, minimumEngineVersion: "0.1.0",
+    fleetID: Fleet.fleetID, version: 1, previousHash: nil, epoch: 1,
+    minimumEngineVersion: SemanticVersion.engine.description,
     minimumSuite: 1, tiers: [RosterTier(name: "routine", ceremony: .auto)],
     roles: [
       RosterRole(

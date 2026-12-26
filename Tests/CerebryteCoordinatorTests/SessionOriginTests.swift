@@ -230,7 +230,7 @@ func inARelayedSessionEachOperationARelayMayNotCarryIsRefusedAndTheSessionGoesOn
   @Sendable func request(for operation: String) throws -> SessionRequest {
     switch operation {
     case "readDirectory": signed("POST", "/directory", try fleet.directoryRequest(rosterVersion: 2))
-    case "publishRoster": signed("PUT", "/roster", try scene.successor { $0.minimumEngineVersion = "0.1.2" })
+    case "publishRoster": signed("PUT", "/roster", try scene.successor { $0.minimumEngineVersion = "0.0.2" })
     case "publishRosterCheckpoint":
       signed("PUT", "/roster/checkpoint", try fleet.checkpoint(of: try scene.held.roster))
     case "publishClockReset":

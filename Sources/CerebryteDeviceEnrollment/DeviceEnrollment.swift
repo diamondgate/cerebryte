@@ -47,8 +47,10 @@ package protocol EnrollmentPin: Sendable {
 package enum EnrollmentStop: Error {
   /// A definitive refusal: the enrollment ends, what it made is removed, and the device waits for another bundle.
   /// `responseRefused` when the authority's answer failed its checks, which raises an alert. `keepsNodeKey` when a
-  /// node key is there that the enrollment did not make, which it never removes.
-  case refused(reason: String, responseRefused: Bool = false, keepsNodeKey: Bool = false)
+  /// node key is there that the enrollment did not make, which it never removes. `detail` is logged beside the
+  /// reason.
+  case refused(
+    reason: String, responseRefused: Bool = false, keepsNodeKey: Bool = false, detail: String? = nil)
   /// A local failure: the device stops, and resumes where it was at its next start.
   case local(DeviceEnrollmentError)
 }
@@ -148,8 +150,9 @@ package struct DeviceEnrollment {
       if try await isPinned() { return .enrolled }
     } catch {
       switch error {
-      case .refused(let reason, let responseRefused, let keepsNodeKey):
-        try await end(reason: reason, responseRefused: responseRefused, keepsNodeKey: keepsNodeKey)
+      case .refused(let reason, let responseRefused, let keepsNodeKey, let detail):
+        try await end(
+          reason: reason, responseRefused: responseRefused, keepsNodeKey: keepsNodeKey, detail: detail)
         return .advanced
       case .local(let error):
         throw error
@@ -441,6 +444,10 @@ package struct DeviceEnrollment {
     do {
       adoption = try held.response.adopt(chain: held.rosters, clock: wallClock)
     } catch {
+      // A chain that needs a newer engine means an outdated binary, not an altered answer: no alert.
+      if case .roster(let rejection) = error, case .engineTooOld = rejection {
+        throw .refused(reason: error.reason, detail: rejection.detail)
+      }
       throw .refused(reason: error.reason, responseRefused: true)
     }
     let trust: Data
@@ -549,7 +556,7 @@ package struct DeviceEnrollment {
 
   /// Ends a refused enrollment: removes everything it made, node key included, since it never pinned it.
   private mutating func end(
-    reason: String, responseRefused: Bool, keepsNodeKey: Bool
+    reason: String, responseRefused: Bool, keepsNodeKey: Bool, detail: String?
   ) async throws(DeviceEnrollmentError) {
     let requestID = (try? files.request()).flatMap { try? PendingEnrollment(restoring: $0) }?.requestID
     if responseRefused, let requestID {
@@ -562,9 +569,11 @@ package struct DeviceEnrollment {
     } catch {
       throw .enrollment(error)
     }
-    logger.error(
-      "enrollment_failed",
-      metadata: ["reason": "\(reason)", "request_id": "\(requestID?.lowercased ?? "none")"])
+    var metadata: Logger.Metadata = [
+      "reason": "\(reason)", "request_id": "\(requestID?.lowercased ?? "none")",
+    ]
+    if let detail { metadata["detail"] = "\(detail)" }
+    logger.error("enrollment_failed", metadata: metadata)
     awaitingLogged = false
     startLogged = false
     catchUp = nil
