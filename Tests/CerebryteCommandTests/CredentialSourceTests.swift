@@ -286,6 +286,57 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
   #expect(await isGone(holder.pid, within: .seconds(20)))
 }
 
+/// A quit ends the client through `exit`, which kills the process groups of its credential helpers: here one
+/// that answered and left a process in its group, and one still running and starting more, so that the kill
+/// falls while one is being started. The client is the exit test's process, which holds them in the client's
+/// own registry, and tells each group and its fake's directory on its standard output. Every sleep is 120 s,
+/// longer than the test's limit, so only that kill empties a group in time.
+@Test(.timeLimit(.minutes(1))) func quittingKillsTheCredentialHelpersGroups() async throws {
+  let client = try #require(
+    await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
+      try await holdHelpersThenQuit()
+    })
+  let told = String(decoding: client.standardOutputContent, as: UTF8.self)
+    .matches(of: /helper (\d+) ([^\n]+)\n/)
+  let groups = told.compactMap { pid_t($0.1) }
+  defer {
+    // Only a group that still holds one of the fakes' sleepers: an emptied group's id may be another's by now.
+    for group in groups where groupMembers(group).contains(where: { isRunning($0, as: "/bin/sleep") }) {
+      _ = killpg(group, SIGKILL)
+    }
+    for helper in told { try? FileManager.default.removeItem(atPath: String(helper.2)) }
+  }
+
+  try #require(groups.count == 2)
+  #expect(await eventually { groups.allSatisfy { groupMembers($0).isEmpty } })
+}
+
+/// The client of ``quittingKillsTheCredentialHelpersGroups()``: it looks up a credential through each fake as the
+/// TUI does, then exits while one helper's leftover and another helper still run.
+private func holdHelpersThenQuit() async throws {
+  func tell(_ group: pid_t, _ ant: FakeAnt) throws {
+    try #require(!groupMembers(group).isEmpty)
+    try FileHandle.standardOutput.write(contentsOf: Data("\nhelper \(group) \(ant.directory.path)\n".utf8))
+  }
+
+  let answered = try FakeAnt(prints: fakeToken() + "\n", leaving: .inItsGroup)
+  let answering = AntSource(variables: ["PATH": answered.directory.path], logger: CapturedLog().logger)
+  _ = try #require(try await answering.credential(for: "anthropic"))
+  let holder = try #require(answered.holders.first)
+  try #require(getpgid(holder.pid) == holder.group && isRunning(holder.pid, as: "/bin/sleep"))
+  try tell(holder.group, answered)
+
+  let hung = try FakeAnt(prints: "", hangs: true, forking: true)
+  let hanging = AntSource(
+    variables: ["PATH": hung.directory.path], timeout: .seconds(300), logger: CapturedLog().logger)
+  let asking = Task { try await hanging.credential(for: "anthropic") }
+  let running = try await hung.firstPid(within: .seconds(45))
+  // Once its first sleeper runs, it is still starting the rest.
+  try #require(await eventually { groupMembers(running).contains { isRunning($0, as: "/bin/sleep") } })
+  try tell(running, hung)
+  withExtendedLifetime(asking) { exit(EXIT_SUCCESS) }
+}
+
 /// With every slot held by a group that what an earlier run left still runs in, `ant` is not started: the lookup
 /// fails as it would with no process to be had, and that is logged once, naming nothing. The sleepers' output goes
 /// elsewhere, so each run ends as its shell exits; the ending kills them.
@@ -558,21 +609,27 @@ private final class CredentialStore {
 
 /// An `ant` written into a temporary directory: it prints `prints` and exits with `exitStatus` when given
 /// `auth print-credentials --access-token`, and notes each run and the environment it got. One that `hangs` notes
-/// its pid, then sleeps for 120 s and notes that it finished. One `leaving` a holder starts a sleeper that holds its
-/// output open for 120 s, in its group or in a group of its own, and notes its pid and that group, before it exits.
+/// its pid, then sleeps for 120 s and notes that it finished; one `forking` too has eight subshells of its group
+/// start 25 sleepers of 120 s each, one after another, in place of the one sleep. One `leaving` a holder starts a
+/// sleeper that holds its output open for 120 s, in its group or in a group of its own, and notes its pid and that
+/// group, before it exits.
 private final class FakeAnt {
   let directory: TemporaryDirectory
 
   init(
-    prints output: String, exitStatus: Int32 = 0, hangs: Bool = false, leaving holder: Holder = .none
+    prints output: String, exitStatus: Int32 = 0, hangs: Bool = false, forking: Bool = false,
+    leaving holder: Holder = .none
   ) throws {
     directory = try TemporaryDirectory()
     let runs = directory.file("runs")
     let environment = directory.file("environment")
     let pids = directory.file("pids")
+    let sleep = "/bin/sleep 120 >/dev/null 2>&1"
+    let forker = "(i=0; while [ $i -lt 25 ]; do \(sleep) & i=$((i+1)); done; wait) &"
+    let sleeping = forking ? Array(repeating: forker, count: 8).joined(separator: "\n") + "\nwait" : sleep
     let ending =
       hangs
-      ? "/bin/echo $$ >> '\(pids)'\n/bin/sleep 120 >/dev/null 2>&1\n/bin/echo done > '\(directory.file("finished"))'"
+      ? "/bin/echo $$ >> '\(pids)'\n\(sleeping)\n/bin/echo done > '\(directory.file("finished"))'"
       : "exit \(exitStatus)"
     let holders = directory.file("holders")
     let ownGroup = directory.file("holder.sh")
