@@ -731,6 +731,7 @@ struct RosterVectorGenerator {
         switch expect {
         case "accepted": "accepted"
         case "engine_too_old": "refused, the engine is too old"
+        case "unknown_field": "refused, the body has a member this engine does not know"
         default: "refused, the minimum is not a SemVer 2.0.0 version"
         }
       return VectorCase(
@@ -802,6 +803,22 @@ struct RosterVectorGenerator {
       ("engine-minimum-v-prefix", "v1.2.3", "It starts with v, as a tag does."),
       ("engine-minimum-empty", "", "It is empty."),
     ]
+    /// A newer roster usually raises the minimum for a member this engine does not know, so the minimum is
+    /// reported first.
+    func unknownMember(_ name: String, minimum: String, _ expect: String, _ why: String) throws -> VectorCase
+    {
+      let known = try fleet.encode(genesis { $0.minimumEngineVersion = minimum })
+      let body = Data(#"{"future_rule":true,"#.utf8) + known.dropFirst()
+      return VectorCase(
+        name: name,
+        description:
+          "A member this engine does not know, with minimum_engine_version \"\(minimum)\" on an engine at 0.2.0. "
+          + why,
+        steps: [
+          refusing(
+            try objects.step(name, try signed(body: body), expect), minimum: minimum, engine: "0.2.0")
+        ], engineVersion: "0.2.0")
+    }
     let first = try requiring("0.1.0")
     return try comparisons.map { name, minimum, engine, expect, why in
       try single(name, minimum: minimum, engine: engine, expect, why)
@@ -809,6 +826,12 @@ struct RosterVectorGenerator {
       + malformed.map { name, minimum, why in
         try single(name, minimum: minimum, engine: "9.0.0", "invalid_engine_version", why)
       } + [
+        try unknownMember(
+          "engine-unknown-member-minimum-above", minimum: "0.3.0", "engine_too_old",
+          "The engine is too old, which is reported before the member."),
+        try unknownMember(
+          "engine-unknown-member-minimum-met", minimum: "0.2.0", "unknown_field",
+          "The minimum is met, so the member is reported."),
         VectorCase(
           name: "engine-minimum-raised-above",
           description: [
@@ -822,7 +845,7 @@ struct RosterVectorGenerator {
                 "engine-minimum-raised-above",
                 try signed(try next(after: first) { $0.minimumEngineVersion = "0.3.0" }, rosterVersion: 1),
                 "engine_too_old"), minimum: "0.3.0", engine: "0.2.0"),
-          ], engineVersion: "0.2.0")
+          ], engineVersion: "0.2.0"),
       ]
   }
 

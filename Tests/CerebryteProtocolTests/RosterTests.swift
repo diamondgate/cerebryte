@@ -695,6 +695,54 @@ private func verifyGenesis(_ genesis: RosterDocument, _ fleet: RosterFixture) th
   }
 }
 
+/// The minimum is read before the body is decoded into the model, so it outranks what a newer roster brings
+/// with it. A minimum that is no string is left to that decoding, as any missing or mistyped member is.
+/// `minimum` is the member's value as JSON, or nil for no member.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (
+      #""999.0.0""#,
+      RosterRejection.engineTooOld(minimum: "999.0.0", engine: SemanticVersion.engine.description)
+    ),
+    (#""0.1""#, .invalidEngineVersion), (#""0.0.0""#, .unknownField), ("7", .malformedBody),
+    ("null", .malformedBody), (nil, .malformedBody),
+  ] as [(String?, RosterRejection)])
+func theMinimumEngineVersionIsCheckedBeforeTheBodyIsDecoded(
+  minimum: String?, refusal: RosterRejection
+) throws {
+  let fleet = try RosterFixture()
+  let encoded = try fleet.encode(fleet.genesis())
+  var json = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+  json["future_rule"] = true
+  json["minimum_engine_version"] = try minimum.map {
+    try JSONSerialization.jsonObject(with: Data($0.utf8), options: .fragmentsAllowed)
+  }
+  let roster = try fleet.signedByDevelopmentKey(body: try JSONSerialization.data(withJSONObject: json))
+  #expect(throws: refusal) {
+    try fleet.developmentVerifier().verify(roster, current: nil, highestEpochSeen: 0)
+  }
+}
+
+/// Only a roster whose signatures and signers pass can make an engine name its version.
+@Test(.timeLimit(.minutes(1))) func anUnauthenticatedRosterIsNotRefusedForItsMinimum() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.minimumEngineVersion = "999.0.0"
+  let forged = try fleet.signedByDevelopmentKey(genesis, key: try SoftwareCompositeSigningKey())
+  #expect(throws: RosterRejection.object(.invalidSignature)) {
+    try fleet.developmentVerifier().verify(forged, current: nil, highestEpochSeen: 0)
+  }
+  let current = try fleet.productionGenesis()
+  var next = try fleet.update(of: current)
+  next.minimumEngineVersion = "999.0.0"
+  let unauthorized = try fleet.sign(
+    next, rosterVersion: 1, signers: [.identity(.rosterKey("vault-1"), fleet.vaultNode)])
+  #expect(throws: RosterRejection.signersNotAuthorized) {
+    try fleet.productionVerifier().verify(unauthorized, current: current, highestEpochSeen: 1)
+  }
+}
+
 /// The origin grammar beyond the vectors (docs/spec/roster.md, "Relay"): each list is refused as a whole.
 @Test(
   .timeLimit(.minutes(1)),

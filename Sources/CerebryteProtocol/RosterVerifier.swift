@@ -446,8 +446,9 @@ public struct RosterVerifier: Sendable {
   // MARK: Body
 
   private func decode(_ body: Data) throws(RosterRejection) -> RosterDocument {
+    let members: [StrictJSON.Member]?
     do {
-      try StrictJSON.validate(body)
+      members = try StrictJSON.validate(body)
     } catch .duplicateMemberName {
       throw .duplicateMemberName
     } catch .nonASCIIMemberName {
@@ -456,6 +457,11 @@ public struct RosterVerifier: Sendable {
       throw .nonIntegerNumber
     } catch {
       throw .malformedBody
+    }
+    // Before the model is applied: a roster that needs a newer engine usually has members or values this one
+    // does not know, and the version is what to report then.
+    if let minimum = Self.minimumEngineVersion(among: members, of: body) {
+      try checkEngineVersion(minimum)
     }
     let document: RosterDocument
     do {
@@ -483,6 +489,15 @@ public struct RosterVerifier: Sendable {
     return document
   }
 
+  /// The body's `minimum_engine_version`, read by itself; nil when it is missing or no string, which decoding the
+  /// whole body then refuses.
+  private static func minimumEngineVersion(among members: [StrictJSON.Member]?, of body: Data) -> String? {
+    let key = RosterDocument.CodingKeys.minimumEngineVersion.rawValue
+    guard let member = members?.first(where: { $0.name.elementsEqual(key.utf8) }) else { return nil }
+    let object = Data("{".utf8) + Data([UInt8](body)[member.span]) + Data("}".utf8)
+    return (try? JSONDecoder().decode([String: String].self, from: object))?.values.first
+  }
+
   /// Structural checks; returns the parsed keys by identity id.
   ///
   /// - Parameters:
@@ -494,7 +509,6 @@ public struct RosterVerifier: Sendable {
     guard SignatureSuite.supported.contains(SignatureSuite(rawValue: document.minimumSuite)) else {
       throw .unsupportedMinimumSuite
     }
-    try checkEngineVersion(document.minimumEngineVersion)
     try checkNames(document.tiers.map(\.name), matchable: true)
     try checkNames(document.roles.map(\.name), matchable: true)
     try checkNames(document.identities.map(\.id))
