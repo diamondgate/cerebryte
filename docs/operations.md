@@ -385,6 +385,8 @@ From the release in which a relay carries sessions only for identities marked `c
 
 From the release that compares `minimum_engine_version` with the engine's version, a roster whose minimum is above the engine that verifies it is refused as `engine_too_old`, and one that is not a SemVer 2.0.0 version as `invalid_engine_version`, where earlier releases accepted any token. That includes a roster with the minimum `0.1.0`, which `cerebryte-dev` wrote before: a `0.1.0-dev` engine refuses it as `engine_too_old`, so create again any development fleet made before this release. An engine also verifies its stored chain again at every start, so going back to an engine below the minimum of any stored roster stops a coordinator or a worker from starting, and stops a client's commands. No migration runs.
 
+An enrolling engine too old to read the fleet's roster reports a refused response rather than `engine_too_old`; upgrade it and use a new bundle ([#242](https://github.com/diamondgate/cerebryte/issues/242)).
+
 ## Worker state
 
 A worker keeps everything in the directory given to `cerebryte-worker` with `--state-dir`, under the same rules as the coordinator's state directory (above): an existing absolute path with no symbolic links in it, owned by the worker's user with mode 0700, and one worker per directory. It holds:
