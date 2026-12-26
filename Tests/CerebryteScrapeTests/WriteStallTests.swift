@@ -370,13 +370,16 @@ private struct Reading: Sendable {
   var closedAfter: Duration?
 }
 
-/// The pace of ``readAtItsPace(_:answer:since:closed:)``: 64 KiB each 125 ms, 512 KiB a second.
+/// The pace of ``readAtItsPace(_:answer:since:closed:)``, 512 KiB a second.
 private let readerBytesPerSecond: Int64 = 512 << 10
 
-/// Reads `connection` at up to 64 KiB each 125 ms until it holds the whole answer of `answer` bytes or the listener
-/// ends it. Once `closed` holds, it reads at once what is left, so it holds every byte the listener sent. It runs on
-/// a thread of its own, sleeping and reading with blocking calls: a starved cooperative pool would pause a task past
-/// the listener's allowance, and the client would no longer read at its pace.
+/// Reads `connection` at ``readerBytesPerSecond`` on average from `requested`, the measure the rate rule takes,
+/// until it holds the whole answer of `answer` bytes or the listener ends it: by any moment it has read no more than
+/// the pace allows, and it reads what has arrived as soon as the pace allows it. A reader that read a fixed amount
+/// per fixed sleep would fall behind its pace by every short read and every late wake, as one did on Linux. Once
+/// `closed` holds, it reads at once what is left, so it holds every byte the listener sent. It runs on a thread of
+/// its own, sleeping with blocking calls: a starved cooperative pool would pause a task past the listener's
+/// allowance, and the client would no longer read at its pace.
 private func readAtItsPace(
   _ connection: RawConnection, answer: Int, since requested: ContinuousClock.Instant,
   closed: @escaping @Sendable () -> Bool
@@ -387,17 +390,32 @@ private func readAtItsPace(
         with: Result {
           var reading = Reading()
           while bodyCount(of: reading.bytes).map({ $0 < answer }) ?? true, reading.ending == .open {
-            guard ContinuousClock.now - requested < testWaitLimit else { throw StillOpen() }
-            if reading.closedAfter == nil, closed() { reading.closedAfter = ContinuousClock.now - requested }
-            Thread.sleep(forTimeInterval: reading.closedAfter == nil ? 0.125 : 0.001)
-            let read = reading.closedAfter == nil ? connection.read(atMost: 64 << 10) : connection.drain()
+            let elapsed = ContinuousClock.now - requested
+            guard elapsed < testWaitLimit else { throw StillOpen() }
+            if reading.closedAfter == nil, closed() { reading.closedAfter = elapsed }
+            let allowed = paced(elapsed) - reading.bytes.count
+            guard reading.closedAfter != nil || allowed > 0 else {
+              Thread.sleep(forTimeInterval: 0.005)
+              continue
+            }
+            let read =
+              reading.closedAfter == nil
+              ? connection.read(atMost: min(allowed, 64 << 10)) : connection.drain()
             reading.bytes += read.bytes
             reading.ending = read.ending
+            if read.bytes.isEmpty { Thread.sleep(forTimeInterval: 0.001) }
           }
           return reading
         })
     }
   }
+}
+
+/// The bytes ``readAtItsPace(_:answer:since:closed:)`` may have read `elapsed` after the request.
+private func paced(_ elapsed: Duration) -> Int {
+  let (seconds, attoseconds) = elapsed.components
+  return Int(
+    readerBytesPerSecond * seconds + readerBytesPerSecond * (attoseconds / 1_000_000_000) / 1_000_000_000)
 }
 
 /// A client reading a large answer at twice the rate gets all of it, over several allowances, whatever steps its
