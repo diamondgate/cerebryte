@@ -1000,7 +1000,7 @@ private func waitUntilExited(_ pid: pid_t) -> Bool {
 }
 
 /// The processes in process group `group` now, as the system lists them.
-private func groupMembers(_ group: pid_t) -> [pid_t] {
+func groupMembers(_ group: pid_t) -> [pid_t] {
   var pids = [pid_t](repeating: 0, count: 256)
   let count = pids.withUnsafeMutableBytes { proc_listpgrppids(group, $0.baseAddress, Int32($0.count)) }
   return count > 0 ? Array(pids[..<min(Int(count), pids.count)]) : []
