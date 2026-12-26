@@ -276,8 +276,8 @@ struct Serve: AsyncParsableCommand {
 
   @Option(
     help: """
-      Sessions one identity holds at most; at the limit its longest-idle one is ended. From 2 to 16: a worker may \
-      hold a session for its claim beside one for its other requests.
+      Sessions one identity holds at most; at the limit its longest-idle one with no request being answered is \
+      ended. From 2 to 16: a worker may hold a session for its claim beside one for its other requests.
       """)
   var sessionsPerIdentity = SessionSettings().perIdentity
 
