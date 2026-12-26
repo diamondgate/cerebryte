@@ -230,7 +230,7 @@ private final class RosterVerifierInstance: Sendable {}
 /// measured by roster checkpoints.
 public struct RosterVerifier: Sendable {
   /// RFC 7493 §2.2: integers that every I-JSON implementation represents exactly.
-  static let maximumInteger: Int64 = (1 << 53) - 1
+  package static let maximumInteger: Int64 = (1 << 53) - 1
   /// The audience of roster and roster-checkpoint objects: every node in the fleet.
   public static let audience = "fleet"
 

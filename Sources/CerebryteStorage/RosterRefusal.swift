@@ -93,8 +93,9 @@ extension RosterStore {
     case .engineTooOld:
       // Reported before the chain is checked, so what would have shown a fork under the two reasons above,
       // and the checks that come before them, are made here.
-      guard claimed.fleetID == header.fleetID, claimed.epoch == header.epoch,
-        claimed.epoch >= head.document.epoch
+      let limit = UInt64(RosterVerifier.maximumInteger)
+      guard claimed.version <= limit, claimed.epoch <= limit, claimed.fleetID == header.fleetID,
+        claimed.epoch == header.epoch, claimed.epoch >= head.document.epoch
       else { return nil }
       if claimed.version <= head.rosterVersion { return heldElsewhere(claimed.version, encoded) }
       guard claimed.previousHash != head.contentHash else { return nil }

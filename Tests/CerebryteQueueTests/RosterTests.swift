@@ -238,6 +238,7 @@ struct NewerRoster: CustomTestStringConvertible, Sendable {
   var version: UInt64 = 3
   var forked = true
   var epoch: UInt64 = 1
+  var fleetID = Fleet.fleetID
   /// Whether it shows a fork: of the previous hash it names, or of its own content when its version is held.
   let fork: Bool
 }
@@ -251,6 +252,8 @@ struct NewerRoster: CustomTestStringConvertible, Sendable {
     NewerRoster(testDescription: "the next version", forked: false, fork: false),
     NewerRoster(testDescription: "a version skipped ahead", version: 9, forked: false, fork: false),
     NewerRoster(testDescription: "an epoch its header does not have", epoch: 2, fork: false),
+    NewerRoster(testDescription: "a fleet its header does not name", fleetID: UUID(), fork: false),
+    NewerRoster(testDescription: "a version no roster may have", version: 1 << 53, fork: false),
   ])
 func aForkThatNeedsANewerEngineIsStillRaised(newer: NewerRoster) async throws {
   let harness = try Harness(published: false)
@@ -262,6 +265,7 @@ func aForkThatNeedsANewerEngineIsStillRaised(newer: NewerRoster) async throws {
   document.previousHash =
     newer.version == 2 ? rosters[0].contentHash : (newer.forked ? other : rosters[1]).contentHash
   document.epoch = newer.epoch
+  document.fleetID = newer.fleetID
   document.minimumEngineVersion = "999.0.0"
   let encoded = try harness.fleet.signByDevelopmentKey(
     .roster, body: try harness.fleet.encode(document), audience: RosterVerifier.audience, rosterVersion: 2)
@@ -275,6 +279,36 @@ func aForkThatNeedsANewerEngineIsStillRaised(newer: NewerRoster) async throws {
     harness.alerts.all
       == [.rosterRefused(reason: "engine_too_old", source: .publish, claimedVersion: newer.version)]
       + (newer.fork ? [raised] : []))
+}
+
+/// A minimum is raised for what older engines cannot read, so a fork is found in a roster that carries some: a
+/// member this engine does not know, or a value its model cannot decode.
+@Test(.timeLimit(.minutes(1)), arguments: ["future_rule", "tiers"])
+func aForkThisEngineCannotReadIsStillRaised(member: String) async throws {
+  let harness = try Harness(published: false)
+  let rosters = try chain(harness, 2)
+  try await publish(rosters, to: harness)
+  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.0.90" }
+  var document = rosters[1].document
+  document.version = 3
+  document.previousHash = other.contentHash
+  document.minimumEngineVersion = "999.0.0"
+  var json = try #require(
+    try JSONSerialization.jsonObject(with: try harness.fleet.encode(document)) as? [String: Any])
+  json[member] = 1
+  let encoded = try harness.fleet.signByDevelopmentKey(
+    .roster, body: try JSONSerialization.data(withJSONObject: json), audience: RosterVerifier.audience,
+    rosterVersion: 2)
+  await expectRejection(
+    .roster(.engineTooOld(minimum: "999.0.0", engine: SemanticVersion.engine.description))
+  ) { try await harness.queue.publishRoster(encoded) }
+  #expect(
+    harness.alerts.all == [
+      // The alert's own reading of the version is the whole model's, which `tiers` defeats.
+      .rosterRefused(reason: "engine_too_old", source: .publish, claimedVersion: member == "tiers" ? nil : 3),
+      .rosterForkDetected(
+        version: 2, held: rosters[1].contentHash.lowercaseHex, published: other.contentHash.lowercaseHex),
+    ])
 }
 
 /// An older roster at a held version is a fork only when the vault node and a console signed it; any other
