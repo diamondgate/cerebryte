@@ -193,9 +193,11 @@ public struct Fleet: Sendable {
 
   /// Signs with the development key as the signer.
   public func signByDevelopmentKey(
-    _ type: ObjectType, body: Data, audience: String? = nil
+    _ type: ObjectType, body: Data, audience: String? = nil, rosterVersion: UInt64 = 1
   ) throws -> Data {
-    try sign(type, body: body, signer: .developmentKey, key: developmentKey, audience: audience)
+    try sign(
+      type, body: body, signer: .developmentKey, key: developmentKey, audience: audience,
+      rosterVersion: rosterVersion)
   }
 
   private func sign(

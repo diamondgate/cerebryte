@@ -183,21 +183,29 @@ struct AdoptionFixture {
     third.version = 3
     third.previousHash = second.contentHash
     third.identities.append(listing)
+    return [genesis.encoded, second.encoded, try signed(third, replacing: 2, by: console, key: consoleKey)]
+  }
+
+  /// `document` as a successor of the roster at `version`, signed by the vault node and by `console` with
+  /// `consoleKey`, without verifying it as ``Fleet/successor(of:_:)`` would.
+  func signed(
+    _ document: RosterDocument, replacing version: UInt64, by console: String,
+    key consoleKey: any CompositeSigningKey
+  ) throws -> Data {
     let issued = fleet.clock.unixSeconds
     let header = SignedObjectHeader(
       protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: .roster,
       fleetID: Fleet.fleetID,
       uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: issued, expiresAt: issued + 3600, epoch: 1,
-      rosterVersion: 2, signer: .rosterKey(Fleet.vault), presenceSigner: .rosterKey(console),
+      rosterVersion: version, signer: .rosterKey(Fleet.vault), presenceSigner: .rosterKey(console),
       audience: RosterVerifier.audience)
-    let signed = try SignedObject.sign(
-      header: header, body: JSONEncoder().encode(third),
+    return try SignedObject.sign(
+      header: header, body: JSONEncoder().encode(document),
       signers: [
         .identity(.rosterKey(Fleet.vault), fleet.key(Fleet.vault)),
         .presence(.rosterKey(console), consoleKey),
       ]
     ).encoded
-    return [genesis.encoded, second.encoded, signed]
   }
 
   func defaultTrust() throws -> ResponseTrust { try #require(ResponseTrust(fleet.fleetTrust)) }
@@ -233,6 +241,21 @@ struct AdoptionFixture {
     #expect(adoption.trust.fleetID == Fleet.fleetID)
     #expect(adoption.rosters.allSatisfy { $0.acceptedUnderDevelopmentKey == (trust == .development) })
   }
+}
+
+/// A device older than a roster of the chain asks for adopts nothing.
+@Test(.timeLimit(.minutes(1))) func aChainWithARosterForANewerEngineIsRefused() throws {
+  let fixture = try AdoptionFixture()
+  var next = fixture.genesis.document
+  next.version = 2
+  next.previousHash = fixture.genesis.contentHash
+  next.minimumEngineVersion = "999.0.0"
+  next.identities.append(fixture.listing)
+  let newer = try fixture.signed(
+    next, replacing: 1, by: Fleet.console, key: fixture.fleet.consolePresenceKey)
+  #expect(
+    try fixture.refusal(answering: [fixture.genesis.encoded, newer])
+      == .roster(.engineTooOld(minimum: "999.0.0", engine: SemanticVersion.engine.description)))
 }
 
 /// The response carries one roster and its checkpoint, however long the fleet's history: its size does not grow with
