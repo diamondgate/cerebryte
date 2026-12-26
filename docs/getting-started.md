@@ -95,7 +95,7 @@ This writes, in `$HOME/cerebryte-dev-fleet`, the development key (mode 0600), ro
 
 ```sh
 swift run cerebryte-coordinator --state-dir "$HOME/cerebryte-state"   # listens on 127.0.0.1:23732 (CEREB on a phone keypad)
-curl http://127.0.0.1:23732/health          # returns {"status": "ok", "version": "0.1.0-dev"}
+curl http://127.0.0.1:23732/health          # returns {"status": "ok", "version": "..."}, the engine's version
 curl -X PUT -H 'Content-Type: application/vnd.cerebryte.signed-object' \
   --data-binary @"$HOME/cerebryte-dev-fleet/roster-1.cbo" http://127.0.0.1:23732/roster
 curl -X PUT -H 'Content-Type: application/vnd.cerebryte.signed-object' \

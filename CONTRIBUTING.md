@@ -72,14 +72,16 @@ scripts/set-engine-version.sh 0.2.1-dev  # development of the next one
 git commit -s -am "chore: start 0.2.1-dev"
 ```
 
-Merge it with a merge commit, never squashed, so that the release commit stays on `main` as it is. Then tag the release commit itself, the `chore: release 0.2.0` one, not the merge commit (whose constant ends in `-dev`), and push the tag:
+Merge it with a merge commit, never squashed, so that the release commit stays on `main` as it is. Then tag the release commit itself, the `chore: release 0.2.0` one, not the merge commit (whose constant ends in `-dev`), and push the tag. These commands tag only if the commit after it on `main` is the `-dev` one:
 
 ```sh
 git fetch origin
 release=$(git log origin/main --no-merges --format='%H %s' |
   awk '$2 == "chore:" && $3 == "release" && $4 == "0.2.0" && NF == 4 { print $1; exit }')
-git tag -a v0.2.0 -m "Release 0.2.0" "$release"
-git push origin v0.2.0
+next=$(git log --topo-order --reverse --ancestry-path --format=%s "$release..origin/main" | head -n 1)
+[ "$next" = "chore: start 0.2.1-dev" ] &&
+  git tag -a v0.2.0 -m "Release 0.2.0" "$release" &&
+  git push origin v0.2.0
 ```
 
 The `version` workflow fails on a `v*` tag that is not `v` followed by the constant at that commit. On a pull request or a push to `main` that changes the constant or the script, it fails when the constant does not end in `-dev`. It is not a required check.
