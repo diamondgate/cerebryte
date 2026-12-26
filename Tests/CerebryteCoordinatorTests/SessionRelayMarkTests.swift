@@ -17,7 +17,7 @@ import Testing
 
 private func store(
   _ scene: SessionScene, _ settings: SessionSettings = SessionSettings(), handshakesPerMinute: Int64? = nil,
-  log: CapturedLog
+  log: CapturedLog, interleaving: SessionStore.Interleaving = SessionStore.Interleaving()
 ) -> SessionStore {
   let roster = scene.roster
   let logger = Logger(label: "test") { _ in log }
@@ -34,7 +34,7 @@ private func store(
     settings: settings, clock: scene.clock, signingClock: scene.clock, roster: { roster.current },
     replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
     logger: logger,
-    rateLimits: limits)
+    rateLimits: limits, interleaving: interleaving)
 }
 
 /// Gives `id` the relay mark `uses` in a new roster; nil takes its mark away.
@@ -297,4 +297,25 @@ func aRelayHelloMarkedOnlyRouteOrPushIsRefused(_ uses: [RelayUse]) throws {
   #expect(throws: SessionRefusal.unknown) {
     try sessions.receive(try session.seal(SessionRequest(method: "GET", path: "/jobs")), from: .relay)
   }
+}
+
+/// The mark is read from the roster the hello was checked under: one taken away after the check leaves the hello held,
+/// and the session ends at its finish as `roster_entry_changed`, as any change to its peer's entry ends it. Its finish
+/// is answered as one of no session, and nothing opens.
+@Test(.timeLimit(.minutes(1))) func aClientMarkTakenAwayAsARelayHelloIsCheckedEndsItsSessionAtTheFinish()
+  throws
+{
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let sessions = store(
+    scene, log: log,
+    interleaving: SessionStore.Interleaving(afterHelloChecked: { try? mark(Fleet.laptop, nil, in: scene) }))
+  let handshake = try scene.initiator()
+  let (_, finish) = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity, from: .relay))
+  #expect(try scene.current.roster.document.identities.first { $0.id == Fleet.laptop }?.relay == nil)
+  #expect(log.closeReasons.isEmpty)
+  #expect(throws: SessionRefusal.unknown) { try sessions.receive(finish, from: .relay) }
+  #expect(log.closeReasons == ["roster_entry_changed"])
+  #expect(log.lines("session_opened").isEmpty)
+  #expect(sessions.activeCount == 0)
 }

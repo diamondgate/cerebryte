@@ -286,3 +286,41 @@ private func dispatcher(
       "\(rule.operation)")
   }
 }
+
+/// A handler the dispatcher runs sees the session's peer as the request's, and a recent frame as evidence of the peer
+/// only in a session the direct listener took: in a relayed one, however recent its frame, `recentFrame` is nil
+/// (docs/spec/session.md, "Liveness").
+@Test(.timeLimit(.minutes(1))) func onlyARecentFrameOfADirectSessionReachesAHandlerAsEvidence() async throws {
+  let scene = try SessionScene()
+  let handlers = RecordedHandlers()
+  let seen = Mutex<[(principal: String?, recentFrame: String?)]>([])
+  try handlers.record(
+    { _, _, _ in
+      seen.withLock { $0.append((RequestPrincipal.current, RequestPrincipal.recentFrame)) }
+      return (HTTPResponse(status: .ok), nil)
+    }, for: RecordedHandlers.Route(method: .get, path: "/jobs"))
+  let roster = scene.roster
+  let instruments = sessionInstruments(Logger(label: "test"))
+  let sessions = SessionStore(
+    settings: SessionSettings(), clock: scene.clock, signingClock: scene.clock, roster: { roster.current },
+    replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
+    logger: Logger(label: "test"), elapsed: { .zero })
+  let dispatching = dispatcher(handlers, metrics: instruments.metrics)
+  for origin in [RequestOrigin.relay, .direct] {
+    let handshake = try scene.initiator()
+    let (session, finish) = try handshake.accept(
+      try sessions.open(handshake.hello, as: scene.identity, from: origin))
+    _ = try sessions.receive(finish, from: origin)
+    guard
+      case .request(let taken, let exchange) = try sessions.receive(
+        try session.seal(SessionRequest(method: "GET", path: "/jobs")), from: origin)
+    else { throw SessionSceneError.unexpected("no request") }
+    #expect(exchange.recent, "\(origin)")
+    let response = try #require(await dispatching.answer(taken, in: exchange))
+    #expect(response.status == 200, "\(origin)")
+    _ = try session.open(try sessions.respond(response, to: exchange, fallback: SessionResponse(status: 500)))
+  }
+  let calls = seen.withLock { $0 }
+  #expect(calls.map(\.principal) == [Fleet.laptop, Fleet.laptop])
+  #expect(calls.map(\.recentFrame) == [nil, Fleet.laptop])
+}
