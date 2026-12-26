@@ -129,10 +129,16 @@ final class ScriptedTransport: CoordinatorTransport {
 
   private let pending = Mutex<[Pending]>([])
   private let sentCount = Mutex(0)
+  private let renewalCount = Mutex(0)
   private let turn = Mutex<(held: Bool, waiting: [CheckedContinuation<Void, Never>])>((false, []))
 
   /// Every request sent so far.
   var sent: Int { sentCount.withLock { $0 } }
+
+  /// How often the engine asked to renew its claim session.
+  var renewals: Int { renewalCount.withLock { $0 } }
+
+  func renewClaimSession() async { renewalCount.withLock { $0 += 1 } }
 
   /// Holds back each request made in its turn, before it is made, until ``passTurn()``: as a request waits in a
   /// session's turn behind another.

@@ -1,5 +1,6 @@
 import CerebryteMetrics
 import CerebryteTestSupport
+import Foundation
 import Hummingbird
 import HummingbirdCore
 import Logging
@@ -199,6 +200,31 @@ private func servingLarge(
     return received.count - end - separator.count
   }
 
+  /// Reads `connection` at 64 KB each 250 ms until it holds the whole large answer or the listener ends it. It runs
+  /// on a thread of its own, sleeping and reading with blocking calls: a starved cooperative pool would pause a task
+  /// past the listener's bound, and the client would no longer be a steady one.
+  private func readSteadily(
+    _ connection: RawConnection, since started: ContinuousClock.Instant
+  ) async throws -> (bytes: [UInt8], ending: RawConnection.Received.Ending) {
+    try await withCheckedThrowingContinuation { continuation in
+      Thread.detachNewThread {
+        continuation.resume(
+          with: Result {
+            var received: [UInt8] = []
+            var ending = RawConnection.Received.Ending.open
+            while bodyCount(of: received).map({ $0 < largeAnswer }) ?? true, ending == .open {
+              guard ContinuousClock.now - started < testWaitLimit else { throw StillOpen() }
+              Thread.sleep(forTimeInterval: 0.25)
+              let read = connection.read(atMost: 64 << 10)
+              received += read.bytes
+              ending = read.ending
+            }
+            return (received, ending)
+          })
+      }
+    }
+  }
+
   /// A client reading a large answer steadily, at 256 KB a second, gets all of it over several bounds. The listener sees
   /// only the client's kernel taking bytes, in steps its buffering sets, so this rate keeps above what a 2 s bound needs
   /// on macOS. It guards against a bound that cuts off readers it should not; it passes with the bound counting progress
@@ -212,17 +238,9 @@ private func servingLarge(
       let connection = try RawConnection(port: port, receiveBufferBytes: 32 << 10)
       #expect(try await connection.write("GET /large HTTP/1.1\r\nHost: localhost\r\n\r\n"))
       let started = ContinuousClock.now
-      var received: [UInt8] = []
-      var ending = RawConnection.Received.Ending.open
-      while bodyCount(of: received).map({ $0 < largeAnswer }) ?? true, ending == .open {
-        guard ContinuousClock.now - started < testWaitLimit else { throw StillOpen() }
-        try await Task.sleep(for: .milliseconds(250))
-        let read = connection.read(atMost: 64 << 10)
-        received += read.bytes
-        ending = read.ending
-      }
-      #expect(ending == .open)
-      #expect(bodyCount(of: received) == largeAnswer)
+      let received = try await readSteadily(connection, since: started)
+      #expect(received.ending == .open)
+      #expect(bodyCount(of: received.bytes) == largeAnswer)
       #expect(
         ContinuousClock.now - started > .seconds(2 * closings.stalls.seconds), "read faster than the bound")
     }

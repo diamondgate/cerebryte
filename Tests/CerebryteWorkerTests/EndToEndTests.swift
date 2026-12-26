@@ -24,7 +24,8 @@ import Testing
 /// reaching the coordinator through its session transport: heartbeats and reports in one session, claims in another. Both share
 /// the fleet's wall clock. The worker's heartbeat cadence, back-off and task runs go by a manual clock that
 /// ``until(_:)`` moves on, so a scenario takes as many heartbeats and claims as it needs; the coordinator waits
-/// for claims in real time, at most the 1 s its roster allows, so stopping it never waits long.
+/// for claims in real time, at most the 1 s its roster allows unless a scenario asks for longer, so stopping it never
+/// waits long.
 private final class EndToEnd {
   let fleet: Fleet
   let coordinatorDirectory: TemporaryDirectory
@@ -53,19 +54,25 @@ private final class EndToEnd {
   private(set) var answers: AnswerRecorder?
   /// The worker's safety limits.
   let limits: WorkerLimits
+  /// The coordinator's session limits.
+  let sessionSettings: SessionSettings
   private var coordinatorRun: Task<Void, any Error>?
   private var workerRun: Task<Void, Never>?
 
   /// A coordinator holding the genesis roster and its successor, which lists the worker's key, and a worker that
   /// has adopted it; or, `enrolling`, a worker with an empty state directory that enrolls as `node`, a node no
-  /// roster lists yet.
+  /// roster lists yet. Its roster lets a claim wait `claimWaitSeconds` at most.
   fileprivate init(
     enrolling: Bool = false, node: String = "mac-10", through path: SessionPath? = nil,
-    limits: WorkerLimits = .standard
+    limits: WorkerLimits = .standard, sessionSettings: SessionSettings = SessionSettings(),
+    claimWaitSeconds: Int64 = 1
   ) async throws {
     self.path = path
-    claimPath = path.map { _ in SessionPath(limits: APICarrier<Client>.limits(claimWaitMaximumSeconds: 1)) }
+    claimPath = path.map { _ in
+      SessionPath(limits: APICarrier<Client>.limits(claimWaitMaximumSeconds: claimWaitSeconds))
+    }
     self.limits = limits
+    self.sessionSettings = sessionSettings
     fleet = try Fleet()
     coordinatorDirectory = try TemporaryDirectory()
     workerDirectory = try TemporaryDirectory()
@@ -104,7 +111,7 @@ private final class EndToEnd {
         RosterTier(name: "routine", ceremony: .auto), RosterTier(name: "guarded", ceremony: .touch),
       ]
       document.scheduling = SchedulingBounds(
-        maximumClaimWaitSeconds: TuningBound(min: 1, max: 1),
+        maximumClaimWaitSeconds: TuningBound(min: 1, max: claimWaitSeconds),
         retryBackoffSeconds: BackoffBound(min: 1, max: 1, maxSteps: 3))
     }
     rosters = [fleet.roster, enrolled]
@@ -112,13 +119,16 @@ private final class EndToEnd {
     address = try CoordinatorAddress("http://127.0.0.1:\(port)")
   }
 
-  /// Runs `body` against a fresh pair, its worker's sessions through `path` when given and its limits `limits`, and
-  /// stops both whether or not it succeeds.
+  /// Runs `body` against a fresh pair, its worker's sessions through `path` when given and its limits `limits`, its
+  /// coordinator's session limits `sessionSettings` and its claims waiting `claimWaitSeconds` at most, and stops both
+  /// whether or not it succeeds.
   static func scenario(
     through path: SessionPath? = nil, limits: WorkerLimits = .standard,
+    sessionSettings: SessionSettings = SessionSettings(), claimWaitSeconds: Int64 = 1,
     _ body: (EndToEnd) async throws -> Void
   ) async throws {
-    let pair = try await EndToEnd(through: path, limits: limits)
+    let pair = try await EndToEnd(
+      through: path, limits: limits, sessionSettings: sessionSettings, claimWaitSeconds: claimWaitSeconds)
     do {
       try await pair.startCoordinator()
       for roster in pair.rosters { try await pair.publish(roster) }
@@ -151,7 +161,8 @@ private final class EndToEnd {
       let application = try CoordinatorServer.makeApplication(
         queue: queue, clockGuard: clockGuard,
         alerts: AlertSink(metrics: queue.metrics, clock: fleet.clock, logger: Self.quiet),
-        configuration: .init(port: port), responderKey: { _ in key }, logger: coordinatorLog.logger,
+        configuration: .init(port: port), sessionSettings: sessionSettings, responderKey: { _ in key },
+        logger: coordinatorLog.logger,
         onServerRunning: { _ in running.set() })
       let ended = Flag()
       let run = Task {
@@ -782,6 +793,8 @@ final class AnswerRecorder: CoordinatorTransport, EnrollmentTransport {
   }
 
   func serve(_ engine: WorkerEngine) { transport.serve(engine) }
+
+  func renewClaimSession() async { await transport.renewClaimSession() }
 
   func send(_ call: EnrollmentCall) async -> EnrollmentAnswer { await transport.send(call) }
 }
@@ -1430,15 +1443,17 @@ private let restartEnds: Set<String> = ["session_unknown", "unreachable"]
 
 /// A session the worker kept past the bound ends at the worker's own maximum age for it, by its monotonic clock, with
 /// the coordinator's wall clock standing still as one that keeps no maximum age of its own: it ends as
-/// `client_session_aged`, and no other opens.
+/// `client_session_aged`, and no other opens. The worker's bound, 300 s, is under the 43,200 s the coordinator states,
+/// so the worker's own bound ends the session, not the coordinator's word.
 @Test(.timeLimit(.minutes(1))) func aSessionKeptPastTheBoundEndsAtTheWorkersMaximumAge() async throws {
   let path = SessionPath()
-  try await EndToEnd.scenario(through: path) { pair in
+  let limits = try WorkerLimits(staleRosterSessionMaximumAgeSeconds: 300)
+  try await EndToEnd.scenario(through: path, limits: limits) { pair in
     let answers = try #require(pair.answers)
     try await pair.goStale()
     try await pair.round()
     #expect(pair.closedReasons().isEmpty)
-    pair.workerClock.advance(by: .seconds(WorkerLimits.standard.staleRosterSessionMaximumAgeSeconds))
+    pair.workerClock.advance(by: .seconds(limits.staleRosterSessionMaximumAgeSeconds))
     try await pair.until { !pair.closedReasons().isEmpty }
     let heartbeats = answers.answers(to: "heartbeat").count
     // Heartbeats held back are tried again on a growing back-off, so how many a round holds varies.
@@ -1450,6 +1465,62 @@ private let restartEnds: Set<String> = ["session_unknown", "unreachable"]
     #expect(since.allSatisfy { $0 == .heldBack }, "\(since)")
     #expect(path.operations.filter { $0 == "openSession" }.count == 1)
     #expect(try pair.reopenReasons().isEmpty)
+  }
+}
+
+/// A coordinator that states a maximum age of 300 s has each of the worker's sessions closed by the worker once less
+/// than 30 s of it is left, by the worker's own clock, and a new one opened before the next request: they reopen as
+/// `expiring`, never after a frame refused for the session's age, and no request goes unanswered for it.
+@Test(.timeLimit(.minutes(1))) func aSessionNearTheCoordinatorsStatedMaximumAgeIsReopenedFirst() async throws
+{
+  let path = SessionPath()
+  var settings = SessionSettings()
+  settings.maximumAgeSeconds = 300
+  try await EndToEnd.scenario(through: path, sessionSettings: settings) { pair in
+    let answers = try #require(pair.answers)
+    try await pair.until {
+      try pair.reopenReasons()["expiring"] != nil && pair.reopenReasons(of: .claim)["expiring"] != nil
+    }
+    try await pair.round()
+    #expect(Set(try pair.reopenReasons().keys) == ["expiring"])
+    #expect(Set(try pair.reopenReasons(of: .claim).keys) == ["expiring"])
+    #expect(Set(pair.closedReasons()) == ["expiring"])
+    #expect(!answers.answers.contains { $0.answer == .unreachable }, "\(answers.answers)")
+    #expect(path.operations.filter { $0 == "openSession" }.count >= 2)
+  }
+}
+
+/// The claim session reopens early enough that the longest claim wait fits in it, and the control session, whose
+/// requests wait for no work, by its margin alone: with 300 s stated, a 5 s margin and a 55 s longest claim wait, and a
+/// heartbeat and a claim each 50 s, the claim session is reopened 250 s after it opened, with 50 s left, and the control
+/// session 300 s after.
+@Test(.timeLimit(.minutes(1))) func theClaimSessionReopensEarlyEnoughForItsLongestClaimWait() async throws {
+  let path = SessionPath()
+  var settings = SessionSettings()
+  settings.maximumAgeSeconds = 300
+  let limits = try WorkerLimits(claimWaitMaximumSeconds: 55, sessionReopenMarginSeconds: 5)
+  try await EndToEnd.scenario(through: path, limits: limits, sessionSettings: settings) { pair in
+    let claimPath = try #require(pair.claimPath)
+    try await pair.until { claimPath.operations.contains("openSession") }
+    try await pair.idle(running: false)
+    // The steps at which each session was reopened as expiring.
+    var reopenedAt: [WorkerSessionLabel: [Int]] = [:]
+    for step in 1...14 {
+      pair.workerClock.advance(by: .seconds(50))
+      try await pair.idle(running: false)
+      for label in WorkerSessionLabel.allCases {
+        let reopens = Int(try pair.reopenReasons(of: label)["expiring"] ?? 0)
+        if reopens > reopenedAt[label, default: []].count { reopenedAt[label, default: []].append(step) }
+      }
+    }
+    let gaps = { (label: WorkerSessionLabel) in
+      let steps = reopenedAt[label, default: []]
+      return zip(steps, steps.dropFirst()).map { $1 - $0 }
+    }
+    #expect(Set(gaps(.claim)) == [5], "\(reopenedAt)")
+    #expect(Set(gaps(.control)) == [6], "\(reopenedAt)")
+    #expect(Set(try pair.reopenReasons(of: .claim).keys) == ["expiring"])
+    #expect(Set(try pair.reopenReasons().keys) == ["expiring"])
   }
 }
 
@@ -1750,6 +1821,58 @@ private let restartEnds: Set<String> = ["session_unknown", "unreachable"]
     #expect(try pair.reopenReasons(of: .claim) == ["unreachable": 1])
     #expect(claims.operations.filter { $0 == "openSession" }.count == 2)
     #expect(try pair.reopenReasons(of: .control).isEmpty)
+    #expect(try await pair.events(.executing, of: job) == 1)
+    #expect(try await pair.job(job).attempts.map(\.number) == [1])
+  }
+}
+
+/// A worker that reopens its control session while a claim waits in its claim session, at the least
+/// `sessions_per_identity` and with the coordinator still holding the old control session, has the coordinator end
+/// that stale control session, though its claim's frame came first: the claim is not withdrawn and never refused, and
+/// it is offered the job submitted after. Claims wait up to 10 s here, so the reopen comes within the claim's wait.
+@Test(.timeLimit(.minutes(1))) func aControlSessionReopenedAtTheLimitLeavesTheWaitingClaimAlone() async throws
+{
+  var settings = SessionSettings()
+  settings.perIdentity = 2
+  try await EndToEnd.scenario(through: SessionPath(), sessionSettings: settings, claimWaitSeconds: 10) {
+    pair in
+    let (answers, claims, queue) = (
+      try #require(pair.answers), try #require(pair.claimPath), try #require(pair.queue)
+    )
+    // The worker's prekey is in the directory, so submitting moves no clock.
+    try await pair.until {
+      try await pair.directory(by: Fleet.laptop).prekeys.contains { $0.node == pair.node }
+    }
+    try await pair.until { await queue.waitingClaims == 1 }
+    // Every loop but the claim's sleeps, and the claim alone is in flight.
+    try await eventually {
+      let waiting = await queue.waitingClaims
+      return waiting == 1 && pair.workerClock.sleeperCount == 3 && answers.inFlight == 1
+    }
+    // The control session's last frame, the heartbeat whose answer is lost, comes after the claim's.
+    pair.fleet.clock.advance(by: 1)
+    answers.interfere(.drop, withNext: "heartbeat")
+    try await pair.until { try pair.reopenReasons() == ["unreachable": 1] }
+    // The worker's sessions the coordinator ended; the operator's own close as it is done.
+    let ended = {
+      pair.coordinatorLog.entries("session_closed").filter { $0.metadata["peer"]?.description == pair.node }
+        .compactMap { $0.metadata["reason"]?.description }
+    }
+    try await eventually { ended() == ["evicted"] }
+    let job = try await pair.submit(runSeconds: 5)
+    try await pair.until { try await pair.state(job) == .succeeded }
+    try await pair.answerRecorded(job)
+    #expect(ended() == ["evicted"])
+    #expect(pair.workerLog.entries("claim_refused").isEmpty)
+    #expect(try pair.reopenReasons(of: .claim).isEmpty)
+    #expect(claims.operations.filter { $0 == "openSession" }.count == 1)
+    let claimed = answers.answers(to: "claim")
+    #expect(!claimed.contains(.unreachable), "\(claimed)")
+    #expect(
+      claimed.contains {
+        guard case .offer(let offer) = $0 else { return false }
+        return offer.jobID == job
+      }, "\(claimed)")
     #expect(try await pair.events(.executing, of: job) == 1)
     #expect(try await pair.job(job).attempts.map(\.number) == [1])
   }

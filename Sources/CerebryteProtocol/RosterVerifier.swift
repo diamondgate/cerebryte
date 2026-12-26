@@ -77,7 +77,8 @@ public enum RosterRejection: Error, Equatable, Sendable {
   /// one of its chain, or its origins are not one to four distinct origins of the grammar in docs/spec/roster.md,
   /// "Relay"; or an identity has the id of the relay of this roster or an earlier one.
   case invalidRelay
-  /// An identity's `relay` mark is empty, out of order or repeats a use, or has a use its kind may not have.
+  /// An identity's `relay` mark is empty, out of order or repeats a use, or has a use its kind may not have; or the
+  /// roster has no `relay` record for it.
   case invalidRelayUse
   /// No `vault_nodes` entry is an active identity, so no roster could follow this one.
   case noActiveVaultNode
@@ -527,7 +528,9 @@ public struct RosterVerifier: Sendable {
         }
       }
       if let uses = identity.relay {
-        try check(uses, of: identity, isVaultNode: document.vaultNodes.contains(identity.id))
+        try check(
+          uses, of: identity, isVaultNode: document.vaultNodes.contains(identity.id),
+          hasRecord: document.relay != nil)
       }
       entries[identity.id] = DirectoryEntry(
         identityKey: try keys.register(identity.identityKey.publicKey),
@@ -591,11 +594,13 @@ public struct RosterVerifier: Sendable {
     }
   }
 
-  /// Each use at most once and in order, and only the uses the identity's kind may have.
+  /// Each use at most once and in order, only the uses the identity's kind may have, and only beside the roster's
+  /// own relay record: a mark left behind when the record is removed would be admitted again by any record added
+  /// later, whatever its id.
   private func check(
-    _ uses: [RelayUse], of identity: RosterIdentity, isVaultNode: Bool
+    _ uses: [RelayUse], of identity: RosterIdentity, isVaultNode: Bool, hasRecord: Bool
   ) throws(RosterRejection) {
-    guard !uses.isEmpty, uses == RelayUse.allCases.filter(uses.contains),
+    guard hasRecord, !uses.isEmpty, uses == RelayUse.allCases.filter(uses.contains),
       uses.allSatisfy({ $0.isAllowed(on: identity.kind, isVaultNode: isVaultNode) })
     else { throw .invalidRelayUse }
   }

@@ -5,6 +5,7 @@ import CerebryteQueue
 import CerebryteSession
 import CerebryteTestSupport
 import Foundation
+import Hummingbird
 import HummingbirdTesting
 import Logging
 import Synchronization
@@ -51,6 +52,15 @@ private func heard(_ coordinator: Coordinator) throws -> String? {
   }
 }
 
+/// `base`'s responder with none of its services. Its sweep waits by the real clock, so in a test that moves the fleet's
+/// clock past the lost window a late one would mark the node lost; only the test sweeps here. `base` is held whole, as
+/// its services are what hold the sessions.
+private struct WithoutServices<Base: ApplicationProtocol>: ApplicationProtocol {
+  let base: Base
+  var responder: Base.Responder { get async throws { try await base.responder } }
+  var logger: Logger { base.logger }
+}
+
 /// Set back 600 s, past the lost window, the Mac's heartbeats in its own session are each answered `expired`, with
 /// nothing more, as ever, and each counts toward its liveness: it stays alive. A frame that comes more than 240 s
 /// after its session's last counts for nothing, and the next one counts again; a copy of a frame is refused by the
@@ -63,7 +73,7 @@ private func heard(_ coordinator: Coordinator) throws -> String? {
   let fleet = scene.fleet
   let coordinator = scene.coordinator
   let queue = coordinator.queue
-  try await scene.application().test(.router) { client in
+  try await WithoutServices(base: scene.application()).test(.router) { client in
     let session = try await client.openSession(try scene.initiator(as: Fleet.mac))
     let taken = try #require(
       try await client.send(signed("POST", "/nodes/heartbeat", try fleet.heartbeat()), in: session))
@@ -134,8 +144,11 @@ private func heard(_ coordinator: Coordinator) throws -> String? {
 }
 
 /// A set-back heartbeat in a recent frame counts toward its node's liveness only in a session the direct listener took.
-/// In a relayed one it counts for nothing: no credit, no notice, and when the coordinator last heard from the node
-/// is unchanged. The answer is the same either way.
+/// Through a relay it counts for nothing: no credit, no notice, and when the coordinator last heard from the node is
+/// unchanged. A node can carry no `client` mark, so its hello through a relay is refused `relay_not_allowed`, and no
+/// relayed session of its own carries its heartbeat; the gate on a relayed session's frames is
+/// `onlyARecentFrameOfADirectSessionIsLivenessEvidence`'s in the store, and
+/// `onlyARecentFrameOfADirectSessionReachesAHandlerAsEvidence`'s in the dispatcher.
 @Test(.timeLimit(.minutes(1)), arguments: [RequestOrigin.direct, .relay])
 func aSetBackHeartbeatCountsOnlyInADirectSession(from origin: RequestOrigin) async throws {
   let notices = Notices()
@@ -144,8 +157,15 @@ func aSetBackHeartbeatCountsOnlyInADirectSession(from origin: RequestOrigin) asy
   let coordinator = scene.coordinator
   let queue = coordinator.queue
   let served = try ServedFromBothOrigins(scene)
+  let heardBefore = try heard(coordinator)
   try await served.test { client in
     try await arriving(on: origin) {
+      guard origin == .direct else {
+        let refused = try await client.post("/sessions", try scene.initiator(as: Fleet.mac).hello)
+        #expect(refused.status == .forbidden)
+        #expect(refused.problem?.reason == "relay_not_allowed")
+        return
+      }
       let session = try await client.openSession(try scene.initiator(as: Fleet.mac))
       let taken = try #require(
         try await client.send(signed("POST", "/nodes/heartbeat", try fleet.heartbeat()), in: session))
@@ -169,7 +189,7 @@ func aSetBackHeartbeatCountsOnlyInADirectSession(from origin: RequestOrigin) asy
           node: Fleet.mac, issuedAt: fleet.clock.unixSeconds - 600, reason: "expired"))
   } else {
     #expect(credits(queue) == nil)
-    #expect(try heard(coordinator) == "\(Fleet.start) alive")
+    #expect(try heard(coordinator) == heardBefore)
     #expect(!notices.all.contains { if case .heartbeatCreditedInSession = $0 { true } else { false } })
   }
 }
