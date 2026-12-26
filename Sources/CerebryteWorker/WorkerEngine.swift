@@ -467,7 +467,7 @@ public actor WorkerEngine {
   /// Claims again at once after an empty wait that really waited or an admitted offer, and after a back-off once
   /// an offer is not admitted or an empty answer comes much sooner than the wait asked for, so a coordinator cannot
   /// drive the worker in a loop of signed claims; otherwise waits a heartbeat interval, for the roster or room to
-  /// change.
+  /// change, renewing its claim session first when that is close to its maximum age.
   private func claimLoop() async {
     var backoff = Backoff()
     while !Task.isCancelled {
@@ -491,6 +491,9 @@ public actor WorkerEngine {
           try await environment.clock.sleep(
             for: backoff.next(retryAfterSeconds: nil, random: environment.random))
         case .refused, .notClaiming:
+          // No claim waits in the claim session now, so renewing it cuts none; and it runs here, not among the
+          // heartbeats, whose turn a handshake on the claim session's longer timeouts must never hold up.
+          await environment.transport.renewClaimSession()
           try await environment.clock.sleep(for: .seconds(JobObjects.heartbeatInterval))
         }
       } catch is CancellationError {

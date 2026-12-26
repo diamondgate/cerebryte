@@ -11,20 +11,25 @@ public struct SessionResponder: Sendable {
   let verifier: HandshakeVerifier
   let replayStore: any ReplayStore
   private let signingClock: any SigningClock
+  private let maximumAgeSeconds: Int64?
 
   /// The roster, highest epoch seen, clock and replay store are those the responder checks signed requests with.
   ///
   /// - Parameter highestEpochSeen: raise it only from vault-signed rosters, never from other objects.
   /// - Parameter signingClock: what the accept is issued at: the responder's own clock as it reads, which may be
   ///   behind the clock it judges by (docs/spec/time.md, "Two clocks").
+  /// - Parameter maximumAgeSeconds: the maximum age the responder keeps a session for, which each accept states as
+  ///   `max_age_seconds`, within ``SessionAcceptBody/maximumAgeRange``; nil to state none, as a responder of an
+  ///   older release did.
   public init(
     identity: SessionIdentity, roster: VerifiedRoster, highestEpochSeen: UInt64, clock: any VerifyingClock,
-    signingClock: any SigningClock, replayStore: any ReplayStore
+    signingClock: any SigningClock, replayStore: any ReplayStore, maximumAgeSeconds: Int64?
   ) {
     self.identity = identity
     verifier = HandshakeVerifier(roster: roster, highestEpochSeen: highestEpochSeen, clock: clock)
     self.signingClock = signingClock
     self.replayStore = replayStore
+    self.maximumAgeSeconds = maximumAgeSeconds
   }
 
   /// Checks `hello`: every signed-object check, replay included, under the responder's roster, audience
@@ -74,7 +79,8 @@ public struct SessionResponder: Sendable {
     let accept = try identity.sign(
       .sessionAccept,
       body: SessionAcceptBody(
-        helloHash: helloHash, publicKey: responderKey, encapsulation: sender.encapsulatedKey),
+        helloHash: helloHash, publicKey: responderKey, encapsulation: sender.encapsulatedKey,
+        maximumAgeSeconds: maximumAgeSeconds),
       audience: initiator, roster: verifier.roster, clock: signingClock)
     return PendingSession(
       accept: accept.encoded, sessionID: Transcript.sessionID(of: hello), initiator: initiator,

@@ -36,12 +36,19 @@ private struct Connected {
   ///   - onSessionEnded: the hook the client hands why each session ended.
   ///   - staleRosterSessionMaximumAge: how long after it opened the open session is kept while the roster stays
   ///     past the bound; nil for the client's default, which the command-line client takes: it is not kept.
+  ///   - maximumAgeSeconds: what the coordinator's accepts state as the session's maximum age; nil for none, as a
+  ///     coordinator of an older release.
+  ///   - reopenMargin: the client's reopen margin; nil for the client's default, which the command-line client takes.
+  ///   - reopenLead: the client's reopen lead, given only with `reopenMargin`, as a worker gives both.
+  ///   - carrier: what the client reaches the coordinator through, the coordinator itself unless given.
   init(
     scene: ClientFleet? = nil, coordinatorRoster: VerifiedRoster? = nil,
     coordinatorClockAhead: TimeInterval = 0, acceptTakes: Duration = .zero,
     onSessionOpened: (@Sendable (OpenedSession) -> Void)? = nil, resends: Bool = true,
     onSessionEnded: (@Sendable (ClientSessionEnd) -> Void)? = nil,
-    staleRosterSessionMaximumAge: Duration? = nil
+    staleRosterSessionMaximumAge: Duration? = nil, maximumAgeSeconds: Int64? = nil,
+    reopenMargin: Duration? = nil, reopenLead: Duration = .zero,
+    carrier: ((SessionCoordinator) -> any SessionCarrier)? = nil
   ) throws {
     let scene = try scene ?? ClientFleet()
     let published = coordinatorRoster ?? scene.roster
@@ -52,6 +59,8 @@ private struct Connected {
     coordinator = SessionCoordinator(
       scene: scene, roster: published, directory: directory, clockAhead: coordinatorClockAhead,
       monotonic: monotonic, acceptTakes: acceptTakes)
+    coordinator.state.withLock { $0.maximumAgeSeconds = maximumAgeSeconds }
+    let carrier = carrier?(coordinator) ?? coordinator
     roster = try scene.clientRoster(log: log)
     if coordinatorRoster == nil {
       try roster.receive(
@@ -60,16 +69,31 @@ private struct Connected {
     }
     let identity = try ClientIdentity.load(stateDirectory: scene.directory.path, database: scene.database)
     client =
-      if let staleRosterSessionMaximumAge {
+      switch (staleRosterSessionMaximumAge, reopenMargin) {
+      case (let maximumAge?, let margin?):
         SessionClient(
-          identity: identity, roster: roster, carrier: coordinator, clock: scene.clock,
+          identity: identity, roster: roster, carrier: carrier, clock: scene.clock,
           signingClock: scene.clock,
           logger: log.logger, monotonic: monotonic, resends: resends,
-          staleRosterSessionMaximumAge: staleRosterSessionMaximumAge,
+          staleRosterSessionMaximumAge: maximumAge, reopenMargin: margin, reopenLead: reopenLead,
           onSessionOpened: onSessionOpened, onSessionEnded: onSessionEnded)
-      } else {
+      case (let maximumAge?, nil):
         SessionClient(
-          identity: identity, roster: roster, carrier: coordinator, clock: scene.clock,
+          identity: identity, roster: roster, carrier: carrier, clock: scene.clock,
+          signingClock: scene.clock,
+          logger: log.logger, monotonic: monotonic, resends: resends,
+          staleRosterSessionMaximumAge: maximumAge,
+          onSessionOpened: onSessionOpened, onSessionEnded: onSessionEnded)
+      case (nil, let margin?):
+        SessionClient(
+          identity: identity, roster: roster, carrier: carrier, clock: scene.clock,
+          signingClock: scene.clock,
+          logger: log.logger, monotonic: monotonic, resends: resends, reopenMargin: margin,
+          reopenLead: reopenLead,
+          onSessionOpened: onSessionOpened, onSessionEnded: onSessionEnded)
+      case (nil, nil):
+        SessionClient(
+          identity: identity, roster: roster, carrier: carrier, clock: scene.clock,
           signingClock: scene.clock,
           logger: log.logger, monotonic: monotonic, resends: resends, onSessionOpened: onSessionOpened,
           onSessionEnded: onSessionEnded)
@@ -630,6 +654,187 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
   #expect(connected.coordinator.requests.count == 1)
   #expect(connected.coordinator.hellos.count == 1)
   #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["roster_entry_changed"])
+}
+
+// MARK: The maximum age the accept states
+
+/// A session with less than its margin left of the maximum age the accept stated is closed before the next request,
+/// then a new one opens and carries it: no exchange is refused for it. The margin is the client's default, 30 s, which
+/// the command-line client and the TUI take, and the age runs from just after the accept passes its checks, so the
+/// 10 s the accept takes to come back do not count.
+@Test(.timeLimit(.minutes(1))) func aSessionCloseToItsStatedMaximumAgeIsReopenedBeforeTheRequest()
+  async throws
+{
+  let ended = Mutex<[ClientSessionEnd]>([])
+  let connected = try Connected(
+    acceptTakes: .seconds(10), onSessionEnded: { end in ended.withLock { $0.append(end) } },
+    maximumAgeSeconds: 3_600)
+  #expect(try await connected.client.send(listing).status == 200)
+  connected.monotonic.advance(by: .seconds(3_570))
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.hellos.count == 1)
+  connected.monotonic.advance(by: .milliseconds(1))
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.hellos.count == 2)
+  #expect(connected.coordinator.closes == 1)
+  // Closed first: no session of the client's was open as its next hello came, so none could be ended for it.
+  #expect(connected.coordinator.openAtHello == [false, false])
+  #expect(connected.coordinator.requests.count == 3)
+  #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["expiring"])
+  #expect(ended.withLock { $0 } == [.expiring])
+}
+
+/// The margin is capped at a tenth of the stated maximum age, so a short session keeps most of its life: a 60 s margin
+/// on a 300 s session reopens with 30 s left, not 60.
+@Test(.timeLimit(.minutes(1))) func theReopenMarginIsCappedAtATenthOfTheStatedMaximumAge() async throws {
+  let connected = try Connected(maximumAgeSeconds: 300, reopenMargin: .seconds(60))
+  #expect(try await connected.client.send(listing).status == 200)
+  connected.monotonic.advance(by: .seconds(270))
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.hellos.count == 1)
+  connected.monotonic.advance(by: .milliseconds(1))
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.hellos.count == 2)
+  #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["expiring"])
+}
+
+/// A lead, as a worker gives its claim session for the longest claim wait, is kept free beside the margin: with 300 s
+/// stated, a 5 s margin and a 25 s lead, the session carries a request with 30 s left, and one with 24 s left, as a
+/// claim sent at 276 s, is sent in a new session.
+@Test(.timeLimit(.minutes(1))) func aLeadIsKeptFreeBesideTheMargin() async throws {
+  let connected = try Connected(maximumAgeSeconds: 300, reopenMargin: .seconds(5), reopenLead: .seconds(25))
+  #expect(try await connected.client.send(listing).status == 200)
+  connected.monotonic.advance(by: .seconds(270))
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.hellos.count == 1)
+  connected.monotonic.advance(by: .seconds(6))
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.hellos.count == 2)
+  #expect(connected.coordinator.closes == 1)
+  #expect(connected.coordinator.openAtHello == [false, false])
+  #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["expiring"])
+}
+
+/// A lead of at least half the stated age is dropped, so a short session is not reopened after almost every request:
+/// with 50 s stated and a 25 s lead, the session is reopened by its 5 s margin alone.
+@Test(.timeLimit(.minutes(1))) func aLeadOfHalfTheStatedAgeOrMoreIsDropped() async throws {
+  let connected = try Connected(maximumAgeSeconds: 50, reopenMargin: .seconds(5), reopenLead: .seconds(25))
+  #expect(try await connected.client.send(listing).status == 200)
+  connected.monotonic.advance(by: .seconds(45))
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.hellos.count == 1)
+  connected.monotonic.advance(by: .milliseconds(1))
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.hellos.count == 2)
+  #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["expiring"])
+}
+
+/// An accept that states no maximum age, as one of an older coordinator, leaves the session as before: however long
+/// it has been open, the client closes nothing early.
+@Test(.timeLimit(.minutes(1))) func aSessionWhoseAcceptStatedNoMaximumAgeIsNeverReopenedEarly() async throws {
+  let connected = try Connected()
+  #expect(try await connected.client.send(listing).status == 200)
+  connected.monotonic.advance(by: .seconds(172_800))
+  #expect(try await connected.client.send(listing).status == 200)
+  try await connected.client.renewIfExpiring()
+  #expect(connected.coordinator.hellos.count == 1)
+  #expect(connected.coordinator.closes == 0)
+}
+
+/// A session left idle is renewed when asked once it has less than its margin left: closed, then a new one opened, with
+/// no request. Asked earlier, or with no session open, nothing is sent.
+@Test(.timeLimit(.minutes(1))) func anIdleSessionIsRenewedOnceItHasLessThanItsMarginLeft() async throws {
+  let connected = try Connected(maximumAgeSeconds: 300)
+  try await connected.client.renewIfExpiring()
+  #expect(connected.coordinator.hellos.isEmpty)
+  #expect(try await connected.client.send(listing).status == 200)
+  connected.monotonic.advance(by: .seconds(270))
+  try await connected.client.renewIfExpiring()
+  #expect(connected.coordinator.hellos.count == 1)
+  connected.monotonic.advance(by: .milliseconds(1))
+  try await connected.client.renewIfExpiring()
+  #expect(connected.coordinator.hellos.count == 2)
+  #expect(connected.coordinator.closes == 1)
+  #expect(connected.coordinator.openAtHello == [false, false])
+  #expect(connected.coordinator.requests.count == 1)
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.hellos.count == 2)
+}
+
+/// A request waiting for its answer, as a claim waits for work, is never cut by a renewal: asked while it waits, the
+/// client does nothing, and the request is answered in its own session. The next request finds that session expiring,
+/// closes it, and opens a new one first.
+@Test(.timeLimit(.minutes(1))) func aRenewalNeverCutsARequestInFlight() async throws {
+  let held = Mutex<HoldingCarrier?>(nil)
+  let connected = try Connected(
+    maximumAgeSeconds: 300,
+    carrier: { coordinator in
+      let carrier = HoldingCarrier(coordinator)
+      held.withLock { $0 = carrier }
+      return carrier
+    })
+  let carrier = try #require(held.withLock { $0 })
+  #expect(try await connected.client.send(listing).status == 200)
+  carrier.holdRequests()
+  let waiting = Task { try await connected.client.send(listing) }
+  try await eventually { carrier.holding == 1 }
+  connected.monotonic.advance(by: .seconds(299))
+  try await connected.client.renewIfExpiring()
+  #expect(connected.coordinator.hellos.count == 1)
+  #expect(connected.coordinator.closes == 0)
+  carrier.release()
+  #expect(try await waiting.value.status == 200)
+  #expect(connected.coordinator.requests.count == 2)
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.hellos.count == 2)
+  #expect(connected.coordinator.closes == 1)
+  #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["expiring"])
+}
+
+/// The coordinator behind a carrier that, once told, holds each request frame until let go, as a claim is held while it
+/// waits for work.
+private final class HoldingCarrier: SessionCarrier {
+  private let coordinator: SessionCoordinator
+  private let state = Mutex<(holds: Bool, held: [CheckedContinuation<Void, Never>])>((false, []))
+
+  init(_ coordinator: SessionCoordinator) { self.coordinator = coordinator }
+
+  /// The request frames held now.
+  var holding: Int { state.withLock { $0.held.count } }
+
+  func holdRequests() { state.withLock { $0.holds = true } }
+
+  /// Lets every frame held go on, and holds none after.
+  func release() {
+    let held = state.withLock { state in
+      state.holds = false
+      defer { state.held = [] }
+      return state.held
+    }
+    for frame in held { frame.resume() }
+  }
+
+  func directory(_ request: Data) async throws -> CarrierAnswer<DeliveredRosters> {
+    try await coordinator.directory(request)
+  }
+
+  func responder() async throws -> CarrierAnswer<ResponderHint> { try await coordinator.responder() }
+
+  func open(_ hello: Data) async throws -> CarrierAnswer<Data> { try await coordinator.open(hello) }
+
+  func exchange(_ frame: Data) async throws -> CarrierAnswer<Data?> {
+    // The frame's type is its third byte; 2 is a request.
+    if frame.count > 2, frame[frame.startIndex + 2] == 2 {
+      await withCheckedContinuation { continuation in
+        let holds = state.withLock { state in
+          if state.holds { state.held.append(continuation) }
+          return state.holds
+        }
+        if !holds { continuation.resume() }
+      }
+    }
+    return try await coordinator.exchange(frame)
+  }
 }
 
 /// A roster change that leaves the coordinator's entry and the epoch as they were keeps the session.

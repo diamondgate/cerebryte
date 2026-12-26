@@ -5,6 +5,7 @@ import CerebryteQueue
 import CerebryteSession
 import CerebryteTestSupport
 import Foundation
+import Hummingbird
 import HummingbirdTesting
 import Logging
 import Synchronization
@@ -51,6 +52,15 @@ private func heard(_ coordinator: Coordinator) throws -> String? {
   }
 }
 
+/// `base`'s responder with none of its services. Its sweep waits by the real clock, so in a test that moves the fleet's
+/// clock past the lost window a late one would mark the node lost; only the test sweeps here. `base` is held whole, as
+/// its services are what hold the sessions.
+private struct WithoutServices<Base: ApplicationProtocol>: ApplicationProtocol {
+  let base: Base
+  var responder: Base.Responder { get async throws { try await base.responder } }
+  var logger: Logger { base.logger }
+}
+
 /// Set back 600 s, past the lost window, the Mac's heartbeats in its own session are each answered `expired`, with
 /// nothing more, as ever, and each counts toward its liveness: it stays alive. A frame that comes more than 240 s
 /// after its session's last counts for nothing, and the next one counts again; a copy of a frame is refused by the
@@ -63,7 +73,7 @@ private func heard(_ coordinator: Coordinator) throws -> String? {
   let fleet = scene.fleet
   let coordinator = scene.coordinator
   let queue = coordinator.queue
-  try await scene.application().test(.router) { client in
+  try await WithoutServices(base: scene.application()).test(.router) { client in
     let session = try await client.openSession(try scene.initiator(as: Fleet.mac))
     let taken = try #require(
       try await client.send(signed("POST", "/nodes/heartbeat", try fleet.heartbeat()), in: session))
