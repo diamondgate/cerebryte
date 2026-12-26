@@ -237,7 +237,8 @@ public enum MetricCatalog {
     "handshake_seconds", .summary, unit: .seconds, "Time to open a session, as a count and a sum.")
   public static let sessionsActive = MetricFamily("sessions_active", .gauge, "Open sessions.")
   public static let envelopeRejectsTotal = MetricFamily(
-    "envelope_rejects_total", .counter, "Hellos, finishes and frames that failed their checks, by reason.",
+    "envelope_rejects_total", .counter,
+    "Hellos, finishes and frames that failed their checks, and hellos refused relay_not_allowed, by reason.",
     labels: [.enumeration("reason", Reason.self)])
   public static let replayRejectsTotal = MetricFamily(
     "replay_rejects_total", .counter, "Session objects refused as replays.")
