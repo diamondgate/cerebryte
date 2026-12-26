@@ -22,6 +22,10 @@ public protocol CoordinatorTransport: Sendable {
   /// that carries requests in a session opens it as the engine's node, checks the coordinator against the engine's
   /// roster, and counts its sessions in the engine's metrics. It holds the engine weakly.
   func serve(_ engine: WorkerEngine)
+
+  /// Renews the session claims travel in once it is close to the maximum age the coordinator stated, but never while
+  /// a claim waits in it. The engine asks while it is not claiming, so a claim session left idle is renewed too.
+  func renewClaimSession() async
 }
 
 extension CoordinatorTransport {
@@ -35,6 +39,9 @@ extension CoordinatorTransport {
 
   /// Nothing to ready: the transport opens no session.
   public func serve(_ engine: WorkerEngine) {}
+
+  /// Nothing to renew: the transport opens no session.
+  public func renewClaimSession() async {}
 }
 
 /// A signed request, exact bytes, and the operation it is for.

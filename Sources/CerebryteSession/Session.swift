@@ -138,13 +138,20 @@ public final class InitiatorSession: Sendable {
   /// How far either way the offset may be from ``clockOffset``, in whole seconds, rounded up: at least 1, for the
   /// accept's time is a whole second.
   public let clockOffsetBound: Int64
+  /// The session's maximum age the accept stated, in seconds, from 1 to 86,400; nil when it stated none. Advisory:
+  /// the responder ends the session at its own maximum age whatever the initiator does.
+  public let maximumAgeSeconds: Int64?
   let channel: Mutex<SessionChannel>
 
-  init(channel: SessionChannel, responder: String, clockOffset: Int64, clockOffsetBound: Int64) {
+  init(
+    channel: SessionChannel, responder: String, clockOffset: Int64, clockOffsetBound: Int64,
+    maximumAgeSeconds: Int64?
+  ) {
     sessionID = channel.sessionID
     self.responder = responder
     self.clockOffset = clockOffset
     self.clockOffsetBound = clockOffsetBound
+    self.maximumAgeSeconds = maximumAgeSeconds
     self.channel = Mutex(channel)
   }
 

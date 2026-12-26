@@ -192,6 +192,8 @@ final class SessionCoordinator: SessionCarrier {
     var pending: PendingSession?
     var session: ResponderSession?
     var hellos: [Data] = []
+    /// Whether a session of the client's was open as each hello came.
+    var openAtHello: [Bool] = []
     var hints = 0
     var requests: [SessionRequest] = []
     var closes = 0
@@ -228,6 +230,8 @@ final class SessionCoordinator: SessionCarrier {
     var responderTakes: TimeInterval = 0
     /// Forgets this many of the next hellos accepted before their finish arrives, as a restart between them does.
     var pendingToForget = 0
+    /// What each accept states as the session's maximum age; nil for none, as a coordinator of an older release.
+    var maximumAgeSeconds: Int64?
   }
 
   let state: Mutex<State>
@@ -285,13 +289,15 @@ final class SessionCoordinator: SessionCarrier {
     try state.withLock { state in
       guard !state.blocksHellos else { throw Unreachable() }
       state.hellos.append(hello)
+      state.openAtHello.append(state.session != nil)
       if let reason = state.refusesNextHello {
         state.refusesNextHello = nil
         return .refused(CoordinatorProblem(status: 401, reason: reason))
       }
       let responder = SessionResponder(
         identity: identity, roster: state.roster, highestEpochSeen: state.roster.document.epoch,
-        clock: responderClock, signingClock: responderClock, replayStore: replayStore)
+        clock: responderClock, signingClock: responderClock, replayStore: replayStore,
+        maximumAgeSeconds: state.maximumAgeSeconds)
       switch Result(catching: { () throws(SessionRejection) in try responder.accept(hello) }) {
       case .success(let pending):
         state.pending = state.pendingToForget > 0 ? nil : pending
@@ -383,6 +389,7 @@ final class SessionCoordinator: SessionCarrier {
   var hellos: [SignedObject] { state.withLock { $0.hellos }.compactMap { try? SignedObject(parsing: $0) } }
   var requests: [SessionRequest] { state.withLock { $0.requests } }
   var closes: Int { state.withLock { $0.closes } }
+  var openAtHello: [Bool] { state.withLock { $0.openAtHello } }
   var hints: Int { state.withLock { $0.hints } }
 
   /// The coordinator's refusal of a repeat it recorded against replay.

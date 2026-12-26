@@ -32,17 +32,26 @@ public struct SessionHelloBody: Codable, Equatable, Sendable {
   }
 }
 
-/// The body of a `session-accept`: the hello's content hash, the responder's fresh X-Wing public key, Kr, and the
-/// HPKE encapsulation to Ki that opens the responder-to-initiator context.
+/// The body of a `session-accept`: the hello's content hash, the responder's fresh X-Wing public key, Kr, the HPKE
+/// encapsulation to Ki that opens the responder-to-initiator context, and, from a responder that states it, the
+/// session's maximum age.
 public struct SessionAcceptBody: Codable, Equatable, Sendable {
+  /// What `max_age_seconds` may be, when present: anything else is `malformed_body`.
+  public static let maximumAgeRange: ClosedRange<Int64> = 1...86_400
+
   public var helloHash: Data
   public var publicKey: Data
   public var encapsulation: Data
+  /// The longest the responder keeps the session open, in seconds: advisory, so nothing of the session's
+  /// authentication, keys or authority depends on it (docs/spec/session.md, "The accept"). Nil when the responder
+  /// states none, as one of an older release does; then the member is omitted, never `null`.
+  public var maximumAgeSeconds: Int64?
 
-  public init(helloHash: Data, publicKey: Data, encapsulation: Data) {
+  public init(helloHash: Data, publicKey: Data, encapsulation: Data, maximumAgeSeconds: Int64? = nil) {
     self.helloHash = helloHash
     self.publicKey = publicKey
     self.encapsulation = encapsulation
+    self.maximumAgeSeconds = maximumAgeSeconds
   }
 
   /// The members the initiator reads; any other is advisory and ignored (docs/spec/session.md, "The accept").
@@ -52,6 +61,7 @@ public struct SessionAcceptBody: Codable, Equatable, Sendable {
     case helloHash = "hello_hash"
     case publicKey = "public_key"
     case encapsulation
+    case maximumAgeSeconds = "max_age_seconds"
   }
 }
 
