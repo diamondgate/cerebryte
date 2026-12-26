@@ -1,8 +1,11 @@
+import CerebryteMetrics
+import CerebryteProtocol
 import CerebryteScrape
+import Logging
 
 /// The control API listener's connection limits, overall and for each peer, its bounds on a connection's idle time
-/// and on how long its answers may stall, its deadline for reading a request, and the descriptors the coordinator
-/// holds back beside its listeners (docs/operations.md, "Connection limits"), each a `serve` setting with a range.
+/// and on delivering its answers, its deadline for reading a request, and the descriptors the coordinator holds back
+/// beside its listeners (docs/operations.md, "Connection limits"), each a `serve` setting with a range.
 public struct ConnectionSettings: Equatable, Sendable {
   /// A setting's name, as `serve` and the log write it, and its range.
   public struct Setting: Sendable {
@@ -25,18 +28,26 @@ public struct ConnectionSettings: Equatable, Sendable {
   public var requestReadSeconds: Int64 = 10
   /// Seconds the control API's listener keeps a connection on which it reads no part of a request and writes no
   /// answer: from when it opens, and between requests. A request waiting for its answer, such as a claim's long poll,
-  /// is not idle. Well above the workers' 15 s heartbeat interval, so a worker's connection is not closed just as
-  /// the worker sends its next heartbeat on it.
+  /// is not idle, nor are answers whose bytes wait to be sent. Well above the workers' 15 s heartbeat interval, so a
+  /// worker's connection is not closed just as the worker sends its next heartbeat on it.
   public var idleSeconds: Int64 = 30
-  /// Seconds the control API's listener lets bytes of a connection's answers wait with none of them sent; past them
-  /// it closes the connection. It sees progress only when the client's TCP stack takes bytes, in steps the client's
-  /// buffering sets, up to about 1 MB as measured on macOS, where the listener runs, so a reader of a large answer
-  /// should keep above roughly 1 MB per bound.
+  /// The allowance of the control API's listener's rate on answers: seconds from when bytes of a connection's answers
+  /// begin to wait to be sent that ``writeMinBytesPerSecond`` does not hold them to (``WriteStallBound``).
   public var writeStallSeconds: Int64 = 30
+  /// Bytes a second the control API's listener holds the bytes of a connection's waiting answers to, on average from
+  /// when they began to wait, past the allowance; a connection whose bytes sent since then fall short is closed. A
+  /// byte counts as sent once the kernel takes it, never after the client reads it, so a client that reads at this
+  /// rate or above is never closed by it.
+  public var writeMinBytesPerSecond: Int64 = 16 << 10
+  /// Seconds the control API's listener lets bytes of a connection's answers wait to be sent without a break, however
+  /// fast they go out; past them it closes the connection.
+  public var writeWaitMaxSeconds: Int64 = 300
 
   public init() {}
 
-  public static let settings: [Setting] = [connectionsLimit, perPeer, reserve, requestRead, idle, writeStall]
+  public static let settings: [Setting] = [
+    connectionsLimit, perPeer, reserve, requestRead, idle, writeStall, writeMinRate, writeWaitMax,
+  ]
 
   static let connectionsLimit = Setting(name: "connections_max", range: 16...4_096, keyPath: \.maximum)
   static let perPeer = Setting(name: "connections_per_peer_max", range: 2...4_096, keyPath: \.perPeerMaximum)
@@ -45,6 +56,10 @@ public struct ConnectionSettings: Equatable, Sendable {
   static let requestRead = Setting(name: "request_read_seconds", range: 1...60, keyPath: \.requestReadSeconds)
   static let idle = Setting(name: "connection_idle_seconds", range: 1...60, keyPath: \.idleSeconds)
   static let writeStall = Setting(name: "write_stall_seconds", range: 1...60, keyPath: \.writeStallSeconds)
+  static let writeMinRate = Setting(
+    name: "write_min_bytes_per_second", range: (2 << 10)...(1 << 20), keyPath: \.writeMinBytesPerSecond)
+  static let writeWaitMax = Setting(
+    name: "write_wait_max_seconds", range: 30...3_600, keyPath: \.writeWaitMaxSeconds)
 
   /// A setting outside its range.
   public struct OutOfRange: Error, Equatable, CustomStringConvertible {
@@ -68,6 +83,23 @@ public struct ConnectionSettings: Equatable, Sendable {
   var values: [(name: String, value: Int64, standard: Int64)] {
     let standard = ConnectionSettings()
     return Self.settings.map { ($0.name, self[keyPath: $0.keyPath], standard[keyPath: $0.keyPath]) }
+  }
+
+  /// The control API listener's bounds on delivering its answers, as these settings give them.
+  func writeStalls(metrics: MetricRegistry, clock: any WallClock, logger: Logger) -> WriteStalls {
+    WriteStalls(
+      listener: .api, allowanceSeconds: writeStallSeconds, minimumBytesPerSecond: writeMinBytesPerSecond,
+      maximumWaitSeconds: writeWaitMaxSeconds, metrics: metrics, clock: clock, logger: logger)
+  }
+
+  /// Refuses a cap on how long the control API listener's answers may wait that the largest answer, read at
+  /// `write_min_bytes_per_second` as configured, outlasts after `write_stall_seconds` (``WaitCapTooShort``). `serve`
+  /// checks before it makes or opens anything in its state directory, as it checks its descriptors.
+  public func checkWaitCap() throws(WaitCapTooShort) {
+    try WaitCapTooShort.check(
+      cap: .init(setting: Self.writeWaitMax.name, value: writeWaitMaxSeconds),
+      rate: .init(setting: Self.writeMinRate.name, value: writeMinBytesPerSecond),
+      allowance: .init(setting: Self.writeStall.name, value: writeStallSeconds))
   }
 
   /// Refuses the control API listener's socket and limit, the scrape listener's when there is one, each limit with

@@ -331,18 +331,34 @@ struct Serve: AsyncParsableCommand {
   @Option(
     help: """
       Seconds the control API's listener keeps a connection on which no request arrives or is answered, from when \
-      it opens and between requests; a request waiting for its answer, such as a claim, is not idle. From 1 to 60.
+      it opens and between requests; a request waiting for its answer, such as a claim, is not idle, nor is a \
+      connection whose answers wait to be sent. From 1 to 60.
       """)
   var connectionIdleSeconds = ConnectionSettings().idleSeconds
 
   @Option(
     help: """
-      Seconds the control API's listener lets bytes of a connection's answers wait with none of them sent; past \
-      them it closes the connection. Bytes count as sent when the client's TCP stack takes them, in steps of up to \
-      about 1 MB as measured on macOS, so a reader of a large answer should keep above roughly 1 MB per bound. From \
-      1 to 60.
+      The allowance, in seconds, of the control API's listener's rate on answers: from when bytes of a \
+      connection's answers begin to wait to be sent, the time --write-min-bytes-per-second does not hold them to. \
+      From 1 to 60.
       """)
   var writeStallSeconds = ConnectionSettings().writeStallSeconds
+
+  @Option(
+    help: """
+      Bytes a second the control API's listener holds a connection's waiting answers to, on average from when \
+      they began to wait, past the allowance; a connection that falls short is closed. A client reading at this \
+      rate or above is never closed by it. From 2048 to 1048576.
+      """)
+  var writeMinBytesPerSecond = ConnectionSettings().writeMinBytesPerSecond
+
+  @Option(
+    help: """
+      Seconds the control API's listener lets bytes of a connection's answers wait to be sent without a break; \
+      past them it closes the connection. serve refuses to start when a 4 MiB answer at \
+      --write-min-bytes-per-second, plus --write-stall-seconds, would take longer. From 30 to 3600.
+      """)
+  var writeWaitMaxSeconds = ConnectionSettings().writeWaitMaxSeconds
 
   @Option(
     help: """
@@ -387,10 +403,24 @@ struct Serve: AsyncParsableCommand {
 
   @Option(
     help: """
-      Seconds the scrape listener lets bytes of a connection's answers wait with none of them sent; past them it \
-      closes the connection.
+      The allowance, in seconds, of the scrape listener's rate on answers, as --write-stall-seconds is the control \
+      API's.
       """)
   var metricsScrapeWriteStallSeconds = ScrapeSettings().writeStallSeconds
+
+  @Option(
+    help: """
+      Bytes a second the scrape listener holds a connection's waiting answers to past the allowance, as \
+      --write-min-bytes-per-second does the control API's.
+      """)
+  var metricsScrapeWriteMinBytesPerSecond = ScrapeSettings().writeMinBytesPerSecond
+
+  @Option(
+    help: """
+      Seconds the scrape listener lets bytes of a connection's answers wait to be sent without a break, checked \
+      at the start against its rate and allowance as --write-wait-max-seconds is.
+      """)
+  var metricsScrapeWriteWaitMaxSeconds = ScrapeSettings().writeWaitMaxSeconds
 
   @Option(help: "Log clock_reset_refused at most once within this long for each reason, in seconds.")
   var clockResetRefusalLogWindowSeconds = CoordinatorServer.defaultClockResetRefusalLogWindow
@@ -410,6 +440,8 @@ struct Serve: AsyncParsableCommand {
     settings.refusalLogWindowSeconds = metricsScrapeRefusalLogWindowSeconds
     settings.connectionsMaximum = metricsScrapeConnectionsMax
     settings.writeStallSeconds = metricsScrapeWriteStallSeconds
+    settings.writeMinBytesPerSecond = metricsScrapeWriteMinBytesPerSecond
+    settings.writeWaitMaxSeconds = metricsScrapeWriteWaitMaxSeconds
     return settings
   }
 
@@ -454,6 +486,8 @@ struct Serve: AsyncParsableCommand {
     settings.requestReadSeconds = requestReadSeconds
     settings.idleSeconds = connectionIdleSeconds
     settings.writeStallSeconds = writeStallSeconds
+    settings.writeMinBytesPerSecond = writeMinBytesPerSecond
+    settings.writeWaitMaxSeconds = writeWaitMaxSeconds
     return settings
   }
 
@@ -544,6 +578,8 @@ struct Serve: AsyncParsableCommand {
       clockGuard.warnOfSystemClockOffset(logger: logger)
     #endif
     // Before anything in the state directory is made or opened, so a refused start changes none of it.
+    try connectionSettings.checkWaitCap()
+    if metricsListen != nil { try scrapeSettings.checkWaitCap() }
     try connectionSettings.checkDescriptors(
       scrape: metricsListen.map { _ in scrapeSettings }, in: DescriptorBudget.current())
     // The token file is checked, or made, before anything else is opened.

@@ -41,10 +41,11 @@ public enum CoordinatorServer {
   ///     sweep writes its mark.
   ///   - sessionSettings: refused when one is outside its range; each one not at its default is logged as
   ///     `coordinator_setting_changed`.
-  ///   - connectionSettings: the API listener's connection limits, idle and write stall bounds and request read
-  ///     deadline, and the descriptors held back, refused and logged as the session settings are. `serve` checks
-  ///     them against the process's descriptors before it opens anything
-  ///     (``ConnectionSettings/checkDescriptors(scrape:limit:)``).
+  ///   - connectionSettings: the API listener's connection limits, idle bound, bounds on delivering answers and
+  ///     request read deadline, and the descriptors held back, refused and logged as the session settings are.
+  ///     `serve` checks them against the process's descriptors, and the cap on how long answers may wait against
+  ///     the rate, before it opens anything (``ConnectionSettings/checkDescriptors(scrape:in:)``,
+  ///     ``ConnectionSettings/checkWaitCap()``).
   ///   - rateLimitSettings: each identity's request and handshake budgets, refused and logged as the session
   ///     settings are.
   ///   - alerts: where the sessions' alerts go: the sink the queue's go to as well.
@@ -175,9 +176,8 @@ public enum CoordinatorServer {
           ]),
         closingUnserved: UnservedConnections(
           listener: .api, metrics: queue.metrics, clock: clockGuard.rawClock, logger: logger),
-        closingStalled: WriteStalls(
-          listener: .api, seconds: connectionSettings.writeStallSeconds, metrics: queue.metrics,
-          clock: clockGuard.rawClock, logger: logger),
+        closingStalled: connectionSettings.writeStalls(
+          metrics: queue.metrics, clock: clockGuard.rawClock, logger: logger),
         cappingPeers: PeerConnectionLimit(
           listener: .api, maximum: connectionSettings.perPeerMaximum, metrics: queue.metrics,
           clock: clockGuard.rawClock, logger: logger, exempting: exemptingPeers)),

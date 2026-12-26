@@ -1,3 +1,7 @@
+import CerebryteMetrics
+import CerebryteProtocol
+import Logging
+
 /// The scrape listener's settings (docs/operations.md, "Scraping the metrics"), each a setting of the process that
 /// serves it, with a range.
 public struct ScrapeSettings: Equatable, Sendable {
@@ -15,9 +19,13 @@ public struct ScrapeSettings: Equatable, Sendable {
   /// Connections the listener holds open at most; past it, new ones wait until one closes (docs/operations.md,
   /// "Connection limits").
   public var connectionsMaximum: Int64 = 8
-  /// Seconds the listener lets bytes of a connection's answers wait with none of them sent; past them it closes the
-  /// connection (docs/operations.md, "Connection limits").
+  /// The allowance of the listener's rate on answers, in seconds, as the control API listener's is
+  /// (docs/operations.md, "Connection limits").
   public var writeStallSeconds: Int64 = 30
+  /// Bytes a second the listener holds the bytes of a connection's waiting answers to past the allowance.
+  public var writeMinBytesPerSecond: Int64 = 16 << 10
+  /// Seconds the listener lets bytes of a connection's answers wait to be sent without a break.
+  public var writeWaitMaxSeconds: Int64 = 300
 
   public init() {}
 
@@ -25,16 +33,42 @@ public struct ScrapeSettings: Equatable, Sendable {
     Setting(name: "metrics_scrape_cache_seconds", range: 1...60, keyPath: \.cacheSeconds),
     Setting(
       name: "metrics_scrape_refusal_log_window_seconds", range: 1...3_600, keyPath: \.refusalLogWindowSeconds),
-    connectionsLimit,
-    Setting(name: "metrics_scrape_write_stall_seconds", range: 1...60, keyPath: \.writeStallSeconds),
+    connectionsLimit, writeStall, writeMinRate, writeWaitMax,
   ]
 
   public static let connectionsLimit = Setting(
     name: "metrics_scrape_connections_max", range: 2...64, keyPath: \.connectionsMaximum)
+  static let writeStall = Setting(
+    name: "metrics_scrape_write_stall_seconds", range: 1...60, keyPath: \.writeStallSeconds)
+  static let writeMinRate = Setting(
+    name: "metrics_scrape_write_min_bytes_per_second", range: (2 << 10)...(1 << 20),
+    keyPath: \.writeMinBytesPerSecond)
+  static let writeWaitMax = Setting(
+    name: "metrics_scrape_write_wait_max_seconds", range: 30...3_600, keyPath: \.writeWaitMaxSeconds)
 
   /// The listener's connection limit, for its process's descriptor check.
   public var connectionLimit: DescriptorBudget.Listener {
     DescriptorBudget.Listener(setting: Self.connectionsLimit.name, maximum: connectionsMaximum)
+  }
+
+  /// The listener's bounds on delivering its answers, as these settings give them, counted and logged as
+  /// `listener`'s.
+  func writeStalls(
+    listener: ListenerLabel, metrics: MetricRegistry, clock: any WallClock, logger: Logger
+  ) -> WriteStalls {
+    WriteStalls(
+      listener: listener, allowanceSeconds: writeStallSeconds, minimumBytesPerSecond: writeMinBytesPerSecond,
+      maximumWaitSeconds: writeWaitMaxSeconds, metrics: metrics, clock: clock, logger: logger)
+  }
+
+  /// Refuses a cap on how long the listener's answers may wait that the largest answer, read at
+  /// `metrics_scrape_write_min_bytes_per_second` as configured, outlasts after `metrics_scrape_write_stall_seconds`
+  /// (``WaitCapTooShort``). Its process checks before it makes or opens anything in its state directory.
+  public func checkWaitCap() throws(WaitCapTooShort) {
+    try WaitCapTooShort.check(
+      cap: .init(setting: Self.writeWaitMax.name, value: writeWaitMaxSeconds),
+      rate: .init(setting: Self.writeMinRate.name, value: writeMinBytesPerSecond),
+      allowance: .init(setting: Self.writeStall.name, value: writeStallSeconds))
   }
 
   /// A setting outside its range.

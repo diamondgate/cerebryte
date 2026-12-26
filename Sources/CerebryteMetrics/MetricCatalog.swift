@@ -40,7 +40,15 @@ public enum MetricCatalog {
     labels: [.enumeration("listener", ListenerLabel.self)])
   public static let listenerWriteStallClosedTotal = MetricFamily(
     "listener_write_stall_closed_total", .counter,
-    "Connections a listener closed because bytes of their answers waited, none of them sent, past its bound.",
+    "Connections a listener closed because bytes of their answers went out slower than its rate after its allowance.",
+    labels: [.enumeration("listener", ListenerLabel.self)])
+  public static let listenerWriteWaitClosedTotal = MetricFamily(
+    "listener_write_wait_closed_total", .counter,
+    "Connections a listener closed because bytes of their answers waited to be sent, without a break, past its cap.",
+    labels: [.enumeration("listener", ListenerLabel.self)])
+  public static let listenerConnectionsWaiting = MetricFamily(
+    "listener_connections_waiting", .gauge,
+    "Connections of a listener on which bytes of answers wait to be sent.",
     labels: [.enumeration("listener", ListenerLabel.self)])
   public static let listenerConnectionsUnservedTotal = MetricFamily(
     "listener_connections_unserved_total", .counter,
@@ -415,8 +423,9 @@ public enum MetricCatalog {
   public static let all: [MetricFamily] = [
     startTimeSeconds, buildInfo, metricsSeries, metricsSeriesDroppedTotal, metricsReadsTotal,
     metricsScrapesTotal, listenerConnections, listenerAcceptPausedTotal, listenerReadDeadlineClosedTotal,
-    listenerWriteStallClosedTotal, listenerConnectionsUnservedTotal, listenerAcceptErrorsTotal,
-    listenerIdleClosedTotal, listenerPeerLimitRefusedTotal,
+    listenerWriteStallClosedTotal, listenerWriteWaitClosedTotal, listenerConnectionsWaiting,
+    listenerConnectionsUnservedTotal, listenerAcceptErrorsTotal, listenerIdleClosedTotal,
+    listenerPeerLimitRefusedTotal,
     queueJobs, queueTransitionsTotal, queueRejectionsTotal, queueOldestWaitSeconds, queueJobsWithoutRecipient,
     queueRosterChangedTotal,
     nodes, nodeHeartbeatAgeSeconds, nodeOffersLapsedTotal, nodeOverCapacityTotal, nodeClockRefusalsTotal,

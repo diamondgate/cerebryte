@@ -110,11 +110,34 @@ private func expectRunHandsOver(_ settings: [(name: String, value: String)]) asy
   #expect(try contents(ofDirectory: worker.state) == before)
 }
 
+/// `run` with a scrape listener whose cap on how long answers may wait a 4 MiB answer at its rate, after its
+/// allowance, would outlast does not start, says why, and changes nothing in its state directory: the check comes
+/// before the token file is made and the databases are opened.
+@Test(.timeLimit(.minutes(1))) func aRunRefusedForItsScrapeListenersCapLeavesItsStateDirectoryAsItWas()
+  async throws
+{
+  let worker = try runStateDirectory()
+  let before = try contents(ofDirectory: worker.state)
+  let process = try launchRun(
+    ["--metrics-listen", "127.0.0.1:2", "--metrics-scrape-write-wait-max-seconds", "285"], in: worker)
+  let ended = try await #require(throws: LaunchedExecutable.Ended.self) {
+    try await process.lines { _ in false }
+  }
+  #expect(ended.status != 0)
+  #expect(
+    ended.output.contains(
+      "metrics_scrape_write_wait_max_seconds is 285, shorter than a 4 MiB answer takes at "
+        + "metrics_scrape_write_min_bytes_per_second 16384 after metrics_scrape_write_stall_seconds 30"),
+    "\(ended.output)")
+  #expect(try contents(ofDirectory: worker.state) == before)
+}
+
 @Test(.timeLimit(.minutes(1))) func runHandsItsMetricsListenerAndItsSettingsToTheScrapeListener() async throws
 {
   let (arguments, changed) = options([
     ("metrics-scrape-cache-seconds", "2"), ("metrics-scrape-refusal-log-window-seconds", "61"),
     ("metrics-scrape-connections-max", "9"), ("metrics-scrape-write-stall-seconds", "31"),
+    ("metrics-scrape-write-min-bytes-per-second", "16385"), ("metrics-scrape-write-wait-max-seconds", "301"),
   ])
   let (process, _) = try await launchListening(on: "127.0.0.1") { port in
     try launchRun(["--metrics-listen", "127.0.0.1:\(port)"] + arguments)

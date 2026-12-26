@@ -2,6 +2,7 @@ import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteTestSupport
 import HTTPTypes
+import HummingbirdCore
 import Logging
 import NIOCore
 import NIOEmbedded
@@ -9,6 +10,7 @@ import NIOHTTPTypes
 import Testing
 
 @testable import CerebryteCoordinator
+@testable import CerebryteScrape
 
 // The idle bound's handler on its own, on an event loop whose time moves only when a test moves it: when it closes a
 // connection, to the nanosecond, however loaded the machine (docs/operations.md, "Connection limits").
@@ -112,7 +114,8 @@ private let answerHead = HTTPResponsePart.head(HTTPResponse(status: .ok))
 }
 
 /// A request that has all arrived and waits for its answer, as a claim does, is never idle, however long it waits.
-/// Once its answer is written the bound runs again, from then: whether or not the socket has taken the answer.
+/// Once its answer is written the bound runs again, from then: on its own, the handler hears of no wait for the
+/// answer's bytes to be sent (``aSlowlyReadAnswerIsNotIdleWhileItsBytesWait``).
 @Test(.timeLimit(.minutes(1))) func aRequestWaitingForItsAnswerIsNotIdle() throws {
   let connection = try Connection()
   try connection.receive(head)
@@ -263,4 +266,88 @@ private struct DeadlineThenIdle {
   connection.advance(by: .nanoseconds(1))
   #expect(!connection.channel.isActive)
   #expect(connection.closedIdle == nil)
+}
+
+// With the write bounds and the HTTP handlers before it, as the API listener has them.
+
+/// Stands in for the socket of a client reading slowly: what is flushed to it waits in the channel, unsent, until the
+/// test lets it take it.
+private final class SlowSocket: ChannelOutboundHandler {
+  typealias OutboundIn = Any
+
+  private var context: ChannelHandlerContext?
+
+  func handlerAdded(context: ChannelHandlerContext) { self.context = context }
+
+  func flush(context: ChannelHandlerContext) {}
+
+  /// Sends every byte waiting.
+  func take() { context?.flush() }
+}
+
+/// A connection set up as the API listener sets one up, behind ``SlowSocket``: the write bounds, the server's HTTP
+/// handlers, the read deadline's and the idle bound's, with a 10 s bound. The write bounds hold a byte a second
+/// after an allowance of a minute, so they close nothing here. It must be closed before it is let go: the server's
+/// writer to it, held in `served`, is finished only as it closes.
+private struct ServedConnection {
+  static let idleSeconds: Int64 = 10
+
+  let channel = EmbeddedChannel()
+  let socket = SlowSocket()
+  let metrics = MetricRegistry(role: .coordinator, nodeID: nil, startedAt: 0)
+  let served: NIOAsyncChannel<HTTPRequestPart, HTTPResponsePart>
+
+  init() throws {
+    let clock = ManualClock(1_700_000_000)
+    let logger = Logger(label: "test") { _ in CapturedLog() }
+    let read = RequestReadDeadline.Closings(
+      listener: .api, seconds: 10, metrics: metrics, clock: clock, logger: logger)
+    let idle = ConnectionIdleBound.Closings(
+      listener: .api, seconds: Self.idleSeconds, metrics: metrics, clock: clock, logger: logger)
+    let stalls = WriteStalls(
+      listener: .api, allowanceSeconds: 60, minimumBytesPerSecond: 1, maximumWaitSeconds: 3_600,
+      metrics: metrics, clock: clock, logger: logger)
+    try channel.pipeline.syncOperations.addHandler(socket)
+    let http = HTTP1Channel(
+      responder: { _, _, _ in },
+      configuration: .init(
+        additionalChannelHandlers: [RequestReadDeadline(closings: read), ConnectionIdleBound(closings: idle)])
+    )
+    served = try ClosingStalledConnections(base: http, stalls: stalls).setup(channel: channel, logger: logger)
+      .wait()
+    try channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 1)).wait()
+  }
+
+  var closedIdle: Double? { metrics.value(MetricCatalog.listenerIdleClosedTotal, ["listener": "api"]) }
+
+  func advance(by amount: TimeAmount) { channel.embeddedEventLoop.advanceTime(by: amount) }
+
+  /// A request read whole, then its answer of `count` bytes written and flushed, as the server's handler does.
+  func answerARequest(with count: Int) throws {
+    try channel.writeInbound(ByteBuffer(string: "GET /large HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+    channel.write(
+      HTTPResponsePart.head(HTTPResponse(status: .ok, headerFields: [.contentLength: "\(count)"])),
+      promise: nil)
+    channel.write(HTTPResponsePart.body(ByteBuffer(repeating: 0x61, count: count)), promise: nil)
+    channel.writeAndFlush(HTTPResponsePart.end(nil), promise: nil)
+  }
+}
+
+/// A single answer read slowly is not idle while its bytes wait to be sent, however long past the bound: the write
+/// bounds' wait reaches the idle bound through the server's HTTP handlers, and it stands down. Once a look finds the
+/// answer all sent, the bound runs again from that look, and closes the connection idle the bound after it.
+@Test(.timeLimit(.minutes(1))) func aSlowlyReadAnswerIsNotIdleWhileItsBytesWait() throws {
+  let connection = try ServedConnection()
+  defer { _ = try? connection.channel.close().wait() }
+  try connection.answerARequest(with: 4 << 20)
+  connection.advance(by: .seconds(6 * ServedConnection.idleSeconds) + .milliseconds(500))
+  #expect(connection.channel.isActive)
+  connection.socket.take()
+  // The wait began as the answer was flushed, at 0, so the look that finds it all sent is at 61 s.
+  connection.advance(by: .milliseconds(500))
+  connection.advance(by: .seconds(ServedConnection.idleSeconds) - .nanoseconds(1))
+  #expect(connection.channel.isActive)
+  connection.advance(by: .nanoseconds(1))
+  #expect(!connection.channel.isActive)
+  #expect(connection.closedIdle == 1)
 }

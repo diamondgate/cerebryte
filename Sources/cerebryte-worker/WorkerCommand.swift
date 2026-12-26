@@ -527,10 +527,25 @@ struct Run: AsyncParsableCommand {
 
   @Option(
     help: """
-      Seconds the scrape listener lets bytes of a connection's answers wait with none of them sent; past them it \
-      closes the connection.
+      The allowance, in seconds, of the scrape listener's rate on answers: from when bytes of a connection's \
+      answers begin to wait to be sent, the time --metrics-scrape-write-min-bytes-per-second does not hold them to.
       """)
   var metricsScrapeWriteStallSeconds = ScrapeSettings().writeStallSeconds
+
+  @Option(
+    help: """
+      Bytes a second the scrape listener holds a connection's waiting answers to, on average from when they began \
+      to wait, past the allowance; a connection that falls short is closed.
+      """)
+  var metricsScrapeWriteMinBytesPerSecond = ScrapeSettings().writeMinBytesPerSecond
+
+  @Option(
+    help: """
+      Seconds the scrape listener lets bytes of a connection's answers wait to be sent without a break; past them \
+      it closes the connection. With --metrics-listen, run refuses to start when a 4 MiB answer at \
+      --metrics-scrape-write-min-bytes-per-second, plus --metrics-scrape-write-stall-seconds, would take longer.
+      """)
+  var metricsScrapeWriteWaitMaxSeconds = ScrapeSettings().writeWaitMaxSeconds
 
   private static func scrapeAddress(_ text: String) throws -> ScrapeAddress {
     do {
@@ -546,6 +561,8 @@ struct Run: AsyncParsableCommand {
     settings.refusalLogWindowSeconds = metricsScrapeRefusalLogWindowSeconds
     settings.connectionsMaximum = metricsScrapeConnectionsMax
     settings.writeStallSeconds = metricsScrapeWriteStallSeconds
+    settings.writeMinBytesPerSecond = metricsScrapeWriteMinBytesPerSecond
+    settings.writeWaitMaxSeconds = metricsScrapeWriteWaitMaxSeconds
     return settings
   }
 
@@ -627,6 +644,7 @@ struct Run: AsyncParsableCommand {
     let systemReserveBytes = systemReserveBytes
     // Before anything in the state directory is made or opened, so a refused start changes none of it.
     if metricsListen != nil {
+      try scrapeSettings.checkWaitCap()
       try WorkerEngine.checkDescriptors(scrape: scrapeSettings, in: DescriptorBudget.current())
     }
     // Made before anything starts, so a token that cannot be read or written stops the command.

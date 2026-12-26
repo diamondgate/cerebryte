@@ -1,6 +1,7 @@
 import CerebryteCore
 import CerebryteMetrics
 import CerebryteProtocol
+import CerebryteScrape
 import Logging
 import NIOCore
 import NIOHTTPTypes
@@ -12,8 +13,10 @@ import Synchronization
 /// - A connection is idle while it reads no part of a request and writes the end of no answer, and no request on it
 ///   waits for its answer: from when it opens, and between requests. A request waiting for its answer, as a claim
 ///   does, is never idle, however long it waits.
-/// - An answer counts as written once it is queued to be sent, not once the client has read it, so the bound runs
-///   while a queued answer drains.
+/// - An answer counts as written once its bytes are all sent. While bytes of answers wait to be sent, from
+///   ``AnswerWait/began`` to ``AnswerWait/ended``, the bound stands down and the write bounds hold the connection
+///   instead (``WriteStallBound``); it runs again from the end of the wait, the look that finds them all sent. So a
+///   client reading a large answer slowly is held to the write bounds' rate and cap, not cut off at this bound.
 /// - Past `connection_idle_seconds` idle, the connection is closed, counted in `listener_idle_closed_total` and
 ///   logged as `listener_idle` at most once per window.
 /// - Once the read deadline's handler starts closing the connection (``RequestReadDeadline/Lingering``), the bound
@@ -41,6 +44,8 @@ final class ConnectionIdleBound: ChannelDuplexHandler, RemovableChannelHandler {
   private var look: Scheduled<Void>?
   /// Whether the read deadline's handler is closing the connection.
   private var standingDown = false
+  /// Whether bytes of answers wait to be sent.
+  private var answersWaiting = false
 
   init(closings: Closings) { self.closings = closings }
 
@@ -76,12 +81,21 @@ final class ConnectionIdleBound: ChannelDuplexHandler, RemovableChannelHandler {
   }
 
   func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
-    guard event is RequestReadDeadline.Lingering else {
+    switch event {
+    case is RequestReadDeadline.Lingering:
+      standingDown = true
+      stopLooking()
+    case AnswerWait.began as AnswerWait:
+      answersWaiting = true
+      stopLooking()
+    case AnswerWait.ended as AnswerWait:
+      answersWaiting = false
+      // The last answer is written now that it is all sent; a request still to arrive keeps its own parts' time.
+      if requestsInProgress == 0 { lastActive = context.eventLoop.now }
+      if active { lookAt(context, at: lastActive + .seconds(closings.seconds)) }
+    default:
       context.fireUserInboundEventTriggered(event)
-      return
     }
-    standingDown = true
-    stopLooking()
   }
 
   func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
@@ -104,7 +118,7 @@ final class ConnectionIdleBound: ChannelDuplexHandler, RemovableChannelHandler {
 
   /// Looks at the connection at `deadline`, unless a look is already due.
   private func lookAt(_ context: ChannelHandlerContext, at deadline: NIODeadline) {
-    guard look == nil, !standingDown else { return }
+    guard look == nil, !standingDown, !answersWaiting else { return }
     look = context.eventLoop.assumeIsolated().scheduleTask(deadline: deadline) {
       self.look = nil
       self.lookedAt(context)
