@@ -2,8 +2,8 @@ import CerebryteProtocol
 import Foundation
 import Testing
 
-// Relay admission vectors (spec/vectors/relay-admission.json): a production holder at roster version 2, and a
-// development group. Regenerate with:
+// Relay admission vectors (spec/vectors/relay-admission.json): a production holder at roster version 2, a
+// development group, and groups appended since, each with a chain of its own. Regenerate with:
 //   CEREBRYTE_WRITE_VECTORS=1 swift test --filter write
 
 @Test(.timeLimit(.minutes(1))) func relayAdmissionVectorsVerifyAsSpecified() throws {
@@ -11,36 +11,94 @@ import Testing
 }
 
 /// Every reason a holder can reach from a vector has one. `replayed` itself needs a recorded record the holder no
-/// longer holds, which only dropping it gives, and the replay store's own failures need a failing store.
+/// longer holds, which only dropping it gives; the replay store's own failures need a failing store; the structural
+/// signed-object reasons are the signed-object vectors'.
 @Test(.timeLimit(.minutes(1))) func relayAdmissionVectorsCoverEveryReachableRejection() throws {
   let file = try RelayAdmissionVectorFile.load()
-  let steps = file.cases.flatMap(\.steps)
+  let steps = (file.cases + file.groups.flatMap(\.cases)).flatMap(\.steps)
   let expected = Set(steps.map(\.expect))
-  let reasons: [RelayAdmissionRejection] = [
-    .trustModeMismatch, .noRelay, .signersNotAuthorized, .bodyTooLarge, .body(.malformedBody),
-    .body(.duplicateMemberName), .body(.nonASCIIMemberName), .body(.nonIntegerNumber), .body(.unknownField),
-    .tooManyIdentities, .invalidName, .duplicateName, .identitiesNotSorted, .malformedKey, .invalidRelayUse,
-    .rosterNotCurrent, .rosterMismatch, .admissionMismatch, .admissionConflict, .staleAdmission,
-    .object(.rosterStale), .object(.staleEpoch), .object(.lifetimeTooLong), .object(.expired),
-    .object(.notYetValid), .object(.wrongAudience), .object(.wrongFleet), .object(.unexpectedObjectType),
-    .object(.developmentSignerNotAccepted), .object(.presenceSignerMismatch), .object(.invalidSignature),
-    .object(.unknownSigner),
+  let elsewhere: [SignedObjectRejection] = [
+    .replayed, .replayStoreUnavailable, .notRecorded, .checkedByAnotherVerifier, .malformed,
+    .unsupportedProtocolVersion, .protocolVersionBelowFloor, .signerListMismatch, .unknownSuite,
+    .suiteBelowFloor,
+    .unsupportedSignerReference, .bodyDigestMismatch, .signerExpired,
   ]
-  for reason in reasons { #expect(expected.contains(reason.reason), "no vector for \(reason.reason)") }
+  for reason in everyRelayAdmissionRejection
+  where !elsewhere.map(RelayAdmissionRejection.object).contains(reason) {
+    #expect(expected.contains(reason.reason), "no vector for \(reason.reason)")
+  }
   #expect(expected.isSuperset(of: ["accepted", "repeat"]))
   #expect(steps.allSatisfy { ($0.alert == nil) == ["accepted", "repeat"].contains($0.expect) })
   #expect(Set(steps.compactMap(\.alert)) == [true, false])
   #expect(file.cases.contains { $0.trust == "development" && $0.steps.contains { $0.expect == "accepted" } })
-  #expect(file.cases.contains { $0.heldContentHash != nil })
+  #expect(file.cases.contains { $0.held != nil })
   #expect(file.projections.contains { $0.ids.isEmpty })
   #expect(file.projections.contains { !$0.ids.isEmpty })
+}
+
+/// Every rejection: each signed-object and body reason, and each other case once. `ordinal` is an exhaustive switch,
+/// so a case added to ``RelayAdmissionRejection`` stops the build until it has the next ordinal, and the test below
+/// fails until it is listed here.
+let everyRelayAdmissionRejection: [RelayAdmissionRejection] =
+  SignedObjectRejection.allCases.map(RelayAdmissionRejection.object)
+  + StrictJSONBodyError.allCases.map(RelayAdmissionRejection.body) + [
+    .trustModeMismatch, .noRelay, .signersNotAuthorized, .bodyTooLarge, .tooManyIdentities, .invalidName,
+    .duplicateName, .identitiesNotSorted, .malformedKey, .invalidRelayUse, .rosterNotCurrent, .rosterMismatch,
+    .admissionMismatch, .admissionConflict, .staleAdmission,
+  ]
+
+private func ordinal(_ rejection: RelayAdmissionRejection) -> Int {
+  switch rejection {
+  case .object: 0
+  case .body: 1
+  case .trustModeMismatch: 2
+  case .noRelay: 3
+  case .signersNotAuthorized: 4
+  case .bodyTooLarge: 5
+  case .tooManyIdentities: 6
+  case .invalidName: 7
+  case .duplicateName: 8
+  case .identitiesNotSorted: 9
+  case .malformedKey: 10
+  case .invalidRelayUse: 11
+  case .rosterNotCurrent: 12
+  case .rosterMismatch: 13
+  case .admissionMismatch: 14
+  case .admissionConflict: 15
+  case .staleAdmission: 16
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func everyRelayAdmissionRejectionIsListed() {
+  #expect(Set(everyRelayAdmissionRejection.map(ordinal)) == Set(0...16))
+  #expect(Set(everyRelayAdmissionRejection.map(\.reason)).count == everyRelayAdmissionRejection.count)
 }
 
 @Test(
   .timeLimit(.minutes(1)), .enabled(if: ProcessInfo.processInfo.environment["CEREBRYTE_WRITE_VECTORS"] == "1")
 )
 func writeRelayAdmissionVectors() throws {
-  try writeVectors(try RelayAdmissionVectorGenerator().file(), to: RelayAdmissionVectorFile.url)
+  try write(
+    try RelayAdmissionVectorFile.kept(
+      try? RelayAdmissionVectorFile.load(), generated: try RelayAdmissionVectorGenerator().file()),
+    to: RelayAdmissionVectorFile.url)
+}
+
+/// The writer keeps the objects of each group whose cases still verify against them, so appending a group, or
+/// changing what a kept group's cases expect, re-signs nothing else.
+@Test(.timeLimit(.minutes(1))) func theRelayAdmissionVectorWriterKeepsWhatStillVerifies() throws {
+  let file = try RelayAdmissionVectorFile.load()
+  let generated = try RelayAdmissionVectorGenerator().file()
+  #expect(try encodedVector(RelayAdmissionVectorFile.kept(file, generated: generated)) == encodedVector(file))
+  var withoutLast = file
+  let last = try #require(file.groups.last)
+  withoutLast.groups.removeLast()
+  let refilled = try RelayAdmissionVectorFile.kept(withoutLast, generated: generated)
+  for name in file.firstGroupObjects() { #expect(refilled.objects[name] == file.objects[name]) }
+  let added = try #require(refilled.groups.last)
+  #expect(added.name == last.name)
+  #expect(added.genesisAnchor.vaultNodeKey != last.genesisAnchor.vaultNodeKey)
+  #expect(try refilled.mismatches() == [])
 }
 
 // MARK: - File format
@@ -53,6 +111,8 @@ struct RelayAdmissionVectorFile: VectorDocument {
   var objects: [String: String]
   var cases: [VectorCase]
   var projections: [ProjectionVector]
+  /// Groups appended later, each with a production chain of its own; no two share an object.
+  var groups: [RelayAdmissionVectorGroup]
 
   static func load() throws -> RelayAdmissionVectorFile { try load(from: url) }
 
@@ -61,74 +121,110 @@ struct RelayAdmissionVectorFile: VectorDocument {
     copy.verifier.genesisAnchor.vaultNodeKey = ""
     copy.verifier.genesisAnchor.consolePresenceKey = ""
     copy.verifier.developmentKey = ""
-    for index in copy.cases.indices where copy.cases[index].heldContentHash != nil {
-      copy.cases[index].heldContentHash = ""
-    }
     for index in copy.projections.indices { copy.projections[index].body = "" }
+    for index in copy.groups.indices {
+      copy.groups[index].genesisAnchor.vaultNodeKey = ""
+      copy.groups[index].genesisAnchor.consolePresenceKey = ""
+    }
     return copy
   }
 
-  /// Each roster by name: its chain accepted in order up to it, the production chain against the genesis anchor
-  /// and the development chain under the development key.
-  func rosters(clock: ManualClock) throws -> [String: VerifiedRoster] {
-    let anchor = verifier.genesisAnchor
-    let chains: [(RosterTrust, [String])] = [
-      (
-        .production(
-          genesisAnchor: GenesisAnchor(
-            vaultNode: anchor.vaultNode, vaultNodeKey: try publicKey(base64: anchor.vaultNodeKey),
-            console: anchor.console, consolePresenceKey: try publicKey(base64: anchor.consolePresenceKey))),
-        verifier.rosters
-      ),
-      (.insecureDevelopment(developmentKey: try developmentKey()), verifier.developmentRosters),
-    ]
-    var rosters: [String: VerifiedRoster] = [:]
-    for (trust, names) in chains {
-      let rosterVerifier = RosterVerifier(
-        fleetID: verifier.fleetID, audiences: [RosterVerifier.audience], trust: trust,
-        consoleOnlyPermissions: Set(verifier.consoleOnlyPermissions), clock: clock,
-        replayStore: InMemoryReplayStore())
-      var current: VerifiedRoster?
-      for name in names {
-        let roster = try rosterVerifier.verify(
-          try object(name), current: current, highestEpochSeen: current?.document.epoch ?? 0)
-        rosters[name] = roster
-        current = roster
+  /// `generated`, keeping from `existing` the keys and objects of the first group and of each later group, by name,
+  /// whose generated cases and projections still verify against them. Signing is randomized, so re-signing would
+  /// change every object without changing what the vectors test.
+  static func kept(_ existing: Self?, generated: Self) throws -> Self {
+    guard let existing else { return generated }
+    var file = generated
+    var first = generated
+    first.groups = []
+    first.verifier = existing.verifier
+    let names = generated.firstGroupObjects()
+    if try encodedVector(existing.withoutKeys().verifier) == encodedVector(generated.withoutKeys().verifier),
+      names.allSatisfy({ existing.objects[$0] != nil })
+    {
+      first.objects = existing.objects.filter { names.contains($0.key) }
+      first = try first.filled()
+      if (try? first.firstGroupMismatches()) == [] {
+        file.verifier = first.verifier
+        file.cases = first.cases
+        file.projections = first.projections
+        file.objects.merge(first.objects) { $1 }
       }
     }
-    return rosters
+    for (index, group) in generated.groups.enumerated() {
+      guard let held = existing.groups.first(where: { $0.name == group.name }) else { continue }
+      let names = group.objects()
+      guard names.allSatisfy({ existing.objects[$0] != nil }) else { continue }
+      var candidate = group
+      candidate.genesisAnchor = held.genesisAnchor
+      var alone = file
+      alone.objects = existing.objects.filter { names.contains($0.key) }
+      alone.cases = []
+      alone.projections = []
+      alone.groups = [candidate]
+      alone = try alone.filled()
+      if (try? alone.mismatches(of: alone.groups[0])) == [] {
+        file.groups[index] = alone.groups[0]
+        file.objects.merge(alone.objects) { $1 }
+      }
+    }
+    return file
+  }
+
+  /// The names of the first group's objects: its rosters and its cases' steps.
+  func firstGroupObjects() -> Set<String> {
+    Set(verifier.rosters + verifier.developmentRosters + cases.flatMap { $0.steps.map(\.object) })
+  }
+
+  /// The content hashes and projections computed again from the objects held.
+  private func filled() throws -> Self {
+    var copy = self
+    func rehash(_ cases: inout [VectorCase]) throws {
+      for caseIndex in cases.indices {
+        for stepIndex in cases[caseIndex].steps.indices
+        where cases[caseIndex].steps[stepIndex].expect == "accepted" {
+          cases[caseIndex].steps[stepIndex].contentHash =
+            try SignedObject(parsing: object(cases[caseIndex].steps[stepIndex].object)).contentHash.hex
+        }
+      }
+    }
+    try rehash(&copy.cases)
+    for index in copy.groups.indices { try rehash(&copy.groups[index].cases) }
+    for index in copy.projections.indices {
+      let projection = copy.projections[index]
+      let document = try JSONDecoder().decode(
+        RosterDocument.self, from: SignedObject(parsing: object(projection.roster)).body)
+      copy.projections[index] = try ProjectionVector(
+        name: projection.name, roster: projection.roster, at: projection.at, of: document)
+    }
+    return copy
   }
 
   func mismatches() throws -> [String] {
+    var found = try firstGroupMismatches()
+    for group in groups { found += try mismatches(of: group) }
+    return found
+  }
+
+  /// The first group's cases and projections: the production chain against the verifier block's anchor and the
+  /// development chain under its development key.
+  func firstGroupMismatches() throws -> [String] {
     let clock = ManualClock(verifier.now)
-    let rosters = try rosters(clock: clock)
+    var rosters = try chain(
+      verifier.rosters, trust: .production(genesisAnchor: anchor(verifier.genesisAnchor)), clock)
+    rosters.merge(
+      try chain(
+        verifier.developmentRosters, trust: .insecureDevelopment(developmentKey: developmentKey()), clock)
+    ) { $1 }
     var found: [String] = []
     for vectorCase in cases {
       let development = vectorCase.trust == "development"
-      let name = vectorCase.roster ?? (development ? verifier.developmentRosters : verifier.rosters).last
-      guard let current = name.flatMap({ rosters[$0] }) else {
-        throw VectorError(description: "\(vectorCase.name): no roster")
-      }
-      let admissionVerifier = RelayAdmissionVerifier(
-        fleetID: verifier.fleetID,
+      found += try mismatches(
+        of: vectorCase,
+        against: vectorCase.roster ?? (development ? verifier.developmentRosters : verifier.rosters).last,
         trust: development
-          ? .insecureDevelopment(developmentKey: try developmentKey()) : .production(genesisAnchor: nil),
-        clock: clock, replayStore: InMemoryReplayStore())
-      var held: VerifiedRelayAdmission?
-      for (index, step) in vectorCase.steps.enumerated() {
-        let encoded = try object(step.object)
-        let outcome = Self.run(encoded, admissionVerifier, current: current, held: &held)
-        if outcome.result != step.expect || outcome.contentHash != step.contentHash
-          || outcome.alert != step.alert
-        {
-          found.append(
-            "\(vectorCase.name) step \(index): expected \(step.expect) (alert \(String(describing: step.alert))), "
-              + "got \(outcome.result) (alert \(String(describing: outcome.alert)))")
-        }
-      }
-      if let expected = vectorCase.heldContentHash, held?.contentHash.hex != expected {
-        found.append("\(vectorCase.name): holds \(String(describing: held?.contentHash.hex))")
-      }
+          ? .insecureDevelopment(developmentKey: developmentKey()) : .production(genesisAnchor: nil),
+        rosters: rosters, clock: clock)
     }
     for vector in projections {
       guard let roster = rosters[vector.roster] else { throw VectorError(description: "no \(vector.roster)") }
@@ -145,8 +241,72 @@ struct RelayAdmissionVectorFile: VectorDocument {
     return found
   }
 
+  /// A later group's cases, under production trust, against its own chain.
+  func mismatches(of group: RelayAdmissionVectorGroup) throws -> [String] {
+    let clock = ManualClock(verifier.now)
+    let rosters = try chain(
+      group.rosters, trust: .production(genesisAnchor: anchor(group.genesisAnchor)), clock)
+    var found: [String] = []
+    for vectorCase in group.cases {
+      found += try mismatches(
+        of: vectorCase, against: vectorCase.roster ?? group.rosters.last,
+        trust: .production(genesisAnchor: nil),
+        rosters: rosters, clock: clock)
+    }
+    return found
+  }
+
+  /// Each roster of `names` by name: the chain accepted in order up to it.
+  private func chain(
+    _ names: [String], trust: RosterTrust, _ clock: ManualClock
+  ) throws -> [String: VerifiedRoster] {
+    let rosterVerifier = RosterVerifier(
+      fleetID: verifier.fleetID, audiences: [RosterVerifier.audience], trust: trust,
+      consoleOnlyPermissions: Set(verifier.consoleOnlyPermissions), clock: clock,
+      replayStore: InMemoryReplayStore())
+    var rosters: [String: VerifiedRoster] = [:]
+    var current: VerifiedRoster?
+    for name in names {
+      let roster = try rosterVerifier.verify(
+        try object(name), current: current, highestEpochSeen: current?.document.epoch ?? 0)
+      rosters[name] = roster
+      current = roster
+    }
+    return rosters
+  }
+
+  private func mismatches(
+    of vectorCase: VectorCase, against rosterName: String?, trust: RosterTrust,
+    rosters: [String: VerifiedRoster], clock: ManualClock
+  ) throws -> [String] {
+    guard let current = rosterName.flatMap({ rosters[$0] }) else {
+      throw VectorError(description: "\(vectorCase.name): no roster")
+    }
+    let admissionVerifier = RelayAdmissionVerifier(
+      fleetID: verifier.fleetID, trust: trust, clock: clock, replayStore: InMemoryReplayStore())
+    var held: VerifiedRelayAdmission?
+    var found: [String] = []
+    for (index, step) in vectorCase.steps.enumerated() {
+      let encoded = try object(step.object)
+      let outcome = Self.run(encoded, admissionVerifier, current: current, held: &held)
+      if outcome.result != step.expect || outcome.contentHash != step.contentHash
+        || outcome.alert != step.alert
+      {
+        found.append(
+          "\(vectorCase.name) step \(index): expected \(step.expect) (alert \(String(describing: step.alert))), "
+            + "got \(outcome.result) (alert \(String(describing: outcome.alert)))")
+      }
+    }
+    if let expected = vectorCase.held,
+      try held?.contentHash != SignedObject(parsing: object(expected)).contentHash
+    {
+      found.append("\(vectorCase.name): holds \(String(describing: held?.contentHash.hex))")
+    }
+    return found
+  }
+
   /// A holder's handling of one record: checked as a first copy, kept when newer; a replay checked again as a
-  /// repeat; an alert for a refusal after the signatures that is not a copy's.
+  /// repeat; and for a refusal, whether it raises an alert.
   private static func run(
     _ encoded: Data, _ verifier: RelayAdmissionVerifier, current: VerifiedRoster,
     held: inout VerifiedRelayAdmission?
@@ -168,13 +328,37 @@ struct RelayAdmissionVectorFile: VectorDocument {
     } catch {
       rejection = error
     }
-    let alert =
-      verifier.refusalFollowsSignatures(rejection, of: encoded, current: current) && rejection.raisesAlert
-    return (rejection.reason, nil, alert)
+    return (rejection.reason, nil, verifier.raisesAlert(rejection, of: encoded, current: current))
+  }
+
+  private func anchor(_ anchor: VectorAnchor) throws -> GenesisAnchor {
+    GenesisAnchor(
+      vaultNode: anchor.vaultNode, vaultNodeKey: try publicKey(base64: anchor.vaultNodeKey),
+      console: anchor.console, consolePresenceKey: try publicKey(base64: anchor.consolePresenceKey))
   }
 
   private func developmentKey() throws -> CompositePublicKey {
     try publicKey(base64: verifier.developmentKey)
+  }
+}
+
+/// Cases appended after the first group, with a production chain and genesis anchor of their own, so they are signed
+/// without touching the first group's objects.
+struct RelayAdmissionVectorGroup: Codable {
+  var name: String
+  var description: String
+  var genesisAnchor: VectorAnchor
+  /// Names of roster objects, accepted in order against the group's anchor.
+  var rosters: [String]
+  var cases: [VectorCase]
+
+  /// The names of the group's objects: its rosters and its cases' steps.
+  func objects() -> Set<String> { Set(rosters + cases.flatMap { $0.steps.map(\.object) }) }
+
+  enum CodingKeys: String, CodingKey {
+    case name, description
+    case genesisAnchor = "genesis_anchor"
+    case rosters, cases
   }
 }
 
@@ -207,7 +391,8 @@ struct RelayAdmissionVectorVerifier: Codable {
 }
 
 /// The list a record issued at `at` must carry for the named roster: its ids, and the body as base64, compared as
-/// decoded entries rather than bytes. The body is base64 so that no key stands in the file as a bare string.
+/// decoded entries rather than bytes. The body is base64 so that no key stands in the file as a bare string, and
+/// written with sorted members so that writing it again gives the same bytes.
 struct ProjectionVector: Codable {
   var name: String
   var roster: String
@@ -221,7 +406,9 @@ struct ProjectionVector: Codable {
     self.roster = roster
     self.at = at
     ids = projection.identities.map(\.id)
-    body = try JSONEncoder().encode(projection).base64EncodedString()
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    body = try encoder.encode(projection).base64EncodedString()
   }
 }
 
@@ -231,6 +418,8 @@ struct ProjectionVector: Codable {
 struct RelayAdmissionVectorGenerator {
   static let relayID = "5c1e0a3f9b2d4e6f8a7c6b5d4e3f2a1b"
   static let developmentRelayID = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+  /// The relay ids of the roster-changes group: its version 2, then version 3 on.
+  static let changedRelayIDs = ("3a4b5c6d7e8f90a1b2c3d4e5f6071829", "7e6d5c4b3a2918070f1e2d3c4b5a6978")
 
   let fleet: RosterFixture
   let vaultPresence: SoftwareCompositeSigningKey
@@ -238,6 +427,11 @@ struct RelayAdmissionVectorGenerator {
   let suspendedPhone: SoftwareCompositeSigningKey
   let tablet: SoftwareCompositeSigningKey
   let stranger: SoftwareCompositeSigningKey
+  /// The roster-changes group's fleet, with a second vault node and two more client devices.
+  let changes: RosterFixture
+  let secondVaultNode: SoftwareCompositeSigningKey
+  let revokedPhone: SoftwareCompositeSigningKey
+  let expiringPhone: SoftwareCompositeSigningKey
   let now = Fixture.now
   /// The tablet's `expires`: a record issued through this second lists it.
   var tabletExpires: Int64 { now - 30 }
@@ -249,6 +443,10 @@ struct RelayAdmissionVectorGenerator {
     suspendedPhone = try SoftwareCompositeSigningKey()
     tablet = try SoftwareCompositeSigningKey()
     stranger = try SoftwareCompositeSigningKey()
+    changes = try RosterFixture(keys: .fresh)
+    secondVaultNode = try SoftwareCompositeSigningKey()
+    revokedPhone = try SoftwareCompositeSigningKey()
+    expiringPhone = try SoftwareCompositeSigningKey()
   }
 
   func file() throws -> RelayAdmissionVectorFile {
@@ -274,6 +472,7 @@ struct RelayAdmissionVectorGenerator {
     let cases =
       try cases(objects, first: first, second: second)
       + developmentCases(objects, first: developmentFirst, second: developmentSecond)
+    let groups = [try rosterChanges(objects)]
     return RelayAdmissionVectorFile(
       description: [
         "Relay admission vectors (docs/spec/relay.md, Admission). Each roster in the verifier block is its chain",
@@ -284,8 +483,10 @@ struct RelayAdmissionVectorGenerator {
         "objects. A holder checks a step as a first copy; accepted, it is recorded against replay and held. One",
         "refused as replayed is checked again as a repeat: \"repeat\" when the replay store holds it and it has",
         "the held record's content hash, or the reason it is refused for. alert, on each refused step, is whether",
-        "the refusal raises an alert. held_content_hash, where present, is the content hash of the record held",
-        "after the steps. Each projection gives the list a record issued at `at` carries for the named roster:",
+        "the refusal raises an alert. held, where present, names the object whose record is held after the",
+        "steps. Each group in groups is accepted the same way, its rosters against its own genesis",
+        "anchor, and its cases run under production trust against their roster or the group's last.",
+        "Each projection gives the list a record issued at `at` carries for the named roster:",
         "its ids in order, and its body as base64, to compare as decoded entries, not bytes. Keys are throwaway;",
         "only public keys are included.",
       ].joined(separator: " "),
@@ -308,7 +509,137 @@ struct RelayAdmissionVectorGenerator {
         try ProjectionVector(name: "expired", roster: "roster-2", at: tabletExpires + 1, of: second),
         try ProjectionVector(name: "no-relay", roster: "roster-1", at: now, of: first),
         try ProjectionVector(name: "no-marks", roster: "development-roster-1", at: now, of: developmentFirst),
-      ])
+      ], groups: groups)
+  }
+
+  /// A chain of its own: version 2 adds a second vault node, the relay record and marks, one on a revoked phone and
+  /// one on a phone expiring now; version 3 changes the relay id; version 4 suspends vault-2; version 5 reinstates
+  /// it but takes it out of `vault_nodes`. Records of an earlier version are copies to a holder at a later one,
+  /// whatever they fail for.
+  private func rosterChanges(_ objects: VectorObjects) throws -> RelayAdmissionVectorGroup {
+    let hardware = KeyProtection(mldsa: .hardware, ecdsa: .hardware)
+    func device(_ id: String, _ key: SoftwareCompositeSigningKey, status: IdentityStatus, expires: Int64?)
+      -> RosterIdentity
+    {
+      RosterIdentity(
+        id: id, kind: .clientDevice, owner: "operator",
+        identityKey: RosterPublicKey(publicKey: key.publicKey.rawRepresentation, protection: hardware),
+        presenceKey: nil, deviceClass: "phone", labels: [], bindings: [], status: status, expires: expires,
+        relay: [.client])
+    }
+    var documents = [try changes.genesis()]
+    var encoded = [try changes.signedByVaultAndConsole(documents[0], rosterVersion: 0)]
+    func next(_ change: (inout RosterDocument) throws -> Void) throws {
+      var document = documents[documents.count - 1]
+      document.version += 1
+      document.previousHash = try SignedObject(parsing: encoded[encoded.count - 1]).contentHash
+      try change(&document)
+      encoded.append(try changes.signedByVaultAndConsole(document, rosterVersion: document.version - 1))
+      documents.append(document)
+    }
+    try next { document in
+      document.identities.append(
+        try RosterChainVectorGenerator.vaultNode(
+          "vault-2", key: secondVaultNode, like: document.identities[0]))
+      document.vaultNodes.append("vault-2")
+      document.relay = RosterRelay(id: Self.changedRelayIDs.0, origins: ["https://relay.example.com"])
+      document.identities[3].relay = [.client]
+      document.identities += [
+        device("phone-revoked", revokedPhone, status: .revoked, expires: nil),
+        device("phone-expiring", expiringPhone, status: .active, expires: now),
+      ]
+    }
+    try next { $0.relay?.id = Self.changedRelayIDs.1 }
+    try next { $0.identities[4].status = .suspended }
+    try next { document in
+      document.identities[4].status = .active
+      document.vaultNodes.removeAll { $0 == "vault-2" }
+    }
+    let names = (1...5).map { "changes-roster-\($0)" }
+    for (name, object) in zip(names, encoded) { _ = try objects.step(name, object, "accepted") }
+    let byVault1 = [ObjectSigner.identity(.rosterKey("vault-1"), changes.vaultNode)]
+    let byVault2 = [ObjectSigner.identity(.rosterKey("vault-2"), secondVaultNode)]
+    let byLaptop = [ObjectSigner.identity(.rosterKey("laptop"), changes.operatorKey)]
+    let second = documents[1]
+    let listed = RelayAdmission.projection(of: second, at: now).identities
+    func entry(_ id: String, _ key: SoftwareCompositeSigningKey) -> RelayAdmission.Entry {
+      RelayAdmission.Entry(id: id, identityKey: key.publicKey.rawRepresentation, uses: [.client])
+    }
+    func single(
+      _ name: String, _ description: String, _ object: SignedObject, _ expect: String, alert: Bool? = nil,
+      roster: Int
+    ) throws -> VectorCase {
+      var vectorCase = VectorCase(
+        name: name, description: description,
+        steps: [try objects.step("changes-\(name)", object.encoded, expect, alert: alert)])
+      vectorCase.roster = names[roster - 1]
+      return vectorCase
+    }
+    let entries = listed + [entry("phone-revoked", revokedPhone)]
+    let withGhost = listed + [entry("ghost", stranger)]
+    let nullUses = try JSONEncoder().encode(RelayAdmission.Body(identities: Array(listed.prefix(1))))
+    guard
+      let nullBody = String(data: nullUses, encoding: .utf8)?.replacingOccurrences(
+        of: #""uses":["client"]"#, with: #""uses":null"#
+      ).data(using: .utf8), nullBody != nullUses
+    else { throw VectorError(description: "the first entry's uses are [client]") }
+    let cases = [
+      try single(
+        "expires-at-issued-at",
+        "By vault-1, naming version 2, issued now: lists phone-expiring, whose expires is now.",
+        signed(second, signers: byVault1), "accepted", roster: 2),
+      try single(
+        "revoked-identity", "Lists phone-revoked, marked for the relay but revoked.",
+        signed(
+          second, signers: byVault1,
+          identities: entries.sorted { $0.id.utf8.lexicographicallyPrecedes($1.id.utf8) }),
+        "admission_mismatch", alert: true, roster: 2),
+      try single(
+        "identity-not-in-roster", "Lists ghost, an id the roster does not hold, with a key it does not hold.",
+        signed(
+          second, signers: byVault1,
+          identities: withGhost.sorted { $0.id.utf8.lexicographicallyPrecedes($1.id.utf8) }),
+        "admission_mismatch", alert: true, roster: 2),
+      try single(
+        "null-member", "An entry whose uses is null.", signed(second, signers: byVault1, body: nullBody),
+        "malformed_body", alert: true, roster: 2),
+      try single(
+        "expired-by-laptop", "Expired, naming version 2, signed by the laptop rather than a vault node.",
+        signed(second, signers: byLaptop, issuedAt: now - 7200), "expired", alert: true, roster: 2),
+      try single(
+        "older-roster-other-relay",
+        "A record of version 2, for its relay id, against version 3, which changed it: a copy.",
+        signed(second, signers: byVault1), "roster_not_current", alert: false, roster: 3),
+      try single(
+        "newer-roster-other-relay",
+        "A record of version 3, for its relay id, against version 2, which has another.",
+        signed(documents[2], signers: byVault1), "roster_stale", alert: true, roster: 2),
+      try single(
+        "copy-after-signer-suspended",
+        "A record of version 3 by vault-2, against version 4, which suspended vault-2: a copy.",
+        signed(documents[2], signers: byVault2), "roster_not_current", alert: false, roster: 4),
+      try single(
+        "suspended-signer", "A record of version 4 by vault-2, which it suspended.",
+        signed(documents[3], signers: byVault2), "signer_not_active", alert: true, roster: 4),
+      try single(
+        "copy-after-signer-removed",
+        "A record of version 3 by vault-2, against version 5, which took vault-2 out of vault_nodes: a copy.",
+        signed(documents[2], signers: byVault2), "roster_not_current", alert: false, roster: 5),
+      try single(
+        "removed-signer", "A record of version 5 by vault-2, which is no longer one of its vault nodes.",
+        signed(documents[4], signers: byVault2), "signers_not_authorized", alert: true, roster: 5),
+    ]
+    return RelayAdmissionVectorGroup(
+      name: "roster-changes",
+      description:
+        "Records of one roster sent to a holder of another, and lists a roster forbids, against a chain whose "
+        + "relay id and vault nodes change.",
+      genesisAnchor: VectorAnchor(
+        vaultNode: "vault-1",
+        vaultNodeKey: changes.vaultNode.publicKey.rawRepresentation.base64EncodedString(),
+        console: "console-1",
+        consolePresenceKey: changes.consolePresence.publicKey.rawRepresentation.base64EncodedString()),
+      rosters: names, cases: cases)
   }
 
   /// Version 2: the relay record, the vault node's presence key, and marks on the vault node, the worker, the laptop
@@ -423,9 +754,9 @@ struct RelayAdmissionVectorGenerator {
       copy.roster = roster
       return copy
     }
-    func held(_ vectorCase: VectorCase, _ object: SignedObject) -> VectorCase {
+    func held(_ vectorCase: VectorCase, _ object: String) -> VectorCase {
       var copy = vectorCase
-      copy.heldContentHash = object.contentHash.hex
+      copy.held = object
       return copy
     }
     let encodedValid = try JSONEncoder().encode(RelayAdmission.Body(identities: listed))
@@ -449,7 +780,7 @@ struct RelayAdmissionVectorGenerator {
         VectorCase(
           name: "repeat", description: "The same record twice: the second is a repeat.",
           steps: [try step("valid", valid.encoded, "accepted"), try step("valid", valid.encoded, "repeat")]),
-        valid),
+        "valid"),
       held(
         VectorCase(
           name: "mirrored-and-recombined",
@@ -460,7 +791,7 @@ struct RelayAdmissionVectorGenerator {
             try step("valid", valid.encoded, "accepted"), try step("mirrored", mirrored, "repeat"),
             try step("recombined", recombined, "repeat"),
           ]),
-        valid),
+        "valid"),
       held(
         VectorCase(
           name: "newer-replaces",
@@ -468,7 +799,7 @@ struct RelayAdmissionVectorGenerator {
           steps: [
             try step("earlier", earlier.encoded, "accepted"), try step("valid", valid.encoded, "accepted"),
           ]),
-        valid),
+        "valid"),
       held(
         VectorCase(
           name: "older-after-newer", description: "The record issued 60 seconds ago, after the valid one.",
@@ -476,7 +807,7 @@ struct RelayAdmissionVectorGenerator {
             try step("valid", valid.encoded, "accepted"),
             try step("earlier", earlier.encoded, "stale_admission", alert: false),
           ]),
-        valid),
+        "valid"),
       held(
         VectorCase(
           name: "superseded-copy",
@@ -486,7 +817,7 @@ struct RelayAdmissionVectorGenerator {
             try step("earlier", earlier.encoded, "accepted"), try step("valid", valid.encoded, "accepted"),
             try step("earlier", earlier.encoded, "stale_admission", alert: false),
           ]),
-        valid),
+        "valid"),
       held(
         VectorCase(
           name: "conflict",
@@ -495,7 +826,7 @@ struct RelayAdmissionVectorGenerator {
             try step("valid", valid.encoded, "accepted"),
             try step("same-pair", sameTime.encoded, "admission_conflict", alert: true),
           ]),
-        valid),
+        "valid"),
       held(
         VectorCase(
           name: "conflict-same-unique-id",
@@ -505,7 +836,7 @@ struct RelayAdmissionVectorGenerator {
             try step("valid", valid.encoded, "accepted"),
             try step("same-unique-id", sameUniqueID.encoded, "admission_conflict", alert: true),
           ]),
-        valid),
+        "valid"),
       held(
         VectorCase(
           name: "forged-conflict",
@@ -515,7 +846,7 @@ struct RelayAdmissionVectorGenerator {
             try step("valid", valid.encoded, "accepted"),
             try step("forged-same-pair", forged.encoded, "invalid_signature", alert: false),
           ]),
-        valid),
+        "valid"),
       try single(
         "older-roster", "Names roster version 1, with its own (empty) projection.",
         try signed(first, rosterVersion: 1).encoded,
@@ -533,7 +864,7 @@ struct RelayAdmissionVectorGenerator {
       try single(
         "stale-epoch", "Epoch 0, below the highest seen.", try signed(roster, epoch: 0).encoded,
         "stale_epoch",
-        alert: false),
+        alert: true),
       try single(
         "missing-identity", "Leaves out the laptop.", try listing(listed.filter { $0.id != "laptop" }),
         "admission_mismatch", alert: true),
@@ -726,7 +1057,7 @@ struct RelayAdmissionVectorGenerator {
         try objects.step("development-valid", valid.encoded, "accepted"),
         try objects.step("development-mirrored", mirrored, "repeat"),
       ])
-    repeated.heldContentHash = valid.contentHash.hex
+    repeated.held = "development-valid"
     return [
       developmentCase(
         "development-valid", "By the development key, naming development roster version 2: the laptop.",

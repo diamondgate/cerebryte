@@ -243,16 +243,15 @@ struct VectorCase: Codable {
   var opening: VectorOpening? = nil
   /// Relay admission vectors only: the roster the case runs against, in place of the last of its trust's chain.
   var roster: String? = nil
-  /// Relay admission vectors only: hex content hash of the record held after the steps.
-  var heldContentHash: String? = nil
+  /// Relay admission vectors only: the object whose record is held after the steps.
+  var held: String? = nil
 
   enum CodingKeys: String, CodingKey {
     case name, description, steps
     case genesisAnchor = "genesis_anchor"
     case trust
     case heldIssuedAt = "held_issued_at"
-    case opening, roster
-    case heldContentHash = "held_content_hash"
+    case opening, roster, held
   }
 }
 

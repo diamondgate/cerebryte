@@ -25,20 +25,51 @@ private struct Admissions {
       replayStore: store)
   }
 
-  func signed(issuedAt: Int64 = Fixture.now, lifetime: Int64 = 3600, body: Data? = nil) throws -> Data {
+  /// A record of `roster` (the current one by default), by vault-1 unless `signer` says otherwise.
+  func signed(
+    issuedAt: Int64 = Fixture.now, lifetime: Int64 = 3600, epoch: UInt64 = 1, body: Data? = nil,
+    of roster: VerifiedRoster? = nil, signer: (id: String, key: SoftwareCompositeSigningKey)? = nil
+  ) throws -> Data {
+    let roster = roster ?? current
+    let signer = signer ?? ("vault-1", fleet.vaultNode)
     let header = SignedObjectHeader(
       protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: .relayAdmission,
       fleetID: Fixture.fleet, uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: issuedAt,
-      expiresAt: issuedAt + lifetime, epoch: 1, rosterVersion: 2, signer: .rosterKey("vault-1"),
-      audience: RelayAdmission.audience(relayID: Self.relayID))
-    let body = try body ?? JSONEncoder().encode(RelayAdmission.projection(of: current.document, at: issuedAt))
+      expiresAt: issuedAt + lifetime, epoch: epoch, rosterVersion: roster.rosterVersion,
+      signer: .rosterKey(signer.id),
+      audience: RelayAdmission.audience(relayID: roster.document.relay?.id ?? Self.relayID))
+    let body = try body ?? JSONEncoder().encode(RelayAdmission.projection(of: roster.document, at: issuedAt))
     return try SignedObject.sign(
-      header: header, body: body, signers: [.identity(.rosterKey("vault-1"), fleet.vaultNode)]
+      header: header, body: body, signers: [.identity(.rosterKey(signer.id), signer.key)]
     ).encoded
   }
 
-  func verify(_ encoded: Data, held: VerifiedRelayAdmission? = nil) throws -> VerifiedRelayAdmission {
-    try verifier.commit(try verifier.check(encoded, current: current, highestEpochSeen: 1, held: held))
+  func verify(
+    _ encoded: Data, held: VerifiedRelayAdmission? = nil, against roster: VerifiedRoster? = nil
+  ) throws -> VerifiedRelayAdmission {
+    try verifier.commit(
+      try verifier.check(encoded, current: roster ?? current, highestEpochSeen: 1, held: held))
+  }
+
+  /// Version 3: the current roster with `change` made.
+  func next(_ change: (inout RosterDocument) -> Void = { _ in }) throws -> VerifiedRoster {
+    var document = try fleet.update(of: current)
+    change(&document)
+    return try fleet.productionVerifier().verify(
+      try fleet.signedByVaultAndConsole(document, rosterVersion: 2), current: current, highestEpochSeen: 1)
+  }
+
+  /// The refusal of `encoded` as a first copy against `roster`, and whether it raises an alert.
+  func refusal(
+    _ encoded: Data, against roster: VerifiedRoster? = nil, highestEpochSeen: UInt64 = 1
+  ) -> (RelayAdmissionRejection?, Bool) {
+    let roster = roster ?? current
+    do {
+      _ = try verifier.check(encoded, current: roster, highestEpochSeen: highestEpochSeen, held: nil)
+      return (nil, false)
+    } catch {
+      return (error, verifier.raisesAlert(error, of: encoded, current: roster))
+    }
   }
 }
 
@@ -77,6 +108,12 @@ private struct Admissions {
   #expect(earlier.order(againstHeld: later) == .older)
   #expect(later.order(againstHeld: later) == .repeat)
   #expect(sibling.order(againstHeld: later) == .conflict)
+  // The roster version comes first: a record of a newer roster issued earlier is still newer.
+  let third = try admissions.next()
+  let newerRoster = try admissions.verify(
+    try admissions.signed(issuedAt: Fixture.now - 600, of: third), against: third)
+  #expect(newerRoster.order(againstHeld: later) == .newer)
+  #expect(later.order(againstHeld: newerRoster) == .older)
 }
 
 @Test(.timeLimit(.minutes(1))) func theHeldRecordDecidesStaleAndConflictingRecords() throws {
@@ -166,18 +203,53 @@ private struct Admissions {
 
 // MARK: - Alerts
 
-@Test(.timeLimit(.minutes(1))) func aCopyOfAGenuineRecordRaisesNoAlert() {
-  let copies: [RelayAdmissionRejection] = [
-    .object(.replayed), .object(.expired), .object(.staleEpoch), .rosterNotCurrent, .staleAdmission,
-  ]
-  for rejection in copies { #expect(!rejection.raisesAlert, "\(rejection.reason)") }
-  let beforeSignatures: [RelayAdmissionRejection] = [
-    .trustModeMismatch, .noRelay, .object(.invalidSignature), .object(.unknownSigner), .object(.malformed),
-  ]
-  for rejection in beforeSignatures { #expect(!rejection.raisesAlert, "\(rejection.reason)") }
-  let keyHolders: [RelayAdmissionRejection] = [
-    .admissionMismatch, .admissionConflict, .rosterMismatch, .signersNotAuthorized, .bodyTooLarge,
-    .object(.rosterStale), .object(.wrongAudience), .object(.notYetValid),
-  ]
-  for rejection in keyHolders { #expect(rejection.raisesAlert, "\(rejection.reason)") }
+@Test(.timeLimit(.minutes(1))) func aCopyOfAGenuineRecordRaisesNoAlert() throws {
+  let admissions = try Admissions()
+  let laptop = ("laptop", admissions.fleet.operatorKey)
+  let genuine = try admissions.signed()
+  // Copies: expired, of an epoch below one seen since, or of a roster since replaced.
+  #expect(
+    admissions.refusal(try admissions.signed(issuedAt: Fixture.now - 7200)) == (.object(.expired), false))
+  #expect(admissions.refusal(genuine, highestEpochSeen: 2) == (.object(.staleEpoch), false))
+  #expect(admissions.refusal(genuine, against: try admissions.next()) == (.rosterNotCurrent, false))
+  // Not copies: signed by an identity that signs no record, or naming an epoch its roster does not have.
+  #expect(
+    admissions.refusal(try admissions.signed(issuedAt: Fixture.now - 7200, signer: laptop))
+      == (.object(.expired), true))
+  #expect(admissions.refusal(try admissions.signed(epoch: 0)) == (.object(.staleEpoch), true))
+  #expect(admissions.refusal(try admissions.signed(signer: laptop)) == (.signersNotAuthorized, true))
+  #expect(
+    admissions.refusal(try admissions.signed(body: Data(#"{"identities":[]}"#.utf8))) == (
+      .admissionMismatch, true
+    ))
+  // Before the signatures verified, anyone could have sent it.
+  let forged = flipping(genuine, at: genuine.count - 1)
+  #expect(admissions.refusal(forged) == (.object(.invalidSignature), false))
+}
+
+/// A copy of a record recorded once is answered as a repeat while held; asked as a repeat when it was never recorded,
+/// the replay store's answer is not the sender's doing.
+@Test(.timeLimit(.minutes(1))) func aRepeatNeverRecordedRaisesNoAlert() throws {
+  let admissions = try Admissions()
+  let encoded = try admissions.signed()
+  #expect(throws: RelayAdmissionRejection.object(.notRecorded)) {
+    try admissions.verifier.checkRepeat(encoded, current: admissions.current, highestEpochSeen: 1, held: nil)
+  }
+  #expect(!admissions.verifier.raisesAlert(.object(.notRecorded), of: encoded, current: admissions.current))
+}
+
+/// A record held under one roster, sent again once the holder adopted a roster that changed the relay id, is a copy
+/// of a record of an older roster, as a first copy and as a repeat.
+@Test(.timeLimit(.minutes(1))) func aHeldRecordSentAgainAfterTheRelayIDChangedIsACopy() throws {
+  let admissions = try Admissions()
+  let encoded = try admissions.signed()
+  let held = try admissions.verify(encoded)
+  let third = try admissions.next { $0.relay?.id = "0123456789abcdef0123456789abcdef" }
+  #expect(admissions.refusal(encoded, against: third) == (.rosterNotCurrent, false))
+  #expect(throws: RelayAdmissionRejection.rosterNotCurrent) {
+    try admissions.verifier.checkRepeat(encoded, current: third, highestEpochSeen: 1, held: held)
+  }
+  // And a record of the new roster, to a holder still on the old one, is for a roster it does not hold yet.
+  let newer = try admissions.signed(of: third)
+  #expect(admissions.refusal(newer) == (.object(.rosterStale), true))
 }

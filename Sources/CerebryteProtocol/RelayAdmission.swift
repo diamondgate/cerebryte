@@ -58,7 +58,8 @@ public enum RelayAdmission {
 /// Why a relay admission was refused. ``reason`` is a stable string suitable as a metric label.
 public enum RelayAdmissionRejection: Error, Equatable, Sendable {
   /// The signed object itself failed verification. A record naming a newer roster than the holder's is
-  /// ``SignedObjectRejection/rosterStale``.
+  /// ``SignedObjectRejection/rosterStale``, whatever else it fails once its signatures verified and its signers are
+  /// in the holder's roster.
   case object(SignedObjectRejection)
   /// The current roster was accepted under the other trust mode.
   case trustModeMismatch
@@ -83,7 +84,8 @@ public enum RelayAdmissionRejection: Error, Equatable, Sendable {
   case malformedKey
   /// An entry's `uses` is empty, out of order or repeats a use.
   case invalidRelayUse
-  /// The record names an older roster than the holder's current one.
+  /// The record names an older roster than the holder's current one, whatever else it fails once its signatures
+  /// verified.
   case rosterNotCurrent
   /// The record names the current roster's version under another epoch.
   case rosterMismatch
@@ -113,19 +115,6 @@ public enum RelayAdmissionRejection: Error, Equatable, Sendable {
     case .admissionMismatch: "admission_mismatch"
     case .admissionConflict: "admission_conflict"
     case .staleAdmission: "stale_admission"
-    }
-  }
-
-  /// Whether this refusal raises an alert once it came after the signatures verified
-  /// (``RelayAdmissionVerifier/refusalFollowsSignatures(_:of:current:)``), which an alert also needs. A copy of a
-  /// genuine record raises none, since anyone holding one can send it: `replayed`, `expired`, `stale_epoch`,
-  /// `roster_not_current` and `stale_admission`. Nor does a reason the verifier returns only before the signatures.
-  public var raisesAlert: Bool {
-    switch self {
-    case .trustModeMismatch, .noRelay, .rosterNotCurrent, .staleAdmission: false
-    case .object(.replayed), .object(.expired), .object(.staleEpoch): false
-    case .object(let rejection): rejection.followsSignatures != false
-    default: true
     }
   }
 }
@@ -283,6 +272,28 @@ public struct RelayAdmissionVerifier: Sendable {
     }
   }
 
+  /// Whether `rejection`, returned for `encoded` against `current`, raises an alert: it came after the signatures
+  /// verified (``refusalFollowsSignatures(_:of:current:)``), so a key the roster names made the record, and the record
+  /// cannot be a copy of a genuine one, which anyone holding one can send. A record naming an older roster, one ordered
+  /// below the held record, and a repeat whose replay record is missing raise none. An expired, replayed or stale-epoch
+  /// record raises none when it is signed as the current roster's records are (by one of its vault nodes alone, or the
+  /// development key alone under development trust) and names that roster's epoch.
+  public func raisesAlert(
+    _ rejection: RelayAdmissionRejection, of encoded: Data, current: VerifiedRoster
+  ) -> Bool {
+    guard refusalFollowsSignatures(rejection, of: encoded, current: current) else { return false }
+    let signers = AuthoritySigners(roster: current, developmentKey: developmentKey)
+    switch rejection {
+    case .rosterNotCurrent, .staleAdmission, .object(.notRecorded):
+      return false
+    case .object(.replayed), .object(.expired), .object(.staleEpoch):
+      guard let header = try? SignedObject(parsing: encoded).header else { return true }
+      return !signers.isAuthoritySigned(header) || header.epoch != current.document.epoch
+    default:
+      return true
+    }
+  }
+
   private var developmentKey: CompositePublicKey? {
     if case .insecureDevelopment(let key) = trust { return key }
     return nil
@@ -307,12 +318,13 @@ public struct RelayAdmissionVerifier: Sendable {
         encoded, expecting: .relayAdmission, signers: signers, highestEpochSeen: highestEpochSeen,
         presenceMayBeAnotherSigner: false, replay: replay, time: time)
     } catch {
-      throw .object(error)
+      throw Self.namingRoster(error, of: encoded, current: current, signers: signers)
     }
     let header = checked.object.header
+    // A newer version is refused as roster_stale by the signed-object checks.
+    guard header.rosterVersion == current.rosterVersion else { throw .rosterNotCurrent }
     guard signers.isAuthoritySigned(header) else { throw .signersNotAuthorized }
     let body = try Self.decode(checked.object.body)
-    guard header.rosterVersion == current.rosterVersion else { throw .rosterNotCurrent }
     guard header.epoch == current.document.epoch else { throw .rosterMismatch }
     guard body == RelayAdmission.projection(of: current.document, at: header.issuedAt) else {
       throw .admissionMismatch
@@ -323,6 +335,20 @@ public struct RelayAdmissionVerifier: Sendable {
         identities: body.identities, contentHash: checked.object.contentHash, encoded: encoded,
         acceptedUnderDevelopmentKey: current.acceptedUnderDevelopmentKey),
       checked: checked, verifier: verifier, checkedBy: instance)
+  }
+
+  /// `rejection`, or, once the signatures of a record naming another roster than `current` verified, the roster it
+  /// names: older is `roster_not_current`, newer `roster_stale`. A genuine record of another roster fails for what
+  /// changed between the two (the relay id in its audience, its signer's standing), and is refused for being a copy
+  /// of an older one, or early.
+  private static func namingRoster(
+    _ rejection: SignedObjectRejection, of encoded: Data, current: VerifiedRoster, signers: AuthoritySigners
+  ) -> RelayAdmissionRejection {
+    guard let object = try? SignedObject(parsing: encoded),
+      object.header.rosterVersion != current.rosterVersion,
+      rejection.followsSignatures ?? SignedObjectVerifier.resolvesEverySigner(of: object, in: signers)
+    else { return .object(rejection) }
+    return object.header.rosterVersion < current.rosterVersion ? .rosterNotCurrent : .object(.rosterStale)
   }
 
   /// The body's size, then strict I-JSON, then the entry count, then each entry in order: its id, its place after
