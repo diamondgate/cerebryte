@@ -1441,6 +1441,70 @@ private let restartEnds: Set<String> = ["session_unknown", "unreachable"]
   }
 }
 
+/// One session failing again and again while the other answers is one outage: its first failure warns, and no answer
+/// in the other session ends it.
+@Test(.timeLimit(.minutes(1))) func aSessionFailingWhileTheOtherAnswersWarnsOnce() async throws {
+  let path = SessionPath()
+  try await EndToEnd.scenario(through: path) { pair in
+    let claimPath = try #require(pair.claimPath)
+    try await pair.idle(running: false)
+    claimPath.interfere(.refuse)
+    try await pair.until { claimPath.interfered >= 4 }
+    try await pair.round()
+    #expect(refusals(of: pair).count >= 4)
+    #expect(refusals(of: pair).filter { $0.level == .warning }.count == 1)
+  }
+}
+
+/// Each session has its outage: both failing warn once each, and one answering again ends its own outage only, so
+/// the other's failures stay quiet while its next failure warns again.
+@Test(.timeLimit(.minutes(1))) func eachSessionWarnsOnceForItsOwnOutage() async throws {
+  let path = SessionPath()
+  try await EndToEnd.scenario(through: path) { pair in
+    let (answers, claimPath) = (try #require(pair.answers), try #require(pair.claimPath))
+    // The coordinator's request budgets refill with its clock: the retries of both sessions must not spend them.
+    func until(_ condition: () -> Bool) async throws {
+      try await pair.until {
+        pair.fleet.clock.advance(by: 2)
+        return condition()
+      }
+    }
+    func warnings() -> Int { refusals(of: pair).filter { $0.level == .warning }.count }
+    try await pair.idle(running: false)
+    claimPath.interfere(.refuse)
+    answers.interfere(.refuse, withNext: "heartbeat")
+    try await until { warnings() == 2 }
+    // A refusal takes the next frame of the control session, whichever request it is: the heartbeats after it are
+    // answered, which ends that session's outage.
+    let refused = answers.answers(to: "heartbeat").count
+    try await until {
+      let heartbeats = answers.answers(to: "heartbeat")
+      guard heartbeats.count >= refused + 2, case .heartbeat? = heartbeats.last else { return false }
+      return true
+    }
+    let failures = claimPath.interfered
+    try await until { claimPath.interfered > failures }
+    #expect(warnings() == 2)
+    // Refused again until one finds the control session answered, which is when a refusal warns.
+    try await until {
+      if warnings() == 3 { return true }
+      answers.interfere(.refuse, withNext: "heartbeat")
+      return false
+    }
+    #expect(warnings() == 3)
+  }
+}
+
+/// The failures logged for a request refused before it left: those a refusal injected on a path causes, not those of
+/// a connection the coordinator's own session handling ended.
+private func refusals(
+  of pair: EndToEnd
+) -> [(level: Logger.Level, message: String, metadata: Logger.Metadata)] {
+  pair.workerLog.entries("coordinator_request_failed").filter {
+    $0.metadata["error"] == "coordinator_unreachable"
+  }
+}
+
 /// A session the worker kept past the bound ends at the worker's own maximum age for it, by its monotonic clock, with
 /// the coordinator's wall clock standing still as one that keeps no maximum age of its own: it ends as
 /// `client_session_aged`, and no other opens. The worker's bound, 300 s, is under the 43,200 s the coordinator states,

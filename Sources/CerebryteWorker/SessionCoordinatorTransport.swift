@@ -29,7 +29,6 @@ public final class SessionCoordinatorTransport: CoordinatorTransport, Enrollment
   /// Unused by the sessions, which name the coordinator themselves; the generated client needs one.
   private let serverURL: URL
   private let logger: Logger
-  private let outage = Outage()
   private let turn = ExchangeTurn()
   private let sessions = Mutex<(control: WorkerSession, claim: WorkerSession)?>(nil)
 
@@ -103,7 +102,8 @@ public final class SessionCoordinatorTransport: CoordinatorTransport, Enrollment
       },
       onSessionEnded: { reason in ended.withLock { $0 = reason } })
     let api = Client(serverURL: serverURL, transport: SessionClientTransport(client: client))
-    return WorkerSession(label: label, client: client, api: api, metrics: metrics, roster: roster)
+    return WorkerSession(
+      label: label, client: client, api: api, metrics: metrics, roster: roster, outage: Outage())
   }
 
   /// A claim in the claim session, which waits for no other request and holds none back; any other request in the
@@ -182,7 +182,7 @@ public final class SessionCoordinatorTransport: CoordinatorTransport, Enrollment
     session.metrics.increment(
       MetricCatalog.workerSessionsOpenedTotal,
       labels: [LabelValue(session.label), LabelValue(SessionOpenResult(error))])
-    failed(error)
+    failed(error, in: session)
   }
 
   /// Carries `request` in `session`, opened first when it is not.
@@ -190,10 +190,10 @@ public final class SessionCoordinatorTransport: CoordinatorTransport, Enrollment
     if let unsent = await open(session) { return unsent }
     do {
       let answer = try await CoordinatorRequests.answer(request, from: session.api)
-      outage.end()
+      session.outage.end()
       return answer
     } catch {
-      failed(error)
+      failed(error, in: session)
       return Self.neverLeft(error) ? await unsent(error, in: session) : .unreachable
     }
   }
@@ -211,10 +211,11 @@ public final class SessionCoordinatorTransport: CoordinatorTransport, Enrollment
     return error as? ClientFailure == .rosterStale
   }
 
-  /// One warning per outage says why it began; the rest would only repeat it every back-off.
-  private func failed(_ error: any Error) {
+  /// One warning per outage of `session` says why it began; the rest would only repeat it every back-off. An answer in
+  /// the other session does not end it.
+  private func failed(_ error: any Error, in session: WorkerSession) {
     logger.log(
-      level: outage.begin() ? .warning : .debug, "coordinator_request_failed",
+      level: session.outage.begin() ? .warning : .debug, "coordinator_request_failed",
       metadata: ["error": "\(Self.described(error))"])
   }
 
@@ -244,13 +245,15 @@ extension CoordinatorRequest {
 }
 
 /// One of the worker's sessions: the session's client, the generated client carried inside it, the metrics its
-/// opening is counted in under its label, and the engine's roster, which it is checked against.
+/// opening is counted in under its label, the engine's roster, which it is checked against, and whether its last
+/// request went unanswered.
 private struct WorkerSession: Sendable {
   let label: WorkerSessionLabel
   let client: SessionClient
   let api: Client
   let metrics: MetricRegistry
   let roster: WorkerSessionRoster
+  let outage: Outage
 }
 
 /// The control session's turn: one exchange at a time, in the order they were asked for but those taken `ahead`, which
