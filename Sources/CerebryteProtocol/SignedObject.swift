@@ -70,6 +70,8 @@ public struct ObjectType: Hashable, Sendable {
   /// The authority's replacement of a node's clock mark that a clock running ahead left in the future
   /// (docs/spec/time.md, "Reset").
   public static let clockReset = ObjectType(unchecked: "clock-reset")
+  /// The vault's list of the identities the fleet's relay admits (docs/spec/relay.md, "Admission").
+  public static let relayAdmission = ObjectType(unchecked: "relay-admission")
 
   /// Composite signature context for this type under a protocol major version (docs/spec/signed-object.md).
   /// The `object/` namespace leaves room for other kinds of signature later.
