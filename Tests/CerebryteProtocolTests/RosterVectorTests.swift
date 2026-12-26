@@ -793,6 +793,52 @@ struct RosterVectorGenerator {
           $0.identities[0].relay = [.route]
           $0.relay = record
         }, "invalid_relay_use"),
+    ] + markFaultsBeside(record, objects)
+  }
+
+  /// The relay group's mark faults again, each beside a relay record, so that each is refused by the mark's own
+  /// rules rather than by the record rule alone. The vault node marked route is
+  /// `relay-record-present-and-mark-fault`.
+  private func markFaultsBeside(_ record: RosterRelay, _ objects: VectorObjects) throws -> [VectorCase] {
+    func beside(_ name: String, _ description: String, _ change: (inout RosterDocument) -> Void) throws
+      -> VectorCase
+    {
+      let name = "relay-record-present-and-" + name
+      return VectorCase(
+        name: name, description: description + ", beside a relay record.",
+        steps: [
+          try objects.step(
+            name,
+            try signed(
+              genesis {
+                change(&$0)
+                $0.relay = record
+              }, rosterVersion: 0), "invalid_relay_use")
+        ])
+    }
+    func worker(_ uses: [RelayUse]) -> (inout RosterDocument) -> Void {
+      { $0.identities.append(identity("worker-1", .node, fleet.worker, relay: uses)) }
+    }
+    return try [
+      beside("uses-empty", "A node whose relay mark is an empty list", worker([])),
+      beside(
+        "uses-out-of-order", "A node whose relay mark lists push before route", worker([.push, .route])),
+      beside("uses-duplicate", "A node whose relay mark lists push twice", worker([.push, .push])),
+      beside("client-on-agent", "An agent marked client") {
+        $0.identities.append(identity("agent-1", .agent, fleet.operatorKey, relay: [.client]))
+      },
+      beside("client-on-node", "A node marked client", worker([.client])),
+      beside("push-on-agent", "An agent marked push") {
+        $0.identities.append(identity("agent-1", .agent, fleet.operatorKey, relay: [.push]))
+      },
+      beside("route-on-operator-device", "An operator-device marked route") {
+        $0.identities.append(identity("laptop", .operatorDevice, fleet.operatorKey, relay: [.route]))
+      },
+      beside("push-on-console", "The console marked push") { $0.identities[1].relay = [.push] },
+      beside(
+        "mark-and-key-faults",
+        "A node marked client whose identity key is the vault node's: its mark is checked before its keys"
+      ) { $0.identities.append(identity("worker-1", .node, fleet.vaultNode, relay: [.client])) },
     ]
   }
 
