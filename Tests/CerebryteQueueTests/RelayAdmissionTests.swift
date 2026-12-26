@@ -248,7 +248,7 @@ func aRecordOfTheCurrentRosterIsKeptExactly(trust: Fleet.Trust) async throws {
 /// A record naming a roster the coordinator has not adopted yet waits for it.
 @Test(.timeLimit(.minutes(1))) func aRecordOfARosterNotYetPublishedIsRosterStale() async throws {
   let (harness, relay) = try await relayHarness()
-  let next = try harness.fleet.successor(of: relay) { $0.minimumEngineVersion = "0.1.3" }
+  let next = try harness.fleet.successor(of: relay) { $0.minimumEngineVersion = "0.0.3" }
   await expectRejection(.relayAdmission(.object(.rosterStale))) {
     try await harness.queue.publishRelayAdmission(try harness.fleet.relayAdmission(of: next))
   }
@@ -373,7 +373,7 @@ private func adoptingSuccessor(
   of relay: VerifiedRoster, in harness: Harness
 ) async throws -> (VerifiedRoster, issuedAt: Int64) {
   harness.clock.advance(by: 60)
-  let next = try harness.fleet.successor(of: relay) { $0.minimumEngineVersion = "0.1.3" }
+  let next = try harness.fleet.successor(of: relay) { $0.minimumEngineVersion = "0.0.3" }
   _ = try await harness.queue.publishRoster(next.encoded)
   return (next, try SignedObject(parsing: next.encoded).header.issuedAt)
 }

@@ -94,7 +94,7 @@ func aRelayAdmissionIsKeptOverTheAPIAndLogged(listingTheCoordinator: Bool) async
   let (coordinator, relay) = try await relayCoordinator()
   let fleet = coordinator.fleet
   let held = try fleet.relayAdmission(of: relay)
-  let next = try fleet.successor(of: relay) { $0.minimumEngineVersion = "0.1.3" }
+  let next = try fleet.successor(of: relay) { $0.minimumEngineVersion = "0.0.3" }
   let empty = try fleet.encode(RelayAdmission.Body(identities: []))
   let log = CapturedLog()
   try await coordinator.application(log: log).test(.router) { client in
