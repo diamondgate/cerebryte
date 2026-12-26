@@ -281,7 +281,7 @@ final class SessionStore: Sendable {
     }
     let responder = SessionResponder(
       identity: identity, roster: trust.roster, highestEpochSeen: trust.highestEpochSeen, clock: clock,
-      signingClock: signingClock, replayStore: replayStore)
+      signingClock: signingClock, replayStore: replayStore, maximumAgeSeconds: settings.maximumAgeSeconds)
     let check = { () throws(SessionRejection) -> PendingSession in try responder.accept(hello) }
     let checked: PendingSession?
     do throws(SessionRejection) {

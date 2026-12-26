@@ -88,6 +88,7 @@ public final class SessionCoordinatorTransport: CoordinatorTransport, Enrollment
       roster: roster, carrier: carrier, clock: environment.clockGuard.clock,
       signingClock: environment.clockGuard.rawClock, logger: logger, monotonic: environment.clock,
       resends: false, staleRosterSessionMaximumAge: staleRosterSessionMaximumAge,
+      reopenMargin: .seconds(environment.limits.sessionReopenMarginSeconds),
       onSessionOpened: { _ in
         metrics.increment(
           MetricCatalog.workerSessionsOpenedTotal,
@@ -146,6 +147,18 @@ public final class SessionCoordinatorTransport: CoordinatorTransport, Enrollment
 
   public func send(_ call: EnrollmentCall) async -> EnrollmentAnswer { await enrollment.send(call) }
 
+  /// Closes the claim session and opens a new one once less than its margin is left of the maximum age the
+  /// coordinator stated, unless a claim waits in it: that claim is never cut, and the next claim checks before it
+  /// is sent. A failure to open the next is counted and logged as one before a request is.
+  public func renewClaimSession() async {
+    guard let claim = sessions.withLock({ $0?.claim }) else { return }
+    do {
+      try await claim.client.renewIfExpiring()
+    } catch {
+      openingFailed(error, in: claim)
+    }
+  }
+
   /// The requests waiting for the control session's turn.
   var turnsWaiting: Int { get async { await turn.waiting } }
 
@@ -158,12 +171,16 @@ public final class SessionCoordinatorTransport: CoordinatorTransport, Enrollment
       _ = try await session.client.openedSession()
       return nil
     } catch {
-      session.metrics.increment(
-        MetricCatalog.workerSessionsOpenedTotal,
-        labels: [LabelValue(session.label), LabelValue(SessionOpenResult(error))])
-      failed(error)
+      openingFailed(error, in: session)
       return await unsent(error, in: session)
     }
+  }
+
+  private func openingFailed(_ error: ClientFailure, in session: WorkerSession) {
+    session.metrics.increment(
+      MetricCatalog.workerSessionsOpenedTotal,
+      labels: [LabelValue(session.label), LabelValue(SessionOpenResult(error))])
+    failed(error)
   }
 
   /// Carries `request` in `session`, opened first when it is not.

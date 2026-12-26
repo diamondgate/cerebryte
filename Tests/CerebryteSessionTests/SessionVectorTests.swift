@@ -177,16 +177,24 @@ struct SessionVectorStep: Codable, Equatable {
   var message: String?
   var request: VectorRequest?
   var response: VectorResponse?
+  /// The maximum age an accepted accept states, as the initiator reads it; absent when it states none.
+  var maximumAgeSeconds: Int64?
 
   init(
     _ object: String, _ expect: String, message: String? = nil, request: VectorRequest? = nil,
-    response: VectorResponse? = nil
+    response: VectorResponse? = nil, maximumAgeSeconds: Int64? = nil
   ) {
     self.object = object
     self.expect = expect
     self.message = message
     self.request = request
     self.response = response
+    self.maximumAgeSeconds = maximumAgeSeconds
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case object, expect, message, request, response
+    case maximumAgeSeconds = "max_age_seconds"
   }
 }
 
@@ -291,7 +299,7 @@ extension SessionVectorFile {
       let checker = SessionResponder(
         identity: SessionIdentity(id: responder, key: try SoftwareCompositeSigningKey()), roster: roster,
         highestEpochSeen: roster.document.epoch, clock: clock, signingClock: clock,
-        replayStore: InMemoryReplayStore())
+        replayStore: InMemoryReplayStore(), maximumAgeSeconds: nil)
       for step in vectorCase.steps {
         let hello = try object(step.object)
         do {
@@ -306,8 +314,9 @@ extension SessionVectorFile {
       for step in vectorCase.steps {
         let accept = try object(step.object)
         do {
-          _ = try sender.accept(accept)
-          results.append(SessionVectorStep(step.object, "accepted"))
+          let session = try sender.accept(accept).session
+          results.append(
+            SessionVectorStep(step.object, "accepted", maximumAgeSeconds: session.maximumAgeSeconds))
         } catch {
           results.append(SessionVectorStep(step.object, error.reason))
         }
@@ -451,6 +460,10 @@ extension SessionVectorFile {
     expect(base64Field(acceptBody, "public_key") == kr.publicKey.rawRepresentation, "accept: Kr")
     let acceptHash = accept.contentHash
     expect(acceptHash.hex == handshake.acceptHash, "accept: hash")
+    let statedAge = cases.first { $0.name == "accept" }?.steps.first?.maximumAgeSeconds
+    expect(
+      (acceptBody["max_age_seconds"] as? NSNumber)?.int64Value == statedAge && statedAge != nil,
+      "accept: max_age_seconds")
 
     var r2iInfo = Data([24]) + Data("cerebryte/v1/session/r2i".utf8)
     r2iInfo += helloHash
@@ -875,7 +888,9 @@ struct SessionVectorGenerator {
         "A frame refused before it opens changes nothing, so a later step's frame opens as if it had not come; one",
         "that opens and then breaks the rules ends the session.",
         "Expect accepted, opened (with the message's encoding in hex), closed, ended when the session had already",
-        "ended, or a refusal reason. Signing and encapsulation are randomized, so check an implementation by",
+        "ended, or a refusal reason. An accepted accept step that has max_age_seconds is the maximum age the accept",
+        "states, which the initiator reads; one without it states none.",
+        "Signing and encapsulation are randomized, so check an implementation by",
         "verifying and opening these, never by comparing what it makes; the info strings, hashes and message",
         "encodings are deterministic and given in hex. Keys are throwaway; only the X-Wing seeds are included.",
       ].joined(separator: " "),
@@ -1015,7 +1030,8 @@ struct SessionVectorGenerator {
     }
     return [
       SessionVectorCase(
-        "accept", "The handshake's accept.", .accept, [SessionVectorStep(accept, "accepted")]),
+        "accept", "The handshake's accept, which states the session's maximum age.", .accept,
+        [SessionVectorStep(accept, "accepted", maximumAgeSeconds: SessionFleet.maximumAgeSeconds)]),
       refused(
         "accept-for-another-hello", "The responder's accept for another hello of the initiator.",
         add("accept-for-another-hello", try fleet.responder().accept(otherHello.hello).accept),
@@ -1082,6 +1098,37 @@ struct SessionVectorGenerator {
         "accept-unknown-member-name-not-ascii", "The body has a member whose name, escaped, is advic\\u00e9.",
         try written("accept-unknown-member-name-not-ascii", acceptJSON(opening, extra: [#""advicé":1"#])),
         "non_ascii_member_name"),
+      SessionVectorCase(
+        "accept-with-max-age", "The body states a maximum age of 3600 s, which the initiator reads.", .accept,
+        [
+          SessionVectorStep(
+            try written("accept-with-max-age", acceptJSON(opening, extra: [#""max_age_seconds":3600"#])),
+            "accepted", maximumAgeSeconds: 3_600)
+        ]),
+      SessionVectorCase(
+        "accept-without-max-age",
+        "The body states no maximum age, as a responder of an older release writes it: the session has none.",
+        .accept, [SessionVectorStep(try written("accept-without-max-age", acceptJSON(opening)), "accepted")]),
+      refused(
+        "accept-max-age-string", "The body has max_age_seconds as the string \"3600\".",
+        try written("accept-max-age-string", acceptJSON(opening, extra: [#""max_age_seconds":"3600""#])),
+        "malformed_body"),
+      refused(
+        "accept-max-age-null", "The body has max_age_seconds as null, where it may only be omitted.",
+        try written("accept-max-age-null", acceptJSON(opening, extra: [#""max_age_seconds":null"#])),
+        "unknown_field"),
+      refused(
+        "accept-max-age-fraction", "The body has max_age_seconds 1.5, which the strict scan refuses.",
+        try written("accept-max-age-fraction", acceptJSON(opening, extra: [#""max_age_seconds":1.5"#])),
+        "non_integer_number"),
+      refused(
+        "accept-max-age-0", "The body has max_age_seconds 0, under its range of 1 to 86400.",
+        try written("accept-max-age-0", acceptJSON(opening, extra: [#""max_age_seconds":0"#])),
+        "malformed_body"),
+      refused(
+        "accept-max-age-86401", "The body has max_age_seconds 86401, over its range of 1 to 86400.",
+        try written("accept-max-age-86401", acceptJSON(opening, extra: [#""max_age_seconds":86401"#])),
+        "malformed_body"),
       // The scan refuses fractions and exponents, never magnitudes, so the initiator takes an integer of any size
       // in a member it ignores.
       SessionVectorCase(

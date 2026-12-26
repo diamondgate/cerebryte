@@ -25,6 +25,9 @@ public enum ClientSessionEnd: String, CaseIterable, Sendable {
   case rosterStale = "client_roster_stale"
   /// A session kept with the roster past the bound grew older than the client keeps one for.
   case sessionAged = "client_session_aged"
+  /// Less than the reopen margin was left of the maximum age the coordinator's accept stated, so the client closed
+  /// it before it opened the next.
+  case expiring
   /// 2^32 frames were sealed or opened in one direction.
   case frameLimit = "frame_limit"
   /// The coordinator refused an exchange for another reason.
@@ -38,10 +41,16 @@ public enum ClientSessionEnd: String, CaseIterable, Sendable {
 /// responder the hint names once its own roster lists that responder as an active node holding `node.route`. It
 /// carries one request at a time, in the order they were made. When the coordinator no longer holds the session or a
 /// frame is refused, it opens a new one once and sends the request again, unless made to leave every resend to its
-/// caller. Before each request it refreshes a roster past the bound, and closes the session if the coordinator's entry
+/// caller. Before each request it closes the session, then opens a new one, once less than its margin is left of the
+/// maximum age the accept stated. It refreshes a roster past the bound, and closes the session if the coordinator's entry
 /// in its roster or the roster's epoch changed since the handshake, or the coordinator no longer holds `node.route`. ``close()`` sends `close`. Nothing of a session is
 /// written anywhere.
 public actor SessionClient {
+  /// The range of a reopen margin, in seconds, that a setting of it is held to.
+  public static let reopenMarginSecondsRange: ClosedRange<Int64> = 5...300
+  /// The reopen margin a client takes unless given another, in seconds.
+  public static let defaultReopenMarginSeconds: Int64 = 30
+
   private struct OpenSession {
     let session: InitiatorSession
     /// The responder's entry and the epoch in the roster the accept was checked under.
@@ -49,6 +58,10 @@ public actor SessionClient {
     let epoch: UInt64
     /// Its age on the client's monotonic clock, timed from before its hello was made.
     let age: @Sendable () -> Duration
+    /// The maximum age its accept stated; nil when it stated none.
+    let maximumAge: Duration?
+    /// The time since its accept was received, on the same clock.
+    let sinceAccept: @Sendable () -> Duration
   }
 
   private enum Exchanged {
@@ -69,6 +82,7 @@ public actor SessionClient {
   private let monotonic: any Clock<Duration>
   private let resends: Bool
   private let staleRosterSessionMaximumAge: Duration?
+  private let reopenMargin: Duration
   private let onSessionOpened: (@Sendable (OpenedSession) -> Void)?
   private let onSessionEnded: (@Sendable (ClientSessionEnd) -> Void)?
   private var current: OpenSession?
@@ -78,7 +92,9 @@ public actor SessionClient {
   private var waiting: [CheckedContinuation<Void, Never>] = []
 
   /// - Parameters:
-  ///   - monotonic: what each handshake is timed on, for the clock offset: a clock that never steps.
+  ///   - monotonic: what each handshake is timed on, for the clock offset, and each session's age measured on: a clock
+  ///     that never steps and keeps counting while the device sleeps or the process is suspended, as
+  ///     `ContinuousClock` does on Darwin and on Linux (docs/spec/session.md, "The client").
   ///   - onSessionOpened: handed each session as it opens, a new one after the coordinator lost the last included, so
   ///     its caller can warn of the clock offset as it chooses.
   public init(
@@ -103,12 +119,16 @@ public actor SessionClient {
   ///     roster stays past the bound after asking the directory. Kept, it is judged against the roster held, and ends
   ///     as `client_session_aged` once older, if nothing ends it first. When nil, it is not kept: it ends as
   ///     `client_roster_stale`. Either way no session opens past the bound.
+  ///   - reopenMargin: how much of the maximum age an accept states must be left for the session to carry a
+  ///     request: with less, the client closes it, then opens a new one. It is capped at a tenth of the stated age,
+  ///     so a short session keeps most of its life. A setting of it is held to ``reopenMarginSecondsRange``.
   ///   - onSessionEnded: handed why each session ended, as it ends.
   public init(
     identity: SessionIdentity, roster: any SessionRoster, carrier: any SessionCarrier,
     clock: any VerifyingClock, signingClock: any SigningClock, logger: Logger,
     monotonic: any Clock<Duration> = ContinuousClock(), resends: Bool = true,
     staleRosterSessionMaximumAge: Duration? = nil,
+    reopenMargin: Duration = .seconds(defaultReopenMarginSeconds),
     onSessionOpened: (@Sendable (OpenedSession) -> Void)? = nil,
     onSessionEnded: (@Sendable (ClientSessionEnd) -> Void)? = nil
   ) {
@@ -121,6 +141,7 @@ public actor SessionClient {
     self.monotonic = monotonic
     self.resends = resends
     self.staleRosterSessionMaximumAge = staleRosterSessionMaximumAge
+    self.reopenMargin = reopenMargin
     self.onSessionOpened = onSessionOpened
     self.onSessionEnded = onSessionEnded
   }
@@ -168,6 +189,18 @@ public actor SessionClient {
     return OpenedSession(try await openSession().session)
   }
 
+  /// Closes the open session and opens a new one when it has less than its margin left of the maximum age its accept
+  /// stated, as a request would before it is sent, so a session left idle is renewed before the coordinator ends it.
+  /// While a call holds the turn, as a request waiting for its answer does, it does nothing: a request in flight, such
+  /// as a claim waiting for work, is never cut, and the next request checks again before it is sent. Throws only when
+  /// it closed the session and could not open the next.
+  public func renewIfExpiring() async throws(ClientFailure) {
+    guard !isBusy, !isClosed, let current, isExpiring(current) else { return }
+    isBusy = true
+    defer { passTurn() }
+    _ = try await openSession()
+  }
+
   /// Sends `close` for the open session, if any, and ends the client: every later call is refused.
   public func close() async {
     await takeTurn()
@@ -184,6 +217,10 @@ public actor SessionClient {
   /// past it, unless the session is kept past the bound: then, up to its maximum age, it is checked against the
   /// roster held.
   private func openSession() async throws(ClientFailure) -> OpenSession {
+    if let current, isExpiring(current) {
+      // Closed before the next hello, so the identity's other session is never the one ended to make room for it.
+      await end(current, .expiring, sendingClose: true)
+    }
     if let current {
       let held: HeldRoster
       switch await freshRoster() {
@@ -211,6 +248,13 @@ public actor SessionClient {
       logger.info("session_refused", metadata: ["reason": "\(error.reason)"])
       throw error
     }
+  }
+
+  /// Whether `session` has less than the reopen margin left of the maximum age its accept stated, the margin capped
+  /// at a tenth of that age. Never for an accept that stated none: that session is left to the coordinator's refusal.
+  private func isExpiring(_ session: OpenSession) -> Bool {
+    guard let maximumAge = session.maximumAge else { return false }
+    return maximumAge - session.sinceAccept() < min(reopenMargin, maximumAge / 10)
   }
 
   /// Why `session` must close under `held`: the epoch, or the responder's entry, is not the one at the handshake,
@@ -259,13 +303,17 @@ public actor SessionClient {
       case .answer(let accept):
         switch Self.check(accept, by: initiator) {
         case .success(let (session, finish)):
+          // The session's age runs from the accept's receipt, read once it is checked, so this reading falls outside
+          // the two that time the handshake for the clock offset. It starts as much as a network delay after a
+          // responder that counts from its accept, which the margin covers.
+          let sinceAccept = Self.stopwatch(monotonic)
           switch try await send(finish: finish) {
           case nil:
             logOpened(session, under: held)
             onSessionOpened?(OpenedSession(session))
             return OpenSession(
               session: session, entry: entry(of: responder, in: held), epoch: held.head.document.epoch,
-              age: age)
+              age: age, maximumAge: session.maximumAgeSeconds.map { .seconds($0) }, sinceAccept: sinceAccept)
           case let problem? where problem.reason == ClientSessionEnd.sessionUnknown.rawValue && !finishResent:
             finishResent = true
             continue

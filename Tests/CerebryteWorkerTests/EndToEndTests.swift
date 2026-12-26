@@ -53,6 +53,8 @@ private final class EndToEnd {
   private(set) var answers: AnswerRecorder?
   /// The worker's safety limits.
   let limits: WorkerLimits
+  /// The coordinator's session limits.
+  let sessionSettings: SessionSettings
   private var coordinatorRun: Task<Void, any Error>?
   private var workerRun: Task<Void, Never>?
 
@@ -61,9 +63,10 @@ private final class EndToEnd {
   /// roster lists yet.
   fileprivate init(
     enrolling: Bool = false, node: String = "mac-10", through path: SessionPath? = nil,
-    limits: WorkerLimits = .standard
+    limits: WorkerLimits = .standard, sessionSettings: SessionSettings = SessionSettings()
   ) async throws {
     self.path = path
+    self.sessionSettings = sessionSettings
     claimPath = path.map { _ in SessionPath(limits: APICarrier<Client>.limits(claimWaitMaximumSeconds: 1)) }
     self.limits = limits
     fleet = try Fleet()
@@ -112,13 +115,13 @@ private final class EndToEnd {
     address = try CoordinatorAddress("http://127.0.0.1:\(port)")
   }
 
-  /// Runs `body` against a fresh pair, its worker's sessions through `path` when given and its limits `limits`, and
-  /// stops both whether or not it succeeds.
+  /// Runs `body` against a fresh pair, its worker's sessions through `path` when given, its limits `limits` and the
+  /// coordinator's session limits `sessionSettings`, and stops both whether or not it succeeds.
   static func scenario(
     through path: SessionPath? = nil, limits: WorkerLimits = .standard,
-    _ body: (EndToEnd) async throws -> Void
+    sessionSettings: SessionSettings = SessionSettings(), _ body: (EndToEnd) async throws -> Void
   ) async throws {
-    let pair = try await EndToEnd(through: path, limits: limits)
+    let pair = try await EndToEnd(through: path, limits: limits, sessionSettings: sessionSettings)
     do {
       try await pair.startCoordinator()
       for roster in pair.rosters { try await pair.publish(roster) }
@@ -151,7 +154,8 @@ private final class EndToEnd {
       let application = try CoordinatorServer.makeApplication(
         queue: queue, clockGuard: clockGuard,
         alerts: AlertSink(metrics: queue.metrics, clock: fleet.clock, logger: Self.quiet),
-        configuration: .init(port: port), responderKey: { _ in key }, logger: coordinatorLog.logger,
+        configuration: .init(port: port), sessionSettings: sessionSettings, responderKey: { _ in key },
+        logger: coordinatorLog.logger,
         onServerRunning: { _ in running.set() })
       let ended = Flag()
       let run = Task {
@@ -782,6 +786,8 @@ final class AnswerRecorder: CoordinatorTransport, EnrollmentTransport {
   }
 
   func serve(_ engine: WorkerEngine) { transport.serve(engine) }
+
+  func renewClaimSession() async { await transport.renewClaimSession() }
 
   func send(_ call: EnrollmentCall) async -> EnrollmentAnswer { await transport.send(call) }
 }
@@ -1430,15 +1436,17 @@ private let restartEnds: Set<String> = ["session_unknown", "unreachable"]
 
 /// A session the worker kept past the bound ends at the worker's own maximum age for it, by its monotonic clock, with
 /// the coordinator's wall clock standing still as one that keeps no maximum age of its own: it ends as
-/// `client_session_aged`, and no other opens.
+/// `client_session_aged`, and no other opens. The worker's bound, 300 s, is under the 43,200 s the coordinator states,
+/// so the worker's own bound ends the session, not the coordinator's word.
 @Test(.timeLimit(.minutes(1))) func aSessionKeptPastTheBoundEndsAtTheWorkersMaximumAge() async throws {
   let path = SessionPath()
-  try await EndToEnd.scenario(through: path) { pair in
+  let limits = try WorkerLimits(staleRosterSessionMaximumAgeSeconds: 300)
+  try await EndToEnd.scenario(through: path, limits: limits) { pair in
     let answers = try #require(pair.answers)
     try await pair.goStale()
     try await pair.round()
     #expect(pair.closedReasons().isEmpty)
-    pair.workerClock.advance(by: .seconds(WorkerLimits.standard.staleRosterSessionMaximumAgeSeconds))
+    pair.workerClock.advance(by: .seconds(limits.staleRosterSessionMaximumAgeSeconds))
     try await pair.until { !pair.closedReasons().isEmpty }
     let heartbeats = answers.answers(to: "heartbeat").count
     // Heartbeats held back are tried again on a growing back-off, so how many a round holds varies.
@@ -1450,6 +1458,28 @@ private let restartEnds: Set<String> = ["session_unknown", "unreachable"]
     #expect(since.allSatisfy { $0 == .heldBack }, "\(since)")
     #expect(path.operations.filter { $0 == "openSession" }.count == 1)
     #expect(try pair.reopenReasons().isEmpty)
+  }
+}
+
+/// A coordinator that states a maximum age of 300 s has each of the worker's sessions closed by the worker once less
+/// than 30 s of it is left, by the worker's own clock, and a new one opened before the next request: they reopen as
+/// `expiring`, never after a frame refused for the session's age, and no request goes unanswered for it.
+@Test(.timeLimit(.minutes(1))) func aSessionNearTheCoordinatorsStatedMaximumAgeIsReopenedFirst() async throws
+{
+  let path = SessionPath()
+  var settings = SessionSettings()
+  settings.maximumAgeSeconds = 300
+  try await EndToEnd.scenario(through: path, sessionSettings: settings) { pair in
+    let answers = try #require(pair.answers)
+    try await pair.until {
+      try pair.reopenReasons()["expiring"] != nil && pair.reopenReasons(of: .claim)["expiring"] != nil
+    }
+    try await pair.round()
+    #expect(Set(try pair.reopenReasons().keys) == ["expiring"])
+    #expect(Set(try pair.reopenReasons(of: .claim).keys) == ["expiring"])
+    #expect(Set(pair.closedReasons()) == ["expiring"])
+    #expect(!answers.answers.contains { $0.answer == .unreachable }, "\(answers.answers)")
+    #expect(path.operations.filter { $0 == "openSession" }.count >= 2)
   }
 }
 

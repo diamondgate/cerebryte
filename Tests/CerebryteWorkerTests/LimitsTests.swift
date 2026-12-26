@@ -1,6 +1,7 @@
 import CerebryteDeviceEnrollment
 import CerebryteJobs
 import CerebryteProtocol
+import CerebryteSessionClient
 import CerebryteTestSupport
 import Foundation
 import Logging
@@ -19,7 +20,23 @@ import Testing
   #expect(standard.clockSkewBackoffCapSeconds == 900)
   #expect(standard.unknownPrekeyReplacementIntervalSeconds == 900)
   #expect(standard.staleRosterSessionMaximumAgeSeconds == 43_200)
+  #expect(standard.sessionReopenMarginSeconds == 30)
   #expect(try WorkerLimits() == standard)
+}
+
+/// The margin the command-line client and the TUI take by default too, from 5 to 300 seconds.
+@Test(.timeLimit(.minutes(1))) func theSessionReopenMarginIsHeldToItsRange() {
+  let range = WorkerLimits.sessionReopenMarginRange
+  #expect(range == 5...300)
+  #expect(WorkerLimits.standard.sessionReopenMarginSeconds == SessionClient.defaultReopenMarginSeconds)
+  for value in [range.lowerBound, range.upperBound] {
+    #expect((try? WorkerLimits(sessionReopenMarginSeconds: value))?.sessionReopenMarginSeconds == value)
+  }
+  for value in [0, -1, range.lowerBound - 1, range.upperBound + 1] {
+    #expect(throws: WorkerLimitError(name: "session_reopen_margin_seconds", value: value, allowed: range)) {
+      try WorkerLimits(sessionReopenMarginSeconds: value)
+    }
+  }
 }
 
 /// The coordinator's range for its own maximum session age, so the worker's is never the longer by default.
