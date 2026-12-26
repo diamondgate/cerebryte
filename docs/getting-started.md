@@ -55,16 +55,16 @@ The first build downloads Swift package dependencies (pinned in `Package.resolve
 
 ### Run one CI test shard
 
-CI runs the macOS tests as four parallel shards, each in a test process of its own, because one process for all of them drains too slowly on a 3-core runner. Shards 1 to 3 share every suite except the real coordinator and worker tests by a hash of the suite name; shard 4 holds those and the partitioner's own tests. The format check and the build run once, in a job before the shards, which download its products. To reproduce shard 2 of 4:
+CI runs the macOS tests as six parallel shards, each in a test process of its own, because one process for all of them drains too slowly on a 3-core runner. Shards 1 to 5 share every suite except the real coordinator and worker tests by a hash of the suite name; shard 6 holds those and the partitioner's own tests. The format check and the build run once, in a job before the shards, which download its products. To reproduce shard 2 of 6:
 
 ```sh
 swift build --build-tests
 swift test list --skip-build > /tmp/tests.txt
-scripts/test_shard.py --total 4 --check /tmp/tests.txt       # every test is in exactly one shard
-swift test --skip-build --filter "$(scripts/test_shard.py --total 4 --index 2 /tmp/tests.txt)"
+scripts/test_shard.py --total 6 --check /tmp/tests.txt       # every test is in exactly one shard
+swift test --skip-build --filter "$(scripts/test_shard.py --total 6 --index 2 /tmp/tests.txt)"
 ```
 
-CI runs Swift 6.3, which runs all targets in one test process; a local Xcode run uses one process per target and does not show the load CI sees. For the same process layout, run the shard with that toolchain: `scripts/ci-toolchains.sh macos-test --shard 2/4` does all of the above with it, and on the last shard also the format check and the partitioner's tests ([Contributing](../CONTRIBUTING.md#matching-cis-toolchains)). The partitioner's own tests run with `python3 -m unittest discover -s scripts -p '*_test.py'`.
+CI runs Swift 6.3, which runs all targets in one test process; a local Xcode run uses one process per target and does not show the load CI sees. For the same process layout, run the shard with that toolchain: `scripts/ci-toolchains.sh macos-test --shard 2/6` does all of the above with it, and on the last shard also the format check and the partitioner's tests ([Contributing](../CONTRIBUTING.md#matching-cis-toolchains)). The partitioner's own tests run with `python3 -m unittest discover -s scripts -p '*_test.py'`.
 
 CI runs the Linux tests the same way, as four shards of the portable targets after one build; shard 4 holds the coordinator's tests. To reproduce shard 2 of 4, run this on Linux, in the `swift:6.2-noble` image that `.github/workflows/swift.yml` pins, with the SQLite development package installed. The image may lack Python, so the second block can run on the host, on the same `tests.txt`:
 

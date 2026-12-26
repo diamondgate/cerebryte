@@ -20,7 +20,7 @@ This is optional: the Xcode toolchain from [Getting started](docs/getting-starte
 
 ```sh
 scripts/ci-toolchains.sh check                   # what is installed, and how to install what is not
-scripts/ci-toolchains.sh macos-test --shard 2/4  # CI's test shard 2 of 4; without --shard, every test
+scripts/ci-toolchains.sh macos-test --shard 2/6  # CI's test shard 2 of 6; without --shard, every test
 scripts/ci-toolchains.sh linux-build             # each target Package.swift has on Linux, one at a time
 scripts/ci-toolchains.sh default-build           # optional: every target and test, compiled with your own `swift`
 ```
@@ -47,7 +47,7 @@ This adds `Signed-off-by: Your Name <you@example.com>`, matching your git author
 - **Tests first** where practical, with [Swift Testing](https://developer.apple.com/documentation/testing). Secure Enclave tests are tagged `hardware` and run on real hardware only, when asked for: `CEREBRYTE_HARDWARE_TESTS=1 swift test`. They create keys with no access-control condition, keep them only as blobs in temporary directories, and leave nothing in the keychain. CI and virtual machines skip them.
 - **Live model tests** are tagged `live` and run only when asked for: `CEREBRYTE_LIVE_MODEL_TESTS=1 swift test`. Each makes a real, paid call to the Anthropic API with the developer's own `ANTHROPIC_API_KEY` from the environment. They are skipped by default, and CI never runs them.
 - **The live preflight test** is tagged `live` too and runs only when asked for: `CEREBRYTE_LIVE_PREFLIGHT_TESTS=1 swift test --filter preflightReadsThisMac`. It runs the real `sntp` against a time server over the network, and `systemsetup` only when run as root; it changes nothing. It is skipped by default, and CI never runs it.
-- **CI shards the tests** across four parallel jobs on macOS and four on Linux, which the required checks `macos (format, build, test)` and `linux (portable core)` gather. A shard fails if any test is in none or two of them. Reproduce one as described in [Getting started](docs/getting-started.md#run-one-ci-test-shard).
+- **CI shards the tests** across six parallel jobs on macOS and four on Linux, which the required checks `macos (format, build, test)` and `linux (portable core)` gather. A shard fails if any test is in none or two of them. Reproduce one as described in [Getting started](docs/getting-started.md#run-one-ci-test-shard).
 - **Real-process tests** of how `cerebryte-coordinator serve` and `cerebryte-worker run` hand their settings to the engine start those executables from the products directory, on macOS only, and read back what they log. `swift test` builds them; before `swift test --skip-build`, build with `swift build --build-tests`. A missing executable fails these tests rather than skipping them.
 - **CI also runs the storage tests under the address sanitizer**, in `storage (address sanitizer)`. It is advisory, not a required check, but a failure there is a memory error to fix. Reproduce it with `swift test --sanitize=address --scratch-path .build-asan --filter CerebryteStorageTests`.
 - **Format:** `swift format lint --strict --recursive Sources Tests Package.swift Plugins` must pass (config in `.swift-format`). `swift format format --in-place --recursive Sources Tests Package.swift Plugins` fixes most issues.

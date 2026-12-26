@@ -45,7 +45,7 @@ jobs:
             echo "swift=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # The macOS build runs once, and the tests run as four parallel shards (#91, #100). `macos` below gathers the
+  # The macOS build runs once, and the tests run as six parallel shards (#91, #100, #209). `macos` below gathers the
   # build and the shards into the one required check.
   #
   # WHY ONE BUILD JOB. Every shard used to build the whole package itself. A restored build cache did not help
@@ -59,13 +59,14 @@ jobs:
   # background work time out (#91, #72). Running them in one process also hides slow tests: nothing shows which
   # one is slow. Local Xcode runs one process per test target and so never shows this.
   #
-  # WHY FOUR. Three shards split the 160 CPU-seconds, about 45 s each, which drain in about 15 s on 3 cores, a
-  # quarter of the limit, with room for a slower runner. The fourth shard holds the tests that drive a real
-  # coordinator or worker, as before in a process of their own (about 20 CPU-seconds), and also runs the
-  # partitioner's tests. Two general shards would drain in about 28 s, closer to the limit than is comfortable.
+  # WHY SIX. Five shards split the general tests, about 550 to 620 each, and the sixth holds the tests that drive a
+  # real coordinator or worker, as before in a process of their own, and also runs the partitioner's tests. With
+  # three general shards, the runner's first round of every test's synchronous work kept a shard silent for 25 to
+  # 58 s before any test ended, which failed unrelated 30 s waits (#209); a cap on how many tests start at once did
+  # not shorten it. Fewer tests per shard shorten that first round in proportion.
   #
-  # COST. A run bills the build job plus four shards that each pay for a checkout, a download and their tests,
-  # instead of four builds. The build job restores one weekly build cache and saves it (see the cache steps), so
+  # COST. A run bills the build job plus six shards that each pay for a checkout, a download and their tests,
+  # instead of six builds. The build job restores one weekly build cache and saves it (see the cache steps), so
   # the shards do not race for it. The artifact is one gzip of the debug products, kept for a day.
   #
   # CORRECTNESS. The artifact is named for the commit and the build job's run attempt, and each shard is given
@@ -84,7 +85,7 @@ jobs:
   # shard.
   #
   # The shard number and count come from `strategy.job-index` and `strategy.job-total`, not typed in twice, so
-  # a matrix of k entries always runs shards 1..k. Reproduce shard i of 4 locally as described in
+  # a matrix of k entries always runs shards 1..k. Reproduce shard i of 6 locally as described in
   # docs/getting-started.md.
   # scripts/ci-toolchains.sh mirrors the steps of this job and of the build job: update it, and its test, with them.
   macos-build:
@@ -180,7 +181,7 @@ jobs:
       matrix:
         # Labels only, and must be exactly 1..N in order (checked in the Test step). The last one is the shard
         # of the real-process tests and the partitioner's own tests.
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: swift --version
