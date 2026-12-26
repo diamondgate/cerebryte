@@ -15,7 +15,8 @@ public struct SessionSettings: Equatable, Sendable {
   public var idleSeconds: Int64 = 3_600
   /// Seconds a session stays open at most.
   public var maximumAgeSeconds: Int64 = 43_200
-  /// Open and pending sessions one identity holds at most; at the limit its longest-idle one is ended. At least 2, so
+  /// Open and pending sessions one identity holds at most; at the limit its longest-idle one with no request in
+  /// flight is ended, or its longest-idle one when each has a request in flight. At least 2, so
   /// a worker may hold a session for its claim beside one for its other requests.
   public var perIdentity: Int64 = 4
   /// Open and pending sessions held at most.

@@ -244,8 +244,8 @@ private func store(
   _ = try sessions.open(try scene.initiator().hello, as: scene.identity, from: .direct)
 }
 
-/// A hello is charged only once it would be held: one refused for capacity spends nothing of its signer's budget, so
-/// a client backing off from a full coordinator is not then refused for its budget.
+/// A hello is charged only once it is within the session limits: one refused for capacity spends nothing of its
+/// signer's budget, so a client backing off from a full coordinator is not then refused for its budget.
 @Test(.timeLimit(.minutes(1))) func aHelloRefusedForCapacityChargesNothing() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
