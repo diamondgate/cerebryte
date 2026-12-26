@@ -11,7 +11,7 @@ Two further rules, checked by the same scan: member names are ASCII after escape
 When a body breaks more than one rule, the verifier reports one reason, by this precedence:
 
 1. The byte scan (encoding, grammar, nesting depth, duplicate or non-ASCII member names, non-integer numbers) reports the first problem in document order.
-2. The minimum engine version, read by itself: `invalid_engine_version`, then `engine_too_old`. A newer roster usually raises the minimum for something older engines do not understand, so this is what they report. It comes before the chain checks, so an implementation that raises an alert for a [fork](#persistence-and-catch-up) raises it for an `engine_too_old` roster too, when the chain checks would have shown one. A `minimum_engine_version` that is missing or no string is left to the next step.
+2. The minimum engine version, read by itself: `invalid_engine_version`, then `engine_too_old`. A newer roster usually raises the minimum for something older engines do not understand, so this is what they report. It comes before the chain checks, so an implementation that raises an alert for a [fork](#persistence-and-catch-up) raises it for an `invalid_engine_version` or `engine_too_old` roster too, when the chain checks would have shown one. A `minimum_engine_version` that is missing or no string is left to the next step.
 3. Decoding into the roster model: `malformed_body`.
 4. `unknown_field`, then `integer_out_of_range`.
 5. Agreement with the header (`header_mismatch`), then the chain (`epoch_regressed`, `version_not_increasing`, `chain_broken`, `issued_before_predecessor`) or, for a first roster, `invalid_genesis`, `anchor_mismatch` and `anchor_not_active`.
@@ -221,7 +221,7 @@ sequenceDiagram
 | The coordinator is behind too | The node is as current as the coordinator; both stay stale until the vault publishes |
 | Behind an epoch rise, or no roster yet | The node signs its heartbeat under the epoch it holds (0 with no roster), so it is refused as `stale_epoch`. That refusal comes after the signatures verify, so it carries the rosters too ([job-queue.md](job-queue.md#rosters)); the node adopts them and signs again under the new epoch |
 | A version missing from a reply | `roster_stale` for the roster after the gap. The node keeps what it adopted before it and tries again with its next heartbeat |
-| Another roster at a version the node holds (a fork) | `version_not_increasing`, `chain_broken`, `engine_too_old` for a roster that would be either, or `not_based_on_current_roster` or `replayed` (a reused unique id) when signed by a vault node and a console, with an alert; likewise a vault-signed checkpoint naming it. The node cannot continue on that chain and must be enrolled again |
+| Another roster at a version the node holds (a fork) | `version_not_increasing`, `chain_broken`, `invalid_engine_version` or `engine_too_old` for a roster that would be either, or `not_based_on_current_roster` or `replayed` (a reused unique id) when signed by a vault node and a console, with an alert; likewise a vault-signed checkpoint naming it. The node cannot continue on that chain and must be enrolled again |
 | The coordinator's store lost | The coordinator starts with no roster (`roster_unavailable`) until the vault publishes again from version 1 |
 | The node's own store lost | As a new node: the chain from version 1, against its trust file |
 

@@ -90,8 +90,8 @@ extension RosterStore {
       return RosterFork(version: head.rosterVersion, held: head.contentHash, published: claimed.previousHash)
     case .versionNotIncreasing:
       return heldElsewhere(claimed.version, encoded)
-    case .engineTooOld:
-      // Reported before the chain is checked, so what would have shown a fork under the two reasons above,
+    case .engineTooOld, .invalidEngineVersion:
+      // Both reported before the chain is checked, so what would have shown a fork under the two reasons above,
       // and the checks that come before them, are made here.
       let limit = UInt64(RosterVerifier.maximumInteger)
       guard claimed.version <= limit, claimed.epoch <= limit, claimed.fleetID == header.fleetID,
