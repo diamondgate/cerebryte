@@ -1,0 +1,50 @@
+name: version
+
+# The engine's version, CerebryteVersion.current: on main and in pull requests it ends in -dev, and a release tag
+# names it (CONTRIBUTING.md, "Releasing"). Path filters do not apply to tags, so every v* tag is checked. Not a
+# required check.
+on:
+  pull_request:
+    paths: &paths
+      - Sources/CerebryteCore/CerebryteVersion.swift
+      - scripts/set-engine-version.sh
+      - scripts/set_engine_version_test.py
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: version-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  version:
+    name: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check the script's own cases
+        run: python3 -m unittest discover -s scripts -p 'set_engine_version_test.py'
+      - name: Check that the version is a development one
+        if: github.ref_type != 'tag'
+        run: |
+          version=$(scripts/set-engine-version.sh --show)
+          if [[ $version != *-dev ]]; then
+            echo "::error::the engine version on main ends in -dev, not '$version'"
+            exit 1
+          fi
+      - name: Check that the tag names the version
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(scripts/set-engine-version.sh --show)
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::tag '$TAG' is not v followed by the engine version, '$version'"
+            exit 1
+          fi
