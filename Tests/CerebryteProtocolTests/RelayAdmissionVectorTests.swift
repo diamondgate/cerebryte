@@ -420,6 +420,8 @@ struct RelayAdmissionVectorGenerator {
   static let developmentRelayID = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
   /// The relay ids of the roster-changes group: its version 2, then version 3 on.
   static let changedRelayIDs = ("3a4b5c6d7e8f90a1b2c3d4e5f6071829", "7e6d5c4b3a2918070f1e2d3c4b5a6978")
+  /// The relay id of the forgeries-and-limits group.
+  static let limitsRelayID = "d4c3b2a1f0e9d8c7b6a5948372615041"
 
   let fleet: RosterFixture
   let vaultPresence: SoftwareCompositeSigningKey
@@ -432,6 +434,8 @@ struct RelayAdmissionVectorGenerator {
   let secondVaultNode: SoftwareCompositeSigningKey
   let revokedPhone: SoftwareCompositeSigningKey
   let expiringPhone: SoftwareCompositeSigningKey
+  /// The forgeries-and-limits group's fleet.
+  let limits: RosterFixture
   let now = Fixture.now
   /// The tablet's `expires`: a record issued through this second lists it.
   var tabletExpires: Int64 { now - 30 }
@@ -447,6 +451,7 @@ struct RelayAdmissionVectorGenerator {
     secondVaultNode = try SoftwareCompositeSigningKey()
     revokedPhone = try SoftwareCompositeSigningKey()
     expiringPhone = try SoftwareCompositeSigningKey()
+    limits = try RosterFixture(keys: .fresh)
   }
 
   func file() throws -> RelayAdmissionVectorFile {
@@ -472,7 +477,7 @@ struct RelayAdmissionVectorGenerator {
     let cases =
       try cases(objects, first: first, second: second)
       + developmentCases(objects, first: developmentFirst, second: developmentSecond)
-    let groups = [try rosterChanges(objects)]
+    let groups = [try rosterChanges(objects), try forgeriesAndLimits(objects)]
     return RelayAdmissionVectorFile(
       description: [
         "Relay admission vectors (docs/spec/relay.md, Admission). Each roster in the verifier block is its chain",
@@ -510,6 +515,67 @@ struct RelayAdmissionVectorGenerator {
         try ProjectionVector(name: "no-relay", roster: "roster-1", at: now, of: first),
         try ProjectionVector(name: "no-marks", roster: "development-roster-1", at: now, of: developmentFirst),
       ], groups: groups)
+  }
+
+  /// A chain of its own whose version 2 adds a relay record and marks the laptop. A record naming a newer roster is
+  /// refused for that roster only once its signatures verify: one signed as vault-1 with another key, and a genuine
+  /// one with a byte of its signature changed, stay `invalid_signature` with no alert. A list of exactly 256 entries
+  /// passes every body check.
+  private func forgeriesAndLimits(_ objects: VectorObjects) throws -> RelayAdmissionVectorGroup {
+    let first = try limits.genesis()
+    let firstObject = try limits.signedByVaultAndConsole(first, rosterVersion: 0)
+    var second = first
+    second.version = 2
+    second.previousHash = try SignedObject(parsing: firstObject).contentHash
+    second.relay = RosterRelay(id: Self.limitsRelayID, origins: ["https://relay.example.com"])
+    second.identities[3].relay = [.client]
+    let secondObject = try limits.signedByVaultAndConsole(second, rosterVersion: 1)
+    let names = ["limits-roster-1", "limits-roster-2"]
+    for (name, object) in zip(names, [firstObject, secondObject]) {
+      _ = try objects.step(name, object, "accepted")
+    }
+    func single(
+      _ name: String, _ description: String, _ object: Data, _ expect: String, alert: Bool
+    ) throws -> VectorCase {
+      VectorCase(
+        name: name, description: description,
+        steps: [try objects.step("limits-\(name)", object, expect, alert: alert)])
+    }
+    let newer = try signed(
+      second, signers: [.identity(.rosterKey("vault-1"), limits.vaultNode)], rosterVersion: 3)
+    let key = limits.operatorKey.publicKey.rawRepresentation
+    let full = (0..<RelayAdmission.maximumIdentities).map {
+      RelayAdmission.Entry(id: String(format: "id-%03d", $0), identityKey: key, uses: [.client])
+    }
+    let cases = [
+      try single(
+        "newer-roster-other-key",
+        "Names roster version 3, signed as vault-1 with a key the roster does not hold.",
+        try signed(second, signers: [.identity(.rosterKey("vault-1"), stranger)], rosterVersion: 3).encoded,
+        "invalid_signature", alert: false),
+      try single(
+        "newer-roster-tampered",
+        "A record by vault-1 naming roster version 3, with its signature's last byte changed.",
+        flipping(newer.encoded, at: newer.encoded.count - 1), "invalid_signature", alert: false),
+      try single(
+        "full-list",
+        "Exactly 256 entries, each with the laptop's key, by vault-1: every body check passes, and it is not the "
+          + "projection.",
+        try signed(
+          second, signers: [.identity(.rosterKey("vault-1"), limits.vaultNode)], identities: full
+        ).encoded, "admission_mismatch", alert: true),
+    ]
+    return RelayAdmissionVectorGroup(
+      name: "forgeries-and-limits",
+      description:
+        "Forged and tampered records naming a newer roster, refused for their signatures, and a list at the "
+        + "entry limit.",
+      genesisAnchor: VectorAnchor(
+        vaultNode: "vault-1",
+        vaultNodeKey: limits.vaultNode.publicKey.rawRepresentation.base64EncodedString(),
+        console: "console-1",
+        consolePresenceKey: limits.consolePresence.publicKey.rawRepresentation.base64EncodedString()),
+      rosters: names, cases: cases)
   }
 
   /// A chain of its own: version 2 adds a second vault node, the relay record and marks, one on a revoked phone and
