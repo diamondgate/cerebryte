@@ -658,8 +658,8 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 
 /// A session with less than its margin left of the maximum age the accept stated is closed before the next request,
 /// then a new one opens and carries it: no exchange is refused for it. The margin is the client's default, 30 s, which
-/// the command-line client and the TUI take, and the age runs from the accept's receipt, so the 10 s the accept takes
-/// to come back do not count.
+/// the command-line client and the TUI take, and the age runs from just after the accept passes its checks, so the
+/// 10 s the accept takes to come back do not count.
 @Test(.timeLimit(.minutes(1))) func aSessionCloseToItsStatedMaximumAgeIsReopenedBeforeTheRequest()
   async throws
 {

@@ -176,8 +176,8 @@ struct SessionFleet {
   }
 }
 
-/// An accept body as JSON text: its three members as the responder writes them, then `extra`, each a member's
-/// text, such as `"advice":1`.
+/// An accept body as JSON text: its three required members as the responder writes them, without its
+/// `max_age_seconds`, then `extra`, each a member's text, such as `"advice":1`.
 func acceptJSON(_ body: SessionAcceptBody, dropping dropped: Set<String> = [], extra: [String] = []) -> Data {
   let known = [
     ("hello_hash", body.helloHash), ("public_key", body.publicKey), ("encapsulation", body.encapsulation),

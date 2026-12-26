@@ -421,7 +421,8 @@ private final class KeysMade {
 
 // MARK: - Members of the accept the initiator does not know
 
-/// Members a responder of a later release may add, each advisory. They sit beside the three the initiator knows.
+/// Members a responder of a later release may add, each advisory. They sit beside the three required members, without
+/// `max_age_seconds`, the fourth the initiator knows.
 private let advisoryMembers = [
   #""max_age":3600"#, #""advice":{"note":"later","uses":[1,true,null]}"#, #""Hello_Hash":"x""#,
 ]

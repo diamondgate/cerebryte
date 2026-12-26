@@ -60,7 +60,7 @@ public actor SessionClient {
     let age: @Sendable () -> Duration
     /// The maximum age its accept stated; nil when it stated none.
     let maximumAge: Duration?
-    /// The time since its accept was received, on the same clock.
+    /// The time since its accept passed its checks, on the same clock.
     let sinceAccept: @Sendable () -> Duration
   }
 
@@ -303,9 +303,9 @@ public actor SessionClient {
       case .answer(let accept):
         switch Self.check(accept, by: initiator) {
         case .success(let (session, finish)):
-          // The session's age runs from the accept's receipt, read once it is checked, so this reading falls outside
-          // the two that time the handshake for the clock offset. It starts as much as a network delay after a
-          // responder that counts from its accept, which the margin covers.
+          // The session's age runs from just after the accept passed its checks, so this reading falls outside the
+          // two that time the handshake for the clock offset. That is still before the coordinator starts its own
+          // count, at the finish, so the client's measure runs ahead of the coordinator's, never behind it.
           let sinceAccept = Self.stopwatch(monotonic)
           switch try await send(finish: finish) {
           case nil:
