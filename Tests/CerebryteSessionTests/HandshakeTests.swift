@@ -352,7 +352,7 @@ private final class KeysMade {
     highestEpochSeen: 1, clock: fleet.clock)
   let responder = SessionResponder(
     identity: fleet.identity(SessionFleet.responder), roster: roster, highestEpochSeen: 1, clock: fleet.clock,
-    signingClock: fleet.clock, replayStore: InMemoryReplayStore())
+    signingClock: fleet.clock, replayStore: InMemoryReplayStore(), maximumAgeSeconds: nil)
   let pending = try responder.accept(initiator.hello)
   fleet.clock.advance(by: 11)
   #expect(throws: SessionRejection.responderNotRouting) { try initiator.accept(pending.accept) }
@@ -421,9 +421,10 @@ private final class KeysMade {
 
 // MARK: - Members of the accept the initiator does not know
 
-/// Members a responder of a later release may add, each advisory. They sit beside the three the initiator knows.
+/// Members a responder of a later release may add, each advisory. They sit beside the three required members, without
+/// `max_age_seconds`, the fourth the initiator knows.
 private let advisoryMembers = [
-  #""max_age_seconds":3600"#, #""advice":{"note":"later","uses":[1,true,null]}"#, #""Hello_Hash":"x""#,
+  #""max_age":3600"#, #""advice":{"note":"later","uses":[1,true,null]}"#, #""Hello_Hash":"x""#,
 ]
 
 /// The initiator ignores a member it does not know, so a responder of a later release can add one, and the session
@@ -529,6 +530,105 @@ func anAcceptBodyThatIsNotStrictIJSONOrLacksAKnownMemberIsRefused(
       by: SessionFleet.initiator, audience: SessionHandshake.audience)
   }
   #expect(throws: SessionRejection.body(.unknownField)) { try pending.finish(frame) }
+}
+
+// MARK: - The session's maximum age, in the accept
+
+/// The responder states its maximum age in every accept, signed with the rest of the body, and the initiator reads it
+/// into the session it opens.
+@Test(.timeLimit(.minutes(1))) func theAcceptStatesTheRespondersMaximumAge() throws {
+  let fleet = try SessionFleet()
+  let initiator = try fleet.initiator()
+  let pending = try fleet.responder(maximumAgeSeconds: 300).accept(initiator.hello)
+  let body = try StrictJSONBody.decode(
+    SessionAcceptBody.self, from: SignedObject(parsing: pending.accept).body)
+  #expect(body.maximumAgeSeconds == 300)
+  let (session, finish) = try initiator.accept(pending.accept)
+  #expect(session.maximumAgeSeconds == 300)
+  _ = try pending.finish(finish)
+}
+
+/// A responder that states none, as one of an older release, writes no member at all, never `null`; the initiator
+/// opens the session as before, with no maximum age.
+@Test(.timeLimit(.minutes(1))) func anAcceptThatStatesNoMaximumAgeOpensASessionWithNone() throws {
+  let fleet = try SessionFleet()
+  let initiator = try fleet.initiator()
+  let pending = try fleet.responder(maximumAgeSeconds: nil).accept(initiator.hello)
+  let body = try SignedObject(parsing: pending.accept).body
+  #expect(body.range(of: Data("max_age_seconds".utf8)) == nil)
+  let (session, finish) = try initiator.accept(pending.accept)
+  #expect(session.maximumAgeSeconds == nil)
+  _ = try pending.finish(finish)
+}
+
+/// An initiator of the release before the member, which knows only the three others, decodes this release's accept
+/// as before: it ignores `max_age_seconds` as any member it does not know.
+@Test(.timeLimit(.minutes(1))) func anInitiatorThatKnowsOnlyTheThreeMembersStillReadsTheAccept() throws {
+  let fleet = try SessionFleet()
+  let initiator = try fleet.initiator()
+  let pending = try fleet.responder(maximumAgeSeconds: 43_200).accept(initiator.hello)
+  let body = try SignedObject(parsing: pending.accept).body
+  #expect(body.range(of: Data(#""max_age_seconds":43200"#.utf8)) != nil)
+  let read = try StrictJSONBody.decode(
+    ThreeMemberAccept.self, from: body,
+    unknownMembers: .ignored(knownMembers: Set(ThreeMemberAccept.CodingKeys.allCases.map(\.stringValue))))
+  #expect(read.helloHash == initiator.helloObject.contentHash)
+}
+
+/// The accept's body as an initiator of the release before `max_age_seconds` models it.
+private struct ThreeMemberAccept: Codable {
+  var helloHash: Data
+  var publicKey: Data
+  var encapsulation: Data
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case helloHash = "hello_hash"
+    case publicKey = "public_key"
+    case encapsulation
+  }
+}
+
+/// Every integer from 1 to 86,400 is taken, the ends included.
+@Test(.timeLimit(.minutes(1)), arguments: [1, 300, 43_200, 86_400] as [Int64])
+func aMaximumAgeWithinItsRangeIsTaken(seconds: Int64) throws {
+  let fleet = try SessionFleet()
+  let initiator = try fleet.initiator()
+  let pending = try fleet.pendingSession(answering: initiator) {
+    acceptJSON($0, extra: [#""max_age_seconds":\#(seconds)"#])
+  }
+  #expect(try initiator.accept(pending.accept).session.maximumAgeSeconds == seconds)
+}
+
+/// The member is known, so it is compared strictly: a wrong type or a value out of range is `malformed_body`, and a
+/// `null` in place of an omitted member is `unknown_field`. The initiator takes the genuine accept afterwards.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (#""3600""#, .malformedBody), ("null", .unknownField), ("0", .malformedBody), ("86401", .malformedBody),
+    ("-1", .malformedBody), ("true", .malformedBody), ("{}", .malformedBody), ("[3600]", .malformedBody),
+    ("9223372036854775807", .malformedBody), ("99999999999999999999", .malformedBody),
+    ("1.5", .nonIntegerNumber), ("36e2", .nonIntegerNumber),
+  ] as [(String, StrictJSONBodyError)])
+func aMaximumAgeOfTheWrongTypeOrOutOfRangeIsRefused(value: String, error: StrictJSONBodyError) throws {
+  let fleet = try SessionFleet()
+  let initiator = try fleet.initiator()
+  let pending = try fleet.pendingSession(answering: initiator) {
+    acceptJSON($0, extra: [#""max_age_seconds":\#(value)"#])
+  }
+  #expect(throws: SessionRejection.body(error)) { try initiator.accept(pending.accept) }
+  _ = try initiator.accept(fleet.responder().accept(initiator.hello).accept)
+}
+
+/// The maximum age is signed and in the accept hash like every member: changed on the way, it fails the signature.
+@Test(.timeLimit(.minutes(1))) func aChangedMaximumAgeFailsTheSignature() throws {
+  let fleet = try SessionFleet()
+  let initiator = try fleet.initiator()
+  let pending = try fleet.responder(maximumAgeSeconds: 43_200).accept(initiator.hello)
+  let signed = try SignedObject(parsing: pending.accept)
+  let changedBody = try replacing(Data("43200".utf8), with: Data("86400".utf8), in: signed.body)
+  let changed = try replacing(signed.body, with: changedBody, in: pending.accept)
+  #expect(throws: SessionRejection.object(.bodyDigestMismatch)) { try initiator.accept(changed) }
+  #expect(try initiator.accept(pending.accept).session.maximumAgeSeconds == 43_200)
 }
 
 /// `data` with its one occurrence of `old` replaced by `new`.

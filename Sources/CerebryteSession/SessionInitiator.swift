@@ -106,6 +106,9 @@ public final class SessionInitiator: Sendable {
     let body = try decodeBody(
       SessionAcceptBody.self, of: accept,
       unknownMembers: .ignored(knownMembers: SessionAcceptBody.memberNames))
+    if let age = body.maximumAgeSeconds, !SessionAcceptBody.maximumAgeRange.contains(age) {
+      throw .body(.malformedBody)
+    }
     guard body.helloHash == helloObject.contentHash else { throw .transcriptMismatch }
     return CheckedAccept(accept: accept, body: body, responderKey: try sealableKey(body.publicKey))
   }
@@ -155,7 +158,8 @@ public final class SessionInitiator: Sendable {
     let session = InitiatorSession(
       channel: SessionChannel(
         sessionID: sessionID, sender: sender, recipient: recipient, sent: 1, received: 0),
-      responder: responder, clockOffset: offset.offsetSeconds, clockOffsetBound: offset.boundSeconds)
+      responder: responder, clockOffset: offset.offsetSeconds, clockOffsetBound: offset.boundSeconds,
+      maximumAgeSeconds: body.maximumAgeSeconds)
     return (session, frame)
   }
 

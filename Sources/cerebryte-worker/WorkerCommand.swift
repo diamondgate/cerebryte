@@ -469,6 +469,13 @@ struct Run: AsyncParsableCommand {
 
   @Option(
     help: """
+      Close a session, then open a new one, before a request once less than this is left of the maximum age the \
+      coordinator states, capped at a tenth of it. From 5 to 300.
+      """)
+  var sessionReopenMarginSeconds = WorkerLimits.standard.sessionReopenMarginSeconds
+
+  @Option(
+    help: """
       Estimate the clock's offset from the coordinator's from the narrowest of the latest this many heartbeat \
       exchanges. From 1 to 32.
       """)
@@ -568,6 +575,7 @@ struct Run: AsyncParsableCommand {
         unknownPrekeyReplacementIntervalSeconds: unknownPrekeyReplacementIntervalSeconds,
         metricsReportIntervalSeconds: metricsReportIntervalSeconds,
         staleRosterSessionMaximumAgeSeconds: staleRosterSessionMaximumAgeSeconds,
+        sessionReopenMarginSeconds: sessionReopenMarginSeconds,
         clockOffsetWindow: clockOffsetWindow,
         clockOffsetRestartFloorMilliseconds: clockOffsetRestartFloorMilliseconds,
         clockOffsetRestartDriftPpm: clockOffsetRestartDriftPpm,

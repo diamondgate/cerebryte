@@ -28,6 +28,8 @@ enum APIProblem: Error {
   /// An operation not answered from the origin it came from, inside a session or outside one
   /// (``SessionRoute/admits(from:inSession:)``).
   case transportNotAllowed
+  /// A hello through a relay from an identity whose roster entry has no `client` mark.
+  case relayNotAllowed
   /// A request or hello over its identity's budget, to be sent again after the seconds given.
   case rateLimited(retryAfterSeconds: Int64)
   /// A hello or a finish refused, for the reason of the check it failed.
@@ -58,6 +60,7 @@ enum APIProblem: Error {
     case .sessionCapacity: "session_capacity"
     case .sessionNotAllowed: "session_not_allowed"
     case .transportNotAllowed: "transport_not_allowed"
+    case .relayNotAllowed: "relay_not_allowed"
     case .rateLimited: "rate_limited"
     case .handshake(let rejection): rejection.reason
     case .frame(let rejection): rejection.answered
@@ -91,7 +94,7 @@ enum APIProblem: Error {
     case .sessionRequired, .sessionUnknown: 401
     case .queue(.wrongIdentityKind), .queue(.notOwn), .queue(.permissionDenied),
       .queue(.signersNotAuthorized),
-      .queue(.tokenNotOpen), .queue(.clockOffsetExceeded):
+      .queue(.tokenNotOpen), .queue(.clockOffsetExceeded), .relayNotAllowed:
       403
     case .queue(.notFound): 404
     case .queue(.conflictingResubmission), .queue(.alreadyTerminal), .queue(.staleAttempt),
@@ -204,6 +207,7 @@ enum APIProblem: Error {
     case .frame(let rejection): self = .frame(rejection)
     case .rateLimited(let seconds): self = .rateLimited(retryAfterSeconds: seconds)
     case .verificationBusy: self = .queue(.verificationBusy)
+    case .relayNotAllowed: self = .relayNotAllowed
     }
   }
 

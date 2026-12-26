@@ -161,6 +161,7 @@ public enum Reason: String, MetricLabelEnum {
   case suiteMismatch = "suite_mismatch"
   case transcriptMismatch = "transcript_mismatch"
   case sessionUnknown = "session_unknown"
+  case relayNotAllowed = "relay_not_allowed"
   case startedWithoutAcknowledgment = "started_without_acknowledgment"
   case fencedNotAssignedToNode = "fenced_not_assigned_to_node"
   // The worker's own refusals of an offer or a cancel (CerebryteJobs' `WorkerRefusal` and `CancelRefusal`, and the
@@ -479,6 +480,7 @@ public enum SessionEndLabel: String, MetricLabelEnum {
   case responderNotRouting = "responder_not_routing"
   case rosterStale = "client_roster_stale"
   case sessionAged = "client_session_aged"
+  case expiring
   case frameLimit = "frame_limit"
   case exchangeRefused = "exchange_refused"
   case unreachable

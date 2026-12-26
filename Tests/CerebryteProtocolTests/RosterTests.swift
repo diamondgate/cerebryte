@@ -638,6 +638,7 @@ func malformedSchedulingBoundsAreRefused(scheduling: String, expected: RosterRej
 // MARK: - Relay
 
 private let relayID = "0123456789abcdef0123456789abcdef"
+private let relayRecord = RosterRelay(id: relayID, origins: ["https://relay.example.com"])
 
 private func verifyGenesis(_ genesis: RosterDocument, _ fleet: RosterFixture) throws -> VerifiedRoster {
   try fleet.developmentVerifier().verify(
@@ -877,8 +878,8 @@ func malformedRelayRecordsAreRefused(relay: String, expected: RosterRejection) t
   #expect(try verifyGenesis(genesis, fleet).document == genesis)
 }
 
-/// Which uses each kind may carry: the fixture's vault node (0), console (1), worker node (2) and operator device
-/// (3), the device given another kind where `kind` says so.
+/// Which uses each kind may carry, beside a relay record: the fixture's vault node (0), console (1), worker node (2)
+/// and operator device (3), the device given another kind where `kind` says so.
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
@@ -898,6 +899,7 @@ func relayUsesFollowTheIdentitysKind(index: Int, kind: IdentityKind?, uses: [Rel
   var genesis = try fleet.genesis()
   if let kind { genesis.identities[index].kind = kind }
   genesis.identities[index].relay = uses
+  genesis.relay = relayRecord
   if accepted {
     #expect(try verifyGenesis(genesis, fleet).document.identities[index].relay == uses)
   } else {
@@ -905,7 +907,8 @@ func relayUsesFollowTheIdentitysKind(index: Int, kind: IdentityKind?, uses: [Rel
   }
 }
 
-/// A mark lists each use at most once, in the order client, route, push, and is never empty.
+/// A mark lists each use at most once, in the order client, route, push, and is never empty, even beside a relay
+/// record.
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
@@ -916,6 +919,7 @@ func relayUsesAreOrderedUniqueAndNeverEmpty(uses: [RelayUse]) throws {
   let fleet = try RosterFixture()
   var genesis = try fleet.genesis()
   genesis.identities[2].relay = uses
+  genesis.relay = relayRecord
   #expect(throws: RosterRejection.invalidRelayUse, "\(uses)") { try verifyGenesis(genesis, fleet) }
 }
 
@@ -971,6 +975,93 @@ func malformedRelayMarksAreRefused(mark: String, expected: RosterRejection) thro
   }
 }
 
+/// Every mark needs the roster's own relay record: one left behind when the record is removed would be admitted
+/// again by any record added later, whatever its id.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (0, nil, [RelayUse.push]), (2, nil, [.route]), (2, nil, [.push]), (2, nil, [.route, .push]),
+    (3, nil, [.client]), (3, IdentityKind.clientDevice, [.client]),
+  ] as [(Int, IdentityKind?, [RelayUse])])
+func relayMarksNeedTheRostersRelayRecord(index: Int, kind: IdentityKind?, uses: [RelayUse]) throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  if let kind { genesis.identities[index].kind = kind }
+  genesis.identities[index].relay = uses
+  #expect(throws: RosterRejection.invalidRelayUse, "\(index) \(uses)") { try verifyGenesis(genesis, fleet) }
+  genesis.relay = relayRecord
+  #expect(try verifyGenesis(genesis, fleet).document.identities[index].relay == uses)
+}
+
+/// A roster that drops the relay record clears every mark in the same change: an earlier roster's record carries
+/// no later roster's marks, when a roster arrives and when a stored chain is verified again.
+@Test(.timeLimit(.minutes(1))) func droppingTheRelayRecordClearsEveryMark() throws {
+  let fleet = try RosterFixture()
+  let verifier = try fleet.developmentVerifier()
+  var genesis = try fleet.genesis()
+  genesis.identities[0].relay = [.push]
+  genesis.identities[2].relay = [.route, .push]
+  genesis.identities[3].relay = [.client]
+  genesis.relay = relayRecord
+  let firstObject = try fleet.signedByDevelopmentKey(genesis)
+  let first = try verifier.verify(firstObject, current: nil, highestEpochSeen: 0)
+  let reloaded = try verifier.reverify(firstObject, current: nil)
+  var dropped = first.document
+  dropped.version = 2
+  dropped.previousHash = first.contentHash
+  dropped.relay = nil
+  // Every mark kept, then each one alone.
+  let marked = [0, 2, 3]
+  let keptMarks = [marked] + marked.map { [$0] }
+  for kept in keptMarks {
+    var document = dropped
+    for index in marked where !kept.contains(index) { document.identities[index].relay = nil }
+    let object = try fleet.signedByDevelopmentKey(document, rosterVersion: 1)
+    #expect(throws: RosterRejection.invalidRelayUse, "\(kept)") {
+      try verifier.verify(object, current: first, highestEpochSeen: 1)
+    }
+    #expect(throws: RosterRejection.invalidRelayUse, "\(kept)") {
+      try verifier.reverify(object, current: reloaded)
+    }
+  }
+  for index in dropped.identities.indices { dropped.identities[index].relay = nil }
+  let cleared = try verifier.verify(
+    try fleet.signedByDevelopmentKey(dropped, rosterVersion: 1), current: first, highestEpochSeen: 1)
+  #expect(cleared.document.relay == nil)
+  #expect(cleared.document.identities.allSatisfy { $0.relay == nil })
+}
+
+/// A mark without a record is refused at its own identity, in document order after its bindings: after any fault
+/// of an earlier identity or of its own bindings, and before any fault of a later identity, of the keys, the
+/// scheduling bounds or liveness. A record that is there, however malformed, carries the marks, and is refused as
+/// itself.
+@Test(.timeLimit(.minutes(1))) func aMarkWithoutARecordIsRefusedAtItsIdentity() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.identities[2].relay = [.route]
+  var earlierBadLabel = genesis
+  earlierBadLabel.identities[0].labels = ["two words"]
+  var unknownRole = genesis
+  unknownRole.identities[2].bindings[0].role = "missing"
+  var laterBadLabel = genesis
+  laterBadLabel.identities[3].labels = ["two words"]
+  var duplicateKey = genesis
+  duplicateKey.identities[2].identityKey.publicKey = genesis.identities[0].identityKey.publicKey
+  var badBounds = genesis
+  badBounds.scheduling = SchedulingBounds(queuedLimit: TuningBound(min: 5, max: 4))
+  var noConsole = genesis
+  noConsole.identities[1].status = .suspended
+  var badRecord = genesis
+  badRecord.relay = RosterRelay(id: relayID, origins: ["https://relay.example.com:443"])
+  for (document, expected) in [
+    (genesis, RosterRejection.invalidRelayUse), (earlierBadLabel, .invalidName), (unknownRole, .unknownRole),
+    (laterBadLabel, .invalidRelayUse), (duplicateKey, .invalidRelayUse),
+    (badBounds, .invalidRelayUse), (noConsole, .invalidRelayUse), (badRecord, .invalidRelay),
+  ] {
+    #expect(throws: expected) { try verifyGenesis(document, fleet) }
+  }
+}
+
 /// Marks round-trip, and an identity without one has no `relay` member, so every roster made before them is
 /// encoded as it was.
 @Test(.timeLimit(.minutes(1))) func relayMarksRoundTripAndAreOmittedWhenAbsent() throws {
@@ -982,6 +1073,7 @@ func malformedRelayMarksAreRefused(mark: String, expected: RosterRejection) thro
   genesis.identities[0].relay = [.push]
   genesis.identities[2].relay = [.route, .push]
   genesis.identities[3].relay = [.client]
+  genesis.relay = relayRecord
   let encoded = try fleet.encode(genesis)
   let with = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
   let marked = try #require(with["identities"] as? [[String: Any]])
