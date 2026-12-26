@@ -486,11 +486,10 @@ final class ChildGroups: Sendable {
   /// The most children held at once, running or parked.
   static let capacity = Slots.count
 
-  /// How long the ending goes on repeating its kills, over all groups and callers together, unless a test says
-  /// otherwise. A
-  /// process still being started as its group is killed can miss that kill, and is in the group within moments, so
-  /// the next one reaches it. The bound is far longer than starting a process takes, even on a busy Mac, and short
-  /// enough not to be felt as the client quits.
+  /// How long the ending goes on repeating its kills, over all groups and callers together, unless a test
+  /// says otherwise. A process still being started as its group is killed can miss that kill, and is in the
+  /// group within moments, so the next one reaches it. The bound is far longer than starting a process takes,
+  /// even on a busy Mac, and short enough not to be felt as the client quits.
   static let standardEndingLimit = Duration.milliseconds(200)
   /// The wait before looking again at a slot found busy, in microseconds: a slot stays busy while its group's kill
   /// is repeated.
@@ -508,7 +507,7 @@ final class ChildGroups: Sendable {
 
   private let slots: Slots
   /// When the ending stops repeating its kills, in nanoseconds by ``timer``: set once, for good, as
-  /// ``killAll()`` first begins, so that it also says the client is ending.
+  /// the client first begins to end (``beginEnding()``), so that it also says the client is ending.
   private let endingDeadline = Atomic(ChildGroups.notEnding)
   private let signals: ProcessSignals
   private let timer: EndingTimer
@@ -583,24 +582,28 @@ final class ChildGroups: Sendable {
   /// ending began, a limit that every ending and every group held after it share.
   /// What left a child's group is not reached. Two endings may run at once, as two terminating signals can: a
   /// group the other is signaling is waited for, so that neither ends the process before it is killed.
-  func killAll() {
+  func killAll() { kill(slots.indices, repeatingUntil: beginEnding()) }
+
+  /// Marks the client as ending, and gives when the ending's repeated kills stop, in nanoseconds by ``timer``:
+  /// ``endingLimit`` after the first call, which every later call is given too.
+  func beginEnding() -> Int {
     let limit = (timer.now() + endingLimit).wholeNanoseconds
     let (first, earlier) = endingDeadline.compareExchange(
       expected: Self.notEnding, desired: limit, ordering: .sequentiallyConsistent)
-    kill(slots.indices, repeatingUntil: first ? limit : earlier)
+    return first ? limit : earlier
   }
 
   /// Kills the group held in `slot` once and forgets it, as `kill(_:repeatingUntil:)` does.
   func killAndForget(_ slot: Int) { kill(slot..<slot + 1, repeatingUntil: nil) }
 
-  /// Kills the groups held in `range` and forgets them, waiting out a signal to one under way; a slot that holds
-  /// none, as when its group was killed already, is left alone. Each leader must not yet be reaped, though it may
-  /// have exited: until it is reaped its pid is no other process's, so no other group can have that id. So each
-  /// slot stays busy, which keeps its leader from being reaped, until the last signal is sent. While a signal
-  /// reaches a process in any of them, all are signaled again, until `deadline` when there is one: at least once,
-  /// even past it, as the first round may have taken that long. A group with only zombies left, as its unreaped
-  /// leader is, is reached by none. The leader of a parked group is reaped at the end, and its slot freed, as no run holds
-  /// either.
+  /// Kills the groups held in `range` and forgets them, waiting out a signal to one under way; a slot that
+  /// holds none, as when its group was killed already, is left alone. Each leader must not yet be reaped,
+  /// though it may have exited: until it is reaped its pid is no other process's, so no other group can have
+  /// that id. So each slot stays busy, which keeps its leader from being reaped, until the last signal is
+  /// sent. While a signal reaches a process in any of them, all are signaled again, until `deadline` when
+  /// there is one: at least once, even past it, as the first round may have taken that long. A group with
+  /// only zombies left, as its unreaped leader is, is reached by none. The leader of a parked group is reaped
+  /// at the end, and its slot freed, as no run holds either.
   private func kill(_ range: Range<Int>, repeatingUntil deadline: Int?) {
     // What each slot held as it was taken, or `free`: a fixed array, as the ending allocates nothing.
     var taken = PerSlot<Int>(repeating: Self.free)

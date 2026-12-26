@@ -286,10 +286,11 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
   #expect(await isGone(holder.pid, within: .seconds(20)))
 }
 
-/// A quit ends the client through `exit`, which kills the process groups of its credential helpers: here one that
-/// answered and left a process in its group, and one still running and starting more, so that the kill falls while
-/// one is being started. The client is the exit test's process, which holds them in the client's own registry, and tells each group and its fake's directory on its standard output.
-/// Every sleep is 120 s, longer than the test's limit, so only that kill empties a group in time.
+/// A quit ends the client through `exit`, which kills the process groups of its credential helpers: here one
+/// that answered and left a process in its group, and one still running and starting more, so that the kill
+/// falls while one is being started. The client is the exit test's process, which holds them in the client's
+/// own registry, and tells each group and its fake's directory on its standard output. Every sleep is 120 s,
+/// longer than the test's limit, so only that kill empties a group in time.
 @Test(.timeLimit(.minutes(1))) func quittingKillsTheCredentialHelpersGroups() async throws {
   let client = try #require(
     await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {

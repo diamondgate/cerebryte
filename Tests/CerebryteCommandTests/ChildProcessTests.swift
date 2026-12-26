@@ -795,6 +795,9 @@ func endingStopsRepeatingAtItsLimit(step: Duration, expected: Int) throws {
 
   groups.killAll()
   clock.advance(by: .milliseconds(150))
+  // What a second ending repeats until: asked here, as a test cannot give one a group to kill, since a group held
+  // during an ending is killed by its hold.
+  #expect(groups.beginEnding() == 200_000_000)
   groups.killAll()
   groups.hold(leaders[0], in: within)
 
