@@ -51,12 +51,16 @@ private struct Admissions {
       try verifier.check(encoded, current: roster ?? current, highestEpochSeen: 1, held: held))
   }
 
-  /// Version 3: the current roster with `change` made.
-  func next(_ change: (inout RosterDocument) -> Void = { _ in }) throws -> VerifiedRoster {
-    var document = try fleet.update(of: current)
-    change(&document)
+  /// The roster after `roster` (the current one by default) with `change` made.
+  func next(
+    after roster: VerifiedRoster? = nil, _ change: (inout RosterDocument) throws -> Void = { _ in }
+  ) throws -> VerifiedRoster {
+    let roster = roster ?? current
+    var document = try fleet.update(of: roster)
+    try change(&document)
     return try fleet.productionVerifier().verify(
-      try fleet.signedByVaultAndConsole(document, rosterVersion: 2), current: current, highestEpochSeen: 1)
+      try fleet.signedByVaultAndConsole(document, rosterVersion: roster.rosterVersion), current: roster,
+      highestEpochSeen: 1)
   }
 
   /// The refusal of `encoded` as a first copy against `roster`, and whether it raises an alert.
@@ -249,7 +253,55 @@ private struct Admissions {
   #expect(throws: RelayAdmissionRejection.rosterNotCurrent) {
     try admissions.verifier.checkRepeat(encoded, current: third, highestEpochSeen: 1, held: held)
   }
+  #expect(!admissions.verifier.raisesAlert(.rosterNotCurrent, of: encoded, current: third))
   // And a record of the new roster, to a holder still on the old one, is for a roster it does not hold yet.
   let newer = try admissions.signed(of: third)
   #expect(admissions.refusal(newer) == (.object(.rosterStale), true))
+}
+
+/// A recorded copy of a record by a vault node that a later roster suspended goes through the repeat path as a copy
+/// of an older roster's record, not as its signer's standing.
+@Test(.timeLimit(.minutes(1))) func aRecordedCopyByAVaultNodeSuspendedSinceIsACopy() throws {
+  let admissions = try Admissions()
+  let secondVaultNode = try SoftwareCompositeSigningKey()
+  let third = try admissions.next { document in
+    document.identities.append(
+      try RosterChainVectorGenerator.vaultNode("vault-2", key: secondVaultNode, like: document.identities[0]))
+    document.vaultNodes.append("vault-2")
+  }
+  let encoded = try admissions.signed(of: third, signer: ("vault-2", secondVaultNode))
+  let held = try admissions.verify(encoded, against: third)
+  let fourth = try admissions.next(after: third) { $0.identities[4].status = .suspended }
+  #expect(throws: RelayAdmissionRejection.rosterNotCurrent) {
+    try admissions.verifier.check(encoded, current: fourth, highestEpochSeen: 1, held: held)
+  }
+  #expect(throws: RelayAdmissionRejection.rosterNotCurrent) {
+    try admissions.verifier.checkRepeat(encoded, current: fourth, highestEpochSeen: 1, held: held)
+  }
+  #expect(!admissions.verifier.raisesAlert(.rosterNotCurrent, of: encoded, current: fourth))
+  // A record of the suspending roster by vault-2 is no copy.
+  let fresh = try admissions.signed(of: fourth, signer: ("vault-2", secondVaultNode))
+  #expect(admissions.refusal(fresh, against: fourth) == (.object(.signerNotActive), true))
+}
+
+/// A held record whose vault node's `expires` passes while the roster stays the same: a copy of it is replayed, and
+/// as a repeat refused for its signer's expiry, with no alert, since its signer signed it while it could. A record
+/// signed so by another identity still raises one.
+@Test(.timeLimit(.minutes(1))) func aRecordedCopyAfterItsSignerExpiredRaisesNoAlert() throws {
+  let admissions = try Admissions()
+  let third = try admissions.next { $0.identities[0].expires = Fixture.now + 100 }
+  let encoded = try admissions.signed(of: third)
+  let held = try admissions.verify(encoded, against: third)
+  let fourth = try admissions.next(after: third) { $0.identities[3].expires = Fixture.now + 300 }
+  let byLaptop = try admissions.signed(of: fourth, signer: ("laptop", admissions.fleet.operatorKey))
+  admissions.fleet.clock.set(TimeInterval(Fixture.now + 200))
+  #expect(throws: RelayAdmissionRejection.object(.replayed)) {
+    try admissions.verifier.check(encoded, current: third, highestEpochSeen: 1, held: held)
+  }
+  #expect(throws: RelayAdmissionRejection.object(.signerExpired)) {
+    try admissions.verifier.checkRepeat(encoded, current: third, highestEpochSeen: 1, held: held)
+  }
+  #expect(!admissions.verifier.raisesAlert(.object(.signerExpired), of: encoded, current: third))
+  admissions.fleet.clock.set(TimeInterval(Fixture.now + 400))
+  #expect(admissions.refusal(byLaptop, against: fourth) == (.object(.signerExpired), true))
 }

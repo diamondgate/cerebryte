@@ -276,8 +276,9 @@ public struct RelayAdmissionVerifier: Sendable {
   /// verified (``refusalFollowsSignatures(_:of:current:)``), so a key the roster names made the record, and the record
   /// cannot be a copy of a genuine one, which anyone holding one can send. A record naming an older roster, one ordered
   /// below the held record, and a repeat whose replay record is missing raise none. An expired, replayed or stale-epoch
-  /// record raises none when it is signed as the current roster's records are (by one of its vault nodes alone, or the
-  /// development key alone under development trust) and names that roster's epoch.
+  /// record, or one whose signer has expired since, raises none when it is signed as the current roster's records are
+  /// (by one of its vault nodes alone, or the development key alone under development trust) and names that roster's
+  /// epoch.
   public func raisesAlert(
     _ rejection: RelayAdmissionRejection, of encoded: Data, current: VerifiedRoster
   ) -> Bool {
@@ -286,7 +287,7 @@ public struct RelayAdmissionVerifier: Sendable {
     switch rejection {
     case .rosterNotCurrent, .staleAdmission, .object(.notRecorded):
       return false
-    case .object(.replayed), .object(.expired), .object(.staleEpoch):
+    case .object(.replayed), .object(.expired), .object(.staleEpoch), .object(.signerExpired):
       guard let header = try? SignedObject(parsing: encoded).header else { return true }
       return !signers.isAuthoritySigned(header) || header.epoch != current.document.epoch
     default:
