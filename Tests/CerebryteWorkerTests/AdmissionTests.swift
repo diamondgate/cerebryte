@@ -268,6 +268,34 @@ extension EngineSetup {
   _ = await running.value
 }
 
+/// The claim loop asks to renew its claim session only while it claims nothing, before each wait of a heartbeat
+/// interval, so an idle claim session is renewed; never while a claim is out, so no claim waiting for work is cut.
+@Test(.timeLimit(.minutes(1))) func theClaimSessionIsRenewedOnlyWhileNoClaimIsOut() async throws {
+  let setup = try EngineSetup()
+  let engine = try await setup.readyEngine()
+  let isClaim = { (request: CoordinatorRequest) -> Bool in
+    if case .claim = request { return true }
+    return false
+  }
+  let refusal = CoordinatorProblem(status: 403, reason: "grant_not_held")
+  let running = Task { try? await engine.run() }
+  try await setup.transport.nextHeartbeat().answer(.heartbeat(try setup.reply()))
+  let first = try await setup.transport.next(where: isClaim)
+  #expect(setup.transport.renewals == 0)
+  first.answer(.refused(refusal))
+  try await eventually { setup.transport.renewals == 1 }
+  // The heartbeat, the watch, the report and the claim loop's wait.
+  try await eventually { setup.clock.sleeperCount == 4 }
+  setup.clock.advance(by: .seconds(JobObjects.heartbeatInterval))
+  try await setup.transport.nextHeartbeat().answer(.heartbeat(try setup.reply()))
+  let second = try await setup.transport.next(where: isClaim)
+  #expect(setup.transport.renewals == 1)
+  second.answer(.refused(refusal))
+  try await eventually { setup.transport.renewals == 2 }
+  running.cancel()
+  _ = await running.value
+}
+
 /// A claim answered with no offer much sooner than the wait it asked for is a coordinator not holding claims:
 /// the next claim waits under the back-off, which a claim that really waited resets.
 @Test(.timeLimit(.minutes(1))) func claimsBackOffAfterAnEmptyAnswerThatDidNotWait() async throws {

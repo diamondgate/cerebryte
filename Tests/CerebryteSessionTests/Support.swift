@@ -13,6 +13,9 @@ struct SessionFleet {
   static let responder = Fleet.otherMac
   /// A node without `node.route`.
   static let worker = Fleet.mac
+  /// The maximum age ``responder(as:replayStore:clock:maximumAgeSeconds:)`` states unless told otherwise: the
+  /// coordinator's default.
+  static let maximumAgeSeconds: Int64 = 43_200
 
   let fleet: Fleet
   let roster: VerifiedRoster
@@ -69,15 +72,18 @@ struct SessionFleet {
       signingClock: clock, start: HandshakeStart(clock: clock, monotonic: ManualSleepClock()), ephemeral: key)
   }
 
-  /// - Parameter clock: what the responder reads and signs by, the fleet's unless given.
+  /// - Parameters:
+  ///   - clock: what the responder reads and signs by, the fleet's unless given.
+  ///   - maximumAgeSeconds: what its accepts state as the session's maximum age; nil for none, as a responder of an
+  ///     older release.
   func responder(
     as id: String = SessionFleet.responder, replayStore: any ReplayStore = InMemoryReplayStore(),
-    clock: ManualClock? = nil
+    clock: ManualClock? = nil, maximumAgeSeconds: Int64? = SessionFleet.maximumAgeSeconds
   ) -> SessionResponder {
     let clock = clock ?? self.clock
     return SessionResponder(
       identity: identity(id), roster: roster, highestEpochSeen: 1, clock: clock, signingClock: clock,
-      replayStore: replayStore)
+      replayStore: replayStore, maximumAgeSeconds: maximumAgeSeconds)
   }
 
   /// A whole handshake between ``initiator`` and ``responder``.
@@ -170,8 +176,8 @@ struct SessionFleet {
   }
 }
 
-/// An accept body as JSON text: its three members as the responder writes them, then `extra`, each a member's
-/// text, such as `"advice":1`.
+/// An accept body as JSON text: its three required members as the responder writes them, without its
+/// `max_age_seconds`, then `extra`, each a member's text, such as `"advice":1`.
 func acceptJSON(_ body: SessionAcceptBody, dropping dropped: Set<String> = [], extra: [String] = []) -> Data {
   let known = [
     ("hello_hash", body.helloHash), ("public_key", body.publicKey), ("encapsulation", body.encapsulation),
