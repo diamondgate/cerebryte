@@ -33,6 +33,10 @@ import Testing
   let generated = LinkFrameVectorGenerator.cases()
   let errors = generated.compactMap(\.error)
   #expect(Set(errors.map(ordinal)) == Set(0...10), "a decoder check has no vector")
+  let names = Set(generated.map(\.vector.name))
+  for kind in LinkMessageKind.allCases where kind != .signIn {
+    #expect(names.contains("\(name(of: kind))-zero-id"), "no vector gives a \(kind) request id 0")
+  }
   let decoded = try generated.compactMap { generated -> LinkMessage? in
     guard generated.error == nil else { return nil }
     return try LinkMessage(decoding: try generated.vector.bytes(), sentBy: try generated.vector.sender())
@@ -517,12 +521,17 @@ enum LinkFrameVectorGenerator {
     refused(
       "sign-in-answer-nonzero-id", "A sign-in's answer with request id 1.", .listener,
       header(0, 1) + Data([0, 200]), .signInRequestID)
-    for kind in LinkMessageKind.allCases where kind != .signIn {
+    // Each with a payload its kind takes, so that only the id is wrong.
+    let payloads: [(LinkMessageKind, LinkRole, Data)] = [
+      (.hello, .listener, Data([1]) + sessionHello), (.accept, .dialer, Data([0, 200]) + sessionAccept),
+      (.frame, .listener, routedFrame), (.answer, .dialer, Data([0, 204])),
+      (.ended, .listener, sessionID + Data([4]) + Data("idle".utf8)), (.ping, .dialer, Data([0])),
+    ]
+    for (kind, sender, payload) in payloads {
       refused(
         "\(name(of: kind))-zero-id",
-        "A message of kind \(kind.rawValue), \(name(of: kind)), with request id 0, which only kind 0 has.",
-        kind == .accept || kind == .answer ? .dialer : .listener, header(kind.rawValue, 0) + Data([1, 0]),
-        .zeroRequestID)
+        "A \(name(of: kind)) message, kind \(kind.rawValue), with request id 0, which only kind 0 has.",
+        sender, header(kind.rawValue, 0) + payload, .zeroRequestID)
     }
 
     // Payloads that do not fit their kind.

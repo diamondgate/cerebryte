@@ -399,51 +399,51 @@
     },
     {
       "close_code" : 1002,
-      "description" : "A message of kind 1, hello, with request id 0, which only kind 0 has.",
+      "description" : "A hello message, kind 1, with request id 0, which only kind 0 has.",
       "expect" : "closed",
-      "message" : "0100000000000000000100",
+      "message" : "01000000000000000001612073657373696f6e2d68656c6c6f206f626a6563742c206173207265636569766564",
       "name" : "hello-zero-id",
       "sent_by" : "listener"
     },
     {
       "close_code" : 1002,
-      "description" : "A message of kind 2, accept, with request id 0, which only kind 0 has.",
+      "description" : "A accept message, kind 2, with request id 0, which only kind 0 has.",
       "expect" : "closed",
-      "message" : "0200000000000000000100",
+      "message" : "02000000000000000000c8612073657373696f6e2d616363657074206f626a656374",
       "name" : "accept-zero-id",
       "sent_by" : "dialer"
     },
     {
       "close_code" : 1002,
-      "description" : "A message of kind 3, frame, with request id 0, which only kind 0 has.",
+      "description" : "A frame message, kind 3, with request id 0, which only kind 0 has.",
       "expect" : "closed",
-      "message" : "0300000000000000000100",
+      "message" : "0300000000000000006120726f757465642073657373696f6e206672616d652c206173207265636569766564",
       "name" : "frame-zero-id",
       "sent_by" : "listener"
     },
     {
       "close_code" : 1002,
-      "description" : "A message of kind 4, answer, with request id 0, which only kind 0 has.",
+      "description" : "A answer message, kind 4, with request id 0, which only kind 0 has.",
       "expect" : "closed",
-      "message" : "0400000000000000000100",
+      "message" : "04000000000000000000cc",
       "name" : "answer-zero-id",
       "sent_by" : "dialer"
     },
     {
       "close_code" : 1002,
-      "description" : "A message of kind 5, ended, with request id 0, which only kind 0 has.",
+      "description" : "A ended message, kind 5, with request id 0, which only kind 0 has.",
       "expect" : "closed",
-      "message" : "0500000000000000000100",
+      "message" : "050000000000000000a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0469646c65",
       "name" : "ended-zero-id",
       "sent_by" : "listener"
     },
     {
       "close_code" : 1002,
-      "description" : "A message of kind 6, ping, with request id 0, which only kind 0 has.",
+      "description" : "A ping message, kind 6, with request id 0, which only kind 0 has.",
       "expect" : "closed",
-      "message" : "0600000000000000000100",
+      "message" : "06000000000000000000",
       "name" : "ping-zero-id",
-      "sent_by" : "listener"
+      "sent_by" : "dialer"
     },
     {
       "close_code" : 1002,
