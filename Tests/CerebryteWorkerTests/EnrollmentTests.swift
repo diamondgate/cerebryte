@@ -567,6 +567,36 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
   #expect(enrolling.alerts.all.isEmpty)
 }
 
+/// A chain roster whose minimum this engine meets but which it cannot decode is dropped as catch-up places it, as
+/// before: the enrollment ends as it does when the coordinator never serves that roster.
+@Test(.timeLimit(.minutes(1))) func aChainRosterThisEngineMeetsButCannotDecodeIsDropped() async throws {
+  /// The reason the enrollment ends for, and the alerts' reasons, once the genesis is served undecodable or not at
+  /// all.
+  func refusal(servingUndecodable: Bool) async throws -> (reason: String?, alerts: [String]) {
+    let enrolling = try Enrolling()
+    try enrolling.handOff()
+    var enrollment = enrolling.enrollment()
+    try await enrolling.settle(&enrollment)
+    try enrolling.approve()
+    let undecodable = try enrolling.rosterForANewerEngine(enrolling.fleet.roster.document, replacing: 0)
+    enrolling.coordinator.state.withLock { state in
+      if servingUndecodable { state.rosters[0] = undecodable } else { state.rosters.removeFirst() }
+    }
+    #expect(try await enrolling.settle(&enrollment) == .wait)
+    let alerts = enrolling.alerts.all.compactMap { alert -> String? in
+      guard case .enrollmentResponseRefused(_, let reason) = alert else { return nil }
+      return reason
+    }
+    return (enrolling.log.entries("enrollment_failed").last?.metadata["reason"].map { "\($0)" }, alerts)
+  }
+  let dropped = try await refusal(servingUndecodable: true)
+  let withheld = try await refusal(servingUndecodable: false)
+  #expect(dropped.reason != nil)
+  #expect(dropped.reason == withheld.reason)
+  #expect(dropped.alerts == withheld.alerts)
+  #expect(dropped.alerts.count == 1)
+}
+
 /// A chain roster whose minimum is not a version is kept too, and refused as a node refuses it, with the alert.
 @Test(.timeLimit(.minutes(1))) func aChainRosterWithAMalformedMinimumIsRefusedAsANodeRefusesIt()
   async throws
