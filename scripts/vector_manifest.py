@@ -4,12 +4,12 @@
 The session vectors' generator draws fresh keys and signatures each time it writes, so adding cases rewrites every
 object. This compares the file in the working tree with the one at `--base` and passes only when every case of the base
 is still there, at the same index, with the same name, side, steps (object names and expectations) and every other
-member unchanged, but that over a base with no `plaintext_sha256` at all a step of a `requests` or `responses` case may
-gain one, which is reported, and the only other cases come after the last of them; the file's settings that name no key
-and its top-level and handshake members are the same; its seeds and development key are present; the handshake's hashes,
-session id and `info` strings are what its objects give; and every object of the base is still there and reads the same
-once what each generation draws is set aside. For a signed object that is its header but the unique id, and its body
-with each value of the members in DRAWN read by its spelling alone: for a string, its length, its alphabet, its `=`
+member unchanged, but that a step of a `requests` or `responses` case may gain a member of PINNED that no step of the
+base holds, which is reported, and the only other cases come after the last of them; the file's settings that name no
+key and its top-level and handshake members are the same; its seeds and development key are present; the handshake's
+hashes, session id and `info` strings are what its objects give; and every object of the base is still there and reads
+the same once what each generation draws is set aside. For a signed object that is its header but the unique id, and its
+body with each value of the members in DRAWN read by its spelling alone: for a string, its length, its alphabet, its `=`
 padding, each whitespace character and where it is, and the unused low bits of its last character; for any other value,
 the value. For a frame it is its header, whether it names the handshake's session, and its length. A base object in
 ALLOWED_CHANGES may read otherwise, which is reported.
@@ -17,15 +17,17 @@ ALLOWED_CHANGES may read otherwise, which is reported.
 What it does not cover:
 - Signatures, body digests and salts: it verifies none. The Swift vector tests do.
 - What frames seal: it opens no frame. Each step of a `requests` or `responses` case whose frame opens there holds
-  the digest of the frame's plaintext. A frame that opens given in place of another fails the second decoder of the
-  Swift vector tests, unless that frame's digest is moved with it. A moved digest fails this check against a base
-  that has digests, but not against one with none, over which a step may gain a digest. The Swift test that the
-  generator makes the file's manifest, every digest included, catches it against any base: that test, not this
-  check, is what pins the digests.
-- Frames with no digest: those of `finish` cases, whose plaintexts hold signed objects drawn afresh, and those that do
-  not open where they are given. They are read by their header, session and length alone, so two of them alike in
-  those and expected alike can trade places unnoticed by every check, as `close-forged` and
-  `request-retyped-as-close` can.
+  the digest of the frame's plaintext; one whose frame opens there only with another type in its header, as
+  `request-retyped-as-close` does, holds that type and the digest of what it opens to; and one whose ciphertext is
+  fixed, as `close-forged`'s is, holds its ciphertext's digest. A frame given in place of another there, where either
+  step holds such a member, fails the second decoder of the Swift vector tests, unless the members are moved with
+  it. Moved members fail this check against a base that has them, but not against one that has none, over which a
+  step may gain them. The Swift test that the generator makes the file's manifest, every such member included,
+  catches them against any base: that test, not this check, is what pins them.
+- Frames with none of those members: those of `finish` cases, whose plaintexts hold signed objects drawn afresh, and
+  those that do not open where they are given, even with another type. They are read by their header, session and
+  length alone, so two of them alike in those and expected alike could trade places unnoticed by every check; no two
+  in the file are.
 - The bytes a drawn value holds: one replaced by other bytes of the same spelling reads the same, whether a key, an
   encapsulation or a hash, and whether valid or not. Characters outside both base64 alphabets are lumped together as
   the alphabet `other`. The spellings are in the Swift tests' manifest too, which the generator must make, so a value
@@ -63,8 +65,9 @@ DRAWN = ("public_key", "encapsulation", "hello_hash", "transcript_hash", "previo
 DRAWN_VALUE = re.compile(rb'"(' + b"|".join(name.encode() for name in DRAWN) + rb')"(\s*:\s*)"([^"]*)"')
 BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 DIGITS = {character: value for value, character in enumerate(BASE64 + "+/")} | {"-": 62, "_": 63}
-# The step member holding the digest of a frame's plaintext, which the Swift vector tests check.
-DIGEST = "plaintext_sha256"
+# The step members that pin what a frame seals, which the Swift vector tests check: its plaintext's digest, the type
+# it opens as when that is not its own, and its fixed ciphertext's digest.
+PINNED = ("plaintext_sha256", "opens_as", "ciphertext_sha256")
 # Base objects whose decoded content may differ from the base's, each with why. Every entry hides a change from this
 # check, so keep it empty.
 ALLOWED_CHANGES = {}
@@ -293,33 +296,37 @@ def derive(file):
     return derived
 
 
-# The sides whose steps may hold a digest (docs/spec/session.md, "Test vectors").
-DIGESTED_SIDES = ("requests", "responses")
+# The sides whose steps may hold a pinned member (docs/spec/session.md, "Test vectors").
+PINNED_SIDES = ("requests", "responses")
 
 
-def has_digests(file):
-    """Whether any step of `file` holds a plaintext digest."""
+def pinned_members(file):
+    """The members of PINNED that some step of `file` holds."""
     cases = file.get("cases") if isinstance(file.get("cases"), list) else []
     steps = (step for case in cases if isinstance(case, dict) and isinstance(case.get("steps"), list)
              for step in case["steps"])
-    return any(isinstance(step, dict) and DIGEST in step for step in steps)
+    return {member for step in steps if isinstance(step, dict) for member in PINNED if member in step}
 
 
-def without_gained_digests(old, now):
-    """`now`, a case, without the plaintext digest of each step whose step at the same index of `old` has none, when
-    both are of a side that has digests, and how many it dropped. Called only for a base with no digest at all, the
-    one change to the vectors that adds them: a step may then gain one, but not elsewhere or later."""
+def without_gained(old, now, members):
+    """`now`, a case, without each of `members` that a step holds and its step at the same index of `old` does not,
+    when both are of a side that has them, and how many of each it dropped. `members` are those the base holds on no
+    step at all, as in the one change to the vectors that adds a member: a step may then gain it, but not elsewhere
+    or later."""
+    gained = dict.fromkeys(members, 0)
     if not isinstance(now, dict) or not isinstance(now.get("steps"), list):
-        return now, 0
-    if not isinstance(old, dict) or old.get("side") not in DIGESTED_SIDES or now.get("side") != old.get("side"):
-        return now, 0
+        return now, gained
+    if not isinstance(old, dict) or old.get("side") not in PINNED_SIDES or now.get("side") != old.get("side"):
+        return now, gained
     base_steps = old.get("steps") if isinstance(old.get("steps"), list) else []
-    steps, gained = [], 0
+    steps = []
     for index, step in enumerate(now["steps"]):
         base = base_steps[index] if index < len(base_steps) and isinstance(base_steps[index], dict) else {}
-        if isinstance(step, dict) and DIGEST in step and DIGEST not in base:
-            step = {key: value for key, value in step.items() if key != DIGEST}
-            gained += 1
+        if isinstance(step, dict):
+            dropped = [member for member in members if member in step and member not in base]
+            step = {key: value for key, value in step.items() if key not in dropped}
+            for member in dropped:
+                gained[member] += 1
         steps.append(step)
     return {**now, "steps": steps}, gained
 
@@ -347,13 +354,12 @@ def compare(base, new):
     check(len(new_cases) >= len(base_cases), f"cases: {len(base_cases)} at the base, {len(new_cases)} now")
     unchanged_manifests = 0
     identical = 0
-    digests_gained = 0
-    base_has_digests = has_digests(base)
+    absent = [member for member in PINNED if member not in pinned_members(base)]
+    members_gained = dict.fromkeys(absent, 0)
     for index, old in enumerate(base_cases):
-        now = new_cases[index] if index < len(new_cases) else None
-        if not base_has_digests:
-            now, gained = without_gained_digests(old, now)
-            digests_gained += gained
+        now, gained = without_gained(old, new_cases[index] if index < len(new_cases) else None, absent)
+        for member, count in gained.items():
+            members_gained[member] += count
         if now is not None and manifest(now) == manifest(old):
             unchanged_manifests += 1
         else:
@@ -370,10 +376,11 @@ def compare(base, new):
         "object and expectation",
     )
     check(identical == len(base_cases), f"{identical} of {len(base_cases)} base cases are identical in every member")
-    lines.append(
-        f"info the base has {DIGEST}, so no base step may gain one" if base_has_digests else
-        f"info the base has no {DIGEST}, and {digests_gained} steps of its requests and responses cases gained one: "
-        "the Swift vector tests check each against its frame and the generator's")
+    for member in PINNED:
+        lines.append(
+            f"info the base has {member}, so no base step may gain one" if member not in members_gained else
+            f"info the base has no {member}, and {members_gained[member]} steps of its requests and responses cases "
+            "gained one: the Swift vector tests check each against its frame and the generator's")
 
     check(set(base) == set(new), "top-level members unchanged" + (
         "" if set(base) == set(new)

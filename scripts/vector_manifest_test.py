@@ -400,6 +400,25 @@ class ManifestTests(unittest.TestCase):
         self.assertIn("FAIL case 3 'request': members changed: steps", lines)
         self.assertIn("info the base has plaintext_sha256, so no base step may gain one", lines)
 
+    def test_each_pinned_member_may_be_gained_only_over_a_base_without_it(self):
+        for member, value in (("opens_as", "request"), ("ciphertext_sha256", "cd" * 32)):
+            base, new = generated(1), regenerated()
+            for file in (base, new):
+                file["cases"][3]["steps"][0]["plaintext_sha256"] = "ab" * 32
+            new["cases"][3]["steps"][0][member] = value
+            passed, lines = vector_manifest.compare(base, new)
+            self.assertTrue(passed, (member, lines))
+            self.assertIn(
+                f"info the base has no {member}, and 1 steps of its requests and responses cases gained one: the "
+                "Swift vector tests check each against its frame and the generator's", lines)
+            self.assertIn("info the base has plaintext_sha256, so no base step may gain one", lines)
+            base["cases"][3]["steps"][0][member] = value
+            new["cases"][3]["steps"].append({"object": "request", "expect": "ended", member: value})
+            base["cases"][3]["steps"].append({"object": "request", "expect": "ended"})
+            passed, lines = vector_manifest.compare(base, new)
+            self.assertFalse(passed, member)
+            self.assertIn(f"info the base has {member}, so no base step may gain one", lines)
+
     def test_a_step_of_another_side_gaining_a_digest_fails(self):
         for index in (0, 1, 2):
             new = regenerated()
@@ -475,14 +494,18 @@ class FileProbeTests(unittest.TestCase):
             line.startswith("FAIL object accept-key-line-break reads as at the base: body.public_key.whitespace")
             for line in lines), lines)
 
-    def test_a_frame_swapped_with_its_plaintext_digest_fails(self):
+    def test_a_frame_swapped_with_its_pinned_members_fails(self):
         for name, other in (
                 ("response-status-99", "response-status-600"), ("request-method-lowercase", "request-path-with-space"),
-                ("request-truncated", "request-not-whole-buckets")):
+                ("request-truncated", "request-not-whole-buckets"), ("close-forged", "request-retyped-as-close"),
+                ("request-retyped-as-close", "close-forged")):
             def swap(new):
                 steps = {case["name"]: case["steps"] for case in new["cases"]}
                 new["objects"][name] = new["objects"][other]
-                steps[name][0]["plaintext_sha256"] = steps[other][0]["plaintext_sha256"]
+                for member in vector_manifest.PINNED:
+                    steps[name][0].pop(member, None)
+                    if member in steps[other][0]:
+                        steps[name][0][member] = steps[other][0][member]
 
             passed, lines = self.probe(swap)
             self.assertFalse(passed, name)
