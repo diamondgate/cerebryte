@@ -64,6 +64,45 @@ private final class SetRefusals: Sendable {
   }
 }
 
+/// A running attempt's `settles_by` is one sweep interval past the bound the sweep reads, the time refused while it
+/// ran included: the sweep leaves it at that bound and has settled it by `settles_by`.
+@Test(.timeLimit(.minutes(1))) func theSweepSettlesARunningAttemptByItsSettlesBy() async throws {
+  let refusals = SetRefusals()
+  let harness = try Harness(clockRefusals: { refusals.value })
+  let offer = try await harness.running()
+  let started = harness.clock.unixSeconds
+  harness.clock.advance(by: 10)
+  refusals.value = ClockRefusals(refusedSeconds: 7, takingWorkSince: harness.clock.unixSeconds)
+  try await elapse(1, in: harness, running: [reference(offer)])
+  let settlesBy = try #require(try await harness.job(offer.jobID).attempts.first?.settlesBy)
+  #expect(settlesBy == started + 600 + 7 + 300 + 5)
+  let interval = harness.queue.policy.sweepInterval
+  try await elapse(settlesBy - interval - harness.clock.unixSeconds, in: harness, running: [reference(offer)])
+  #expect(try await harness.job(offer.jobID).state == .running)
+  try await elapse(interval, in: harness, running: [reference(offer)])
+  #expect(harness.clock.unixSeconds == settlesBy)
+  #expect(try await harness.job(offer.jobID).stateReason == .runtimeExceeded)
+}
+
+/// Only a running attempt has a `settles_by`, computed at each read from the grace and sweep interval then in force.
+@Test(.timeLimit(.minutes(1))) func settlesByIsOfARunningAttemptAndMovesWithATuning() async throws {
+  let harness = try Harness()
+  try harness.bound()
+  _ = try await harness.submit()
+  let offer = try await harness.offer()
+  #expect(try await harness.job(offer.jobID).attempts.map(\.settlesBy) == [nil])
+  try await harness.start(offer)
+  let started = harness.clock.unixSeconds
+  #expect(try await harness.job(offer.jobID).attempts.map(\.settlesBy) == [started + 600 + 300 + 5])
+  try await harness.tune {
+    $0.runtimeGraceSeconds = 900
+    $0.sweepIntervalSeconds = 10
+  }
+  #expect(try await harness.job(offer.jobID).attempts.map(\.settlesBy) == [started + 600 + 900 + 10])
+  try await harness.report(offer, .succeeded)
+  #expect(try await harness.job(offer.jobID).attempts.map(\.settlesBy) == [nil])
+}
+
 /// Only what lived through a refusal is pushed out for it: an attempt running since before the clock took work
 /// again has its runtime deadline pushed out by the time refused; one started since keeps its own.
 @Test(.timeLimit(.minutes(1))) func onlyAnAttemptRunningBeforeARefusalEndedIsPushedOutForIt() async throws {

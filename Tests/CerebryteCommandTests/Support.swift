@@ -46,6 +46,19 @@ final class TestTerminal: Terminal {
   }
 }
 
+/// A client's clock `seconds` ahead of `base`.
+struct AheadClock: VerifyingClock, SigningClock {
+  private let base: ManualClock
+  private let seconds: TimeInterval
+
+  init(_ base: ManualClock, by seconds: TimeInterval) {
+    self.base = base
+    self.seconds = seconds
+  }
+
+  func now() -> Date { base.now().addingTimeInterval(seconds) }
+}
+
 /// A command's run: its exit status and what it wrote.
 struct Ran {
   let status: Int32
@@ -225,14 +238,15 @@ final class CommandScene: @unchecked Sendable {
     }
   }
 
-  /// The environment a command runs in, with `terminal`, over `carrier` if given.
+  /// The environment a command runs in, with `terminal`, over `carrier` if given, pausing on `sleeper`.
   func environment(
     _ terminal: TestTerminal, variables: [String: String] = [:],
-    carrier: (@Sendable (CoordinatorAddress, Logger) -> any SessionCarrier & EnrollmentTransport)? = nil
+    carrier: (@Sendable (CoordinatorAddress, Logger) -> any SessionCarrier & EnrollmentTransport)? = nil,
+    sleeper: any Clock<Duration> = ContinuousClock(), clock: (any VerifyingClock & SigningClock)? = nil
   ) -> cerebryte.Environment {
     var environment = cerebryte.Environment(
-      terminal: terminal, variables: variables, homeDirectory: home.path, wallClock: clock,
-      sleeper: ContinuousClock(), pollInterval: .milliseconds(20),
+      terminal: terminal, variables: variables, homeDirectory: home.path, wallClock: clock ?? self.clock,
+      sleeper: sleeper, pollInterval: .milliseconds(20),
       connect: carrier ?? { address, logger in APICarrier(address: address, logger: logger) },
       // Every open in this process waits behind one waiting for a lock: the 5 s a command waits would hold up the
       // tests running beside one that holds a lock on purpose.
@@ -245,7 +259,8 @@ final class CommandScene: @unchecked Sendable {
   /// one.
   func run(
     _ arguments: [String], at coordinator: String?, input: [String] = [], variables: [String: String] = [:],
-    carrier: (@Sendable (CoordinatorAddress, Logger) -> any SessionCarrier & EnrollmentTransport)? = nil
+    carrier: (@Sendable (CoordinatorAddress, Logger) -> any SessionCarrier & EnrollmentTransport)? = nil,
+    sleeper: any Clock<Duration> = ContinuousClock(), clock: (any VerifyingClock & SigningClock)? = nil
   ) async -> Ran {
     var full = arguments
     if !arguments.contains("--state-directory"), variables[StateDirectory.variable] == nil {
@@ -254,15 +269,13 @@ final class CommandScene: @unchecked Sendable {
     if let coordinator, !arguments.contains("--coordinator") { full += ["--coordinator", coordinator] }
     let terminal = TestTerminal(input: input)
     let status = await Cerebryte.run(
-      full, in: environment(terminal, variables: variables, carrier: carrier))
+      full,
+      in: environment(terminal, variables: variables, carrier: carrier, sleeper: sleeper, clock: clock))
     return Ran(status: status, output: terminal.output, error: terminal.error)
   }
 
-  /// Acts as `mac-1`'s worker on the oldest job it is offered: heartbeat, claim, start, and report `outcome`.
-  @discardableResult
-  func work(outcome: Outcome = .succeeded, exitCode: Int64? = 0) async throws -> (
-    jobID: String, attempt: Int64
-  ) {
+  /// Acts as `mac-1`'s worker on the oldest job it is offered: heartbeat, claim and start.
+  func start() async throws -> (jobID: String, attempt: Int64) {
     _ = try await queue.heartbeat(try fleet.heartbeat(by: Fleet.mac))
     await queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
     guard case .offer(let offer) = try await queue.claim(try fleet.claim(by: Fleet.mac)) else {
@@ -271,11 +284,20 @@ final class CommandScene: @unchecked Sendable {
     _ = try await queue.start(
       try fleet.start(offer.jobID, attempt: offer.attempt, by: Fleet.mac), jobID: offer.jobID,
       attempt: offer.attempt)
+    return (offer.jobID, offer.attempt)
+  }
+
+  /// As ``start()``, then reports `outcome`.
+  @discardableResult
+  func work(outcome: Outcome = .succeeded, exitCode: Int64? = 0) async throws -> (
+    jobID: String, attempt: Int64
+  ) {
+    let offer = try await start()
     _ = try await queue.report(
       try fleet.result(
         offer.jobID, attempt: offer.attempt, outcome: outcome, by: Fleet.mac, exitCode: exitCode),
       jobID: offer.jobID, attempt: offer.attempt)
-    return (offer.jobID, offer.attempt)
+    return offer
   }
 }
 

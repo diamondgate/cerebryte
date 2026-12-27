@@ -394,6 +394,20 @@ extension Connection {
       """, [.integer(grace), .integer(now)], attemptRow)
   }
 
+  /// When the sweep is expected to have settled each running attempt of `job`, by attempt number: `sweepInterval`
+  /// past the bound of ``overdueAttempts(grace:at:)``, whose sum this repeats. A sum past the end of the integers is
+  /// cast to the last of them.
+  func settlementTimes(of job: Data, grace: Int64, sweepInterval: Int64) throws -> [Int64: Int64] {
+    Dictionary(
+      uniqueKeysWithValues: try rows(
+        """
+        SELECT a.number, CAST(a.started_at + j.max_runtime_seconds + a.refused_seconds + ?2 + ?3 AS INTEGER)
+        FROM attempts a JOIN jobs j ON j.job_id = a.job_id
+        WHERE a.job_id = ?1 AND a.state = 'running'
+        """, [.blob(job), .integer(grace), .integer(sweepInterval)]
+      ) { (try $0.integer(0), try $0.integer(1)) })
+  }
+
   /// Pushes out by `seconds` the offer timeout of every standing offer made before `resumed`, and the runtime
   /// deadline of every running attempt started before it.
   func extendLiveAttempts(by seconds: Int64, before resumed: Int64) throws {

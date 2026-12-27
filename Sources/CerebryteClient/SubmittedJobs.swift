@@ -95,7 +95,7 @@ public struct SubmittedJobs: Sendable {
   /// The last second the job of `spec` could still run: no worker begins it later than ``latestStartPastExpiry``
   /// past its expiry, nor runs it longer than its maximum runtime, plus the ``runtimeGrace``. Nil, for never, when
   /// the spec does not parse or the sum is past the end of the integers. Pruning keeps a record until then, and
-  /// `submit --wait` waits until then.
+  /// `submit --wait` waits until then, and longer while the coordinator expects to settle the job later.
   public static func lastRunningSecond(of spec: Data) -> Int64? {
     guard let object = try? SignedObject(parsing: spec),
       let body = try? StrictJSONBody.decode(JobSpecBody.self, from: object.body)
