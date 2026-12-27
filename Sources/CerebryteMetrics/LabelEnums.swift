@@ -130,6 +130,9 @@ public enum Reason: String, MetricLabelEnum {
   case conditionNotAllowed = "condition_not_allowed"
   case anchorMismatch = "anchor_mismatch"
   case nodeOnlyPermissionBoundToNonNode = "node_only_permission_bound_to_non_node"
+  case deviceOnlyPermissionBoundToNonDevice = "device_only_permission_bound_to_non_device"
+  case routeAndServeShared = "route_and_serve_shared"
+  case vaultNodeServes = "vault_node_serves"
   case consoleOnlyPermissionBoundRemotely = "console_only_permission_bound_remotely"
   case noActiveVaultNode = "no_active_vault_node"
   case emptyScopeList = "empty_scope_list"
@@ -333,6 +336,9 @@ public enum PermissionLabel: String, MetricLabelEnum {
   case policyRead = "policy.read"
   case rosterRead = "roster.read"
   case metricsRead = "metrics.read"
+  case modelInvoke = "model.invoke"
+  case nodeModelServe = "node.model.serve"
+  case modelUsageRead = "model.usage.read"
 }
 
 /// The outcome of a grant decision.

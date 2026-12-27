@@ -17,7 +17,8 @@ let everyRosterRejection: [RosterRejection] = [
   .unknownRole, .unknownTier, .invalidPattern, .emptyScopeList, .invalidScope,
   .scopeNotAllowed, .conditionNotAllowed, .invalidBuiltinRole, .malformedKey, .duplicateKey,
   .invalidVaultNode, .consoleOnlyPermissionBoundRemotely, .nodeOnlyPermissionBoundToNonNode,
-  .missingCapacityCaps, .invalidCapacityCaps, .invalidSchedulingBounds, .invalidRelay, .invalidRelayUse,
+  .deviceOnlyPermissionBoundToNonDevice, .routeAndServeShared, .vaultNodeServes, .missingCapacityCaps,
+  .invalidCapacityCaps, .invalidSchedulingBounds, .invalidRelay, .invalidRelayUse,
   .noActiveVaultNode,
   .noActiveConsole,
 ]
@@ -171,6 +172,9 @@ func caseName(_ value: RosterRejection) -> String {
   case .invalidVaultNode: "invalidVaultNode"
   case .consoleOnlyPermissionBoundRemotely: "consoleOnlyPermissionBoundRemotely"
   case .nodeOnlyPermissionBoundToNonNode: "nodeOnlyPermissionBoundToNonNode"
+  case .deviceOnlyPermissionBoundToNonDevice: "deviceOnlyPermissionBoundToNonDevice"
+  case .routeAndServeShared: "routeAndServeShared"
+  case .vaultNodeServes: "vaultNodeServes"
   case .missingCapacityCaps: "missingCapacityCaps"
   case .invalidCapacityCaps: "invalidCapacityCaps"
   case .invalidSchedulingBounds: "invalidSchedulingBounds"

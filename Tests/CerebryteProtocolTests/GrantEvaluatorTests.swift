@@ -262,6 +262,78 @@ func aDimensionTheRequestDoesNotSupplyNeverMatches(scope: GrantScope) {
   #expect(roster.run("coordinator-1") == .denied(.permissionNotGranted))
 }
 
+/// A gateway holds `node.model.serve`, `node.heartbeat` and `roster.read`: serving satisfies no other permission.
+@Test(.timeLimit(.minutes(1))) func servingGrantsNothingButItself() {
+  let held: [Permission] = [.nodeModelServe, .nodeHeartbeat, .rosterRead]
+  let roster = GrantRoster(
+    roles: [RosterRole(name: "model-gateway", builtin: true, grants: held.map { grant($0) })],
+    identities: [
+      identity(
+        "gateway-1", kind: .node, bindings: [RoleBinding(role: "model-gateway", scope: nil, expires: nil)])
+    ])
+  for permission in Permission.catalog {
+    let decision = roster.evaluator.holds(permission, by: "gateway-1", evidence: .none, at: now)
+    #expect((decision == .allowed) == held.contains(permission), "\(permission.name)")
+  }
+}
+
+/// A route matches an exact entry or a prefix, as bytes; a request that names no route is never covered by a grant
+/// restricting routes.
+@Test(.timeLimit(.minutes(1))) func aModelRouteMustBeCoveredWhenTheGrantRestrictsIt() {
+  let roster = GrantRoster(
+    roles: [role("invoker", grant(.modelInvoke, GrantScope(modelRoutes: ["fleet-*", "local"])))],
+    identities: [identity("alice", roles: ["invoker"])])
+  #expect(roster.invoke("alice", route: "fleet-large") == .allowed)
+  #expect(roster.invoke("alice", route: "fleet-") == .allowed)
+  #expect(roster.invoke("alice", route: "local") == .allowed)
+  #expect(roster.invoke("alice", route: "local-large") == .denied(.outOfScope))
+  #expect(roster.invoke("alice", route: "fleet") == .denied(.outOfScope))
+  #expect(roster.invoke("alice", route: "Fleet-large") == .denied(.outOfScope))
+  #expect(roster.invoke("alice", route: nil) == .denied(.outOfScope))
+}
+
+@Test(.timeLimit(.minutes(1))) func aGrantWithoutRoutesCoversEveryRouteAndNone() {
+  let roster = GrantRoster(
+    roles: [role("invoker", grant(.modelInvoke))], identities: [identity("alice", roles: ["invoker"])])
+  #expect(roster.invoke("alice", route: "anything") == .allowed)
+  #expect(roster.invoke("alice", route: nil) == .allowed)
+}
+
+/// A binding narrows the routes of `model.invoke` and leaves the role's other permissions alone.
+@Test(.timeLimit(.minutes(1))) func aBindingNarrowsTheRoutes() {
+  let roster = GrantRoster(
+    roles: [
+      RosterRole(
+        name: "chat", builtin: false,
+        grants: [grant(.modelInvoke), grant(.modelUsageRead, GrantScope(own: true))])
+    ],
+    identities: [
+      identity(
+        "alice",
+        bindings: [RoleBinding(role: "chat", scope: GrantScope(modelRoutes: ["local"]), expires: nil)])
+    ])
+  #expect(roster.invoke("alice", route: "local") == .allowed)
+  #expect(roster.invoke("alice", route: "fleet") == .denied(.outOfScope))
+  #expect(
+    roster.evaluator.evaluate(
+      .modelUsageRead, by: "alice", attributes: RequestAttributes(own: true), evidence: .none, at: now)
+      == .allowed)
+}
+
+/// A grant of a permission the engine does not know loads and never matches, however close its name.
+@Test(.timeLimit(.minutes(1))) func aGrantOfAnUnknownPermissionNeverMatches() {
+  let roster = GrantRoster(
+    roles: [
+      RosterRole(
+        name: "future", builtin: false,
+        grants: ["model.invoke.batch", "model.*", "model.Invoke"].map {
+          Grant(permission: $0, scope: GrantScope(), condition: .none)
+        })
+    ],
+    identities: [identity("alice", roles: ["future"])])
+  #expect(roster.invoke("alice", route: "local") == .denied(.permissionNotGranted))
+}
+
 // MARK: - Conditions
 
 @Test(.timeLimit(.minutes(1))) func deviceNeedsAPresenceSignatureByAPresenceGatedKey() {
@@ -878,6 +950,11 @@ struct GrantRoster {
       evidence: evidence, at: now)
   }
 
+  func invoke(_ subject: String, route: String?) -> AuthorizationDecision {
+    evaluator.evaluate(
+      .modelInvoke, by: subject, attributes: RequestAttributes(route: route), evidence: .none, at: now)
+  }
+
   func decide(_ request: RandomRequest) -> AuthorizationDecision {
     evaluator.evaluate(
       request.permission, by: request.subject, attributes: request.attributes, evidence: request.evidence,
@@ -898,8 +975,10 @@ enum RandomRoster {
   static let tierPatterns = ["t", "t*", "u", "*"]
   static let repos = ["h/o/a", "h/o/ab", "h/p/a"]
   static let repoPatterns = ["h/o/a", "h/o/*", "h/p/a", "*"]
+  static let routes = ["m", "mn", "n"]
+  static let routePatterns = ["m", "m*", "n", "*"]
   static let permissions: [Permission] = [
-    .jobsSubmit, .jobsStatusRead, .jobsCancel, .nodeJobsRun, .nodeHeartbeat,
+    .jobsSubmit, .jobsStatusRead, .jobsCancel, .nodeJobsRun, .nodeHeartbeat, .modelInvoke,
   ]
 
   /// A tier a request may name: usually one of the roster's, sometimes one it lacks.
@@ -952,7 +1031,8 @@ enum RandomRoster {
     }
     return GrantScope(
       jobClasses: some(patterns), tiers: some(tierPatterns), nodeLabels: some(labelPatterns),
-      repos: some(repoPatterns), own: Bool.random(using: &random) ? true : nil)
+      repos: some(repoPatterns), modelRoutes: some(routePatterns),
+      own: Bool.random(using: &random) ? true : nil)
   }
 
   /// A scope at least as narrow as both: each list the other restricts is replaced by one value it allows.
@@ -962,6 +1042,7 @@ enum RandomRoster {
     if result.nodeLabels == nil { result.nodeLabels = second.nodeLabels }
     if result.tiers == nil { result.tiers = second.tiers }
     if result.repos == nil { result.repos = second.repos }
+    if result.modelRoutes == nil { result.modelRoutes = second.modelRoutes }
     if second.own == true { result.own = true }
     return result
   }
@@ -989,7 +1070,9 @@ struct RandomRequest: CustomStringConvertible {
           nodeLabels: Bool.random(using: &random) ? Set(labels) : nil,
           own: [nil, true, false][Int.random(in: 0...2, using: &random)],
           tiers: Int.random(in: 0...3, using: &random) == 0 ? nil : Set(tiers),
-          repos: Bool.random(using: &random) ? Set(repos) : nil),
+          repos: Bool.random(using: &random) ? Set(repos) : nil,
+          route: Bool.random(using: &random)
+            ? RandomRoster.routes[Int.random(in: RandomRoster.routes.indices, using: &random)] : nil),
         evidence: AuthorizationEvidence(
           presence: Bool.random(using: &random), rosterContentHash: Fixture.rosterContentHash),
         time: now + Int64.random(in: -1...2, using: &random))
@@ -1095,6 +1178,9 @@ enum ReferenceModel {
     }
     if dimensions.contains(.jobClasses), let classes = scope.jobClasses {
       guard let jobClass = attributes.jobClass, matches(jobClass, classes) else { return false }
+    }
+    if dimensions.contains(.modelRoutes), let routes = scope.modelRoutes {
+      guard let route = attributes.route, matches(route, routes) else { return false }
     }
     if dimensions.contains(.nodeLabels), let labels = scope.nodeLabels {
       guard let requested = attributes.nodeLabels, requested.contains(where: { matches($0, labels) }) else {

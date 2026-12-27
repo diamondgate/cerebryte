@@ -190,7 +190,7 @@ public enum CeremonyLevel: String, Codable, Sendable {
 public struct RosterRole: Codable, Equatable, Sendable {
   /// Names the engine defines; `builtin` may be set only on these (docs/permissions.md, "Roles").
   static let builtinNames: Set<String> = [
-    "operator-admin", "operator-submit", "client", "agent", "worker", "coordinator",
+    "operator-admin", "operator-submit", "client", "agent", "worker", "coordinator", "model-gateway",
   ]
 
   public var name: String
@@ -230,13 +230,15 @@ public struct GrantScope: Codable, Equatable, Sendable {
   public var repos: [String]?
   public var templates: [String]?
   public var endpoints: [String]?
+  /// The model routes a grant covers, each a route name or a prefix of one followed by `*`.
+  public var modelRoutes: [String]?
   /// When present, must be `true`: the grant covers only objects the requester submitted. There are no deny
   /// rules, so `false` would mean nothing and is refused.
   public var own: Bool?
 
   public init(
     jobClasses: [String]? = nil, tiers: [String]? = nil, nodeLabels: [String]? = nil, repos: [String]? = nil,
-    templates: [String]? = nil, endpoints: [String]? = nil, own: Bool? = nil
+    templates: [String]? = nil, endpoints: [String]? = nil, modelRoutes: [String]? = nil, own: Bool? = nil
   ) {
     self.jobClasses = jobClasses
     self.tiers = tiers
@@ -244,16 +246,17 @@ public struct GrantScope: Codable, Equatable, Sendable {
     self.repos = repos
     self.templates = templates
     self.endpoints = endpoints
+    self.modelRoutes = modelRoutes
     self.own = own
   }
 
-  var patternLists: [[String]?] { [jobClasses, tiers, nodeLabels, repos, templates, endpoints] }
+  var patternLists: [[String]?] { [jobClasses, tiers, nodeLabels, repos, templates, endpoints, modelRoutes] }
 
   /// The dimensions this scope restricts.
   var restricted: Set<ScopeDimension> {
     let lists: [(ScopeDimension, [String]?)] = [
       (.jobClasses, jobClasses), (.tiers, tiers), (.nodeLabels, nodeLabels), (.repos, repos),
-      (.templates, templates), (.endpoints, endpoints),
+      (.templates, templates), (.endpoints, endpoints), (.modelRoutes, modelRoutes),
     ]
     return Set(lists.filter { $0.1 != nil }.map(\.0) + (own == nil ? [] : [.own]))
   }
@@ -262,7 +265,9 @@ public struct GrantScope: Codable, Equatable, Sendable {
     case jobClasses = "job_classes"
     case tiers
     case nodeLabels = "node_labels"
-    case repos, templates, endpoints, own
+    case repos, templates, endpoints
+    case modelRoutes = "model_routes"
+    case own
   }
 }
 

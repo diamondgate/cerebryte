@@ -3,7 +3,9 @@ public enum ScopeDimension: String, CaseIterable, Hashable, Sendable {
   case jobClasses = "job_classes"
   case tiers
   case nodeLabels = "node_labels"
-  case repos, templates, endpoints, own
+  case repos, templates, endpoints
+  case modelRoutes = "model_routes"
+  case own
 }
 
 /// The condition a permission needs whatever the roster says: its floor. A roster can add to it, never remove
@@ -45,12 +47,15 @@ public enum BindingClass: Hashable, Sendable {
   case anyone
   /// Only `node` identities, and only with the condition `none`: nodes act unattended.
   case nodesOnly
+  /// Only `operator-device` and `client-device` identities: the devices people hold.
+  case devicesOnly
 
   /// Whether a role holding a permission of this class may be bound to an identity of `kind`.
   public func allows(_ kind: IdentityKind) -> Bool {
     switch self {
     case .anyone: true
     case .nodesOnly: kind == .node
+    case .devicesOnly: kind == .operatorDevice || kind == .clientDevice
     }
   }
 }
@@ -95,11 +100,19 @@ public struct Permission: Hashable, Sendable {
   public static let rosterRead = Permission("roster.read")
   /// Reading a process's metrics inside a session. A session's read carries no evidence, so its floor is none.
   public static let metricsRead = Permission("metrics.read")
+  /// Sending a model request to a gateway, on the routes a grant names. Only a device people hold sends one.
+  public static let modelInvoke = Permission("model.invoke", scopes: [.modelRoutes], boundTo: .devicesOnly)
+  /// Answering model requests as a gateway. Like `node.route`, it satisfies no operation and no other permission: a
+  /// client checks that the gateway it opens a session to holds it, by name.
+  public static let nodeModelServe = Permission("node.model.serve", boundTo: .nodesOnly)
+  /// Reading what model requests used.
+  public static let modelUsageRead = Permission("model.usage.read", scopes: [.own])
 
   /// Every permission in the catalog. The API's permission registry lists exactly these, plus `public`.
   public static let catalog: [Permission] = [
     .jobsSubmit, .jobsStatusRead, .jobsCancel, .nodeJobsRun, .nodeHeartbeat, .nodeResultsReport, .nodeRoute,
-    .scheduleTuningWrite, .policyRead, .rosterRead, .metricsRead,
+    .scheduleTuningWrite, .policyRead, .rosterRead, .metricsRead, .modelInvoke, .nodeModelServe,
+    .modelUsageRead,
   ]
 
   /// The catalog's permissions that may be bound only to a console: those whose floor is the console

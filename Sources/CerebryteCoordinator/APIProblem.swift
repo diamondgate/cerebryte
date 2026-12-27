@@ -141,7 +141,8 @@ enum APIProblem: Error {
       .engineTooOld, .invalidName, .duplicateName,
       .unknownRole, .unknownTier, .invalidPattern, .emptyScopeList, .invalidScope, .scopeNotAllowed,
       .conditionNotAllowed, .invalidBuiltinRole, .malformedKey, .duplicateKey, .invalidVaultNode,
-      .consoleOnlyPermissionBoundRemotely, .nodeOnlyPermissionBoundToNonNode, .missingCapacityCaps,
+      .consoleOnlyPermissionBoundRemotely, .nodeOnlyPermissionBoundToNonNode,
+      .deviceOnlyPermissionBoundToNonDevice, .routeAndServeShared, .vaultNodeServes, .missingCapacityCaps,
       .invalidCapacityCaps, .invalidSchedulingBounds, .invalidRelay, .invalidRelayUse,
       .noActiveVaultNode, .noActiveConsole:
       400

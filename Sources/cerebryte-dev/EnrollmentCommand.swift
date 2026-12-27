@@ -118,7 +118,7 @@ struct EnrollmentCommand: ParsableCommand {
           Permission.catalog.first { $0.name == grant.permission }
         }
         guard permissions.allSatisfy({ $0.boundTo.allows(kind) }) else {
-          throw ValidationError("the \(name) role holds permissions only a node may hold.")
+          throw ValidationError("the \(name) role holds permissions a \(kind.rawValue) may not hold.")
         }
         guard tier.isEmpty || permissions.contains(where: { $0.scopes.contains(.tiers) }) else {
           throw ValidationError(

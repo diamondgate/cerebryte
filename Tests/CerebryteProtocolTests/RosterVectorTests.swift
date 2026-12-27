@@ -44,7 +44,8 @@ private let everyRosterRejection: [RosterRejection] = [
   .emptyScopeList, .invalidBuiltinRole, .malformedKey, .duplicateKey, .invalidVaultNode,
   .consoleOnlyPermissionBoundRemotely, .noActiveVaultNode, .noActiveConsole, .invalidScope, .scopeNotAllowed,
   .nodeOnlyPermissionBoundToNonNode, .missingCapacityCaps, .invalidCapacityCaps, .conditionNotAllowed,
-  .invalidSchedulingBounds, .invalidRelay, .invalidRelayUse,
+  .invalidSchedulingBounds, .invalidRelay, .invalidRelayUse, .deviceOnlyPermissionBoundToNonDevice,
+  .routeAndServeShared, .vaultNodeServes,
 ]
 
 private func isRosterLevel(_ rejection: RosterRejection) -> Bool {
@@ -61,7 +62,8 @@ private func isRosterLevel(_ rejection: RosterRejection) -> Bool {
     .emptyScopeList, .invalidBuiltinRole, .malformedKey, .duplicateKey, .invalidVaultNode,
     .consoleOnlyPermissionBoundRemotely, .noActiveVaultNode, .noActiveConsole, .invalidScope,
     .scopeNotAllowed, .nodeOnlyPermissionBoundToNonNode, .missingCapacityCaps, .invalidCapacityCaps,
-    .conditionNotAllowed, .invalidSchedulingBounds, .invalidRelay, .invalidRelayUse:
+    .conditionNotAllowed, .invalidSchedulingBounds, .invalidRelay, .invalidRelayUse,
+    .deviceOnlyPermissionBoundToNonDevice, .routeAndServeShared, .vaultNodeServes:
     true
   }
 }
