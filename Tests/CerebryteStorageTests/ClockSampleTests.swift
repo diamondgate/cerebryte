@@ -251,3 +251,28 @@ func aStepWhileStoppedIsSeenThoughTheStartsBootReadStalls(stallSeconds: Int64) t
   #expect(try node.clockGuard.checkpoint().map(\.kind) == [.started])
 }
 
+// MARK: - Quarantine
+
+/// Completing a quarantine reads the clocks as one sample, as every reading does: the time that passed since the
+/// last reading is written as the mark, and a stall in that reading is not taken for a step.
+@Test(.timeLimit(.minutes(1))) func completingAQuarantineReadsTheClocksAsOneSample() throws {
+  let directory = try TemporaryDirectory()
+  let corrected = try CorrectedNode(in: directory)
+  try corrected.apply(try corrected.reset(issuedAt: corrected.raw - 5))
+  let node = corrected.node
+  #expect(node.state == .quarantined)
+  _ = node.clockGuard.takeReads()
+  // Time passes with no reading, then the completion's reading stalls 30 s after it reads the system clock.
+  node.system.advance(by: 20)
+  node.boot.advance(by: .seconds(20))
+  node.monotonic.advance(by: .seconds(20))
+  node.reads.stall([.seconds(30)], .afterReading)
+  let events = try node.clockGuard.completeQuarantine()
+  #expect(events.map(\.kind) == [.quarantineCompleted])
+  #expect(events.last?.to == .ok)
+  #expect(try node.storedMark() == StoredMarkRow(highWater: corrected.raw + 50, quarantined: false))
+  #expect(node.clockGuard.takeReads() == ClockReads(retries: 1))
+  #expect(node.state == .ok)
+  #expect(try node.clockGuard.checkpoint().isEmpty)
+}
+
