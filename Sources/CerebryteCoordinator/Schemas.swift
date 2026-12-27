@@ -40,7 +40,7 @@ extension Components.Schemas.Job {
           number: attempt.number, node_id: attempt.nodeID, state: try outgoing(attempt.state),
           offered_at: attempt.offeredAt, offer_expires_at: attempt.offerExpiresAt,
           started_at: attempt.startedAt,
-          ended_at: attempt.endedAt, end_reason: attempt.endReason?.rawValue)
+          ended_at: attempt.endedAt, end_reason: attempt.endReason?.rawValue, settles_by: attempt.settlesBy)
       },
       history: try job.history.map { entry throws(APIProblem) in
         Components.Schemas.JobEvent(

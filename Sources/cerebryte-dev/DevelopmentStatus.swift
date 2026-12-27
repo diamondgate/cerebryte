@@ -9,11 +9,15 @@ extension DevelopmentFleet {
     let document: String
     let roster: String
     let checkpoint: String
+    /// The relay admission record of the new roster, when it names a relay: adopting the roster drops the record a
+    /// holder had, so the vault signs one with every roster.
+    let relayAdmission: String?
     let rosterVersion: UInt64
   }
 
   /// Writes, signs and checkpoints the roster after the newest signed one in `fleetDirectory`, with the status of
-  /// `id` set to `status`: `roster-<version>.json`, `roster-<version>.cbo` and `checkpoint-<version>.cbo`. Refuses an
+  /// `id` set to `status`: `roster-<version>.json`, `roster-<version>.cbo` and `checkpoint-<version>.cbo`, and, when the
+  /// roster names a relay, its relay admission record at `now`, `relay-admission-<version>-<now>.cbo`. Refuses an
   /// id the roster does not list, a status it has already, and any change to a revoked identity: revocation is
   /// final, and a new key comes with a new id. Refuses, before writing anything, if any of the files exists; takes
   /// back what it wrote if a later step fails.
@@ -36,8 +40,13 @@ extension DevelopmentFleet {
       let change = StatusChange(
         document: "\(fleetDirectory)/roster-\(next.version).json",
         roster: "\(fleetDirectory)/roster-\(next.version).cbo",
-        checkpoint: "\(fleetDirectory)/checkpoint-\(next.version).cbo", rosterVersion: next.version)
-      for path in [change.document, change.roster, change.checkpoint] where try exists(path) {
+        checkpoint: "\(fleetDirectory)/checkpoint-\(next.version).cbo",
+        relayAdmission: next.relay.map { _ in
+          relayAdmissionPath(fleetDirectory: fleetDirectory, rosterVersion: next.version, issuedAt: now)
+        }, rosterVersion: next.version)
+      for path in [change.document, change.roster, change.checkpoint]
+        + [change.relayAdmission].compactMap({ $0 })
+      where try exists(path) {
         throw DevelopmentFleetError.exists(path)
       }
       let previous = try Data(
@@ -45,11 +54,14 @@ extension DevelopmentFleet {
       let document = try encoded(next)
       let signed = try signRoster(document, previous: previous, key: key, at: now)
       let checkpoint = try signCheckpoint(of: signed, key: key, at: now)
+      let admission = try change.relayAdmission.map { path in
+        (try signRelayAdmission(of: next, key: key, at: now), path)
+      }
       var written: [String] = []
       do {
         for (contents, path) in [
           (document, change.document), (signed, change.roster), (checkpoint, change.checkpoint),
-        ] {
+        ] + [admission].compactMap({ $0 }) {
           try writeNew(contents, to: path)
           written.append(path)
         }

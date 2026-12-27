@@ -3,6 +3,7 @@ import CerebryteClient
 import CerebryteDeviceEnrollment
 import CerebryteJobs
 import CerebryteProtocol
+import CerebryteQueue
 import CerebryteSessionClient
 import CerebryteStorage
 import CerebryteTestSupport
@@ -1109,34 +1110,34 @@ func submitWaitAsksAgainWhenAPollIsLost() async throws {
   }
 }
 
-/// --wait goes on through the last second the job could still run, the bound pruning keeps its record to, and ends
-/// the second after. The job has expired unclaimed by then, so a poll still made shows it ended.
-@Test(.timeLimit(.minutes(1)), arguments: [false, true])
-func submitWaitEndsOnceTheJobCouldNoLongerBeRunning(pastTheBound: Bool) async throws {
+/// --wait goes on through the last second the job could still run, the bound pruning keeps its record to. Past it,
+/// the job is read once more: one that ended is shown, and one that has not, with no attempt running, ends the wait.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [(false, true), (true, false), (true, true)] as [(Bool, Bool)])
+func submitWaitEndsOnceTheJobCouldNoLongerBeRunning(pastTheBound: Bool, expired: Bool) async throws {
   let scene = try await CommandScene()
   // Signed now, so it expires a job lifetime on; then 480 s, the 60 s maximum runtime and the 300 s margin.
-  let bound = Fleet.start + Int64(JobRequests.jobLifetime) + 480 + 60 + 300
-  let toTheBound = TimeInterval(bound - Fleet.start + (pastTheBound ? 1 : 0))
+  let toTheBound = defaultWaitBound + (pastTheBound ? 1 : 0)
   try await serving(scene) { coordinator in
     let waited = await scene.run(
       ["submit", "--wait", "--max-runtime-seconds", "60"], at: coordinator,
-      carrier: { address, _ in
-        HookedCarrier(address, after: 4) {
-          // Both clocks move, so the coordinator expires the job and takes the client's next session hello.
-          scene.clock.advance(by: toTheBound)
-          scene.coordinatorClock.advance(by: toTheBound)
-          try await scene.queue.sweep()
+      sleeper: HookedSleeper([
+        1: {
+          // Both clocks move, so the coordinator takes the client's next session hello.
+          advance(scene, to: toTheBound)
+          if expired { try await scene.queue.sweep() }
         }
-      })
-    #expect(try recordedLastRunningSeconds(in: scene) == [bound])
-    if pastTheBound {
-      #expect(waited.status == 5)
-      let id = try jobID(inFailure: waited.error)
-      let ended = "wait_ended: job \(id) was submitted, but had not ended by \(Text.time(bound))"
-      #expect(waited.error.contains(ended))
-    } else {
+      ]))
+    #expect(try recordedLastRunningSeconds(in: scene) == [defaultWaitBound])
+    if expired {
       #expect(waited.status == 0, "\(waited.error)")
       #expect(waited.output.contains("state: expired"))
+    } else {
+      #expect(waited.status == 5)
+      let id = try jobID(inFailure: waited.error)
+      let ended = "wait_ended: job \(id) was submitted, but had not ended by \(Text.time(defaultWaitBound))"
+      #expect(waited.error.contains(ended))
     }
   }
 }
@@ -1149,6 +1150,165 @@ func aWaitWhoseBoundOverflowsHasNoDeadline() throws {
   let longest = try fleet.unsealedJobSpec(expiringAt: Fleet.start, maxRuntimeSeconds: Int64.max - 100)
   #expect(Submit.waitDeadline(of: late) == Int64.max)
   #expect(Submit.waitDeadline(of: longest) == Int64.max)
+}
+
+/// The bound of a job submitted now with a 60 s maximum runtime, under the default runtime grace.
+private let defaultWaitBound = Fleet.start + Int64(JobRequests.jobLifetime) + 480 + 60 + 300
+
+/// A poll interval that passes at once, running the hook for that pause, counted from 1: what happens between one
+/// poll and the next, however many frames the session took to carry them.
+private final class HookedSleeper: Clock {
+  typealias Instant = ContinuousClock.Instant
+
+  private let hooks: [Int: @Sendable () async throws -> Void]
+  private let pauses = Mutex(0)
+
+  init(_ hooks: [Int: @Sendable () async throws -> Void]) { self.hooks = hooks }
+
+  var now: Instant { ContinuousClock.now }
+  var minimumResolution: Duration { .zero }
+
+  func sleep(until deadline: Instant, tolerance: Duration?) async throws {
+    let number = pauses.withLock { count in
+      count += 1
+      return count
+    }
+    try await hooks[number]?()
+  }
+}
+
+/// Moves both clocks on to `time`.
+private func advance(_ scene: CommandScene, to time: Int64) {
+  let step = TimeInterval(time - scene.clock.unixSeconds)
+  scene.clock.advance(by: step)
+  scene.coordinatorClock.advance(by: step)
+}
+
+/// Tunes the coordinator's runtime grace to `seconds`, under the roster of a ``tunableScene()``, in place of the
+/// tuning `previous`, and answers the new one's content hash.
+@discardableResult
+private func tuneRuntimeGrace(
+  _ scene: CommandScene, to seconds: Int64, replacing previous: Data? = nil
+) async throws -> Data {
+  var settings = SchedulingSettings()
+  settings.runtimeGraceSeconds = seconds
+  let tuning = try scene.fleet.tuning(settings, previous: previous, rosterVersion: 4)
+  _ = try await scene.queue.tune(tuning)
+  return try SignedObject(parsing: tuning).contentHash
+}
+
+/// A scene whose roster lets the runtime grace be tuned.
+private func tunableScene() async throws -> CommandScene {
+  let scene = try await CommandScene()
+  try await scene.publish { $0.scheduling = Fleet.schedulingBounds }
+  return scene
+}
+
+/// A worker that starts the job 10 s before its spec expires, heartbeats it running and never reports.
+private final class StalledWorker: Sendable {
+  static let started = Fleet.start + Int64(JobRequests.jobLifetime) - 10
+
+  private let scene: CommandScene
+  private let running = Mutex<[AttemptReference]>([])
+
+  init(_ scene: CommandScene) { self.scene = scene }
+
+  func start() async throws {
+    advance(scene, to: Self.started)
+    let offer = try await scene.start()
+    running.withLock { $0 = [AttemptReference(jobID: offer.jobID, attempt: offer.attempt)] }
+  }
+
+  /// Moves on to `time`, the worker heartbeating as it does, and sweeps.
+  func elapse(to time: Int64) async throws {
+    advance(scene, to: time)
+    _ = try await scene.queue.heartbeat(try scene.fleet.heartbeat(running: running.withLock { $0 }))
+    try await scene.queue.sweep()
+  }
+}
+
+/// The `submit` of a job that runs at most 60 s and is not run again.
+private let stalledSubmission = [
+  "submit", "--wait", "--max-runtime-seconds", "60", "--retry-safety", "side_effects",
+]
+
+/// With the coordinator's grace above the default, --wait goes on past the default's bound, to the time the running
+/// attempt says it settles by, and past that one too when a grace raised meanwhile moves it. `settles_by` is in the
+/// coordinator's time: a client whose clock is `ahead` of it waits that much longer by its own.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [(false, 0), (true, 0), (false, 100)] as [(Bool, TimeInterval)])
+func submitWaitWaitsThroughTheSettlementOfAStalledJob(raised: Bool, ahead: TimeInterval) async throws {
+  let scene = try await tunableScene()
+  let first = try await tuneRuntimeGrace(scene, to: 900)
+  let worker = StalledWorker(scene)
+  // The first second past the runtime and the grace, at which a sweep settles the job, by the coordinator's clock.
+  let settled = StalledWorker.started + 60 + (raised ? 1_800 : 900) + 1
+  let atTheFirstBound = StalledWorker.started + 60 + 900 + 1
+  try await serving(scene) { coordinator in
+    let waited = await scene.run(
+      stalledSubmission, at: coordinator,
+      sleeper: HookedSleeper([
+        1: {
+          try await worker.start()
+          try await worker.elapse(to: defaultWaitBound + 1)
+        },
+        // Still running: past the first `settles_by` when the grace was raised, and short of it otherwise, though
+        // a clock 100 s ahead then reads past it.
+        2: {
+          if raised { try await tuneRuntimeGrace(scene, to: 1_800, replacing: first) }
+          try await worker.elapse(to: raised ? atTheFirstBound + 10 : settled - 50)
+        },
+        3: { try await worker.elapse(to: settled) },
+      ]),
+      clock: AheadClock(scene.clock, by: ahead))
+    #expect(settled > defaultWaitBound + 1)
+    #expect(waited.status == 0, "\(waited.error)")
+    #expect(waited.output.contains("state: outcome_unknown (runtime_exceeded)"), "\(waited.output)")
+    // Nothing but the warning of the clock offset, if the clocks are apart.
+    #expect(waited.error.split(separator: "\n").allSatisfy { $0.hasPrefix("cerebryte: clock_offset: ") })
+    #expect(waited.error.isEmpty == (ahead == 0))
+  }
+}
+
+/// A `settles_by` further off than any grace could put it is ignored: the wait ends at the bound it held.
+@Test(.timeLimit(.minutes(1)))
+func submitWaitIgnoresASettlesByNoGraceCouldGive() async throws {
+  let scene = try await CommandScene()
+  let worker = StalledWorker(scene)
+  try await serving(scene) { coordinator in
+    let waited = await scene.run(
+      stalledSubmission, at: coordinator,
+      sleeper: HookedSleeper([
+        1: {
+          try await worker.start()
+          try scene.coordinatorDatabase.withConnection {
+            try $0.run("UPDATE attempts SET refused_seconds = 1000000")
+          }
+          try await worker.elapse(to: defaultWaitBound + 1)
+        }
+      ]))
+    #expect(waited.status == 5)
+    #expect(waited.error.contains("had not ended by \(Text.time(defaultWaitBound))"), "\(waited.error)")
+  }
+}
+
+/// A job that cannot be read once past the bound ends the wait as one still running does.
+@Test(.timeLimit(.minutes(1)))
+func submitWaitGivesUpWhenTheJobCannotBeReadPastItsBound() async throws {
+  let scene = try await CommandScene()
+  try await serving(scene) { coordinator in
+    let waited = await scene.run(
+      ["submit", "--wait"], at: coordinator,
+      sleeper: HookedSleeper([
+        1: {
+          advance(scene, to: defaultWaitBound + 1)
+          try await scene.set(CommandScene.client, to: .suspended)
+        }
+      ]))
+    #expect(waited.status == 5)
+    #expect(waited.error.contains("wait_ended"), "\(waited.error)")
+  }
 }
 
 /// A maximum runtime near the end of the integers is refused before anything is signed, waited for or not.

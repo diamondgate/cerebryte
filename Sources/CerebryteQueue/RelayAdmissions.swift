@@ -77,6 +77,8 @@ extension JobQueue {
     of held: HeldRelayAdmission, under trust: RosterHolder.Trust
   ) -> RelayAdmissionPublication? {
     let now = self.now
+    // The roster version matters in one moment only: an adoption replaces the roster read here before it drops the
+    // record held, so in between `held` can be the record of the roster before.
     guard let relay = trust.roster.document.relay, held.record.rosterVersion == trust.roster.rosterVersion,
       // Defence in depth, which cannot fail today: the highest epoch seen is the current roster's, loaded or adopted,
       // and the record held names that roster at its epoch.
@@ -266,7 +268,7 @@ extension JobQueue {
   /// At each sweep: the age of the record held, and `relay_admission_stale`, raised once each time the current roster
   /// names a relay and no unexpired record is held for it, and again only after one has been or the relay is gone.
   /// For the clock tolerance after a roster is adopted, a record not yet held is not stale: the vault signs one with
-  /// every roster, and publishes it after the roster.
+  /// every roster, and publishes it after the roster. A clock set back during the wait restarts it, from `now`.
   func sweepRelayAdmission(at now: Int64) {
     if let held = relayAdmission {
       metrics.set(
@@ -280,10 +282,9 @@ extension JobQueue {
       relayAdmissionStaleRaised = false
       return
     }
-    if relayAdmission == nil, let awaitedSince = relayAdmissionAwaitedSince,
-      (0...SignedObjectVerifier.clockTolerance).contains(now - awaitedSince)
-    {
-      return
+    if relayAdmission == nil, let awaitedSince = relayAdmissionAwaitedSince {
+      if now < awaitedSince { relayAdmissionAwaitedSince = now }
+      if now - min(awaitedSince, now) <= SignedObjectVerifier.clockTolerance { return }
     }
     guard !relayAdmissionStaleRaised else { return }
     relayAdmissionStaleRaised = true

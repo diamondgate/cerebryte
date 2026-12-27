@@ -18,7 +18,7 @@ extension DevelopmentFleet {
   /// A new prekey is published once the newest has less than this left, so a token issued now outlives it by far.
   static let prekeyRenewal: Int64 = 86_400
   static let ledgerLimit = 16 << 20
-  /// The ledger, a roster, its checkpoint and a response, base64-encoded.
+  /// The ledger, a roster, its checkpoint, a response and a relay admission record, base64-encoded.
   private static let approvalLimit = 2 * ledgerLimit + 8 << 20
   private static let prekeyObjectLimit = 64 << 10
 
@@ -337,9 +337,12 @@ extension DevelopmentFleet {
 
   /// What `enrollment approve` wrote, by path, to publish in this order.
   struct Approved: Equatable {
+    let requestID: UUID
     let roster: String
     let checkpoint: String
     let response: String
+    /// The relay admission record of the roster, when it names a relay.
+    let relayAdmission: String?
     let rosterVersion: UInt64
     /// Whether this run finished an approval an earlier run decided.
     let resumed: Bool
@@ -353,29 +356,44 @@ extension DevelopmentFleet {
     let roster: Data
     let checkpoint: Data
     let response: Data
+    /// The relay admission record of the roster, when it names a relay. Absent from an approval an earlier version
+    /// kept, which then writes none.
+    let relayAdmission: ApprovedRelayAdmission?
     /// The ledger as the approval left it, encoded.
     let ledger: Data
     /// The record's `request_approved` line.
     let record: [String: String]
 
     func paths(in fleetDirectory: String, resumed: Bool) -> Approved {
-      approvedPaths(requestID: requestID, rosterVersion: rosterVersion, in: fleetDirectory, resumed: resumed)
+      approvedPaths(
+        requestID: requestID, rosterVersion: rosterVersion, relayAdmissionIssuedAt: relayAdmission?.issuedAt,
+        in: fleetDirectory, resumed: resumed)
     }
   }
 
+  /// A relay admission record an approval signed, and the second it was issued at, which names its file.
+  struct ApprovedRelayAdmission: Codable, Equatable {
+    let issuedAt: Int64
+    let object: Data
+  }
+
   private static func approvedPaths(
-    requestID: UUID, rosterVersion: UInt64, in fleetDirectory: String, resumed: Bool
+    requestID: UUID, rosterVersion: UInt64, relayAdmissionIssuedAt: Int64?, in fleetDirectory: String,
+    resumed: Bool
   ) -> Approved {
     Approved(
-      roster: "\(fleetDirectory)/roster-\(rosterVersion).cbo",
+      requestID: requestID, roster: "\(fleetDirectory)/roster-\(rosterVersion).cbo",
       checkpoint: "\(fleetDirectory)/checkpoint-\(rosterVersion).cbo",
       response: "\(fleetDirectory)/enrollment-response-\(requestID.uuidString.lowercased()).cbo",
-      rosterVersion: rosterVersion, resumed: resumed)
+      relayAdmission: relayAdmissionIssuedAt.map {
+        relayAdmissionPath(fleetDirectory: fleetDirectory, rosterVersion: rosterVersion, issuedAt: $0)
+      }, rosterVersion: rosterVersion, resumed: resumed)
   }
 
   /// Approves the pending request `requestID` as its token granted, once `typedWords` are the last two groups the
   /// device shows, and writes the next roster, `roster-<version>.cbo`, its checkpoint, `checkpoint-<version>.cbo`,
-  /// and the response, `enrollment-response-<request id>.cbo`. The words are compared and never kept. A refusal
+  /// and the response, `enrollment-response-<request id>.cbo`; when the roster names a relay, also its relay admission
+  /// record, `relay-admission-<version>-<issued at>.cbo`. The words are compared and never kept. A refusal
   /// writes nothing but the ledger, which counts wrong words.
   ///
   /// The approval is kept whole before any of it is written. If a run stops after that, running this again for the
@@ -415,7 +433,8 @@ extension DevelopmentFleet {
     }
     let version = restored.head.rosterVersion + 1
     let paths = approvedPaths(
-      requestID: requestID, rosterVersion: version, in: fleetDirectory, resumed: false)
+      requestID: requestID, rosterVersion: version, relayAdmissionIssuedAt: nil, in: fleetDirectory,
+      resumed: false)
     for path in [paths.roster, paths.checkpoint, paths.response] where try exists(path) {
       throw DevelopmentFleetError.exists(path)
     }
@@ -425,9 +444,25 @@ extension DevelopmentFleet {
     }
     switch result {
     case .success(let approval):
+      // Adopting the roster drops the record a holder had, so one of it is signed with it. Its file is named by the
+      // second it is issued at, so it is checked only now; nothing of the approval is kept yet.
+      let now = restored.now
+      let relayAdmission = try approval.roster.document.relay.map { _ in
+        ApprovedRelayAdmission(
+          issuedAt: now,
+          object: try signRelayAdmission(
+            of: approval.roster.document, key: try loadKey(fleetDirectory: fleetDirectory), at: now))
+      }
+      if let path = approvedPaths(
+        requestID: requestID, rosterVersion: version, relayAdmissionIssuedAt: relayAdmission?.issuedAt,
+        in: fleetDirectory, resumed: false
+      ).relayAdmission, try exists(path) {
+        throw DevelopmentFleetError.exists(path)
+      }
       let decided = UnfinishedApproval(
         requestID: requestID, rosterVersion: version, roster: approval.roster.encoded,
-        checkpoint: approval.checkpoint, response: approval.response, ledger: try restored.encodedLedger(),
+        checkpoint: approval.checkpoint, response: approval.response, relayAdmission: relayAdmission,
+        ledger: try restored.encodedLedger(),
         record: restored.recordLine(
           "request_approved", ["request_id": id, "id": pending.claim.id, "roster_version": "\(version)"]))
       let encoder = JSONEncoder()
@@ -441,8 +476,9 @@ extension DevelopmentFleet {
     }
   }
 
-  /// Each step of writing out `decided`, in order: the roster, the checkpoint, the response, the ledger, the record,
-  /// then the end of the unfinished approval. Each may be run again after a stop: a file already written as decided
+  /// Each step of writing out `decided`, in order: the roster, the checkpoint, the relay admission record if any,
+  /// the response, the ledger, the record line, then the end of the unfinished approval. Each may be run again after
+  /// a stop: a file already written as decided
   /// is kept, one written otherwise refused. The record line is marked `resumed` when a later run writes it.
   static func approvalSteps(
     _ decided: UnfinishedApproval, in fleetDirectory: String, resumed: Bool
@@ -452,9 +488,14 @@ extension DevelopmentFleet {
     if resumed { line["resumed"] = "true" }
     let record = line
     let approvalPath = "\(fleetDirectory)/\(approvalFileName)"
+    var relayAdmission: [() throws -> Void] = []
+    if let record = decided.relayAdmission, let path = paths.relayAdmission {
+      relayAdmission = [{ try writeOnce(record.object, to: path) }]
+    }
     return [
       { try writeOnce(decided.roster, to: paths.roster) },
       { try writeOnce(decided.checkpoint, to: paths.checkpoint) },
+    ] + relayAdmission + [
       { try writeOnce(decided.response, to: paths.response) },
       { try replaceOwnerOnly("\(fleetDirectory)/\(ledgerFileName)", with: decided.ledger) },
       { try appendRecord(record, in: fleetDirectory) },
