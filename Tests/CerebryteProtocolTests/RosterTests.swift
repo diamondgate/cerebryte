@@ -977,19 +977,24 @@ func malformedRelayRecordsAreRefused(relay: String, expected: RosterRejection) t
 }
 
 /// Which uses each kind may carry, beside a relay record: the fixture's vault node (0), console (1), worker node (2)
-/// and operator device (3), the device given another kind where `kind` says so.
+/// and operator device (3), the device given another kind where `kind` says so. The worker holds no
+/// `node.model.serve`, and may still be marked `serve`.
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
     (2, nil, [RelayUse.route, .push], true), (2, nil, [.route], true), (2, nil, [.push], true),
     (2, nil, [.client], false), (2, nil, [.client, .route, .push], false),
+    (2, nil, [.serve], true), (2, nil, [.route, .push, .serve], true), (2, nil, [.client, .serve], false),
     (0, nil, [.push], true), (0, nil, [.route], false), (0, nil, [.route, .push], false),
-    (0, nil, [.client], false),
+    (0, nil, [.client], false), (0, nil, [.serve], false), (0, nil, [.push, .serve], false),
     (1, nil, [.client], false), (1, nil, [.route], false), (1, nil, [.push], false),
-    (3, nil, [.client], true), (3, nil, [.route], false), (3, nil, [.push], false),
+    (1, nil, [.serve], false),
+    (3, nil, [.client], true), (3, nil, [.route], false), (3, nil, [.push], false), (3, nil, [.serve], false),
     (3, IdentityKind.clientDevice, [.client], true), (3, .clientDevice, [.route], false),
     (3, .clientDevice, [.push], false), (3, .clientDevice, [.client, .push], false),
+    (3, .clientDevice, [.serve], false), (3, .clientDevice, [.client, .serve], false),
     (3, .agent, [.client], false), (3, .agent, [.route], false), (3, .agent, [.push], false),
+    (3, .agent, [.serve], false),
   ] as [(Int, IdentityKind?, [RelayUse], Bool)])
 func relayUsesFollowTheIdentitysKind(index: Int, kind: IdentityKind?, uses: [RelayUse], accepted: Bool) throws
 {
@@ -1005,13 +1010,13 @@ func relayUsesFollowTheIdentitysKind(index: Int, kind: IdentityKind?, uses: [Rel
   }
 }
 
-/// A mark lists each use at most once, in the order client, route, push, and is never empty, even beside a relay
-/// record.
+/// A mark lists each use at most once, in the order client, route, push, serve, and is never empty, even beside a
+/// relay record.
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
     [RelayUse](), [.push, .route], [.route, .route], [.push, .push], [.route, .push, .push],
-    [.push, .route, .push],
+    [.push, .route, .push], [.serve, .push], [.serve, .route], [.serve, .serve], [.route, .serve, .push],
   ])
 func relayUsesAreOrderedUniqueAndNeverEmpty(uses: [RelayUse]) throws {
   let fleet = try RosterFixture()
@@ -1026,6 +1031,7 @@ func relayUsesAreOrderedUniqueAndNeverEmpty(uses: [RelayUse]) throws {
   .timeLimit(.minutes(1)),
   arguments: [
     ("null", RosterRejection.unknownField), (#"["relay"]"#, .malformedBody), (#"["Route"]"#, .malformedBody),
+    (#"["Serve"]"#, .malformedBody),
     (#"["route",null]"#, .malformedBody), (#"[1]"#, .malformedBody), (#""route""#, .malformedBody),
     (#"{"route":true}"#, .malformedBody),
   ])
@@ -1218,6 +1224,20 @@ func relayMarksAreCountedToTheAdmissionLimit(lastMarked index: Int) throws {
   #expect(throws: RosterRejection.invalidRelayUse, "\(index)") { try verifyGenesis(genesis, fleet) }
   genesis.identities[index].relay = nil
   #expect(try verifyGenesis(genesis, fleet).document == genesis)
+}
+
+/// A `serve` mark counts to the limit like any other, though no admission record lists it.
+@Test(.timeLimit(.minutes(1))) func aServeMarkCountsToTheAdmissionLimit() throws {
+  let fleet = try RosterFixture()
+  var genesis = try markedGenesis(fleet, devices: 253)
+  genesis.identities[2].relay = [.serve]
+  #expect(try verifyGenesis(genesis, fleet).document == genesis)
+  var gateway = try markedDevice(253)
+  gateway.kind = .node
+  gateway.capacityCaps = CapacityCaps(memoryBytes: 64 << 30, cpuMillis: 16_000)
+  gateway.relay = [.serve]
+  genesis.identities.append(gateway)
+  #expect(throws: RosterRejection.invalidRelayUse) { try verifyGenesis(genesis, fleet) }
 }
 
 /// Every marked identity counts, whatever its status or expiry, so whether a roster passes never depends on when it

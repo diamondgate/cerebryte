@@ -319,6 +319,9 @@ public struct RosterIdentity: Codable, Equatable, Sendable {
 /// once, in the order of these cases.
 public enum RelayUse: String, Codable, CaseIterable, Sendable {
   case client, route, push
+  /// Answering model requests that arrive through the relay: the coordinator forwards a hello that came through the
+  /// relay only to a responder marked so. Never in an admission record, since a gateway never signs in to a relay.
+  case serve
 }
 
 /// The most of each resource the coordinator assumes a node has, whatever it reports. Memory and CPU are

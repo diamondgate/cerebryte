@@ -15,11 +15,13 @@ public enum RelayAdmission {
   public static func audience(relayID: String) -> String { "relay:\(relayID)" }
 
   /// The body a record issued at `issuedAt` (Unix seconds) carries for `roster`: every identity with a relay mark
-  /// that is active and not past its expiry at that time, as its id, identity key and mark, sorted by id bytes. Empty
-  /// when there is none.
+  /// that is active and not past its expiry at that time, as its id, identity key and mark without `serve`, sorted by
+  /// id bytes. An identity marked `serve` alone is not listed. Empty when there is none.
   public static func projection(of roster: RosterDocument, at issuedAt: Int64) -> Body {
     let identities = roster.identities.compactMap { identity -> Entry? in
-      guard let uses = identity.relay, identity.isActive(at: issuedAt) else { return nil }
+      guard let mark = identity.relay, identity.isActive(at: issuedAt) else { return nil }
+      let uses = mark.filter(\.isAdmitted)
+      guard !uses.isEmpty else { return nil }
       return Entry(id: identity.id, identityKey: identity.identityKey.publicKey, uses: uses)
     }
     return Body(identities: identities.sorted { $0.id.utf8.lexicographicallyPrecedes($1.id.utf8) })
@@ -38,7 +40,7 @@ public enum RelayAdmission {
     public var id: String
     /// The bare RFC 10073 composite public key, 2017 bytes, without the roster's protection record.
     public var identityKey: Data
-    /// The identity's relay mark, as the roster has it.
+    /// The identity's relay mark, as the roster has it, without `serve`.
     public var uses: [RelayUse]
 
     public init(id: String, identityKey: Data, uses: [RelayUse]) {
@@ -53,6 +55,12 @@ public enum RelayAdmission {
       case uses
     }
   }
+}
+
+extension RelayUse {
+  /// Whether a relay admits an identity for this use: every use but `serve`. A gateway never signs in to a relay;
+  /// the coordinator alone reads `serve`, from its own roster.
+  fileprivate var isAdmitted: Bool { self != .serve }
 }
 
 /// Why a relay admission was refused. ``reason`` is a stable string suitable as a metric label.
@@ -82,7 +90,7 @@ public enum RelayAdmissionRejection: Error, Equatable, Sendable {
   case identitiesNotSorted
   /// An entry's `identity_key` is not a composite public key.
   case malformedKey
-  /// An entry's `uses` is empty, out of order or repeats a use.
+  /// An entry's `uses` is empty, out of order, repeats a use or lists `serve`.
   case invalidRelayUse
   /// The record names an older roster than the holder's current one, whatever else it fails once its signatures
   /// verified.
@@ -379,7 +387,9 @@ public struct RelayAdmissionVerifier: Sendable {
       guard (try? CompositePublicKey(rawRepresentation: entry.identityKey)) != nil else {
         throw .malformedKey
       }
-      guard !entry.uses.isEmpty, entry.uses == RelayUse.allCases.filter(entry.uses.contains) else {
+      guard !entry.uses.isEmpty, entry.uses.allSatisfy(\.isAdmitted),
+        entry.uses == RelayUse.allCases.filter(entry.uses.contains)
+      else {
         throw .invalidRelayUse
       }
     }
