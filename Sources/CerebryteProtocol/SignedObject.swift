@@ -72,6 +72,8 @@ public struct ObjectType: Hashable, Sendable {
   public static let clockReset = ObjectType(unchecked: "clock-reset")
   /// The vault's list of the identities the fleet's relay admits (docs/spec/relay.md, "Admission").
   public static let relayAdmission = ObjectType(unchecked: "relay-admission")
+  /// A model gateway's first message on the link it dials to the coordinator (docs/spec/link.md, "The sign-in").
+  public static let gatewaySignIn = ObjectType(unchecked: "gateway-sign-in")
 
   /// Composite signature context for this type under a protocol major version (docs/spec/signed-object.md).
   /// The `object/` namespace leaves room for other kinds of signature later.

@@ -35,6 +35,11 @@ let everyRelayAdmissionRejection: [RelayAdmissionRejection] = [
   .staleAdmission,
 ]
 
+let everyGatewaySignInRejection: [GatewaySignInRejection] = [
+  .object(.expired), .signersNotAuthorized, .bodyTooLarge, .body(.malformedBody), .invalidBody,
+  .wrongIdentityKind, .vaultNodeServes, .permissionDenied(.permissionNotGranted),
+]
+
 let everyClockResetRejection: [ClockResetRejection] = [
   .object(.expired), .trustModeMismatch, .signersNotAuthorized, .body(.malformedBody), .invalidBody,
 ]
@@ -285,5 +290,18 @@ func caseName(_ value: SessionRejection) -> String {
   case .keyGenerationFailed: "keyGenerationFailed"
   case .signingFailed: "signingFailed"
   case .sealingFailed: "sealingFailed"
+  }
+}
+
+func caseName(_ value: GatewaySignInRejection) -> String {
+  switch value {
+  case .object: "object"
+  case .signersNotAuthorized: "signersNotAuthorized"
+  case .bodyTooLarge: "bodyTooLarge"
+  case .body: "body"
+  case .invalidBody: "invalidBody"
+  case .wrongIdentityKind: "wrongIdentityKind"
+  case .vaultNodeServes: "vaultNodeServes"
+  case .permissionDenied: "permissionDenied"
   }
 }

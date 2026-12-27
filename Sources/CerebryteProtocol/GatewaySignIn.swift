@@ -1,0 +1,161 @@
+import Foundation
+
+/// The `gateway-sign-in` object (docs/spec/link.md, "The sign-in"): a model gateway's first message on the link it
+/// dials to the coordinator, signed with its identity key. It says which identity holds the link, never authority:
+/// every routed message the link then carries authenticates itself, and the coordinator acts on nothing else.
+public enum GatewaySignIn {
+  /// The audience every sign-in names.
+  public static let audience = "coordinator"
+  /// Expiry minus issued-at, at most.
+  public static let maximumLifetime: Int64 = 120
+  /// Bytes of the body, at most: room for its one member many times over.
+  public static let maximumBodySize = 1 << 10
+  /// The one service a gateway signs in for, whose permission is `node.model.serve`.
+  public static let modelService = "model"
+
+  /// The body: strict I-JSON with exactly this member.
+  public struct Body: Codable, Equatable, Sendable {
+    /// The service the link serves: ``GatewaySignIn/modelService``.
+    public var service: String
+
+    public init(service: String) { self.service = service }
+  }
+}
+
+/// Why a gateway sign-in was refused. ``reason`` is a stable string suitable as a metric label.
+public enum GatewaySignInRejection: Error, Equatable, Sendable {
+  /// The signed object itself failed verification.
+  case object(SignedObjectRejection)
+  /// It carries a presence signature: a sign-in is signed with the identity key alone.
+  case signersNotAuthorized
+  /// The body is over ``GatewaySignIn/maximumBodySize``.
+  case bodyTooLarge
+  /// The body is not strict I-JSON for a sign-in.
+  case body(StrictJSONBodyError)
+  /// `service` is not ``GatewaySignIn/modelService``.
+  case invalidBody
+  /// The signer is not a `node`.
+  case wrongIdentityKind
+  /// The signer is named in `vault_nodes`. A roster that grants such an identity `node.model.serve` is refused at
+  /// load; this holds whatever the roster grants.
+  case vaultNodeServes
+  /// The signer does not hold the service's permission now; the reason is the evaluator's.
+  case permissionDenied(AuthorizationDenial)
+
+  public var reason: String {
+    switch self {
+    case .object(let rejection): rejection.rawValue
+    case .signersNotAuthorized: "signers_not_authorized"
+    case .bodyTooLarge: "body_too_large"
+    case .body(let error): error.rawValue
+    case .invalidBody: "invalid_body"
+    case .wrongIdentityKind: "wrong_identity_kind"
+    case .vaultNodeServes: "vault_node_serves"
+    case .permissionDenied(let denial): denial.rawValue
+    }
+  }
+}
+
+/// A sign-in that passed verification and was recorded against replay: ``signer`` may hold the link.
+public struct VerifiedGatewaySignIn: Equatable, Sendable {
+  /// The gateway's roster id.
+  public let signer: String
+  /// The epoch the sign-in was signed under.
+  public let epoch: UInt64
+  /// With the signer, names the sign-in.
+  public let uniqueID: UUID
+  /// Callers log it on every acceptance.
+  public let acceptedUnderDevelopmentKey: Bool
+}
+
+/// A sign-in that passed every check but is not yet recorded against replay. Only the verifier that checked it can
+/// commit it.
+public struct CheckedGatewaySignIn: Sendable {
+  fileprivate let pending: VerifiedGatewaySignIn
+  fileprivate let checked: CheckedObject
+  fileprivate let verifier: SignedObjectVerifier
+  fileprivate let checkedBy: GatewaySignInVerifierInstance
+
+  public var object: SignedObject { checked.object }
+}
+
+private final class GatewaySignInVerifierInstance: Sendable {}
+
+/// Verifies gateway sign-ins against the listener's current roster (docs/spec/link.md, "The sign-in"), in this order:
+/// every signed-object check, replay included; the identity key alone; the body; then the signer: a node, not a vault
+/// node, holding the service's permission now. A copy the replay store holds is refused as
+/// ``SignedObjectRejection/replayed``: a sign-in is never answered as a repeat.
+public struct GatewaySignInVerifier: Sendable {
+  private let clock: any VerifyingClock
+  private let replayStore: any ReplayStore
+  private let instance = GatewaySignInVerifierInstance()
+
+  public init(clock: any VerifyingClock, replayStore: any ReplayStore) {
+    self.clock = clock
+    self.replayStore = replayStore
+  }
+
+  /// Every check of `encoded` against `current`, recording nothing.
+  ///
+  /// - Parameter highestEpochSeen: raise it only from vault-signed rosters, never from other objects.
+  public func check(
+    _ encoded: Data, current: VerifiedRoster, highestEpochSeen: UInt64
+  ) throws(GatewaySignInRejection) -> CheckedGatewaySignIn {
+    let verifier = SignedObjectVerifier(
+      policy: VerifierPolicy(
+        fleetID: current.document.fleetID, audiences: [GatewaySignIn.audience],
+        minimumSuite: SignatureSuite(rawValue: current.document.minimumSuite),
+        maximumLifetimes: [.gatewaySignIn: GatewaySignIn.maximumLifetime]),
+      clock: clock, replayStore: replayStore)
+    let checked: CheckedObject
+    do {
+      checked = try verifier.check(
+        encoded, expecting: .gatewaySignIn, signers: current, highestEpochSeen: highestEpochSeen)
+    } catch {
+      throw .object(error)
+    }
+    let header = checked.object.header
+    // A roster resolves roster keys alone, so a signer that verified is a roster identity.
+    guard header.presenceSigner == nil, case .rosterKey(let signer) = header.signer,
+      let identity = current.document.identities.first(where: { $0.id == signer })
+    else { throw .signersNotAuthorized }
+    guard try Self.decode(checked.object.body).service == GatewaySignIn.modelService else {
+      throw .invalidBody
+    }
+    guard identity.kind == .node else { throw .wrongIdentityKind }
+    guard !current.document.vaultNodes.contains(signer) else { throw .vaultNodeServes }
+    if case .denied(let denial) = GrantEvaluator(roster: current).holds(
+      .nodeModelServe, by: signer, evidence: AuthorizationEvidence(checked), at: wholeSeconds(clock.now()))
+    {
+      throw .permissionDenied(denial)
+    }
+    return CheckedGatewaySignIn(
+      pending: VerifiedGatewaySignIn(
+        signer: signer, epoch: header.epoch, uniqueID: header.uniqueID,
+        acceptedUnderDevelopmentKey: checked.acceptedUnderDevelopmentKey),
+      checked: checked, verifier: verifier, checkedBy: instance)
+  }
+
+  /// Records a checked sign-in against replay in the verifier's replay store. A copy committed first refuses this one
+  /// as ``SignedObjectRejection/replayed``.
+  public func commit(_ checked: CheckedGatewaySignIn) throws(GatewaySignInRejection) -> VerifiedGatewaySignIn
+  {
+    guard checked.checkedBy === instance else { throw .object(.checkedByAnotherVerifier) }
+    do {
+      _ = try checked.verifier.commit(checked.checked)
+    } catch {
+      throw .object(error)
+    }
+    return checked.pending
+  }
+
+  /// The size, then strict I-JSON.
+  private static func decode(_ encoded: Data) throws(GatewaySignInRejection) -> GatewaySignIn.Body {
+    guard encoded.count <= GatewaySignIn.maximumBodySize else { throw .bodyTooLarge }
+    do {
+      return try StrictJSONBody.decode(GatewaySignIn.Body.self, from: encoded)
+    } catch {
+      throw .body(error)
+    }
+  }
+}
