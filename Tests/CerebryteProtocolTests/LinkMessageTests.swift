@@ -1,0 +1,95 @@
+import CerebryteProtocol
+import Foundation
+import Testing
+
+// The link message codec's encoding side and the outcome of each refusal. Decoding is pinned by the vectors in
+// LinkFrameVectorTests.swift.
+
+private let sessionID = Data(repeating: 0xA5, count: 16)
+
+@Test(.timeLimit(.minutes(1))) func linkMessageRefusesToEncodeWhatItWouldNotDecode() {
+  #expect(throws: LinkMessageError.zeroRequestID) { try LinkMessage.ping(requestID: 0, .ask).encoded() }
+  #expect(throws: LinkMessageError.zeroRequestID) {
+    try LinkMessage.hello(requestID: 0, origin: .direct, sessionHello: Data()).encoded()
+  }
+  #expect(throws: LinkMessageError.zeroRequestID) {
+    try LinkMessage.ended(requestID: 0, sessionID: sessionID, reason: "idle").encoded()
+  }
+  for reason in ["", "peer closed", "caf\u{e9}", String(repeating: "z", count: 256)] {
+    #expect(throws: LinkMessageError.invalidReason, "\(reason)") {
+      try LinkMessage.ended(requestID: 1, sessionID: sessionID, reason: reason).encoded()
+    }
+  }
+  for count in [0, 15, 17] {
+    #expect(throws: LinkMessageError.payloadLength, "\(count)") {
+      try LinkMessage.ended(requestID: 1, sessionID: Data(count: count), reason: "idle").encoded()
+    }
+  }
+  let room = LinkMessage.maximumCount - LinkMessage.headerCount
+  #expect(throws: LinkMessageError.tooLarge) {
+    try LinkMessage.frame(requestID: 1, Data(count: room + 1)).encoded()
+  }
+  #expect(throws: LinkMessageError.tooLarge) { try LinkMessage.signIn(Data(count: room + 1)).encoded() }
+}
+
+@Test(.timeLimit(.minutes(1))) func linkMessageSizeIsTheHeaderAFrameAndItsMargin() throws {
+  #expect(LinkMessage.maximumCount == 9 + 4_194_304 + 65_536)
+  let room = LinkMessage.maximumCount - LinkMessage.headerCount
+  #expect(try LinkMessage.frame(requestID: 1, Data(count: room)).encoded().count == LinkMessage.maximumCount)
+}
+
+@Test(.timeLimit(.minutes(1))) func linkMessageRefusalsCloseOrRefuseAsSpecified() {
+  #expect(LinkMessageError.tooLarge.outcome == .close(.tooLarge))
+  for error: LinkMessageError in [
+    .shortHeader, .unknownKind, .signInRequestID, .zeroRequestID, .payloadLength, .unknownPingFlag,
+    .truncatedReason, .invalidReason, .trailingBytes,
+  ] {
+    #expect(error.outcome == .close(.protocolError), "\(error)")
+  }
+  #expect(LinkMessageError.unknownOrigin(requestID: 9).outcome == .refusedInAccept(requestID: 9, status: 400))
+  #expect(LinkCloseCode.allCases.map(\.rawValue) == [1000, 1002, 1003, 1008, 1009])
+}
+
+/// Bytes written out by hand, so an encoder and decoder that agreed on a wrong layout would still fail.
+@Test(.timeLimit(.minutes(1))) func linkMessageLayoutIsBigEndianAndInOrder() throws {
+  let id: [UInt8] = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]
+  let ended = Data([5] + id) + sessionID + Data([4]) + Data("idle".utf8)
+  let message = LinkMessage.ended(requestID: 0x0102_0304_0506_0708, sessionID: sessionID, reason: "idle")
+  #expect(try message.encoded() == ended)
+  #expect(try LinkMessage(decoding: ended, sentBy: .dialer) == message)
+  let hello = Data([1] + id + [2]) + Data("h".utf8)
+  #expect(
+    try LinkMessage(decoding: hello, sentBy: .listener)
+      == .hello(requestID: 0x0102_0304_0506_0708, origin: .relay, sessionHello: Data("h".utf8)))
+  let answer = Data([4] + id + [0x01, 0x93]) + Data("p".utf8)
+  #expect(
+    try LinkMessage(decoding: answer, sentBy: .dialer)
+      == .answer(requestID: 0x0102_0304_0506_0708, LinkReply(status: 403, body: Data("p".utf8))))
+  #expect(try LinkMessage.ping(requestID: 0x0102_0304_0506_0708, .echo).encoded() == Data([6] + id + [1]))
+}
+
+@Test(.timeLimit(.minutes(1))) func linkMessageKindZeroReadsByItsSender() throws {
+  let bytes = Data([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 200])
+  #expect(try LinkMessage(decoding: bytes, sentBy: .dialer) == .signIn(Data([0, 200])))
+  #expect(
+    try LinkMessage(decoding: bytes, sentBy: .listener) == .signInAnswer(LinkReply(status: 200, body: Data()))
+  )
+}
+
+@Test(.timeLimit(.minutes(1))) func linkMessageKeepsAnUnknownEndReason() throws {
+  let message = LinkMessage.ended(requestID: 3, sessionID: sessionID, reason: "a_later_reason")
+  let decoded = try LinkMessage(decoding: try message.encoded(), sentBy: .listener)
+  #expect(decoded == message)
+  guard case .ended(_, _, let reason) = decoded else { return }
+  #expect(LinkEndReason(rawValue: reason) == nil)
+}
+
+@Test(.timeLimit(.minutes(1))) func linkConstantsAreTheDecidedValues() {
+  #expect(Link.gatewayPath == "/gateway/link")
+  #expect(Link.subprotocol == "cerebryte-link.v1")
+  #expect(Link.pingAfterSeconds == 20)
+  #expect(Link.silenceLimitSeconds == 60)
+  #expect(Link.defaultExchangesInFlight == 64)
+  #expect(Link.exchangesInFlightRange == 8...1_024)
+  #expect(Link.exchangesInFlightRange.contains(Link.defaultExchangesInFlight))
+}
