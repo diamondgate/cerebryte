@@ -45,13 +45,15 @@ public enum SessionResponderChoice: Equatable, Sendable {
   /// The coordinator, by the responder hint it answers, holding `node.route`.
   case coordinator
   /// The node with roster id `id`, named by the caller, holding the permission of `service`: no hint is asked for.
-  case serving(ResponderService, id: String)
+  /// The client refuses a node whose roster id is `coordinator` as ``ClientFailure/responderNotServing(_:)``
+  /// before it sends anything, as that hello's audience would be the coordinator's own.
+  case serving(RoutedService, id: String)
 
   /// The service the client's sessions open.
   var service: ResponderService {
     switch self {
     case .coordinator: .coordinator
-    case .serving(let service, _): service
+    case .serving(let service, _): service.service
     }
   }
 }
@@ -290,7 +292,9 @@ public actor SessionClient {
       current = opened
       return opened
     } catch {
-      logger.info("session_refused", metadata: ["reason": "\(error.reason)"])
+      logger.info(
+        "session_refused",
+        metadata: ["service": "\(responderChoice.service.rawValue)", "reason": "\(error.reason)"])
       throw error
     }
   }
@@ -414,7 +418,10 @@ public actor SessionClient {
       case .answer(let named): id = named.id
       case .refused(let problem): throw .refused(problem)
       }
-    case .serving(_, let named): id = named
+    case .serving(_, let named):
+      // Its hello would be addressed to the coordinator's own audience.
+      guard named != SessionHandshake.audience else { throw .responderNotServing(named) }
+      id = named
     }
     var checked = held
     if !holdsService(id, under: held) {
@@ -564,7 +571,10 @@ public actor SessionClient {
     guard await !isEnded(sending: close), !Task.isCancelled else { return }
     logger.warning(
       "session_close_unconfirmed",
-      metadata: ["session_id": "\(session.sessionID)", "responder": "\(session.responder)"])
+      metadata: [
+        "session_id": "\(session.sessionID)", "responder": "\(session.responder)",
+        "service": "\(responderChoice.service.rawValue)",
+      ])
   }
 
   /// Whether the coordinator said the session ended once `close` was sent, as ``isEnded(sending:through:retries:)``

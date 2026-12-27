@@ -1500,3 +1500,76 @@ private let toTheGateway = SessionResponderChoice.serving(.model, id: ClientFlee
   #expect(connected.coordinator.hellos.count == 1)
   #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["responder_not_serving"])
 }
+
+/// A client for a routed service refuses a node whose roster id is `coordinator` before it sends anything, even one
+/// its roster lists as serving, as under development trust one node may both route and serve: the hello's audience
+/// would be the coordinator's own. It asks for no hint and no roster.
+@Test(.timeLimit(.minutes(1))) func theClientRefusesARoutedServiceWithANodeNamedCoordinator() async throws {
+  let scene = try ClientFleet()
+  #expect(scene.fleet.trust == .development)
+  let key = try SoftwareCompositeSigningKey().publicKey.rawRepresentation
+  let version3 = try scene.successor(of: scene.roster) { document in
+    document.roles.append(
+      RosterRole(
+        name: "model-gateway", builtin: true,
+        grants: ["node.model.serve", "node.heartbeat", "roster.read"].map {
+          Grant(permission: $0, scope: GrantScope(), condition: .none)
+        }))
+    document.identities.append(
+      RosterIdentity(
+        id: SessionHandshake.audience, kind: .node, owner: "operator",
+        identityKey: RosterPublicKey(
+          publicKey: key, protection: KeyProtection(mldsa: .hardware, ecdsa: .hardware)),
+        presenceKey: nil, deviceClass: "mac", labels: [],
+        bindings: ["coordinator", "model-gateway"].map { RoleBinding(role: $0, scope: nil, expires: nil) },
+        status: .active, expires: nil, capacityCaps: Fleet.defaultCaps))
+  }
+  let evaluator = GrantEvaluator(roster: version3)
+  for permission in [Permission.nodeRoute, .nodeModelServe] {
+    #expect(
+      evaluator.holds(permission, by: SessionHandshake.audience, evidence: .none, at: scene.clock.unixSeconds)
+        == .allowed)
+  }
+  let connected = try Connected(
+    scene: scene, coordinatorRoster: version3, responder: .serving(.model, id: SessionHandshake.audience))
+  try connected.roster.receive(
+    DeliveredRosters(
+      rosters: [version3.encoded], rosterVersion: 3, checkpoint: try scene.fleet.checkpoint(of: version3)))
+  await #expect(throws: ClientFailure.responderNotServing(SessionHandshake.audience)) {
+    try await connected.client.send(listing)
+  }
+  #expect(connected.coordinator.hellos.isEmpty)
+  #expect(connected.coordinator.hints == 0)
+  #expect(connected.coordinator.directory.directoryRequests.isEmpty)
+  let refused = try #require(connected.log.entries("session_refused").first)
+  #expect(refused.metadata["reason"] == "responder_not_serving")
+  #expect(refused.metadata["service"] == "model")
+}
+
+/// A routed session's `close` is sent again when no answer comes back, as the coordinator's is; given up on, it is
+/// logged `session_close_unconfirmed` naming the gateway and the service.
+@Test(.timeLimit(.minutes(1)), arguments: [2, 4]) func aRoutedSessionsCloseIsSentAgain(lost: Int) async throws
+{
+  let scene = try ClientFleet()
+  let version3 = try scene.servingGateway(of: scene.roster)
+  let connected = try Connected(
+    scene: scene, coordinatorRoster: version3, maximumAgeSeconds: 3_600, responder: toTheGateway)
+  #expect(try await connected.client.send(listing).status == 200)
+  connected.monotonic.advance(by: .seconds(3_571))
+  connected.coordinator.state.withLock { $0.closesLost = lost }
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.hellos.map(\.header.audience) == [ClientFleet.gateway, ClientFleet.gateway])
+  #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["expiring"])
+  let unconfirmed = connected.log.entries("session_close_unconfirmed")
+  if lost <= Int(SessionClient.defaultCloseRetries) {
+    #expect(connected.coordinator.closes == 1)
+    #expect(connected.coordinator.openAtHello == [false, false])
+    #expect(unconfirmed.isEmpty)
+  } else {
+    #expect(connected.coordinator.closes == 0)
+    #expect(connected.coordinator.openAtHello == [false, true])
+    #expect(unconfirmed.count == 1)
+    #expect(unconfirmed.first?.metadata["responder"] == "\(ClientFleet.gateway)")
+    #expect(unconfirmed.first?.metadata["service"] == "model")
+  }
+}
