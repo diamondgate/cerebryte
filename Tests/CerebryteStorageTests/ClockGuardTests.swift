@@ -631,6 +631,58 @@ func cyclesOfAStepUndoneInPartAreCaughtAcrossARestart(whileSettling: Bool) throw
   #expect(node.now == Fleet.start + 24)
 }
 
+/// An undo back below the mark charges nothing, and credits nothing either, however long it took: a 4 s creep, a
+/// step, and an undo 3 s below the mark leave the bucket at 4 s, less what drained, so a creep back to the mark and
+/// 1.5 s past it are caught, guarded time leading by the first creep alone.
+@Test(.timeLimit(.minutes(1)), arguments: [0, 2] as [Int64])
+func anUndoBelowTheMarkCreditsTheBucketNothing(pause: Int64) throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  node.pass(10)
+  node.step(4)
+  node.step(10)
+  #expect(node.state == .unconfirmed)
+  // Time passes before the undo's reading, the undo's own monotonic time.
+  node.system.advance(by: TimeInterval(pause))
+  node.boot.advance(by: .seconds(pause))
+  node.monotonic.advance(by: .seconds(pause))
+  node.step(-13)
+  node.step(3 - pause)
+  #expect(node.state == .ok)
+  node.step(seconds: 1.5)
+  #expect(node.state == .unconfirmed)
+  #expect(try node.clockGuard.checkpoint().contains { $0.kind == .driftDetected })
+  #expect(node.now == Fleet.start + 14)
+}
+
+/// An undo is charged its advance past the mark when the mark is ahead of the old timeline. A step taken while
+/// `holding`, 4 s behind the mark, and undone to 4.5 s past it charges 4.5 s, not the 8.5 s it is past the system
+/// clock's old path. After a creep is caught, an undo to 1 s past the timeline without the creep, 2 s short of the
+/// mark, charges nothing: the bucket stays at the 6 s that caught it.
+@Test(.timeLimit(.minutes(1))) func anUndoIsChargedPastTheLaterOfTheOldTimelineAndTheMark() throws {
+  do {
+    let directory = try TemporaryDirectory()
+    let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+    node.pass(10)
+    node.step(seconds: -4)
+    #expect(node.state == .holding)
+    node.step(10)
+    #expect(node.state == .unconfirmed)
+    node.step(seconds: -1.5)
+    #expect(node.state == .ok)
+    #expect(try node.clockGuard.checkpoint().allSatisfy { $0.kind != .driftDetected })
+    #expect(guardedSeconds(node) == 14.5)
+  }
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  node.pass(10)
+  node.step(3)
+  node.step(3)
+  #expect(try node.clockGuard.checkpoint().filter { $0.kind == .driftDetected }.map(\.seconds) == [6])
+  node.step(-5)
+  #expect(try node.clockGuard.checkpoint().filter { $0.kind == .driftDetected }.map(\.seconds) == [6])
+}
+
 /// A step undone in full charges the bucket at most what its readings may mismeasure, under one spread: a creeping
 /// step that leaves the bucket under the limit after it is not caught.
 @Test(
