@@ -274,6 +274,11 @@ func aStepWhileStoppedIsSeenThoughTheStartsBootReadStalls(stallSeconds: Int64) t
 
 // MARK: - Judging within a sample's spread
 
+/// Guarded time, to the fraction of a second, as seconds past `Fleet.start`: read with a reading of the clocks.
+private func guardedSeconds(_ node: GuardedNode) -> TimeInterval {
+  node.clockGuard.clock.now().timeIntervalSince1970 - TimeInterval(Fleet.start)
+}
+
 /// A node with the least backwards limit, 1 s, and the widest spread limit, 250 ms.
 private func wideNode(_ directory: TemporaryDirectory) throws -> GuardedNode {
   try GuardedNode(
@@ -359,7 +364,43 @@ func aStepIsSeenThoughStallsWithinTheSpreadSwingFromAheadToBehind() throws {
   _ = node.clockGuard.clock.now()
   node.reads.stall([.milliseconds(250)], .afterReading)
   #expect(node.state == .unconfirmed)
+  // On the old timeline: the baseline's 10.25 s, read 0.125 s after its sample's midpoint, plus the 0.75 s since.
+  #expect(guardedSeconds(node) == 10.875)
+  #expect(node.state == .unconfirmed)
   #expect(try node.clockGuard.checkpoint().map(\.kind).contains(.steppedForward))
+}
+
+/// A step the guard sees only once each reading's uncertainty is counted is not undone by the very next reading: the
+/// old timeline it measures from is as uncertain as the baseline it was taken from, but the mark it must stand the
+/// limit past is not. Guarded time stays on the old timeline, at the monotonic clock's pace, whose start is the
+/// baseline's midpoint.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (1, 250, 1.0), (5, 10, 5.001), (5, 10, 5.004),
+  ] as [(Int64, Int64, TimeInterval)])
+func aStepSeenWithTheBaselinesUncertaintyIsNotUndoneByTheNextReading(
+  limit: Int64, spread: Int64, step: TimeInterval
+) throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(
+    in: directory, system: ManualClock(Fleet.start),
+    settings: clockSettings(limit: limit, settle: 120, spread: spread))
+  node.pass(10)
+  node.reads.stall([.milliseconds(spread)], .beforeReading)
+  let stall = TimeInterval(spread) / 1000
+  #expect(abs(guardedSeconds(node) - (10 + stall)) < 1e-6)
+  node.system.advance(by: step)
+  let timeline = 10 + stall + stall / 2
+  #expect(abs(guardedSeconds(node) - timeline) < 1e-6)
+  #expect(abs(guardedSeconds(node) - timeline) < 1e-6)
+  #expect(node.state == .unconfirmed)
+  node.pass(1)
+  #expect(abs(guardedSeconds(node) - (timeline + 1)) < 1e-6)
+  #expect(node.state == .unconfirmed)
+  let events = try node.clockGuard.checkpoint()
+  #expect(events.map(\.kind) == [.started, .steppedForward, .stateChanged])
+  #expect(events.last?.to == .unconfirmed)
 }
 
 /// A reading that runs out of tries refuses work, though its stalls, after the system clock's read, would hide a

@@ -137,7 +137,8 @@ struct ClockReckoning: Sendable {
     let timelineSystem: TimeInterval
     let timelineMonotonic: Duration
     /// The least the old timeline is taken to be when judging whether the system clock is still ahead of it: the
-    /// mark when a step was seen, or, after creeping steps, the timeline without them.
+    /// mark when a step was seen, before the step's reading raised it, or, after creeping steps, the timeline without
+    /// them.
     let floor: TimeInterval
     /// When the system clock last stepped, or the measure last came to agree after a veto; its time is adopted once
     /// it has held this long.
@@ -477,9 +478,12 @@ struct ClockReckoning: Sendable {
         drift = 0
       }
     } else if step + uncertainty >= limit, system >= highWater + limit {
+      // The floor is the mark as it stood, exact; the old timeline, which may raise it, is as uncertain as the
+      // baseline.
+      let floor = highWater
       highWater = max(highWater, timeline)
       condition = .unconfirmed(
-        Settling(timeline: timeline, floor: highWater, at: monotonic, uncertainty: baselineUncertainty))
+        Settling(timeline: timeline, floor: floor, at: monotonic, uncertainty: baselineUncertainty))
       pending.append(event(.steppedForward, seconds: whole(step + uncertainty)))
       noteChange(from: before)
       return highWater
