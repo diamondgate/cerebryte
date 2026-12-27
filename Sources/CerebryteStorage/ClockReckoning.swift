@@ -518,9 +518,12 @@ struct ClockReckoning: Sendable {
       // as measured, which may be short by up to the readings' uncertainty: counting that would fill it with every
       // reading that stalls. An undo is charged the same way: the mark has kept the old timeline's pace while the
       // step settled, so what the undo adopts beyond it is charged as a creeping step of that size, and creeping
-      // steps between a step and its undo still add up.
+      // steps between a step and its undo still add up. That charge is what the system clock ran ahead over the
+      // whole settle, so the bucket drains over the whole settle too, from the reading that began it, as it would
+      // have with the node `ok` all that time; that reading drained nothing past itself.
+      let draining = settlingStep.map { Self.seconds(monotonic - $0.timelineMonotonic) } ?? elapsed
       let level =
-        Self.drained(drift, by: drainRate * elapsed) + max(0, max(highWater, reached) - highWater - elapsed)
+        Self.drained(drift, by: drainRate * draining) + max(0, max(highWater, reached) - highWater - elapsed)
       drift = level
       if level >= limit {
         highWater = max(highWater, timeline)

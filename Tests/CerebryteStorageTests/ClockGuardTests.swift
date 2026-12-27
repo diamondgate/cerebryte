@@ -683,6 +683,44 @@ func anUndoBelowTheMarkCreditsTheBucketNothing(pause: Int64) throws {
   #expect(try node.clockGuard.checkpoint().filter { $0.kind == .driftDetected }.map(\.seconds) == [6])
 }
 
+/// The bucket drains while a step settles, as it would have with the node `ok` all that time: an undo is charged
+/// what the system clock ran ahead of the old timeline over the whole settle, so it drains over the whole settle
+/// too. A clock slewed at the drain rate through an hour's settle, with the bucket 3.5 s full, and then brought back
+/// in full is not caught.
+@Test(.timeLimit(.minutes(1))) func anUndoDrainsTheBucketOverTheWholeSettle() throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(
+    in: directory, system: ManualClock(Fleet.start), settings: clockSettings(limit: 5, settle: 3600))
+  node.pass(10)
+  node.step(seconds: 3.5)
+  node.step(3600)
+  #expect(node.state == .unconfirmed)
+  for _ in 0..<359 { node.slew(10, ppm: 500) }
+  #expect(node.state == .unconfirmed)
+  node.step(-3600)
+  node.pass(1)
+  #expect(node.state == .ok)
+  #expect(try node.clockGuard.flush().allSatisfy { $0.kind != .driftDetected })
+}
+
+/// The settle drains once: an undo read 1000 s after its step, with no reading between, drains 0.5 s at the default
+/// rate, not twice that. A 4.6 s creep, the step, and an undo 1.2 s past the old timeline fill the bucket to 5.3 s,
+/// which is caught.
+@Test(.timeLimit(.minutes(1))) func anUndoDrainsItsSettleOnce() throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  node.pass(10)
+  node.step(seconds: 4.6)
+  node.step(10)
+  #expect(node.state == .unconfirmed)
+  node.system.advance(by: 1000)
+  node.boot.advance(by: .seconds(1000))
+  node.monotonic.advance(by: .seconds(1000))
+  node.step(seconds: -8.8)
+  #expect(node.state == .unconfirmed)
+  #expect(try node.clockGuard.checkpoint().filter { $0.kind == .driftDetected }.map(\.seconds) == [5])
+}
+
 /// A step undone in full charges the bucket at most what its readings may mismeasure, under one spread: a creeping
 /// step that leaves the bucket under the limit after it is not caught.
 @Test(
