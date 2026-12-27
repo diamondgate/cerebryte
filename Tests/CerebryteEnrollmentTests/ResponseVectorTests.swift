@@ -87,7 +87,8 @@ struct ResponseVectorFile: EnrollmentVectorDocument {
       }
       do {
         let adoption = try OpenedEnrollmentResponse.open(
-          response, authority: authority, claim: claim, replyKey: replyKey, clock: clock
+          response, authority: authority, claim: claim, replyKey: replyKey, clock: clock,
+          engineVersion: engineVersion
         ).adopt(
           chain: chain, clock: clock, engineVersion: engineVersion)
         hashes = adoption.rosters.map { $0.contentHash.hex }
