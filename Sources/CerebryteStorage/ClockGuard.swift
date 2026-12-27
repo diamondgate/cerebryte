@@ -21,7 +21,8 @@ public struct ClockGuardSettings: Equatable, Sendable {
   public var driftDrainPPM: Int64 = 500
   /// Milliseconds the monotonic clock may move across a read of the system clock for the two to count as one sample;
   /// a sample further apart is taken again (docs/spec/time.md, "One sample"). Each sample within it is off by at most
-  /// half of it, so its range, up to half the least backwards limit, keeps two such samples from showing a step.
+  /// half of it, so its range, up to a quarter of the least backwards limit, keeps two such samples from showing a
+  /// step, each one's uncertainty counted.
   public var readSpreadMilliseconds: Int64 = 10
 
   public init() {}
