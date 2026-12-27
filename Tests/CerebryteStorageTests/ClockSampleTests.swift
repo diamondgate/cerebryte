@@ -403,6 +403,23 @@ func aStepSeenWithTheBaselinesUncertaintyIsNotUndoneByTheNextReading(
   #expect(events.last?.to == .unconfirmed)
 }
 
+/// A step of exactly the limit is seen at the default settings with the wall clock near 1.8e9 s, where its sum with
+/// a 10 ms spread's uncertainty, 0.005 s, which binary cannot hold exactly, rounds below the limit: the comparison
+/// leans to flagging by a microsecond, far less than any spread. The next reading does not undo it either.
+@Test(.timeLimit(.minutes(1))) func aStepOfExactlyTheLimitIsSeenWhereRoundingWouldLoseIt() throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  #expect(Fleet.start == 1_800_000_000)
+  node.pass(10)
+  node.reads.stall([.milliseconds(10)], .beforeReading)
+  _ = node.clockGuard.clock.now()
+  node.system.advance(by: 5)
+  _ = node.clockGuard.clock.now()
+  #expect(node.state == .unconfirmed)
+  #expect(node.state == .unconfirmed)
+  #expect(try node.clockGuard.checkpoint().map(\.kind) == [.started, .steppedForward, .stateChanged])
+}
+
 /// A restart within the boot while a step seen only with each reading's uncertainty settles sees the step again:
 /// the mark is written with the old timeline less its uncertainty, which the start then measures from exactly.
 @Test(.timeLimit(.minutes(1)), arguments: [1.0, 1.1])

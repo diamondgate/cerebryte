@@ -202,6 +202,10 @@ struct ClockReckoning: Sendable {
   private let settle: Duration
   /// Seconds the drift bucket drains per second of monotonic time.
   private let drainRate: TimeInterval
+  /// What a comparison that counts the readings' uncertainty leans to a step by: seconds near 1.8e9 are held about
+  /// 0.24 µs apart, so a sum such as a step of exactly the limit and a 10 ms spread's uncertainty can round below
+  /// the limit. Far less than any spread limit.
+  static let roundingAllowance: TimeInterval = 1e-6
   /// The drift bucket: seconds the mark has run ahead of the monotonic clock, less what has drained.
   private(set) var drift: TimeInterval
   /// The latest guarded time read, which no later reading goes below. The mark is its whole second.
@@ -446,9 +450,9 @@ struct ClockReckoning: Sendable {
     let expected = last.system + elapsed
     let step = system - expected
     // Each reading's midpoint may be off by its uncertainty from when its system clock was read, so the step may be
-    // as large as `step + uncertainty`, and is judged as that.
+    // as large as `step + uncertainty`, and is judged as that, leaning to a step by the rounding allowance.
     let baselineUncertainty = latest.uncertainty
-    let uncertainty = baselineUncertainty + reading.uncertainty
+    let uncertainty = baselineUncertainty + reading.uncertainty + Self.roundingAllowance
     // While the measure disputes the clock, the mark keeps the monotonic clock's pace, and the clock's own path can
     // run ahead of it, until a step or the drift bucket catches up with it: that path's steps are steps, but the
     // old timeline is the mark's.
@@ -459,7 +463,7 @@ struct ClockReckoning: Sendable {
       let track = settling.timelineSystem + Self.seconds(monotonic - settling.timelineMonotonic)
       // Back inside the limit of the old timeline, each reading's uncertainty counted, the step is undone; otherwise
       // it is adopted once settled.
-      if system + settling.uncertainty + reading.uncertainty >= track + limit,
+      if system + settling.uncertainty + reading.uncertainty + Self.roundingAllowance >= track + limit,
         system >= settling.floor + limit
       {
         if step + uncertainty >= limit || step <= -limit {
