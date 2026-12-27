@@ -318,7 +318,8 @@ extension SessionVectorFile {
     switch vectorCase.side {
     case .hello:
       let checker = SessionResponder(
-        identity: SessionIdentity(id: vectorCase.responder ?? responder, key: try SoftwareCompositeSigningKey()),
+        identity: SessionIdentity(
+          id: vectorCase.responder ?? responder, key: try SoftwareCompositeSigningKey()),
         service: try vectorCase.checkedService(), roster: roster, highestEpochSeen: roster.document.epoch,
         clock: clock, signingClock: clock, replayStore: InMemoryReplayStore(), maximumAgeSeconds: nil)
       for step in vectorCase.steps {
@@ -692,7 +693,9 @@ struct SessionVectorGenerator {
   private var now: Int64 { fleet.clock.unixSeconds }
 
   /// A hello by the initiator to `responder` for `service` with Ki.
-  private func hello(to responder: String, for service: ResponderService = .coordinator) throws -> SessionInitiator {
+  private func hello(to responder: String, for service: ResponderService = .coordinator) throws
+    -> SessionInitiator
+  {
     let identity = fleet.identity(SessionFleet.initiator)
     let object = try identity.sign(
       .sessionHello,
@@ -1437,7 +1440,8 @@ struct SessionVectorGenerator {
     func accepted(_ hello: SessionInitiator, by responder: String, for service: ResponderService) throws
       -> PendingSession
     {
-      try fleet.responder(as: responder, service: service).accept(hello.hello) { () throws(SessionRejection) in
+      try fleet.responder(as: responder, service: service).accept(hello.hello) {
+        () throws(SessionRejection) in
         kr
       }
     }
@@ -1469,7 +1473,8 @@ struct SessionVectorGenerator {
     let key = try XWingMLKEM768X25519.PrivateKey.generate()
     return [
       helloCase(
-        "routed-hello", "A hello to linux-1 for the model service.", [SessionVectorStep(routedHello, "accepted")]),
+        "routed-hello", "A hello to linux-1 for the model service.",
+        [SessionVectorStep(routedHello, "accepted")]),
       helloCase(
         "routed-hello-replayed", "The routed hello twice.",
         [SessionVectorStep(routedHello, "accepted"), SessionVectorStep(routedHello, "replayed")]),
@@ -1495,7 +1500,8 @@ struct SessionVectorGenerator {
         "routed-hello-at-the-coordinator", "The routed hello, given to mac-2 for the coordinator.",
         by: SessionFleet.responder, for: .coordinator, [SessionVectorStep(routedHello, "wrong_audience")]),
       SessionVectorCase(
-        "routed-accept", "linux-1's accept of the routed hello, which states the session's maximum age.", .accept,
+        "routed-accept", "linux-1's accept of the routed hello, which states the session's maximum age.",
+        .accept,
         hello: routedHello, service: .model,
         [SessionVectorStep(routedAccept, "accepted", maximumAgeSeconds: SessionFleet.maximumAgeSeconds)]),
       refusedAccept(
@@ -1528,12 +1534,14 @@ struct SessionVectorGenerator {
             by: SessionFleet.responder, audience: SessionFleet.initiator)),
         "responder_mismatch"),
       SessionVectorCase(
-        "routed-finish", "The routed hello's finish, given to linux-1's pending session for the routed accept.",
+        "routed-finish",
+        "The routed hello's finish, given to linux-1's pending session for the routed accept.",
         .finish, hello: routedHello, accept: routedAccept, service: .model,
         [SessionVectorStep(routedFinish, "opened")]),
       SessionVectorCase(
         "routed-finish-to-the-coordinator-audience",
-        "A finish for the routed accept whose session-finish is addressed to coordinator, not linux-1.", .finish,
+        "A finish for the routed accept whose session-finish is addressed to coordinator, not linux-1.",
+        .finish,
         hello: routedHello, accept: routedAccept, service: .model,
         [
           SessionVectorStep(

@@ -45,8 +45,8 @@ public final class SessionInitiator: Sendable {
   ///   - signingClock: what the hello and the finish are issued at, and the clock offset measured from.
   public convenience init(
     identity: SessionIdentity, responder: String, service: ResponderService = .coordinator,
-    roster: VerifiedRoster, highestEpochSeen: UInt64, clock: any VerifyingClock, signingClock: any SigningClock,
-    monotonic: any Clock<Duration> = ContinuousClock()
+    roster: VerifiedRoster, highestEpochSeen: UInt64, clock: any VerifyingClock,
+    signingClock: any SigningClock, monotonic: any Clock<Duration> = ContinuousClock()
   ) throws(SessionRejection) {
     let start = HandshakeStart(clock: signingClock, monotonic: monotonic)
     let key = try generateEphemeralKey()
@@ -61,9 +61,9 @@ public final class SessionInitiator: Sendable {
 
   /// From a hello already signed with `ephemeral` for `service`, made at `start`.
   init(
-    hello: SignedObject, responder: String, service: ResponderService = .coordinator, identity: SessionIdentity,
-    verifier: HandshakeVerifier, signingClock: any SigningClock, start: HandshakeStart,
-    ephemeral: XWingMLKEM768X25519.PrivateKey
+    hello: SignedObject, responder: String, service: ResponderService = .coordinator,
+    identity: SessionIdentity, verifier: HandshakeVerifier, signingClock: any SigningClock,
+    start: HandshakeStart, ephemeral: XWingMLKEM768X25519.PrivateKey
   ) {
     self.hello = hello.encoded
     helloObject = hello

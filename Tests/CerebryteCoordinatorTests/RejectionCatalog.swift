@@ -64,7 +64,8 @@ let everyModelRequestRejection: [ModelRequestRejection] = [
 
 let everySessionRejection: [SessionRejection] = [
   .object(.expired), .signersNotAuthorized, .body(.malformedBody), .responderMismatch, .responderNotRouting,
-  .responderNotServing, .initiatorMismatch, .suiteMismatch, .transcriptMismatch, .invalidPublicKey, .invalidEncapsulation,
+  .responderNotServing, .initiatorMismatch, .suiteMismatch, .transcriptMismatch, .invalidPublicKey,
+  .invalidEncapsulation,
   .frame(.malformed), .pendingEnded, .keyGenerationFailed, .signingFailed, .sealingFailed,
 ]
 

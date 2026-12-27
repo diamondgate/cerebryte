@@ -100,7 +100,8 @@ struct SessionFleet {
   ) -> SessionResponder {
     let clock = clock ?? self.clock
     return SessionResponder(
-      identity: identity(id), service: service, roster: roster, highestEpochSeen: 1, clock: clock, signingClock: clock,
+      identity: identity(id), service: service, roster: roster, highestEpochSeen: 1, clock: clock,
+      signingClock: clock,
       replayStore: replayStore, maximumAgeSeconds: maximumAgeSeconds)
   }
 

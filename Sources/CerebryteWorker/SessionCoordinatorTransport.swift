@@ -295,7 +295,8 @@ extension SessionOpenResult {
     case .responderNotRouting: self = .responderNotRouting
     case .handshake: self = .acceptRefused
     // A worker's sessions are with the coordinator alone, so it never names a serving responder.
-    case .responderNotServing, .frame, .closed, .outcomeUnknown, .storeUnavailable, .signingFailed: self = .failed
+    case .responderNotServing, .frame, .closed, .outcomeUnknown, .storeUnavailable, .signingFailed:
+      self = .failed
     }
   }
 }

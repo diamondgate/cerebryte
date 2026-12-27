@@ -772,7 +772,8 @@ private func replacing(_ old: Data, with new: Data, in data: Data) throws -> Dat
   #expect(initiator.service == .model)
   let hello = try SignedObject(parsing: initiator.hello)
   #expect(hello.header.audience == SessionFleet.gateway)
-  #expect(try StrictJSONBody.decode(SessionHelloBody.self, from: hello.body).responder == SessionFleet.gateway)
+  #expect(
+    try StrictJSONBody.decode(SessionHelloBody.self, from: hello.body).responder == SessionFleet.gateway)
   let gateway = fleet.responder(as: SessionFleet.gateway, service: .model)
   #expect(gateway.service == .model)
   let pending = try gateway.accept(initiator.hello)
@@ -843,7 +844,8 @@ private func replacing(_ old: Data, with new: Data, in data: Data) throws -> Dat
     let pending = try fleet.responder(as: responder, service: service).accept(initiator.hello)
     let frame = try fleet.finishFrame(answering: pending.accept, to: initiator) { transcript in
       try fleet.sign(
-        .sessionFinish, SessionFinishBody(transcriptHash: transcript), by: SessionFleet.initiator, audience: wrong)
+        .sessionFinish, SessionFinishBody(transcriptHash: transcript), by: SessionFleet.initiator,
+        audience: wrong)
     }
     #expect(throws: SessionRejection.object(.wrongAudience)) { try pending.finish(frame) }
   }

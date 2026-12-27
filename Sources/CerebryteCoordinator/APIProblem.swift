@@ -121,7 +121,8 @@ enum APIProblem: Error {
     switch rejection {
     case .object(let rejection): status(of: rejection)
     case .body, .invalidPublicKey, .invalidEncapsulation, .frame, .transcriptMismatch, .suiteMismatch: 400
-    case .signersNotAuthorized, .responderMismatch, .responderNotRouting, .responderNotServing, .initiatorMismatch:
+    case .signersNotAuthorized, .responderMismatch, .responderNotRouting, .responderNotServing,
+      .initiatorMismatch:
       403
     case .pendingEnded: 401
     case .keyGenerationFailed, .signingFailed, .sealingFailed: 500

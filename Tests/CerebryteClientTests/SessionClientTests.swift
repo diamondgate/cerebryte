@@ -1416,7 +1416,8 @@ private let toTheGateway = SessionResponderChoice.serving(.model, id: ClientFlee
   #expect(connected.coordinator.hints == 1)
   let hello = try #require(connected.coordinator.hellos.first)
   #expect(hello.header.audience == "coordinator")
-  #expect(try StrictJSONBody.decode(SessionHelloBody.self, from: hello.body).responder == ClientFleet.coordinator)
+  #expect(
+    try StrictJSONBody.decode(SessionHelloBody.self, from: hello.body).responder == ClientFleet.coordinator)
   #expect(opened.withLock { $0.map(\.service) } == [.coordinator])
   #expect(connected.log.entries("session_opened").first?.metadata["service"] == "coordinator")
 }

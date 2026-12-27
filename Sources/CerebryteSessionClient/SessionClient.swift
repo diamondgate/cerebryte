@@ -444,7 +444,8 @@ public actor SessionClient {
     do {
       return try SessionInitiator(
         identity: identity, responder: responder, service: responderChoice.service, roster: held.head,
-        highestEpochSeen: held.highestEpochSeen, clock: clock, signingClock: signingClock, monotonic: monotonic)
+        highestEpochSeen: held.highestEpochSeen, clock: clock, signingClock: signingClock,
+        monotonic: monotonic)
     } catch {
       throw .handshake(error)
     }

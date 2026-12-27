@@ -125,7 +125,8 @@ struct ClientFleet {
       document.identities.append(
         RosterIdentity(
           id: Self.gateway, kind: .node, owner: "operator",
-          identityKey: RosterPublicKey(publicKey: key, protection: KeyProtection(mldsa: .hardware, ecdsa: .hardware)),
+          identityKey: RosterPublicKey(
+            publicKey: key, protection: KeyProtection(mldsa: .hardware, ecdsa: .hardware)),
           presenceKey: nil, deviceClass: "mac", labels: [],
           bindings: [RoleBinding(role: "model-gateway", scope: nil, expires: nil)], status: .active,
           expires: nil, capacityCaps: Fleet.defaultCaps))
@@ -334,7 +335,8 @@ final class SessionCoordinator: SessionCarrier {
         return .refused(CoordinatorProblem(status: 401, reason: reason))
       }
       let responder = SessionResponder(
-        identity: identity, service: service, roster: state.roster, highestEpochSeen: state.roster.document.epoch,
+        identity: identity, service: service, roster: state.roster,
+        highestEpochSeen: state.roster.document.epoch,
         clock: responderClock, signingClock: responderClock, replayStore: replayStore,
         maximumAgeSeconds: state.maximumAgeSeconds)
       switch Result(catching: { () throws(SessionRejection) in try responder.accept(hello) }) {
