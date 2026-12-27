@@ -35,9 +35,11 @@ public struct ConnectionSettings: Equatable, Sendable {
   /// begin to wait to be sent that ``writeMinBytesPerSecond`` does not hold them to (``WriteStallBound``).
   public var writeStallSeconds: Int64 = 30
   /// Bytes a second the control API's listener holds the bytes of a connection's waiting answers to, on average from
-  /// when they began to wait, past the allowance; a connection whose bytes sent since then fall short is closed. A
-  /// byte counts as sent once the kernel takes it, never after the client reads it, so a client that asks for one
-  /// answer at a time and reads it at this rate or above is never closed by it; one that pipelines may be.
+  /// when they began to wait, past the allowance; a connection whose bytes its client acknowledged since then fall
+  /// short is closed. A byte counts once the client's TCP acknowledges it, before the client reads it, so a client
+  /// that reads its answers at this rate or above is not closed by it; one that pipelines its requests must also read
+  /// one step of its kernel's window, about 300 KB, within the allowance at this rate (docs/operations.md,
+  /// "Connection limits").
   public var writeMinBytesPerSecond: Int64 = 16 << 10
   /// Seconds the control API's listener lets bytes of a connection's answers wait to be sent without a break, however
   /// fast they go out; past them it closes the connection.

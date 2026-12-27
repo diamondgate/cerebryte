@@ -6,8 +6,9 @@ import CerebryteQueue
 import CerebryteSession
 
 // Every refusal the coordinator can give, and a model gateway's refusals of a model request, one value of each case,
-// for the tests that hold the metric labels to their sources. Each list has an exhaustive switch beside it, so a new
-// case stops the build until it is listed.
+// for the tests that hold the metric labels to their sources. Each list has an exhaustive switch beside it,
+// `caseName`, so a new case stops the build until the switch names it. Nothing checks that the list holds it: add it
+// to the list by hand, beside its name.
 
 let everyRosterRejection: [RosterRejection] = [
   .object(.expired), .notBasedOnCurrentRoster, .signersNotAuthorized, .trustModeMismatch, .genesisNotAnchored,
@@ -34,6 +35,11 @@ let everyRelayAdmissionRejection: [RelayAdmissionRejection] = [
   .body(.malformedBody), .tooManyIdentities, .invalidName, .duplicateName, .identitiesNotSorted,
   .malformedKey, .invalidRelayUse, .rosterNotCurrent, .rosterMismatch, .admissionMismatch, .admissionConflict,
   .staleAdmission,
+]
+
+let everyGatewaySignInRejection: [GatewaySignInRejection] = [
+  .object(.expired), .signersNotAuthorized, .bodyTooLarge, .body(.malformedBody), .invalidBody,
+  .wrongIdentityKind, .vaultNodeServes, .permissionDenied(.permissionNotGranted),
 ]
 
 let everyClockResetRejection: [ClockResetRejection] = [
@@ -293,6 +299,19 @@ func caseName(_ value: SessionRejection) -> String {
   case .keyGenerationFailed: "keyGenerationFailed"
   case .signingFailed: "signingFailed"
   case .sealingFailed: "sealingFailed"
+  }
+}
+
+func caseName(_ value: GatewaySignInRejection) -> String {
+  switch value {
+  case .object: "object"
+  case .signersNotAuthorized: "signersNotAuthorized"
+  case .bodyTooLarge: "bodyTooLarge"
+  case .body: "body"
+  case .invalidBody: "invalidBody"
+  case .wrongIdentityKind: "wrongIdentityKind"
+  case .vaultNodeServes: "vaultNodeServes"
+  case .permissionDenied: "permissionDenied"
   }
 }
 

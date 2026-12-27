@@ -282,11 +282,14 @@ struct VectorStep: Codable {
   var peer: String? = nil
   /// Model request vectors only: the gateway's reservation for the start, in millionths of a USD, in place of 0.
   var reservation: UInt64? = nil
+  /// Gateway sign-in vectors only: for an accepted step, the last second its signer serves, `null` for none.
+  var servesUntil: VectorServesUntil? = nil
 
   enum CodingKeys: String, CodingKey {
     case object, expect
     case contentHash = "content_hash"
     case now, plaintext, detail, alert, peer, reservation
+    case servesUntil = "serves_until"
   }
 }
 

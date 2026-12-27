@@ -65,14 +65,16 @@ extension DevelopmentFleet {
 
   /// Runs `body` with the authority restored from `fleetDirectory`, holding the directory's enrollment lock: one
   /// ledger has one writer, or two runs could each spend one token. Prekeys past their expiry are deleted, since
-  /// they open nothing, and tokens past theirs are swept with the requests under them. A refusal by the authority
-  /// is answered as ``DevelopmentFleetError/authorityRefused(_:)`` with its reason.
+  /// they open nothing, and tokens past theirs are swept with the requests under them, as are refusals past theirs.
+  /// A refusal by the authority is answered as ``DevelopmentFleetError/authorityRefused(_:)`` with its reason. The
+  /// ledger keeps at most `maximumRefusals` refusals.
   static func withAuthority<T>(
-    fleetDirectory: String, clock: any VerifyingClock & SigningClock,
-    _ body: (DevelopmentAuthority) throws -> T
+    fleetDirectory: String, maximumRefusals: Int = EnrollmentAuthority.defaultMaximumRefusals,
+    clock: any VerifyingClock & SigningClock, _ body: (DevelopmentAuthority) throws -> T
   ) throws -> T {
     try withEnrollmentLock(fleetDirectory: fleetDirectory) {
-      try withAuthorityLocked(fleetDirectory: fleetDirectory, clock: clock, body)
+      try withAuthorityLocked(
+        fleetDirectory: fleetDirectory, maximumRefusals: maximumRefusals, clock: clock, body)
     }
   }
 
@@ -96,7 +98,8 @@ extension DevelopmentFleet {
   }
 
   private static func withAuthorityLocked<T>(
-    fleetDirectory: String, clock: any VerifyingClock & SigningClock,
+    fleetDirectory: String, maximumRefusals: Int = EnrollmentAuthority.defaultMaximumRefusals,
+    clock: any VerifyingClock & SigningClock,
     _ body: (DevelopmentAuthority) throws -> T
   ) throws -> T {
     let key = try loadKey(fleetDirectory: fleetDirectory)
@@ -104,7 +107,8 @@ extension DevelopmentFleet {
     let trust = FleetTrust(
       fleetID: chain[0].document.fleetID, rosters: .insecureDevelopment(developmentKey: key.publicKey))
     let authority = try EnrollmentAuthority(
-      trust: trust, signer: .development(key), clock: clock, ledger: try storedLedger(in: fleetDirectory))
+      trust: trust, signer: .development(key), clock: clock, ledger: try storedLedger(in: fleetDirectory),
+      maximumRefusals: maximumRefusals)
     let restored = DevelopmentAuthority(
       fleetDirectory: fleetDirectory, authority: authority, chain: chain, clock: clock)
     for held in try heldPrekeys(in: fleetDirectory, at: restored.now) {
@@ -161,8 +165,8 @@ extension DevelopmentFleet {
     let key: PrekeyPrivateKey
   }
 
-  /// The newest prekey, or a new one when it has less than ``prekeyRenewal`` left, its private half kept before its
-  /// object is written beside it.
+  /// The newest prekey, or a new one when it has less than ``prekeyRenewal`` left, its private half kept, and the
+  /// ledger that notes it published stored, before its object is written beside it.
   static func currentPrekey(_ restored: DevelopmentAuthority) throws -> AuthorityPrekeyFile {
     let held = try heldPrekeys(in: restored.fleetDirectory, at: restored.now)
     if let newest = held.max(by: { $0.header.expiresAt < $1.header.expiresAt }),
@@ -173,6 +177,9 @@ extension DevelopmentFleet {
     let name = "\(restored.fleetDirectory)/\(prekeyDirectoryName)/\(UUID().uuidString.lowercased())"
     let key = try prekeyKeyFile.create(at: "\(name).key")
     let object = try restored.authority.publishPrekey(key, current: restored.head)
+    // Noted as published no later than its object is written: a run stopped between them leaves a private half
+    // alone, which the next run deletes, never an object the ledger does not know was published.
+    try restored.storeLedger()
     try OwnerOnlyPath.writeNew("\(name).cbo", contents: object)
     let header = try SignedObject(parsing: object).header
     try restored.record(
@@ -282,22 +289,29 @@ extension DevelopmentFleet {
   }
 
   /// Takes in the requests in `answer`, the JSON `POST /enrollment/requests/pending` answers, other than those the
-  /// ledger holds already; stores the ledger after each, whether it was taken in or refused; and answers the
-  /// refusals and every request pending.
+  /// ledger holds or keeps a refusal of already, so that each is refused and recorded once; records each, then stores
+  /// the ledger, whether it was taken in or refused; and answers the refusals, the refusals dropped from the ledger past
+  /// `maximumRefusals`, each recorded before the ledger without it is stored, and every request pending.
   static func receiveRequests(
-    fleetDirectory: String, answer: Data, clock: any VerifyingClock & SigningClock
-  ) throws -> (refused: [RefusedRequest], pending: [PendingApproval]) {
+    fleetDirectory: String, answer: Data, maximumRefusals: Int = EnrollmentAuthority.defaultMaximumRefusals,
+    clock: any VerifyingClock & SigningClock
+  ) throws -> (refused: [RefusedRequest], droppedRefusals: Int, pending: [PendingApproval]) {
     let envelopes = try pendingEnvelopes(answer)
-    return try withAuthority(fleetDirectory: fleetDirectory, clock: clock) { restored in
+    return try withAuthority(fleetDirectory: fleetDirectory, maximumRefusals: maximumRefusals, clock: clock) {
+      restored in
       var refused: [RefusedRequest] = []
+      var recordedDrops = 0
       for envelope in envelopes {
         let parsed = try? EnrollmentEnvelope(parsing: envelope)
         let requestID = parsed?.requestID
         if let requestID, restored.authority.holds(requestID) { continue }
+        if restored.authority.hasRefused(envelope) { continue }
         let result = Result { () throws(EnrollmentAuthorityError) in
           try restored.authority.receive(envelope, chain: restored.chain)
         }
-        try restored.storeLedger()
+        // The record lines go before the ledger that keeps the outcome and any refusals dropped: a run stopped
+        // between them leaves the request to be taken in or refused again by the next, which records it again,
+        // never a silent loss.
         switch result {
         case .success(let pending):
           try restored.record("request_received", received(pending))
@@ -309,8 +323,15 @@ extension DevelopmentFleet {
           try restored.record("request_refused", line)
           refused.append(RefusedRequest(requestID: requestID, reason: error.reason, tokenGrantID: grantID))
         }
+        let dropped = restored.authority.refusalsDropped
+        if dropped > recordedDrops {
+          try restored.record(
+            "refusals_dropped", ["count": "\(dropped - recordedDrops)", "maximum": "\(maximumRefusals)"])
+          recordedDrops = dropped
+        }
+        try restored.storeLedger()
       }
-      return (refused, restored.authority.pendingApprovals)
+      return (refused, recordedDrops, restored.authority.pendingApprovals)
     }
   }
 
