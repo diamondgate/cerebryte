@@ -321,6 +321,7 @@ struct RosterVectorGenerator {
       try RosterVectorGenerator().anchoredFile { try $0.relayCases($1) },
       try RosterVectorGenerator().anchoredFile { try $0.relayRecordCases($1) },
       try RosterVectorGenerator().anchoredFile { try $0.engineVersionCases($1) },
+      try RosterVectorGenerator().anchoredFile { try $0.relayMarkLimitCases($1) },
     ]
   }
 
@@ -1007,6 +1008,82 @@ struct RosterVectorGenerator {
         "mark-and-key-faults",
         "A node marked client whose identity key is the vault node's: its mark is checked before its keys"
       ) { $0.identities.append(identity("worker-1", .node, fleet.vaultNode, relay: [.client])) },
+    ]
+  }
+
+  /// At most 256 identities carry a relay mark, whatever their status or expiry: a group of its own. Beside the vault
+  /// node's push, a worker's route and an operator-device's client, the other marks are on client devices, the
+  /// smallest identities a mark is allowed on.
+  private func relayMarkLimitCases(_ objects: VectorObjects) throws -> [VectorCase] {
+    let record = RosterRelay(id: "c4e1a7d09f2b4683b5e0d8a6f1c3e927", origins: ["https://relay.example.com"])
+    let deviceKeys = try (0..<254).map { _ in try SoftwareCompositeSigningKey() }
+    func device(_ index: Int) -> RosterIdentity {
+      identity("device-\(index)", .clientDevice, deviceKeys[index], relay: [.client])
+    }
+    /// The relay record and a mark of each use, then client devices marked client: `devices` + 3 marks.
+    func marked(devices: Int) -> (inout RosterDocument) -> Void {
+      { document in
+        document.identities[0].relay = [.push]
+        document.identities += [
+          identity("worker-1", .node, fleet.worker, relay: [.route]),
+          identity("laptop", .operatorDevice, fleet.operatorKey, relay: [.client]),
+        ]
+        document.identities += (0..<devices).map(device)
+        document.relay = record
+      }
+    }
+    func single(_ name: String, _ description: String, _ document: RosterDocument, _ expect: String) throws
+      -> VectorCase
+    {
+      VectorCase(
+        name: name, description: description,
+        steps: [try objects.step(name, try signed(document, rosterVersion: 0), expect)])
+    }
+    let atLimit = try signed(genesis(marked(devices: 253)), rosterVersion: 0)
+    return try [
+      VectorCase(
+        name: "relay-marks-at-limit",
+        description: [
+          "256 marked identities: the vault node marked push, a node marked route, an operator-device and 253",
+          "client devices marked client.",
+        ].joined(separator: " "),
+        steps: [try objects.step("relay-marks-at-limit", atLimit, "accepted")]),
+      single(
+        "relay-marks-over-limit",
+        "257 marked identities: one more client device marked client than the limit.",
+        genesis(marked(devices: 254)), "invalid_relay_use"),
+      single(
+        "relay-marks-over-limit-counting-inactive",
+        [
+          "257 marked identities, of which one client device is revoked, one suspended and one past its expiry:",
+          "every mark counts, whatever its identity's status or expiry.",
+        ].joined(separator: " "),
+        genesis {
+          marked(devices: 254)(&$0)
+          let first = $0.identities.count - 254
+          $0.identities[first].status = .revoked
+          $0.identities[first + 1].status = .suspended
+          $0.identities[first + 2].expires = Fixture.now - 1
+        }, "invalid_relay_use"),
+      VectorCase(
+        name: "relay-marks-revoked-mark-cleared",
+        description: [
+          "Version 1 has 256 marked identities; version 2 revokes a marked client device, clears its mark and",
+          "adds another client device marked client: 256 marks beside a revoked identity with none.",
+        ].joined(separator: " "),
+        steps: [
+          try objects.step("relay-marks-at-limit", atLimit, "accepted"),
+          try objects.step(
+            "relay-marks-revoked-mark-cleared",
+            try signed(
+              try next(after: atLimit) {
+                marked(devices: 254)(&$0)
+                let revoked = $0.identities.count - 254
+                $0.identities[revoked].status = .revoked
+                $0.identities[revoked].relay = nil
+              }, rosterVersion: 1),
+            "accepted"),
+        ]),
     ]
   }
 
