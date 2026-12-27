@@ -1,6 +1,6 @@
 # Links
 
-Status: the `gateway-sign-in` object is implemented in `CerebryteProtocol` (`GatewaySignIn`, `GatewaySignInVerifier`), with test vectors in [`spec/vectors/gateway-sign-in.json`](../../spec/vectors/gateway-sign-in.json). No link is built yet. Its shape is decided: the sign-in first, the six message kinds and what each carries, the WebSocket transport and the limits. Its bytes are not: [Open questions](#open-questions) lists them, each with a recommendation awaiting decision. Of the sign-in, the object, its audience, lifetime and body and every signed-object check are decided; its other checks, their order and their reasons, marked below, are proposed in L12, awaiting decision, and are built as proposed.
+Status: the `gateway-sign-in` object is implemented in `CerebryteProtocol` (`GatewaySignIn`, `GatewaySignInVerifier`), with test vectors in [`spec/vectors/gateway-sign-in.json`](../../spec/vectors/gateway-sign-in.json). So is the link's message codec (`LinkMessage`, with the constants in `Link` and `LinkCloseCode`), with test vectors in [`spec/vectors/link-frames.json`](../../spec/vectors/link-frames.json). No link is built yet: no WebSocket upgrade, listener side or dialer side. The link's design is decided ([the gateway decisions](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8109206578), [the link's wire details](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8128195818)), except for the points in [Open questions](#open-questions). Where those points have code, it is built as that section says.
 
 A link is one long-lived connection that carries many routed sessions at once ([session.md](session.md)). It has two roles:
 
@@ -22,36 +22,119 @@ The responder still checks everything it is sent again, with a replay store of i
 
 The link is a WebSocket ([RFC 6455](https://www.rfc-editor.org/rfc/rfc6455)); the gateway link's is on the coordinator's plain-HTTP listener. Once upgraded, the connection carries no HTTP requests, so the listener's idle bound and request read deadline, which work on HTTP request parts, do not apply to it, and `ping` keeps it alive. Common reverse proxies and tunnels pass WebSocket; some close a connection that carries no data for a while (nginx after 60 s by default), so pings must come more often than that.
 
+- **The upgrade.** The gateway link's path is `/gateway/link`. The subprotocol `cerebryte-link.v1` is required.
+- **Messages.** Every WebSocket message is binary, and carries exactly one link message. A WebSocket message may be fragmented, but once reassembled it is still held to the [size limit](#size).
+- **Keeping alive.** Each side sends a `ping` once 20 s pass with no message from the other side, and closes the link after 60 s with none. 20 s is well inside nginx's 60 s default.
+
+A link closes with one of these WebSocket close codes:
+
+| Code | When |
+|---|---|
+| `1000` | A normal close, such as the link a newer sign-in replaces ([Limits](#limits)) |
+| `1002` | A protocol error: a message that breaks the framing ([Refusals](#refusals)) |
+| `1003` | A text WebSocket message |
+| `1008` | A refused sign-in, or a permission the dialer has lost |
+| `1009` | A message over the size limit |
+
 ## Messages
 
-The dialer's first message is its sign-in ([The sign-in](#the-sign-in)), as request id 0. The listener sends nothing until the sign-in passes. After it, every message is:
+The dialer's first message is its sign-in ([The sign-in](#the-sign-in)). The listener sends nothing until the sign-in passes. Every message, the sign-in included, is:
 
 ```
 Message =
   u8  Kind
   u64 RequestID
-  Payload
+  Payload              the rest of the message
 ```
 
-| Kind | Sent by | Payload | Answered by |
-|---|---|---|---|
-| `hello` | the listener | a routed `session-hello`, as received, and the session's origin as one unsigned byte | an `accept` with the same request id |
-| `accept` | the dialer | the accept, or a Problem | |
-| `frame` | the listener | a routed finish, frame or close, as received | an `answer` with the same request id |
-| `answer` | the dialer | `u16 Status \|\| bytes` | |
-| `ended` | either side | a session id and a reason, sent when that side ends a routed session (its ages, a roster change, a close) | |
-| `ping` | either side | | echoed with the same request id |
+Integers are big-endian, and `short(x)` is a `u8` byte count and then the bytes of `x`, as in [signed-object.md](signed-object.md#conventions). The header is 9 bytes. Any kind not in this table is a protocol error.
 
-The origin byte says which of the listener's origins the session opened on, `direct` or `relay` ([session.md](session.md#origin)). It is unsigned: the dialer uses it only to keep the session on its origin and for metrics, never for authority.
+| Kind | Name | Sent by | Request id | Payload | Answered by |
+|---|---|---|---|---|---|
+| 0 | the sign-in | the dialer, first | 0 | the `gateway-sign-in` object, as signed | the sign-in's answer |
+| 0 | the sign-in's answer | the listener | 0 | `Reply`: 200 with no body, or the refusal's Problem | |
+| 1 | `hello` | the listener | a new exchange's | `Hello` | an `accept` |
+| 2 | `accept` | the dialer | the hello's | `Reply` | |
+| 3 | `frame` | the listener | a new exchange's | a routed finish, frame or close, as received | an `answer` |
+| 4 | `answer` | the dialer | the frame's | `Reply` | |
+| 5 | `ended` | either side | that of the hello that opened the session | `Ended` | nothing |
+| 6 | `ping` | either side | its sender's ping counter, or for an echo the asking ping's | `Ping` | an echo, for an ask |
 
-A message is at most one session frame, 4 195 471 bytes ([session.md](session.md#frames)), plus its header and a small margin.
+Kind 0 and request id 0 are valid only for the sign-in and its answer. A kind 0 message reads by its sender: the dialer's holds a sign-in, the listener's its answer. The payloads are:
+
+```
+Reply =
+  u16 Status
+  Body                 the rest of the payload
+
+Hello =
+  u8  Origin           1 = direct, 2 = relay
+  SessionHello         the rest of the payload: the routed session-hello, as received
+
+Ended =
+  SessionID            16 bytes
+  short(Reason)        a token
+
+Ping =
+  u8  Flag             0 = ask, 1 = echo
+```
+
+A sign-in, a session-hello, a frame and a body are carried as they are. The link does not check them, and an empty one is framed as any other. Whoever acts on one checks it: the listener verifies the sign-in, the dialer the hello or the frame, and each refuses what fails with a Problem.
+
+### Request ids
+
+The listener assigns the request id of every exchange: one per hello and one per frame. Ids start at 1 and increase strictly, and an id is never used twice on a link. The dialer's `accept` or `answer` carries the id of the message it answers. A frame names its session in the session frame it carries, so a frame's request id says nothing about which session it belongs to.
+
+### Replies
+
+An `accept` or an `answer` holds the status and body the HTTP operation would answer, `POST /sessions` for a hello and `POST /sessions/frames` for a frame: on success the accept or the response frame, 204 with no body for a `finish` or a `close`, and the Problem otherwise. The sign-in's answer is 200 with no body when the sign-in passes. On a refusal it holds the Problem, and the listener then closes the link with `1008`.
+
+### Origin
+
+The origin byte says which of the listener's origins the session opened on, `direct` (1) or `relay` (2) ([session.md](session.md#origin)). It is unsigned: the dialer uses it only to keep the session on its origin and for metrics, never for authority. A hello with any other origin is refused with a 400 Problem in its `accept`, and the link stays open.
+
+### `ended`
+
+Either side sends an `ended` when it ends a routed session. It carries the request id of the hello that opened the session, and neither side answers it. Its reason is a token ([signed-object.md](signed-object.md#conventions)), one of these:
+
+| Reason | The session ended because |
+|---|---|
+| `peer_closed` | A `close` frame opened ([session.md](session.md#ending)) |
+| `closed` | This side sealed a close, or its cryptographic library failed while sealing |
+| `frame_rejected` | A frame opened and broke the rules of its padding or its message |
+| `frame_limit` | 2^32 frames were sealed or opened in one direction |
+| `idle` | It reached the idle limit |
+| `aged` | It reached the session's age limit |
+| `roster_changed` | The roster moved under the session, or the dialer lost the right to serve |
+
+The first four are the session spec's end names. A receiver takes a reason it does not know as an end with no further meaning, so a later name does not break an older party. The reason is for logs and metrics only, and never changes what either side does.
+
+### `ping`
+
+A ping asks (0) or echoes (1). The side asked echoes with the asking ping's request id. Each side gives its asks ids from a counter of its own, never 0. Pings are not exchanges, and since the flag tells an ask from an echo, the two sides' ids are never confused.
+
+### Size
+
+A message is at most 4 259 849 bytes: the 9-byte header, one session frame's 4 MiB, and 64 KiB for a hello, an accept or a Problem. The largest session frame, 4 195 471 bytes ([session.md](session.md#frames)), fits. A larger message closes the link with `1009`, and is refused by its size before any of it is read.
+
+### Refusals
+
+A receiver checks a message's size, then its header, then its payload ([Open questions](#open-questions)). The size refusal closes the link with `1009` and the origin refusal answers the hello. Each other refusal closes the link with `1002`, as a protocol error:
+
+- a message shorter than the 9-byte header;
+- a kind not in the table;
+- kind 0 with a request id other than 0, or request id 0 on any other kind;
+- a payload no message of its kind has: a hello with no origin byte, a `Reply` shorter than its status, an `ended` too short for its session id and reason length, or a ping of other than one byte;
+- an `ended` whose reason runs past the payload, is not a token, or is followed by more bytes;
+- a ping whose flag is neither 0 nor 1.
 
 ## Limits
 
-- **One link per dialer.** A newer sign-in by the same identity replaces the link held for it. Exchanges in flight on the old link are answered `responder_unavailable`, and the sessions they belong to survive.
-- **Exchanges in flight.** At most 64 per link, a listener setting from 8 to 1024. A `hello` waiting for its `accept`, or a `frame` for its `answer`, is in flight.
+- **One link per dialer.** A newer sign-in by the same identity replaces the link held for it. Newer means the sign-in that passes later at the listener, not the one with the later `issued_at`. The listener closes the old link with `1000`, and answers the exchanges in flight on it `responder_unavailable`. The sessions they belong to survive, and their later frames reach them over the new link.
+- **Exchanges in flight.** At most 64 per link, a listener setting from 8 to 1024. A `hello` waiting for its `accept`, or a `frame` for its `answer`, is in flight. A routed hello that finds every one of its link's exchanges in flight is answered 503 `responder_unavailable`.
 - **Bytes queued.** At most 32 MiB queued on a link, a listener setting from 8 MiB to 512 MiB. Past it, the listener refuses new frames itself.
 - **Budgets.** Nothing on a link is charged to a per-identity request budget. Routed sessions count in the listener's session totals.
+- **Roster changes.** Each time the listener adopts a roster, it checks every link it holds again. If the dialer no longer holds `node.model.serve`, is suspended or revoked, or is now named in `vault_nodes`, the listener ends the link's sessions and closes the link with `1008`. A new epoch alone closes nothing. The listener also closes a held link with `1008` once the dialer's binding of `node.model.serve` expires ([The sign-in](#the-sign-in)).
 
 ## The sign-in
 
@@ -61,26 +144,26 @@ The gateway opens the link with a signed `gateway-sign-in`, in the manner of the
 |---|---|
 | Object type | `gateway-sign-in` |
 | Audience | `coordinator` |
-| Signer | The gateway: an active node holding `node.model.serve`, with its identity key. That it is not named in `vault_nodes`, and that no presence signature may follow, are proposed in L12, awaiting decision |
+| Signer | The gateway: an active node holding `node.model.serve`, not named in `vault_nodes`, with its identity key and no presence signature |
 | Lifetime | At most 120 seconds |
-| Body | Strict I-JSON `{"service": "model"}`. Proposed in L12, awaiting decision: at most 1 KiB (1024 bytes), `body_too_large` otherwise, before anything of it is read |
+| Body | Strict I-JSON `{"service": "model"}`, at most 1 KiB (1024 bytes): `body_too_large` otherwise, before anything of it is read |
 
-`service` names the service the link serves, and only `model` is defined; its permission is `node.model.serve`. The body follows the signed-body rules of [roster.md](roster.md): I-JSON checked on the exact bytes, ASCII member names, integer numbers, no unknown member (`unknown_field`) and no missing one (`malformed_body`). A `service` that is not a string, `null` included, is `malformed_body`; any string but `model` is refused, as `invalid_body` as proposed in L12. Member names and values are compared with their escapes resolved, so `{"servic\u0065": "mod\u0065l"}` is the same body.
+`service` names the service the link serves, and only `model` is defined; its permission is `node.model.serve`. The body follows the signed-body rules of [roster.md](roster.md): I-JSON checked on the exact bytes, ASCII member names, integer numbers, no unknown member (`unknown_field`) and no missing one (`malformed_body`). A `service` that is not a string, `null` included, is `malformed_body`; any string but `model` is refused as `invalid_body` ([Open questions](#open-questions)). Member names and values are compared with their escapes resolved, so `{"servic\u0065": "mod\u0065l"}` is the same body.
 
-The listener checks a sign-in against its current roster in this order, and stops at the first failure. Step 1 is decided; steps 2 to 6, their order and their reasons are proposed in L12, awaiting decision:
+The listener checks a sign-in against its current roster in this order, and stops at the first failure. The order of steps 2 to 6 is the code's ([Open questions](#open-questions)):
 
 1. Every signed-object check ([signed-object.md](signed-object.md#verification)): signatures, fleet, audience, `stale_epoch`, the lifetime, `not_yet_valid`, `expired`, replay, then the signer's standing. The expected object type is `gateway-sign-in`.
-2. It carries no presence signature (`signers_not_authorized`).
+2. It carries no presence signature (`signers_not_authorized`), as for a session hello.
 3. The body: its size, strict I-JSON, then `service`.
 4. The signer is a `node` (`wrong_identity_kind`).
-5. The signer is not named in `vault_nodes` (`vault_node_serves`). This refusal at sign-in is itself proposed in L12, awaiting decision. A roster that grants a vault node `node.model.serve` is refused at load ([roster.md](roster.md#identities)); this check holds whatever the roster grants, so a vault node never signs in.
+5. The signer is not named in `vault_nodes` (`vault_node_serves`). A roster that grants a vault node `node.model.serve` is refused at load ([roster.md](roster.md#identities)); this check holds whatever the roster grants, so a vault node never signs in.
 6. The signer holds `node.model.serve` now, through a live binding ([grants.md](grants.md#steps)): the evaluator's reason otherwise, `permission_not_granted` or `binding_expired`.
 
 Then the sign-in is recorded against replay under (signer, unique id). A copy is refused as `replayed`, a copy with other signature bytes included, and never answered as a repeat, so a captured sign-in cannot be sent again to take the link over. A gateway that dials again signs a new sign-in, which passes as any other and replaces the link held, as [Limits](#limits) says.
 
-A sign-in that passes names the identity that holds the link: its signer, with the epoch it was signed under, its unique id, and the last second a serving binding lets it serve. A binding that expires between the check and the record is `binding_expired`, recording nothing. The listener drops the held link once that second has passed.
+A sign-in that passes names the identity that holds the link: its signer, with the epoch it was signed under, its unique id, and the last second a serving binding lets it serve. A binding that expires between the check and the record is `binding_expired`, recording nothing. The listener closes the held link with `1008` once that second has passed.
 
-The reasons after the signed-object reasons are proposed in L12, awaiting decision:
+The reasons after the signed-object reasons:
 
 | Reason | Refused when |
 |---|---|
@@ -93,27 +176,31 @@ The reasons after the signed-object reasons are proposed in L12, awaiting decisi
 | `vault_node_serves` | The signer is named in `vault_nodes` |
 | `permission_not_granted`, `binding_expired` | The signer does not hold `node.model.serve` now |
 
+`responder_not_serving` stays the coordinator's answer to a routed hello for a responder that is not serving.
+
 ## Test vectors
 
 [`spec/vectors/gateway-sign-in.json`](../../spec/vectors/gateway-sign-in.json) holds a `verifier` block (fleet id, the audience, `now`, the limits, the console-only permissions, a genesis anchor with base64 public keys, and the names of the roster objects to accept in order against it), an `objects` map from name to base64 object, and a list of cases. Run each case at `now` with a fresh replay store, against the last roster, with its epoch as the highest seen. Each step names a sign-in and has an `expect` value: a sign-in that passes is recorded against replay and is `accepted`, with the hex `content_hash`; anything else is the reason it is refused for.
 
 The cases cover an accepted sign-in, a copy and a mirrored copy refused as `replayed`, a second sign-in that passes too, each signer refusal (a presence signature, a device, a console, the vault node, a node without `node.model.serve`, an expired binding, a suspended or expired gateway), the body's members, values and size, the signed-object reasons a listener reaches, and the check order. Regenerate the file with `CEREBRYTE_WRITE_VECTORS=1 swift test --filter write`, which leaves it as it is while its cases are unchanged and still verify.
 
+[`spec/vectors/link-frames.json`](../../spec/vectors/link-frames.json) holds a `constants` block and a list of cases. The constants are the gateway link's path, the subprotocol, the ping and silence times in seconds, the header and largest message in bytes, the exchanges in flight (default, minimum and maximum), and the kinds, origins, ping flags, end reasons and close codes. Each case gives `sent_by`, `listener` or `dialer`, and a `message` in lowercase hex. A `zero_fill`, where present, is that many zero bytes after it, so that the largest messages need not be written out. Decode the message as sent by `sent_by`, and compare with `expect`:
+
+- `decoded`: the message decodes to the fields in `decoded`, and those fields encode back to exactly its bytes. `kind` is the kind's name, `sign_in` for both kind 0 messages, and `request_id` is a decimal string, since a `u64` is past what a JSON number holds exactly. The other fields are those of the message's layout: `object` for a sign-in; `status` and `body` for a `Reply`; `origin` and `session_hello` for a hello; `frame`; `session_id` and `reason` for an `ended`; and `flag` for a ping. Bytes are hex, and the byte field that runs to the end of the message is followed by the same `zero_fill` zero bytes.
+- `closed`: the receiver closes the link with `close_code`.
+- `refused`: the receiver answers the hello with an `accept` of `status`, holding a Problem, with request id `request_id`, and the link stays open.
+
+The cases cover each kind and both kind 0 messages, each origin, ping flag and end reason, a reason no party knows yet and the longest reason, empty payloads the link carries as they are, the largest request id, the largest message and one a byte over it, and each refusal. Each refusal is made with a message that is wrong in one respect only. A message over the size limit is refused by its size even when its kind is unknown. The file holds no keys, so it is generated deterministically: regenerate it with `CEREBRYTE_WRITE_VECTORS=1 swift test --filter write`, and the tests fail until the file is what the generator writes.
+
 ## Open questions
 
-The framing above names each message and what it carries, but not yet its bytes. Each of these needs a decision before the link is built, and each has a recommendation awaiting it (L1 to L12):
+The decisions above leave these points open. Where the code needed an answer, it has one, given here, until a decision replaces it.
 
-- **Kind values.** The byte each of the six kinds takes, and what a message of any other kind does.
-- **The sign-in's message.** Whether it is the bare signed object, or a message of the format above with request id 0, and then of which kind, since none of the six is a sign-in.
-- **The sign-in's outcome.** How the listener reports a refused sign-in, and with which reason, and whether it acknowledges one that passed.
-- **`hello`.** Where the origin byte sits, and the value of each origin.
-- **`accept`.** How an accept is told from a Problem.
-- **`answer`.** The statuses it may carry, and what its bytes are for each: a frame, a Problem, or nothing.
-- **`ended`.** How the session id and reason are encoded, the reasons' names, and the request id it carries.
-- **`ping`.** Its payload; how a side tells the echo of its own ping from a ping of the other side's that it must echo; and how often each side pings.
-- **Request ids.** Who allocates them, whether one may be reused while in flight or after its answer, and whether they must increase.
-- **Size.** The margin over a frame, as an exact maximum message size.
-- **WebSocket.** The upgrade's path, any subprotocol, whether each link message travels as exactly one binary WebSocket message, the largest WebSocket frame and whether a message may be fragmented, and the close codes.
-- **Replacement.** Whether a newer sign-in is the one that passes later, or the one with the later `issued_at`.
-- **Roster changes.** What the listener does with a held link once its roster no longer lists the dialer as holding `node.model.serve`, or its epoch moves.
-- **Sign-in refusals.** The checks, order and reasons marked in [The sign-in](#the-sign-in) as proposed in L12: the refusal of a vault node, of a presence signature and of another service, the 1 KiB cap, and the reasons each refusal takes.
+- **The order of a message's checks.** The decisions do not order the size, header and payload checks, and only the size's place shows from outside: the code checks it first, so a message over the limit closes the link with `1009` whatever its kind, as the vectors expect.
+- **The order of the sign-in's checks.** The decisions name each refusal and its reason, but not the order of steps 2 to 6. The code runs them as [The sign-in](#the-sign-in) lists them, and the sign-in vectors hold that order.
+- **A service other than `model`.** The decisions name no reason for it. The code refuses it as `invalid_body`.
+- **An `ended` whose reason is not a token.** The reason is decided to be a token, but not what a receiver does with one that is not. The code takes it as a protocol error and closes the link with `1002`, as the vectors expect.
+- **The Problem for an unknown origin.** A hello with an origin other than 1 or 2 is refused with a 400 Problem in its `accept`, but the Problem's reason is not named.
+- **Closing a silent link.** A side closes the link after 60 s of silence, but the close code it uses is not named.
+- **A kind from the wrong side.** The table says which side sends each kind, but not what a receiver does with a `hello` or a `frame` from the dialer, or an `accept` or an `answer` from the listener. The codec reads each kind from either side; only kind 0 reads by its sender.
+- **An expired binding's sessions.** When a roster takes the dialer's right to serve away, the listener ends the link's sessions and closes the link. When the dialer's binding of `node.model.serve` expires, the link is closed with `1008`, but whether its sessions end too is not said.
