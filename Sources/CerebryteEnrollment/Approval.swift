@@ -36,10 +36,10 @@ extension EnrollmentGrant {
     supersedes.flatMap { id in roster.identities.first { $0.id == id }?.relay }
   }
 
-  /// Whether the identity this grant adds may hold `marks` under the roster's rule for its kind: a supersede never
-  /// drops a mark, so a grant that cannot hold its carried marks is refused.
-  func canHold(_ marks: [RelayUse]?) -> Bool {
-    (marks ?? []).allSatisfy { $0.isAllowed(on: kind, isVaultNode: vaultNode) }
+  /// The marks the identity this grant adds carries from `roster` but may not hold under the roster's rule for its
+  /// kind. A supersede never drops a mark, so a grant with any is refused: the operator clears them first.
+  public func relayMarksItCannotHold(carriedIn roster: RosterDocument) -> [RelayUse] {
+    (relayMarks(carriedIn: roster) ?? []).filter { !$0.isAllowed(on: kind, isVaultNode: vaultNode) }
   }
 }
 

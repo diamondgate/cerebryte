@@ -479,6 +479,8 @@ private final class RecordingReply: URLProtocol, @unchecked Sendable {
   #expect(described.contains("Replaces:     mac-0 (old_key_unavailable)"))
   #expect(described.contains("\n  Relay:        none\n"))
   let approved = try fleet.approve(device.pending)
+  #expect(approved.relay.isEmpty)
+  #expect(EnrollmentCommand.Approve.describe(approved).contains("\nRelay:      none"))
   let roster = try StrictJSONBody.decode(
     RosterDocument.self, from: SignedObject(parsing: fleet.read(approved.roster)).body)
   #expect(roster.identities.first { $0.id == "mac-0" }?.status == .revoked)

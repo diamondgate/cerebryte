@@ -320,7 +320,7 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
       && grant.bindings.allSatisfy { roles.contains($0.role) }
       && (isNode ? caps?.memoryBytes != nil && caps?.cpuMillis != nil : caps == nil)
       && (isNode || !grant.vaultNode)
-      && grant.canHold(grant.relayMarks(carriedIn: roster))
+      && grant.relayMarksItCannotHold(carriedIn: roster).isEmpty
   }
 
   // MARK: Requests
@@ -498,7 +498,8 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
     var next = head.document
     let relay = grant.relayMarks(carriedIn: next)
     if let superseded = grant.supersedes {
-      guard let index = next.identities.firstIndex(where: { $0.id == superseded }), grant.canHold(relay)
+      guard let index = next.identities.firstIndex(where: { $0.id == superseded }),
+        grant.relayMarksItCannotHold(carriedIn: next).isEmpty
       else { throw .staleGrant }
       next.identities[index].status = .revoked
       // The marks pass to the new identity: the count of marked identities stays as it was.

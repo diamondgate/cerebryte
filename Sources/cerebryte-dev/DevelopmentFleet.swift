@@ -268,6 +268,9 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
   case identityRevoked(String)
   case statusUnchanged(String, String)
   case authorityRefused(String)
+  /// The authority refused a token as `invalid_grant` whose grant cannot hold these relay marks of the identity it
+  /// supersedes.
+  case relayMarksNotHeld(superseded: String, marks: [String])
   case approvalUnfinished(String)
   case malformedApproval(String)
   case invalidClockReset
@@ -308,6 +311,10 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
     case .statusUnchanged(let id, let status): "\(id) is \(status) already; nothing was written"
     case .authorityRefused(let reason):
       "the authority refused it (\(reason)); nothing was written but the ledger"
+    case .relayMarksNotHeld(let superseded, let marks):
+      "the authority refused it (invalid_grant): \(superseded) carries the relay marks "
+        + "\(marks.joined(separator: ", ")), which this grant cannot hold, and a replacement never drops a mark; "
+        + "clear them in a roster change first, or issue a grant that can hold them; no token was issued"
     case .approvalUnfinished(let id):
       "the approval of request \(id) stopped before it was wholly written; run "
         + "`cerebryte-dev enrollment approve --request \(id)` again to finish it; nothing was changed"
