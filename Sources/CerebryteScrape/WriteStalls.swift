@@ -6,6 +6,12 @@ import Logging
 import NIOCore
 import Synchronization
 
+#if canImport(Darwin)
+  import Darwin
+#elseif canImport(Glibc)
+  import Glibc
+#endif
+
 /// A listener's connections, set up and served as `base` sets them up and serves them, each with its bounds on how
 /// the bytes of its answers are delivered (``WriteStallBound``).
 struct ClosingStalledConnections<Base: ServerChildChannel>: ServerChildChannel {
@@ -36,24 +42,28 @@ public enum AnswerWait: Sendable {
 /// slowly, or not at all, would hold its connection for as long as it liked.
 ///
 /// - A wait begins at a flush after which the channel holds bytes unsent, when no wait is under way, and ends at the
-///   first look that finds none unsent. Its count starts before that flush, so the bytes the flush hands the kernel
-///   are sent within it: a kernel may take most of an answer at once, then take no more for longer than the
-///   allowance while its client reads them. Bytes all sent and more written between two looks do not end it: the wait
-///   goes on, and counts the bytes sent meanwhile. A wait that ends is forgotten: the next begins with a count of its
-///   own, from its own start, with the whole allowance. ``AnswerWait`` is raised as each begins and ends, and ends
-///   one under way as the handler is removed.
-/// - A wait is looked at every ``lookInterval`` from its start. A look that finds fewer bytes sent since the wait
-///   began than ``WriteStalls/minimumBytesPerSecond`` × (seconds waited − ``WriteStalls/allowanceSeconds``) closes
-///   the connection, counted in `listener_write_stall_closed_total` and logged as `listener_write_stall`. A wait still
-///   under way ``WriteStalls/maximumWaitSeconds`` from its start closes it, looked at exactly then, counted in
-///   `listener_write_wait_closed_total` and logged as `listener_write_wait`; a look past both counts the rate. Either
-///   throws away the bytes still waiting, and is logged at most once per window. `listener_connections_waiting`
+///   first look that finds none unsent. Its count starts before that flush, so the bytes the flush hands the kernel,
+///   and any the client acknowledges as it does, count within it. Bytes all sent and more written between two looks
+///   do not end it: the wait goes on, and counts the bytes acknowledged meanwhile. A wait that ends is forgotten: the
+///   next begins with a count of its own, from its own start, with the whole allowance. ``AnswerWait`` is raised as
+///   each begins and ends, and ends one under way as the handler is removed.
+/// - A wait is looked at every ``lookInterval`` from its start. A look that finds fewer bytes acknowledged since the
+///   wait began than ``WriteStalls/minimumBytesPerSecond`` × (seconds waited − ``WriteStalls/allowanceSeconds``)
+///   closes the connection, counted in `listener_write_stall_closed_total` and logged as `listener_write_stall`. A
+///   wait still under way ``WriteStalls/maximumWaitSeconds`` from its start closes it, looked at exactly then, counted
+///   in `listener_write_wait_closed_total` and logged as `listener_write_wait`; a look past both counts the rate.
+///   Either throws away the bytes still waiting, and is logged at most once per window. `listener_connections_waiting`
 ///   counts the connections whose wait is under way.
-/// - A byte counts as sent once the kernel takes it, which is never after the client reads it. So a client that asks
-///   for one answer at a time and reads it at the rate or above is never closed by it, whatever steps its kernel's
-///   buffering or the listener's take bytes in: the measure runs from the start of the wait, not over a window that
-///   can fall between two steps. A wait that begins while bytes sent earlier are still buffered, unread, as a
-///   pipelining client's may, holds its client to reading that backlog within the allowance at the rate.
+/// - A byte counts once the client's TCP acknowledges it, as it arrives and before the client reads it. Bytes sent
+///   before a wait began but not yet acknowledged count within it as they are, so a client that reads at the rate or
+///   above is not closed by it, whether it asks for one answer at a time or pipelines its requests: the measure runs
+///   from the start of the wait, not over a window that can fall between two of its kernel's steps. Bytes already in
+///   the client's receive buffer as a wait begins were acknowledged before it, so a pipelining client must read one
+///   step of its own kernel's window within the allowance at the rate.
+/// - Where the kernel's count cannot be read, at a wait's start or at a look, the look counts the bytes the kernel
+///   took instead, which are never fewer, so it holds no client harder. Each such wait is counted in
+///   `listener_write_ack_unread_total` and logged as `listener_write_ack_unread`, at most once per window. A listener
+///   whose start found the kernel cannot say counts every wait so (``WriteStalls``).
 /// - Nothing is looked at while nothing waits, so a connection whose answers go out at once costs no timer.
 ///
 /// It sits first in the pipeline, next to the socket, so it counts the bytes written as the socket takes them, and
@@ -65,23 +75,42 @@ final class WriteStallBound: ChannelOutboundHandler, RemovableChannelHandler {
   /// How often a wait is looked at. A test may look at another interval, to pin the rules apart from it.
   static let lookInterval = TimeAmount.seconds(1)
 
-  /// A wait under way: when it began, the bytes sent before it did, and when it is next looked at.
+  /// Reads how many bytes of a connection its client has acknowledged since it opened, given the bytes its kernel
+  /// took; nil when it cannot say.
+  typealias Acknowledged = (_ channel: any Channel, _ took: Int) -> Int?
+
+  /// What a connection's kernel has of its bytes at one moment: those the channel holds unsent, those the kernel
+  /// took, and those the client acknowledged when that can be read.
+  private struct Count {
+    let unsent: Int
+    let took: Int
+    let acknowledged: Int?
+  }
+
+  /// A wait under way: when it began, its count from just before, when it is next looked at, and whether it has been
+  /// counted as one whose acknowledged bytes could not be read.
   private struct Wait {
     let began: NIODeadline
-    let sentBefore: Int
+    let before: Count
     var nextLook: NIODeadline
+    var countedUnread = false
   }
 
   private let stalls: WriteStalls
   private let lookInterval: TimeAmount
+  private let acknowledged: Acknowledged
   /// Bytes written to the channel since the connection opened, sent or not.
   private var written = 0
   private var wait: Wait?
   private var look: Scheduled<Void>?
 
-  init(stalls: WriteStalls, lookInterval: TimeAmount = WriteStallBound.lookInterval) {
+  init(
+    stalls: WriteStalls, lookInterval: TimeAmount = WriteStallBound.lookInterval,
+    acknowledged: @escaping Acknowledged = WriteStallBound.kernelAcknowledged
+  ) {
     self.stalls = stalls
     self.lookInterval = lookInterval
+    self.acknowledged = acknowledged
   }
 
   func handlerRemoved(context: ChannelHandlerContext) {
@@ -101,12 +130,13 @@ final class WriteStallBound: ChannelOutboundHandler, RemovableChannelHandler {
 
   func flush(context: ChannelHandlerContext) {
     // Counted before the socket takes any, so the bytes this flush sends count within a wait it begins.
-    let unsentBefore = wait == nil ? unsent(context) : nil
+    let before = wait == nil ? count(context) : nil
     context.flush()
     // Bytes left once the socket has taken what it would start a wait; one already under way goes on.
-    guard wait == nil, let unsentBefore, let unsent = unsent(context), unsent > 0 else { return }
+    guard wait == nil, let before, let unsent = unsent(context), unsent > 0 else { return }
     let now = context.eventLoop.now
-    wait = Wait(began: now, sentBefore: written - unsentBefore, nextLook: now + lookInterval)
+    wait = Wait(began: now, before: before, nextLook: now + lookInterval)
+    if before.acknowledged == nil { countUnread() }
     stalls.waitBegan()
     lookAgain(context)
     context.fireUserInboundEventTriggered(AnswerWait.began)
@@ -123,8 +153,8 @@ final class WriteStallBound: ChannelOutboundHandler, RemovableChannelHandler {
   }
 
   private func lookedAt(_ context: ChannelHandlerContext) {
-    guard let wait, let unsent = unsent(context) else { return }
-    guard unsent > 0 else {
+    guard let wait, let count = count(context) else { return }
+    guard count.unsent > 0 else {
       self.wait = nil
       stalls.waitEnded()
       context.fireUserInboundEventTriggered(AnswerWait.ended)
@@ -132,7 +162,7 @@ final class WriteStallBound: ChannelOutboundHandler, RemovableChannelHandler {
     }
     let now = context.eventLoop.now
     let waited = now - wait.began
-    if fallsShort(sent: written - unsent - wait.sentBefore, in: waited) {
+    if fallsShort(sent: sent(since: wait.before, to: count), in: waited) {
       stalls.recordTooSlow()
       context.close(promise: nil)
       return
@@ -146,6 +176,23 @@ final class WriteStallBound: ChannelOutboundHandler, RemovableChannelHandler {
     lookAgain(context)
   }
 
+  /// The bytes acknowledged between two counts, or, when either could not read them, the bytes taken, which are never
+  /// fewer.
+  private func sent(since before: Count, to now: Count) -> Int {
+    if let acknowledgedBefore = before.acknowledged, let acknowledged = now.acknowledged {
+      return acknowledged - acknowledgedBefore
+    }
+    countUnread()
+    return now.took - before.took
+  }
+
+  /// Counts the wait under way, once, as one whose acknowledged bytes could not be read.
+  private func countUnread() {
+    guard wait?.countedUnread == false else { return }
+    wait?.countedUnread = true
+    stalls.recordAcknowledgmentsUnread()
+  }
+
   /// Whether `sent` bytes in `waited` are fewer than the rate asks of the time past the allowance. Exact: the bytes
   /// and the nanoseconds are compared whole, never rounded.
   private func fallsShort(sent: Int, in waited: TimeAmount) -> Bool {
@@ -154,17 +201,64 @@ final class WriteStallBound: ChannelOutboundHandler, RemovableChannelHandler {
     return Int128(sent) * 1_000_000_000 < Int128(stalls.minimumBytesPerSecond) * Int128(held.nanoseconds)
   }
 
+  /// What the kernel has of the connection's bytes now; nil once it is closed. The bytes taken and those acknowledged
+  /// are read back to back, so the count of one is never skewed by bytes the other has not seen. A count with nothing
+  /// unsent begins no wait and ends one, so it reads nothing of the kernel.
+  private func count(_ context: ChannelHandlerContext) -> Count? {
+    guard let unsent = unsent(context) else { return nil }
+    let took = written - unsent
+    let reads = unsent > 0 && stalls.readsAcknowledgments
+    return Count(unsent: unsent, took: took, acknowledged: reads ? acknowledged(context.channel, took) : nil)
+  }
+
   /// The bytes the channel holds unsent; nil once it is closed.
   private func unsent(_ context: ChannelHandlerContext) -> Int? {
     try? context.channel.syncOptions?.getOption(.bufferedWritableBytes)
   }
+
+  /// The bytes acknowledged of `took` taken, when a send buffer holding `queued` of them can be: no fewer than none
+  /// and no more than were taken. A buffer holding none is a real reading of every byte acknowledged.
+  static func acknowledged(took: Int, queued: Int) -> Int? {
+    (0...took).contains(queued) ? took - queued : nil
+  }
+
+  #if canImport(Darwin)
+    /// The bytes in the socket's send buffer, sent and not yet acknowledged or not yet sent.
+    private static let sendBuffer = ChannelOptions.Types.SocketOption(
+      level: .socket, name: NIOBSDSocket.Option(rawValue: SO_NWRITE))
+
+    /// The bytes the kernel took less those its send buffer still holds, `SO_NWRITE`. A channel that is not a
+    /// socket's has no send buffer, and asking one for it, as a test's, would stop the process.
+    static func kernelAcknowledged(_ channel: any Channel, took: Int) -> Int? {
+      guard channel is SocketOptionProvider else { return nil }
+      guard let queued = try? channel.syncOptions?.getOption(sendBuffer) else { return nil }
+      return acknowledged(took: took, queued: Int(queued))
+    }
+  #elseif os(Linux)
+    /// `tcpi_bytes_acked`, from `TCP_INFO`. The read completes on the connection's event loop before it returns; the
+    /// listener's start checked that the kernel returns it (``WriteStalls``).
+    static func kernelAcknowledged(_ channel: any Channel, took: Int) -> Int? {
+      guard let provider = channel as? SocketOptionProvider else { return nil }
+      var acknowledged: Int?
+      let info: EventLoopFuture<TCPInfoPrefix> = provider.unsafeGetSocketOption(level: .tcp, name: .tcp_info)
+      info.assumeIsolated().whenSuccess { acknowledged = Int(exactly: $0[15]) }
+      return acknowledged
+    }
+  #else
+    static func kernelAcknowledged(_ channel: any Channel, took: Int) -> Int? { nil }
+  #endif
 }
 
 /// One listener's bounds on delivering its answers, its connections whose answers wait, and the connections it closed
 /// for either bound: each counted, and logged at most once per window for each bound.
+///
+/// As it is made, before its listener accepts, it checks on Linux that the kernel's `TCP_INFO` reaches
+/// `tcpi_bytes_acked` (``AcknowledgmentCheck``). The length the kernel returns depends on the kernel, not the socket,
+/// so one check holds for every connection. When it does not, the listener reads no count of bytes acknowledged: it
+/// logs `listener_write_ack_unavailable` once, and every wait counts the bytes the kernel took.
 public final class WriteStalls: Sendable {
-  /// Seconds between two `listener_write_stall` lines of one listener, or two `listener_write_wait` lines; the
-  /// closings between are counted.
+  /// Seconds between two `listener_write_stall` lines of one listener, two `listener_write_wait` lines, or two
+  /// `listener_write_ack_unread` lines; the events between are counted.
   static let logWindowSeconds: Int64 = 60
 
   let listener: ListenerLabel
@@ -174,18 +268,35 @@ public final class WriteStalls: Sendable {
   let minimumBytesPerSecond: Int64
   /// The cap: seconds a wait may last.
   let maximumWaitSeconds: Int64
+  /// Whether its waits read the bytes their clients acknowledged, as its start's check found.
+  let readsAcknowledgments: Bool
   private let metrics: MetricRegistry
   private let clock: any WallClock
   private let logger: Logger
   private let tooSlowWindow = Mutex(EventWindow(seconds: WriteStalls.logWindowSeconds))
   private let tooLongWindow = Mutex(EventWindow(seconds: WriteStalls.logWindowSeconds))
+  private let unreadWindow = Mutex(EventWindow(seconds: WriteStalls.logWindowSeconds))
   private let waiting = Mutex(0)
 
   /// - Parameters:
   ///   - clock: wall time for the logs' windows.
-  public init(
+  public convenience init(
     listener: ListenerLabel, allowanceSeconds: Int64, minimumBytesPerSecond: Int64, maximumWaitSeconds: Int64,
     metrics: MetricRegistry, clock: any WallClock, logger: Logger
+  ) {
+    self.init(
+      listener: listener, allowanceSeconds: allowanceSeconds, minimumBytesPerSecond: minimumBytesPerSecond,
+      maximumWaitSeconds: maximumWaitSeconds, metrics: metrics, clock: clock, logger: logger,
+      tcpInfoLength: Self.startupCheck)
+  }
+
+  /// - Parameters:
+  ///   - tcpInfoLength: what the start's check reads of the kernel's `TCP_INFO`; nil where there is none to make, as
+  ///     on macOS, which reads its send buffer at each look instead.
+  init(
+    listener: ListenerLabel, allowanceSeconds: Int64, minimumBytesPerSecond: Int64, maximumWaitSeconds: Int64,
+    metrics: MetricRegistry, clock: any WallClock, logger: Logger,
+    tcpInfoLength: (@Sendable () -> TCPInfoLength)?
   ) {
     self.listener = listener
     self.allowanceSeconds = allowanceSeconds
@@ -194,8 +305,35 @@ public final class WriteStalls: Sendable {
     self.metrics = metrics
     self.clock = clock
     self.logger = logger
+    let check = tcpInfoLength.map { AcknowledgmentCheck($0()) } ?? .available
+    readsAcknowledgments = check == .available
     metrics.set(MetricCatalog.listenerConnectionsWaiting, to: 0, labels: [LabelValue(listener)])
+    if var found = check.found {
+      found["listener"] = "\(listener.rawValue)"
+      logger.warning("listener_write_ack_unavailable", metadata: found)
+    }
   }
+
+  #if os(Linux)
+    static let startupCheck: (@Sendable () -> TCPInfoLength)? = { kernelTCPInfoLength() }
+
+    /// The length the kernel returns for `TCP_INFO` asked for the bytes through `tcpi_bytes_acked`, on a fresh TCP
+    /// socket that is never connected, or the errno of the call that failed. The socket is closed on every path.
+    static func kernelTCPInfoLength() -> TCPInfoLength {
+      let descriptor = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+      guard descriptor >= 0 else { return .failed(errno: errno) }
+      defer { close(descriptor) }
+      var info = [UInt8](repeating: 0, count: AcknowledgmentCheck.tcpInfoBytesNeeded)
+      var length = socklen_t(info.count)
+      let result = info.withUnsafeMutableBytes {
+        getsockopt(descriptor, CInt(IPPROTO_TCP), TCP_INFO, $0.baseAddress, &length)
+      }
+      guard result == 0 else { return .failed(errno: errno) }
+      return .returned(Int(length))
+    }
+  #else
+    static let startupCheck: (@Sendable () -> TCPInfoLength)? = nil
+  #endif
 
   func waitBegan() { changeWaiting(by: 1) }
 
@@ -231,11 +369,64 @@ public final class WriteStalls: Sendable {
       ])
   }
 
+  /// Counts a wait whose acknowledged bytes could not be read, logged in a window of its own, so that it never hides a
+  /// line of either bound.
+  func recordAcknowledgmentsUnread() {
+    metrics.increment(MetricCatalog.listenerWriteAckUnreadTotal, labels: [LabelValue(listener)])
+    guard let suppressed = admit(in: unreadWindow) else { return }
+    logger.warning(
+      "listener_write_ack_unread",
+      metadata: ["listener": "\(listener.rawValue)", "suppressed": "\(suppressed)"])
+  }
+
   private func admit(in window: borrowing Mutex<EventWindow>) -> Int? {
     let now = wholeSeconds(clock.now())
     return window.withLock { $0.admit(listener.rawValue, at: now) }
   }
 }
+
+/// What a listener's start reads of the kernel's `TCP_INFO`: the length it returned, or the errno of the call that
+/// failed.
+enum TCPInfoLength: Equatable, Sendable {
+  case returned(Int)
+  case failed(errno: Int32)
+}
+
+/// What a listener's start found of whether the kernel can say how many bytes of a connection its client has
+/// acknowledged: on Linux, whether `TCP_INFO` reaches `tcpi_bytes_acked`.
+enum AcknowledgmentCheck: Equatable, Sendable {
+  case available
+  /// `TCP_INFO` returned fewer bytes than reach the end of `tcpi_bytes_acked`.
+  case shortTCPInfo(length: Int)
+  case failed(errno: Int32)
+
+  /// The bytes of the kernel's `struct tcp_info` through `tcpi_bytes_acked`, a `__u64` at byte 120
+  /// (include/uapi/linux/tcp.h).
+  static let tcpInfoBytesNeeded = 128
+
+  init(_ length: TCPInfoLength) {
+    switch length {
+    case .returned(let length) where length >= Self.tcpInfoBytesNeeded: self = .available
+    case .returned(let length): self = .shortTCPInfo(length: length)
+    case .failed(let errno): self = .failed(errno: errno)
+    }
+  }
+
+  /// What it found, for the line it is logged with; nil when the count is available.
+  var found: Logger.Metadata? {
+    switch self {
+    case .available: nil
+    case .shortTCPInfo(let length): ["tcp_info_length": "\(length)"]
+    case .failed(let errno): ["errno": "\(errno)"]
+    }
+  }
+}
+
+#if os(Linux)
+  /// The kernel's `struct tcp_info` through `tcpi_bytes_acked`, its 16th 64-bit word (include/uapi/linux/tcp.h).
+  /// Glibc's `tcp_info` stops before it.
+  typealias TCPInfoPrefix = InlineArray<16, UInt64>
+#endif
 
 /// A listener's cap on how long its answers may wait that is shorter than the largest answer takes at its rate after
 /// its allowance: it would close a client that reads at the rate. `serve`, and a worker with a scrape listener,

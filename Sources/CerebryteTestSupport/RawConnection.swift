@@ -123,6 +123,19 @@ public final class RawConnection: Sendable {
     return Received(bytes: [], ending: .reset)
   }
 
+  /// The bytes that have arrived and not been read, as the socket's kernel counts them; nil when it cannot say.
+  public var unread: Int? {
+    var count: Int32 = 0
+    #if canImport(Darwin)
+      var length = socklen_t(MemoryLayout<Int32>.size)
+      guard getsockopt(descriptor, SOL_SOCKET, SO_NREAD, &count, &length) == 0 else { return nil }
+    #else
+      let control: @convention(c) (CInt, CUnsignedLong, UnsafeMutableRawPointer) -> CInt = ioctl
+      guard control(descriptor, CUnsignedLong(FIONREAD), &count) == 0 else { return nil }
+    #endif
+    return Int(count)
+  }
+
   /// What has arrived so far, and how the connection stands.
   public func drain() -> Received {
     var drained = Received(bytes: [], ending: .open)

@@ -24,6 +24,8 @@ private final class Socket: ChannelOutboundHandler {
 
   private var context: ChannelHandlerContext?
   var closes: [CloseMode] = []
+  /// The flushes that have reached it.
+  private(set) var flushes = 0
   /// Bytes the next flush takes of those written before it, as a socket takes what its buffers have room for; the
   /// rest wait in the channel, unsent.
   var room = 0
@@ -52,6 +54,7 @@ private final class Socket: ChannelOutboundHandler {
   }
 
   func flush(context: ChannelHandlerContext) {
+    flushes += 1
     guard taking else { return }
     taking = false
     context.flush()
@@ -67,6 +70,31 @@ private final class Socket: ChannelOutboundHandler {
   func close(context: ChannelHandlerContext, mode: CloseMode, promise: EventLoopPromise<Void>?) {
     closes.append(mode)
     context.close(mode: mode, promise: promise)
+  }
+}
+
+/// Stands in for the kernel's count of the bytes of a connection its client has acknowledged, as the bound reads it.
+/// Unless a test sets ``acknowledged``, the client acknowledges every byte as the socket takes it.
+private final class Kernel {
+  /// Bytes acknowledged since the connection opened; nil while every byte taken is acknowledged at once.
+  var acknowledged: Int?
+  /// Whether the count can be read.
+  var readable = true
+  /// Each read: the bytes taken the bound gave it, the bytes the channel held unsent as it read, and the flushes
+  /// that had reached the socket.
+  private(set) var reads: [Read] = []
+
+  struct Read: Equatable {
+    let took: Int
+    let unsent: Int
+    let flushes: Int
+  }
+
+  func read(_ channel: any Channel, took: Int, flushes: Int) -> Int? {
+    let unsent = (try? channel.syncOptions?.getOption(.bufferedWritableBytes)) ?? -1
+    reads.append(Read(took: took, unsent: unsent, flushes: flushes))
+    guard readable else { return nil }
+    return acknowledged ?? took
   }
 }
 
@@ -101,14 +129,20 @@ enum Looks: CaseIterable, Sendable {
 private struct Connection {
   let channel = EmbeddedChannel()
   let socket = Socket()
+  let kernel = Kernel()
   let bound: WriteStallBound
   let waits = Waits()
   let start: NIODeadline
 
   init(stalls: WriteStalls, looks: Looks = .listeners) throws {
+    let (kernel, socket) = (kernel, socket)
+    let acknowledged = { (channel: any Channel, took: Int) in
+      kernel.read(channel, took: took, flushes: socket.flushes)
+    }
     bound =
       looks == .listeners
-      ? WriteStallBound(stalls: stalls) : WriteStallBound(stalls: stalls, lookInterval: looks.interval)
+      ? WriteStallBound(stalls: stalls, acknowledged: acknowledged)
+      : WriteStallBound(stalls: stalls, lookInterval: looks.interval, acknowledged: acknowledged)
     try channel.pipeline.syncOperations.addHandlers([socket, bound, waits])
     start = channel.embeddedEventLoop.now
   }
@@ -125,23 +159,29 @@ private struct Connection {
 }
 
 /// A listener's closings, counted in a registry of their own, logged to a log of their own, with an allowance of
-/// 10 s, a rate of 1,000 bytes a second and a cap of 100 s unless given others.
+/// 10 s, a rate of 1,000 bytes a second and a cap of 100 s unless given others. Its start checks the kernel's
+/// `TCP_INFO` only when given what the check reads (`startup`), so that what a test pins does not rest on the kernel
+/// it runs on; the listeners' own check is ``WriteStalls/kernelTCPInfoLength``.
 private struct Closings {
   let metrics = MetricRegistry(role: .coordinator, nodeID: nil, startedAt: 1_700_000_000)
   let clock = ManualClock(1_700_000_000)
   let log = CapturedLog()
   let stalls: WriteStalls
 
-  init(allowance: Int64 = 10, rate: Int64 = 1_000, cap: Int64 = 100) {
+  init(allowance: Int64 = 10, rate: Int64 = 1_000, cap: Int64 = 100, startup: TCPInfoLength? = nil) {
     let log = self.log
+    var tcpInfoLength: (@Sendable () -> TCPInfoLength)?
+    if let startup { tcpInfoLength = { startup } }
     stalls = WriteStalls(
       listener: .scrape, allowanceSeconds: allowance, minimumBytesPerSecond: rate, maximumWaitSeconds: cap,
-      metrics: metrics, clock: clock, logger: Logger(label: "test") { _ in log })
+      metrics: metrics, clock: clock, logger: Logger(label: "test") { _ in log }, tcpInfoLength: tcpInfoLength
+    )
   }
 
   var tooSlow: Double? { metrics.value(MetricCatalog.listenerWriteStallClosedTotal, ["listener": "scrape"]) }
   var tooLong: Double? { metrics.value(MetricCatalog.listenerWriteWaitClosedTotal, ["listener": "scrape"]) }
   var waiting: Double? { metrics.value(MetricCatalog.listenerConnectionsWaiting, ["listener": "scrape"]) }
+  var unread: Double? { metrics.value(MetricCatalog.listenerWriteAckUnreadTotal, ["listener": "scrape"]) }
 }
 
 /// A wait whose bytes sent fall short of the rate past the allowance is closed at the first look after it does, and
@@ -194,6 +234,218 @@ func theBytesTheFlushThatBeginsAWaitSendsCountWithinIt(looks: Looks) throws {
   #expect(connection.socket.closes == [.all])
   #expect(closings.tooSlow == 1)
 }
+
+/// The bytes counted are those the client has acknowledged, not those the kernel took. A wait that begins with an
+/// earlier answer's 30,000 bytes taken but not yet acknowledged, and whose own bytes the kernel takes none of, counts
+/// the earlier bytes as the client acknowledges them, 1,000 a second for 30 s: it keeps to the rate past the 10 s
+/// allowance until 40 s, and is closed at the first look after. Counted as the kernel took them, it would have sent
+/// none, and be closed at the first look past 10 s, as a pipelining reader on Linux could be.
+@Test(.timeLimit(.minutes(1)), arguments: Looks.allCases)
+func theBytesAcknowledgedCountThoughTheKernelTakesNone(looks: Looks) throws {
+  let closings = Closings()
+  let connection = try Connection(stalls: closings.stalls, looks: looks)
+  connection.answer(30_000)
+  connection.at(.milliseconds(150))
+  connection.socket.take()
+  connection.at(looks.interval)
+  #expect(closings.waiting == 0)
+  connection.kernel.acknowledged = 0
+
+  let start = TimeAmount.seconds(2)
+  connection.at(start)
+  connection.answer(20_000)
+  #expect(closings.waiting == 1)
+  for second in 1...30 {
+    connection.at(start + .seconds(Int64(second)))
+    connection.kernel.acknowledged = 1_000 * second
+  }
+  let fallsShort = TimeAmount.seconds(40)
+  connection.at(start + fallsShort)
+  #expect(connection.isOpen)
+  let closing = start + looks.first(after: fallsShort)
+  connection.at(closing - .nanoseconds(1))
+  #expect(connection.isOpen)
+  connection.at(closing)
+  #expect(connection.socket.closes == [.all])
+  #expect(closings.tooSlow == 1)
+  #expect(closings.unread == nil)
+}
+
+/// At the scrape listener's default settings, which are the control API's, a peer that acknowledges nothing during
+/// the wait is closed at the first look past the 30 s allowance, though its kernel took 400,000 bytes as the wait
+/// began and its earlier answers were acknowledged. Counted as the kernel took them, those bytes would keep it open
+/// to 54 s.
+@Test(.timeLimit(.minutes(1)), arguments: Looks.allCases)
+func aPeerThatAcknowledgesNothingIsClosedAtTheFirstLookPastTheAllowance(looks: Looks) throws {
+  let settings = ScrapeSettings()
+  #expect(
+    [settings.writeStallSeconds, settings.writeMinBytesPerSecond, settings.writeWaitMaxSeconds]
+      == [30, 16_384, 300])
+  let closings = Closings(
+    allowance: settings.writeStallSeconds, rate: settings.writeMinBytesPerSecond,
+    cap: settings.writeWaitMaxSeconds)
+  let connection = try Connection(stalls: closings.stalls, looks: looks)
+  connection.answer(50_000)
+  connection.at(.milliseconds(150))
+  connection.socket.take()
+  connection.at(looks.interval)
+  #expect(closings.waiting == 0)
+
+  let start = TimeAmount.seconds(2)
+  connection.at(start)
+  connection.kernel.acknowledged = 50_000
+  connection.socket.room = 400_000
+  connection.answer(1_000_000)
+  #expect(closings.waiting == 1)
+  let closing = start + looks.first(after: .seconds(settings.writeStallSeconds))
+  connection.at(closing - .nanoseconds(1))
+  #expect(connection.isOpen)
+  connection.at(closing)
+  #expect(connection.socket.closes == [.all])
+  #expect(closings.tooSlow == 1)
+  #expect(closings.unread == nil)
+}
+
+/// The count a wait starts from is read before the flush that begins it, the bytes taken and those acknowledged back
+/// to back, with nothing between: the flush has reached the socket for neither, and the bytes taken are those the
+/// channel did not hold unsent as the count was read. Each look reads them back to back too.
+@Test(.timeLimit(.minutes(1))) func aWaitsCountIsReadBeforeItsFlushTakenAndAcknowledgedTogether() throws {
+  let closings = Closings()
+  let connection = try Connection(stalls: closings.stalls)
+  connection.socket.room = 18_000
+  connection.answer(20_000)
+  #expect(connection.kernel.reads == [.init(took: 0, unsent: 20_000, flushes: 0)])
+  connection.at(.seconds(3))
+  #expect(connection.kernel.reads.count == 4)
+  #expect(
+    connection.kernel.reads.dropFirst().allSatisfy { $0 == .init(took: 18_000, unsent: 2_000, flushes: 1) })
+}
+
+/// A fresh connection needs nothing of its own: a count of none acknowledged as its first wait begins is a real
+/// reading, and it is held to the rate from there, as any other wait. Its client acknowledging none of the 18,000
+/// bytes its kernel took, it is closed at the first look past the 10 s allowance; were none taken for a count that
+/// could not be read, those bytes would keep it open to 28 s.
+@Test(.timeLimit(.minutes(1))) func aFreshConnectionsCountOfNoneAcknowledgedIsARealReading() throws {
+  let closings = Closings()
+  let connection = try Connection(stalls: closings.stalls)
+  connection.kernel.acknowledged = 0
+  connection.socket.room = 18_000
+  connection.answer(20_000)
+  connection.at(.seconds(11) - .nanoseconds(1))
+  #expect(connection.isOpen)
+  connection.at(.seconds(11))
+  #expect(connection.socket.closes == [.all])
+  #expect(closings.tooSlow == 1)
+  #expect(closings.unread == nil)
+}
+
+/// Where the count of bytes acknowledged cannot be read, at a wait's start or at a look, the look counts the bytes
+/// the kernel took, which are never fewer: the 18,000 the flush took keep the wait open to 28 s, where the client's
+/// acknowledging none would close it past 10 s. Each such wait is counted once in `listener_write_ack_unread_total`,
+/// however many of its looks cannot read it, and logged as `listener_write_ack_unread` at most once per window.
+@Test(.timeLimit(.minutes(1))) func aWaitWhoseAcknowledgmentsCannotBeReadCountsTheBytesTaken() throws {
+  let closings = Closings()
+  let unreadAtTheStart = try Connection(stalls: closings.stalls)
+  unreadAtTheStart.kernel.acknowledged = 0
+  unreadAtTheStart.kernel.readable = false
+  unreadAtTheStart.socket.room = 18_000
+  unreadAtTheStart.answer(20_000)
+  #expect(closings.unread == 1)
+  unreadAtTheStart.kernel.readable = true
+  unreadAtTheStart.at(.seconds(28))
+  #expect(unreadAtTheStart.isOpen)
+  unreadAtTheStart.at(.seconds(29))
+  #expect(unreadAtTheStart.socket.closes == [.all])
+
+  let unreadAtALook = try Connection(stalls: closings.stalls)
+  unreadAtALook.kernel.acknowledged = 0
+  unreadAtALook.socket.room = 18_000
+  unreadAtALook.answer(20_000)
+  unreadAtALook.at(.seconds(5))
+  #expect(closings.unread == 1)
+  unreadAtALook.kernel.readable = false
+  unreadAtALook.at(.seconds(28))
+  #expect(unreadAtALook.isOpen)
+  #expect(closings.unread == 2)
+  unreadAtALook.at(.seconds(29))
+  #expect(unreadAtALook.socket.closes == [.all])
+  #expect(closings.tooSlow == 2)
+  #expect(closings.log.lines("listener_write_ack_unread") == [["listener": "scrape", "suppressed": "0"]])
+  #expect(closings.log.levels("listener_write_ack_unread") == [.warning])
+  #expect(closings.log.lines("listener_write_stall").count == 1)
+
+  closings.clock.advance(by: Double(WriteStalls.logWindowSeconds))
+  let next = try Connection(stalls: closings.stalls)
+  next.kernel.readable = false
+  next.answer(100)
+  #expect(closings.unread == 3)
+  #expect(closings.log.lines("listener_write_ack_unread").last == ["listener": "scrape", "suppressed": "1"])
+}
+
+/// A listener whose start finds the kernel's `TCP_INFO` too short to reach `tcpi_bytes_acked`, or cannot read it,
+/// reads no count of bytes acknowledged for any wait: each counts the bytes the kernel took, and is counted in
+/// `listener_write_ack_unread_total`. The start logs `listener_write_ack_unavailable` once, with what it found.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (TCPInfoLength.returned(104), ["tcp_info_length": "104"] as Logger.Metadata),
+    (TCPInfoLength.failed(errno: 22), ["errno": "22"] as Logger.Metadata),
+  ])
+func aStartThatCannotReadTheKernelsAcknowledgmentsCountsTheBytesTaken(
+  startup: TCPInfoLength, found: Logger.Metadata
+) throws {
+  let closings = Closings(startup: startup)
+  #expect(
+    closings.log.lines("listener_write_ack_unavailable")
+      == [found.merging(["listener": "scrape"]) { found, _ in found }])
+  #expect(closings.log.levels("listener_write_ack_unavailable") == [.warning])
+  for _ in 1...2 {
+    let connection = try Connection(stalls: closings.stalls)
+    connection.kernel.acknowledged = 0
+    connection.socket.room = 18_000
+    connection.answer(20_000)
+    connection.at(.seconds(28))
+    #expect(connection.isOpen)
+    connection.at(.seconds(29))
+    #expect(connection.socket.closes == [.all])
+    #expect(connection.kernel.reads.isEmpty)
+  }
+  #expect(closings.unread == 2)
+  #expect(closings.log.lines("listener_write_ack_unavailable").count == 1)
+}
+
+/// The start's check passes once `TCP_INFO` returns the 128 bytes through `tcpi_bytes_acked`, and not one fewer,
+/// and logs nothing. A failed call does not pass.
+@Test(.timeLimit(.minutes(1))) func theStartsCheckNeedsTCPInfoThroughTheBytesAcknowledged() {
+  #expect(AcknowledgmentCheck.tcpInfoBytesNeeded == 128)
+  #expect(AcknowledgmentCheck(.returned(128)) == .available)
+  #expect(AcknowledgmentCheck(.returned(280)) == .available)
+  #expect(AcknowledgmentCheck(.returned(127)) == .shortTCPInfo(length: 127))
+  #expect(AcknowledgmentCheck(.returned(0)) == .shortTCPInfo(length: 0))
+  #expect(AcknowledgmentCheck(.failed(errno: 22)) == .failed(errno: 22))
+  let closings = Closings(startup: .returned(128))
+  #expect(closings.log.lines("listener_write_ack_unavailable").isEmpty)
+}
+
+/// On macOS the bytes acknowledged are those the kernel took less those its send buffer still holds, `SO_NWRITE`:
+/// none held is a real reading of every byte acknowledged, and a buffer below none or above the bytes taken cannot
+/// be one.
+@Test(.timeLimit(.minutes(1))) func theSendBufferMustHoldNoMoreThanTheKernelTook() {
+  #expect(WriteStallBound.acknowledged(took: 100, queued: 0) == 100)
+  #expect(WriteStallBound.acknowledged(took: 100, queued: 40) == 60)
+  #expect(WriteStallBound.acknowledged(took: 100, queued: 100) == 0)
+  #expect(WriteStallBound.acknowledged(took: 0, queued: 0) == 0)
+  #expect(WriteStallBound.acknowledged(took: 100, queued: 101) == nil)
+  #expect(WriteStallBound.acknowledged(took: 100, queued: -1) == nil)
+}
+
+#if os(Linux)
+  /// The kernel the tests run on returns `TCP_INFO` through `tcpi_bytes_acked`, read as the type the listener reads.
+  @Test(.timeLimit(.minutes(1))) func thisKernelsTCPInfoReachesTheBytesAcknowledged() {
+    #expect(MemoryLayout<TCPInfoPrefix>.size == AcknowledgmentCheck.tcpInfoBytesNeeded)
+    #expect(AcknowledgmentCheck(WriteStalls.kernelTCPInfoLength()) == .available)
+  }
+#endif
 
 /// Bytes sent that keep to the rate exactly are not short of it: 3,000 bytes at 13 s, 3 s past the allowance, keep
 /// the connection open at that look, and it is closed at the next.
@@ -393,13 +645,14 @@ func aWaitEndsOnceNothingWaitsAndTheNextBeginsAfresh(looks: Looks) throws {
 /// The largest answer a caller without a key can draw from the coordinator: an enrollment response.
 private let largeAnswer = 4 << 20
 
-/// A listener serving `GET /large`, `size` bytes, built as the listeners are, its sockets as theirs, with the bounds
-/// `closings` gives and an idle bound of a minute; run for `body` with its port.
+/// A listener serving `GET /large`, `size` bytes, and `GET /first`, `first` bytes, built as the listeners are, its
+/// sockets as theirs, with the bounds `closings` gives and an idle bound of a minute; run for `body` with its port.
 private func servingLarge(
-  _ closings: Closings, size: Int = largeAnswer, _ body: (_ port: Int) async throws -> Void
+  _ closings: Closings, size: Int = largeAnswer, first: Int = 0, _ body: (_ port: Int) async throws -> Void
 ) async throws {
   let router = Router()
   router.get("/large") { _, _ in ByteBuffer(repeating: 0x61, count: size) }
+  router.get("/first") { _, _ in ByteBuffer(repeating: 0x62, count: first) }
   let log = closings.log
   let logger = Logger(label: "test") { _ in log }
   let listening = Mutex<Int?>(nil)
@@ -493,10 +746,11 @@ private func paced(_ elapsed: Duration) -> Int {
 }
 
 /// A client reading a large answer at twice the rate gets all of it, over several allowances, whatever steps its
-/// kernel and the listener's buffer bytes in: a byte counts as sent once the listener's kernel takes it, which is
-/// never after the client reads it, and the wait counts the bytes the flush that begins it sends, so the bytes sent
-/// since the wait began never fall behind the client. On Linux too, where the progress rule this replaced closed
-/// such a reader partway, and so did a count begun after that flush, once the kernel had taken 2.6 MB at once.
+/// kernel and the listener's buffer bytes in: a byte counts once the client's TCP acknowledges it, which is never
+/// after the client reads it, and the wait counts the bytes acknowledged as the flush that begins it sends them, so
+/// the bytes counted since the wait began never fall behind the client. On Linux too, where the progress rule this
+/// replaced closed such a reader partway, and so did a count begun after that flush, once the kernel had taken 2.6 MB
+/// at once.
 @Test(.timeLimit(.minutes(1))) func aReaderAtTwiceTheRateGetsALargeAnswerWhole() async throws {
   let closings = Closings(allowance: 1, rate: readerBytesPerSecond / 2, cap: 60)
   try await servingLarge(closings) { port in
@@ -514,8 +768,8 @@ private func paced(_ elapsed: Duration) -> Int {
 
 /// A client reading at half the rate is closed partway, at the rate, within what the rule allows: not before the
 /// allowance has passed since its request, and by the first look once the allowance and every byte it received, at
-/// the rate, have passed. The bytes it received are at least those sent since the wait began, so that is a bound
-/// whatever the buffers held; it is given 2 s more for the listener's loop and the reader's own pace. The answer is
+/// the rate, have passed. The bytes it received are at least those acknowledged since the wait began, so that is a
+/// bound whatever the buffers held; it is given 2 s more for the listener's loop and the reader's own pace. The answer is
 /// large enough that the listener's kernel cannot have taken all of it first; a small receive buffer keeps the
 /// client's kernel from taking much on Linux, where it would honor it.
 @Test(.timeLimit(.minutes(1))) func aReaderAtHalfTheRateIsClosedWithinItsBounds() async throws {
@@ -559,6 +813,53 @@ private func paced(_ elapsed: Duration) -> Int {
     }
   }
   #expect(closings.tooSlow == 1)
+}
+
+/// A client that stops reading as its wait begins is closed once the bytes its kernel acknowledged fall short: by the
+/// first look after the allowance and those bytes, at the rate, have passed. Its kernel acknowledged no more than it
+/// received, which it holds unread as it is closed, so that is a bound; it is given 2 s more for the listener's loop.
+/// Counted as the listener's kernel took them, the bytes queued in the listener's socket would keep it open longer:
+/// about 350 KB more on macOS, 5 s at this rate, and 2.5 MB more on Linux.
+@Test(.timeLimit(.minutes(1))) func aClientThatStopsReadingIsClosedOnceWhatItsKernelAcknowledgedFallsShort()
+  async throws
+{
+  let closings = Closings(allowance: 1, rate: 64 << 10, cap: 60)
+  try await servingLarge(closings) { port in
+    let connection = try RawConnection(port: port)
+    #expect(try await connection.write("GET /large HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+    let requested = ContinuousClock.now
+    try await eventually(timeout: .seconds(50)) {
+      closings.metrics.value(MetricCatalog.listenerWriteStallClosedTotal, ["listener": "scrape"]) != nil
+    }
+    let closedAfter = ContinuousClock.now - requested
+    let received = try #require(connection.unread)
+    let bound =
+      Duration.seconds(closings.stalls.allowanceSeconds)
+      + .seconds(Double(received) / Double(closings.stalls.minimumBytesPerSecond))
+      + .nanoseconds(WriteStallBound.lookInterval.nanoseconds) + .seconds(2)
+    #expect(closedAfter <= bound, "closed \(closedAfter) after the request, past \(bound)")
+  }
+  #expect(closings.unread == nil)
+}
+
+/// A client that pipelines its requests and reads every answer above the rate gets them whole, though the second
+/// begins its wait with twice the rate × the allowance still buffered: the first answer, 256 KiB, which the kernel
+/// takes whole on macOS and Linux alike, so that no wait begins for it. Its bytes count as the client acknowledges
+/// them.
+@Test(.timeLimit(.minutes(1))) func aPipeliningReaderAboveTheRateGetsItsAnswersWhole() async throws {
+  let closings = Closings(allowance: 1, rate: readerBytesPerSecond / 4, cap: 60)
+  let first = 256 << 10
+  #expect(first == 2 * Int(closings.stalls.minimumBytesPerSecond * closings.stalls.allowanceSeconds))
+  try await servingLarge(closings, first: first) { port in
+    let connection = try RawConnection(port: port)
+    let request = { (path: String) in "GET \(path) HTTP/1.1\r\nHost: localhost\r\n\r\n" }
+    #expect(try await connection.write(request("/first") + request("/large")))
+    let reading = try await readAtItsPace(connection, answer: first + largeAnswer, since: .now) { false }
+    #expect(reading.ending == .open)
+    #expect(try #require(bodyCount(of: reading.bytes)) >= first + largeAnswer)
+  }
+  #expect(closings.tooSlow == nil)
+  #expect(closings.tooLong == nil)
 }
 
 /// The scrape listener has the bounds too, as its settings give them: a scraper that sends scrapes back to back and

@@ -46,6 +46,10 @@ public enum MetricCatalog {
     "listener_write_wait_closed_total", .counter,
     "Connections a listener closed because bytes of their answers waited to be sent, without a break, past its cap.",
     labels: [.enumeration("listener", ListenerLabel.self)])
+  public static let listenerWriteAckUnreadTotal = MetricFamily(
+    "listener_write_ack_unread_total", .counter,
+    "Waits of a listener's answers whose bytes the client acknowledged could not be read, so counted as the kernel took them.",
+    labels: [.enumeration("listener", ListenerLabel.self)])
   public static let listenerConnectionsWaiting = MetricFamily(
     "listener_connections_waiting", .gauge,
     "Connections of a listener on which bytes of answers wait to be sent.",
@@ -430,7 +434,8 @@ public enum MetricCatalog {
   public static let all: [MetricFamily] = [
     startTimeSeconds, buildInfo, metricsSeries, metricsSeriesDroppedTotal, metricsReadsTotal,
     metricsScrapesTotal, listenerConnections, listenerAcceptPausedTotal, listenerReadDeadlineClosedTotal,
-    listenerWriteStallClosedTotal, listenerWriteWaitClosedTotal, listenerConnectionsWaiting,
+    listenerWriteStallClosedTotal, listenerWriteWaitClosedTotal, listenerWriteAckUnreadTotal,
+    listenerConnectionsWaiting,
     listenerConnectionsUnservedTotal, listenerAcceptErrorsTotal, listenerIdleClosedTotal,
     listenerPeerLimitRefusedTotal,
     queueJobs, queueTransitionsTotal, queueRejectionsTotal, queueOldestWaitSeconds, queueJobsWithoutRecipient,
