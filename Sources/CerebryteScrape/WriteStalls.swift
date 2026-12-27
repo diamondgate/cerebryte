@@ -35,7 +35,9 @@ public enum AnswerWait: Sendable {
 /// slowly, or not at all, would hold its connection for as long as it liked.
 ///
 /// - A wait begins at a flush after which the channel holds bytes unsent, when no wait is under way, and ends at the
-///   first look that finds none unsent. Bytes all sent and more written between two looks do not end it: the wait
+///   first look that finds none unsent. Its count starts before that flush, so the bytes the flush hands the kernel
+///   are sent within it: a kernel may take most of an answer at once, then take no more for longer than the
+///   allowance while its client reads them. Bytes all sent and more written between two looks do not end it: the wait
 ///   goes on, and counts the bytes sent meanwhile. A wait that ends is forgotten: the next begins with a count of its
 ///   own, from its own start, with the whole allowance. ``AnswerWait`` is raised as each begins and ends.
 /// - A wait is looked at every ``lookInterval`` from its start. A look that finds fewer bytes sent since the wait
@@ -45,9 +47,11 @@ public enum AnswerWait: Sendable {
 ///   `listener_write_wait_closed_total` and logged as `listener_write_wait`; a look past both counts the rate. Either
 ///   throws away the bytes still waiting, and is logged at most once per window. `listener_connections_waiting`
 ///   counts the connections whose wait is under way.
-/// - A byte counts as sent once the kernel takes it, which is never after the client reads it. So a client that reads
-///   at the rate or above is never closed by it, whatever steps its kernel's buffering or the listener's take bytes
-///   in: the measure runs from the start of the wait, not over a window that can fall between two steps.
+/// - A byte counts as sent once the kernel takes it, which is never after the client reads it. So a client that asks
+///   for one answer at a time and reads it at the rate or above is never closed by it, whatever steps its kernel's
+///   buffering or the listener's take bytes in: the measure runs from the start of the wait, not over a window that
+///   can fall between two steps. A wait that begins while bytes sent earlier are still buffered, unread, as a
+///   pipelining client's may, holds its client to reading that backlog within the allowance at the rate.
 /// - Nothing is looked at while nothing waits, so a connection whose answers go out at once costs no timer.
 ///
 /// It sits first in the pipeline, next to the socket, so it counts the bytes written as the socket takes them, and
@@ -92,11 +96,13 @@ final class WriteStallBound: ChannelOutboundHandler, RemovableChannelHandler {
   }
 
   func flush(context: ChannelHandlerContext) {
+    // Counted before the socket takes any, so the bytes this flush sends count within a wait it begins.
+    let unsentBefore = wait == nil ? unsent(context) : nil
     context.flush()
     // Bytes left once the socket has taken what it would start a wait; one already under way goes on.
-    guard wait == nil, let unsent = unsent(context), unsent > 0 else { return }
+    guard wait == nil, let unsentBefore, let unsent = unsent(context), unsent > 0 else { return }
     let now = context.eventLoop.now
-    wait = Wait(began: now, sentBefore: written - unsent, nextLook: now + lookInterval)
+    wait = Wait(began: now, sentBefore: written - unsentBefore, nextLook: now + lookInterval)
     stalls.waitBegan()
     lookAgain(context)
     context.fireUserInboundEventTriggered(AnswerWait.began)

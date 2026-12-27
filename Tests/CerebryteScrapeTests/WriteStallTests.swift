@@ -20,13 +20,46 @@ import Testing
 /// socket's do while its client reads slowly or not at all. Records each close, and passes it on.
 private final class Socket: ChannelOutboundHandler {
   typealias OutboundIn = Any
+  typealias OutboundOut = Any
 
   private var context: ChannelHandlerContext?
   var closes: [CloseMode] = []
+  /// Bytes the next flush takes of those written before it, as a socket takes what its buffers have room for; the
+  /// rest wait in the channel, unsent.
+  var room = 0
+  /// Whether the next flush takes bytes, and those written past `room`, to wait once it has.
+  private var taking = false
+  private var left: [(ByteBuffer, EventLoopPromise<Void>?)] = []
 
   func handlerAdded(context: ChannelHandlerContext) { self.context = context }
 
-  func flush(context: ChannelHandlerContext) {}
+  func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
+    guard room > 0, case .byteBuffer(var buffer) = unwrapOutboundIn(data) as? IOData else {
+      context.write(data, promise: promise)
+      return
+    }
+    taking = true
+    let taken = min(room, buffer.readableBytes)
+    room -= taken
+    buffer.moveReaderIndex(forwardBy: taken)
+    guard buffer.readableBytes > 0 else {
+      context.write(data, promise: promise)
+      return
+    }
+    // The channel holds every byte until the flush, as a socket's does; the flush then leaves those past `room`.
+    context.write(data, promise: nil)
+    left.append((buffer, promise))
+  }
+
+  func flush(context: ChannelHandlerContext) {
+    guard taking else { return }
+    taking = false
+    context.flush()
+    for (buffer, promise) in left {
+      context.write(wrapOutboundOut(IOData.byteBuffer(buffer)), promise: promise)
+    }
+    left = []
+  }
 
   /// Sends every byte waiting.
   func take() { context?.flush() }
@@ -135,6 +168,29 @@ func aWaitFallingShortOfTheRateIsClosedAtTheFirstLookAfterItDoes(looks: Looks) t
   #expect(closings.tooLong == nil)
   #expect(closings.waiting == 0)
   #expect(connection.waits.raised == [.began])
+}
+
+/// The bytes the flush that begins a wait hands the socket are sent within the wait: its count starts before that
+/// flush. A socket that takes 18,000 bytes of a 20,000-byte answer at once, then none for far longer than the
+/// allowance, as its client reads them out of the buffers, has sent 1,000 bytes a second past the 10 s allowance
+/// until 28 s, and is closed at the first look after. Counted from after the flush, it would be closed at the first
+/// look past 10 s, as a reader at twice the rate was on Linux, whose kernel took 2.6 MB of a 4 MiB answer at once.
+@Test(.timeLimit(.minutes(1)), arguments: Looks.allCases)
+func theBytesTheFlushThatBeginsAWaitSendsCountWithinIt(looks: Looks) throws {
+  let closings = Closings()
+  let connection = try Connection(stalls: closings.stalls, looks: looks)
+  connection.socket.room = 18_000
+  connection.answer(20_000)
+  #expect(closings.waiting == 1)
+  let fallsShort = TimeAmount.seconds(28)
+  connection.at(fallsShort)
+  #expect(connection.isOpen)
+  let closing = looks.first(after: fallsShort)
+  connection.at(closing - .nanoseconds(1))
+  #expect(connection.isOpen)
+  connection.at(closing)
+  #expect(connection.socket.closes == [.all])
+  #expect(closings.tooSlow == 1)
 }
 
 /// Bytes sent that keep to the rate exactly are not short of it: 3,000 bytes at 13 s, 3 s past the allowance, keep
@@ -420,8 +476,9 @@ private func paced(_ elapsed: Duration) -> Int {
 
 /// A client reading a large answer at twice the rate gets all of it, over several allowances, whatever steps its
 /// kernel and the listener's buffer bytes in: a byte counts as sent once the listener's kernel takes it, which is
-/// never after the client reads it, so the bytes sent never fall behind the client. On Linux too, where the progress
-/// rule this replaced closed such a reader partway.
+/// never after the client reads it, and the wait counts the bytes the flush that begins it sends, so the bytes sent
+/// since the wait began never fall behind the client. On Linux too, where the progress rule this replaced closed
+/// such a reader partway, and so did a count begun after that flush, once the kernel had taken 2.6 MB at once.
 @Test(.timeLimit(.minutes(1))) func aReaderAtTwiceTheRateGetsALargeAnswerWhole() async throws {
   let closings = Closings(allowance: 1, rate: readerBytesPerSecond / 2, cap: 60)
   try await servingLarge(closings) { port in
