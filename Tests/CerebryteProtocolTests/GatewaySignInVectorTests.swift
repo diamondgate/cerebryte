@@ -125,9 +125,12 @@ struct GatewaySignInVectorFile: VectorDocument {
           result = error.reason
         }
         if result != step.expect || contentHash != step.contentHash || servesUntil != step.servesUntil {
+          func shown(_ result: String, _ until: VectorServesUntil?) -> String {
+            until.map { "\(result), \($0)" } ?? result
+          }
           found.append(
-            "\(vectorCase.name) step \(index): expected \(step.expect) \(String(describing: step.servesUntil)), "
-              + "got \(result) \(String(describing: servesUntil))")
+            "\(vectorCase.name) step \(index): expected \(shown(step.expect, step.servesUntil)), "
+              + "got \(shown(result, servesUntil))")
         }
       }
     }
