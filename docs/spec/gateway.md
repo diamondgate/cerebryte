@@ -40,7 +40,7 @@ ModelStart =
 - A start body is at most 4 194 304 bytes (4 MiB), a session frame's largest padded plaintext ([session.md](session.md#frames)), so one that came in a frame is never refused for its size. A larger one is `body_too_large`, before anything of it is read.
 - A `long` that runs past the end, or fewer than 32 bytes after the object, is `malformed_body`.
 - The body is the rest of the start body. A byte added after a start body joins the provider request, so the digest refuses it; a byte added inside the object's `long` makes the object `malformed`.
-- The sender draws the salt fresh for each request from a cryptographically secure generator. The gateway keeps the object in its usage journal but not the salt, so the journal cannot confirm a guessed provider request. The object's own body section holds a salt of its own, which the journal does keep, so the gateway refuses a start body whose salt is that one, as `invalid_body`.
+- The sender draws the salt fresh for each request from a cryptographically secure generator. The gateway keeps the object in its usage journal but not the salt, so the journal cannot confirm a guessed provider request. The object's own body section holds a salt of its own, which the journal does keep, so the gateway refuses a start body whose salt is that one, as `invalid_body`. It refuses a salt of 32 zero bytes as `invalid_body` too, since anyone knows that one; a salt with any nonzero byte passes. Both rules are the start body's salt's: the object's own body section salt is the signed-object framing's, which sets no rule on its value.
 
 ## Verification
 
@@ -49,7 +49,7 @@ The gateway verifies a start body received in a session in this order, and stops
 1. The start body: its size (`body_too_large`), then its framing (`malformed_body`).
 2. Step 1 of the signed-object checks ([signed-object.md](signed-object.md#verification)): structure, floors, the signers and every signature, then `body_digest_mismatch`. The expected object type is `model-request`.
 3. The body, as [The model request](#the-model-request) says: its size, strict I-JSON, then its members' rules.
-4. The digest: `body_digest` must equal the digest of the salt and the provider request the start body carries (`request_digest_mismatch`). Then the salt must not be the object's own body section salt (`invalid_body`).
+4. The digest: `body_digest` must equal the digest of the salt and the provider request the start body carries (`request_digest_mismatch`). Then the salt must be neither the object's own body section salt nor 32 zero bytes (`invalid_body`).
 5. Steps 2 and 3 of the signed-object checks: fleet, audience (the gateway's roster id), epoch, the lifetime of at most 120 seconds, `not_yet_valid`, `expired`, replay, then the signer's standing in the gateway's roster.
 6. The header signer is the roster id of the session's peer (`signer_not_peer`). A presence signer is the header signer already.
 7. When the gateway commits the request, its reservation against `max_cost` ([The reservation](#the-reservation)), then the replay record, as for any signed object.
@@ -82,7 +82,7 @@ Since a start refused as `max_cost_exceeded` records nothing, the same start bod
 | `body_too_large` | 413 | The start body is over 4 MiB, or the object's body over 1 KiB |
 | `malformed_body` | 400 | The start body's framing, or the object's body is not strict I-JSON of the request's shape |
 | `duplicate_member_name`, `non_ascii_member_name`, `non_integer_number`, `unknown_field` | 400 | The object's body is not strict I-JSON of the request's shape |
-| `invalid_body` | 400 | The route, `max_cost` or `body_digest` breaks its rule, or the start body's salt is the object's own |
+| `invalid_body` | 400 | The route, `max_cost` or `body_digest` breaks its rule, or the start body's salt is the object's own or all zero |
 | `request_digest_mismatch` | 400 | `body_digest` is not the digest of the salt and provider request carried |
 | `signer_not_peer` | 403 | The header signer is not the session's peer |
 | `max_cost_exceeded` | 409 | The reservation is over `max_cost`; the answer names the reservation |

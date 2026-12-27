@@ -354,6 +354,60 @@ struct ModelRequestTests {
       requests.rejection(startBody(object: template.encoded, salt: salt, body: Requests.provider)) == nil)
   }
 
+  /// Anyone knows an all-zero salt, so a start body under one is refused once its digest matches: after the
+  /// signatures and the digest, before freshness, recording nothing.
+  @Test(.timeLimit(.minutes(1))) func aStartUnderAnAllZeroSaltIsRefused() throws {
+    let requests = try Requests()
+    let zero = Data(repeating: 0, count: 32)
+    let digest = requestDigest(salt: zero, body: Requests.provider)
+    func start(_ object: Data, provider: Data = Requests.provider) -> Data {
+      startBody(object: object, salt: zero, body: provider)
+    }
+    #expect(requests.rejection(start(try requests.object(digest: digest))) == .invalidBody)
+    let expired = try requests.object(digest: digest, issuedAt: Fixture.now - 600)
+    #expect(requests.rejection(start(expired)) == .invalidBody)
+    let bound = try requests.object(digest: digest)
+    let other = Requests.provider + Data([0x20])
+    #expect(requests.rejection(start(bound, provider: other)) == .requestDigestMismatch)
+    let forged = try SignedObject(parsing: try requests.object(digest: digest))
+    let tampered = reframe(
+      forged,
+      signatures: [
+        SignatureSlot(
+          signer: .rosterKey("laptop"), role: .identity,
+          signature: try requests.fleet.worker.signature(
+            for: signatureInput(of: forged), context: context(for: "model-request")))
+      ])
+    #expect(requests.rejection(start(tampered)) == .object(.invalidSignature))
+    #expect(requests.store.count == 0)
+  }
+
+  /// The all-zero rule is the start body's salt's. The object's own body section salt is the signed-object framing's,
+  /// which sets no rule on its value, so an object under an all-zero one passes with another start salt.
+  @Test(.timeLimit(.minutes(1))) func anObjectUnderAnAllZeroOwnSaltPassesWithAnotherStartSalt() throws {
+    let requests = try Requests()
+    let zero = Data(repeating: 0, count: 32)
+    let salt = Data(repeating: 6, count: 32)
+    let template = try SignedObject(
+      parsing: try requests.object(digest: requestDigest(salt: salt, body: Requests.provider)))
+    let ownZero = try resigned(template, body: template.body, salt: zero, by: requests.fleet.operatorKey)
+    #expect(try SignedObject(parsing: ownZero).salt == zero)
+    #expect(requests.rejection(startBody(object: ownZero, salt: salt, body: Requests.provider)) == nil)
+  }
+
+  /// A salt of one nonzero byte, wherever it is, is no all-zero salt.
+  @Test(.timeLimit(.minutes(1))) func aSaltWithOneNonzeroByteIsAccepted() throws {
+    let requests = try Requests()
+    for index in 0..<32 {
+      var salt = Data(repeating: 0, count: 32)
+      salt[index] = 1
+      let object = try requests.object(digest: requestDigest(salt: salt, body: Requests.provider))
+      #expect(
+        requests.rejection(startBody(object: object, salt: salt, body: Requests.provider)) == nil,
+        "byte \(index)")
+    }
+  }
+
   /// `-0` is the integer 0 to the engine's shared strict I-JSON decoding, as for every signed body.
   @Test(.timeLimit(.minutes(1))) func maxCostZeroAdmitsOnlyAReservationOfZero() throws {
     let requests = try Requests()

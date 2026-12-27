@@ -89,7 +89,7 @@ public enum ModelRequestRejection: Error, Equatable, Sendable {
   /// length runs past its end, or fewer than 32 bytes of salt follow (`malformed_body`).
   case body(StrictJSONBodyError)
   /// The route is not a token or holds `*`, `max_cost` is out of range, `body_digest` is not 32 bytes of canonical
-  /// standard base64, or the start body's salt is the object's own.
+  /// standard base64, or the start body's salt is the object's own or all zero.
   case invalidBody
   /// `body_digest` is not the digest of the salt and provider request the start carries.
   case requestDigestMismatch
@@ -178,10 +178,10 @@ private final class ModelRequestVerifierInstance: Sendable {}
 
 /// Verifies the model request a start body carries, for the gateway whose roster id is ``gatewayID``
 /// (docs/spec/gateway.md, "Verification"), in this order: the start body's framing; the signed object's step 1,
-/// its signatures; the body; the digest, then the salt against the object's own; the signed object's steps 2 and 3,
-/// freshness, replay and the signer's standing; then the signer against the session's peer. Any roster identity's
-/// request passes: the device-only limit is `model.invoke`'s, held by the roster's binding class and the grant the
-/// gateway evaluates next. A copy the replay store holds is checked again as a repeat.
+/// its signatures; the body; the digest, then the salt against the object's own and all zero; the signed object's
+/// steps 2 and 3, freshness, replay and the signer's standing; then the signer against the session's peer. Any roster
+/// identity's request passes: the device-only limit is `model.invoke`'s, held by the roster's binding class and the
+/// grant the gateway evaluates next. A copy the replay store holds is checked again as a repeat.
 public struct ModelRequestVerifier: Sendable {
   /// The audience every request must name.
   public let gatewayID: String
@@ -220,8 +220,11 @@ public struct ModelRequestVerifier: Sendable {
     guard ModelRequestObject.bodyDigest(salt: parsed.salt, body: parsed.body) == body.digest else {
       throw .requestDigestMismatch
     }
-    // A journal keeps the object, and so its own salt: under that salt the digest would confirm a guessed request.
-    guard parsed.salt != signed.object.salt else { throw .invalidBody }
+    // A journal keeps the object, and so its own salt, and anyone knows an all-zero salt: under either the digest would
+    // confirm a guessed request.
+    guard parsed.salt != signed.object.salt, parsed.salt.contains(where: { $0 != 0 }) else {
+      throw .invalidBody
+    }
     let checked: CheckedObject
     do {
       checked = try verifier.checkFreshness(signed, signers: current, highestEpochSeen: highestEpochSeen)
