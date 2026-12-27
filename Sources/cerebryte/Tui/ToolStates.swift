@@ -39,6 +39,7 @@ enum ToolStates {
     "publishPrekey": .excluded(.nodeOnly),
     "publishRoster": .excluded(.roster),
     "publishRosterCheckpoint": .excluded(.roster),
+    "publishRelayAdmission": .excluded(.roster),
     "publishClockReset": .excluded(.clockReset),
     "getEnrollmentAuthority": .excluded(.enrollment),
     "getEnrollmentResponse": .excluded(.enrollment),

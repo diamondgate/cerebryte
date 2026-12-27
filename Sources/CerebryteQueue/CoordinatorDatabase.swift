@@ -471,5 +471,21 @@ public enum CoordinatorDatabase {
           OR EXISTS (SELECT 1 FROM enrollment_requests WHERE rowid = NEW.rowid)
         BEGIN SELECT RAISE(ABORT, 'an enrollment request is never replaced'); END;
         """),
+    // The newest `relay-admission` the vault signed for the current roster (docs/spec/relay.md, "Admission"), exact
+    // bytes: one slot, replaced by each newer record, emptied when a newer roster is adopted. The columns repeat its
+    // header and content hash, and are checked against its bytes at every start.
+    Migration(
+      component: "queue", version: 12,
+      sql: """
+        CREATE TABLE relay_admission (
+          slot           INTEGER PRIMARY KEY CHECK (slot = 1),
+          roster_version INTEGER NOT NULL CHECK (roster_version > 0),
+          issued_at      INTEGER NOT NULL,
+          expires_at     INTEGER NOT NULL CHECK (expires_at > issued_at),
+          content_hash   BLOB    NOT NULL CHECK (length(content_hash) = 32),
+          object         BLOB    NOT NULL,
+          received_at    INTEGER NOT NULL
+        ) STRICT;
+        """),
   ]
 }

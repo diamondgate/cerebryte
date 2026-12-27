@@ -11,7 +11,7 @@ import Testing
 
 private func api() throws -> CoordinatorAPI { try Coordinator().api() }
 
-/// Refuses a request for `operation` with `problem`, as inside a session, which every signed operation but four needs.
+/// Refuses a request for `operation` with `problem`, as inside a session, which every signed operation but five needs.
 private func refuse(_ problem: APIProblem, in api: CoordinatorAPI, as operation: OperationLabel) async {
   await inSession {
     _ = await api.respond(operation, or: { status, _ in status }) { () async throws(APIProblem) -> Int in

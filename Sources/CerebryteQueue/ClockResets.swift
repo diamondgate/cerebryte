@@ -204,7 +204,7 @@ extension Connection {
 public struct DroppedAhead: Equatable, Sendable {
   public let objectType: ObjectType
   public let issuedAt: Int64
-  /// The node whose prekey it was; nil for the authority's enrollment prekey and the checkpoint.
+  /// The node whose prekey it was; nil for the authority's enrollment prekey, the checkpoint and the relay admission.
   public let nodeID: String?
 }
 
@@ -233,9 +233,9 @@ extension JobQueue {
   /// - keeps, for each node, the latest `issued_at` of a claim or heartbeat taken from it as its floor for `reset`:
   ///   one signed no later is refused from then on, but for a heartbeat naming a reset of its node signed since
   ///   (docs/spec/time.md, "Claims and heartbeats signed before a reset");
-  /// - drops every prekey of a node, the authority's enrollment prekey and the checkpoint held when issued more
-  ///   than the clock tolerance after the coordinator's time: each would keep a newer genuine one out. A node whose
-  ///   prekey is dropped is told it holds none, and publishes its current one again;
+  /// - drops every prekey of a node, the authority's enrollment prekey, the checkpoint and the relay admission held
+  ///   when issued more than the clock tolerance after the coordinator's time: each would keep a newer genuine one
+  ///   out. A node whose prekey is dropped is told it holds none, and publishes its current one again;
   /// - brings back every time of a live job, attempt or node the coordinator stamped by its own clock after the new
   ///   time, which only a clock that ran ahead stamped. A running attempt's start moves back by `lowered`, how far
   ///   `reset` lowered the mark, so it keeps the runtime it has had, never to after the new time; another time
@@ -258,12 +258,17 @@ extension JobQueue {
       let checkpoint = try RosterStore.dropCheckpoint(issuedAfter: limit, in: connection).map {
         DroppedAhead(objectType: .rosterCheckpoint, issuedAt: $0, nodeID: nil)
       }
+      let admission = try connection.dropRelayAdmission(issuedAfter: limit).map {
+        DroppedAhead(objectType: .relayAdmission, issuedAt: $0, nodeID: nil)
+      }
       var dropped = prekeys
       dropped.append(contentsOf: authority)
       if let checkpoint { dropped.append(checkpoint) }
+      if let admission { dropped.append(admission) }
       return (dropped, try Self.bringBack(to: now, loweredBy: lowered, in: connection))
     }
     if dropped.contains(where: { $0.objectType == .rosterCheckpoint }) { checkpoint = nil }
+    if dropped.contains(where: { $0.objectType == .relayAdmission }) { relayAdmission = nil }
     startedAt = min(startedAt, now)
     nodeMetrics.withLock { $0.bringBack(to: now) }
     for node in prekeyMissing.keys where prekeyMissing[node].map({ $0.since > now }) == true {

@@ -166,6 +166,27 @@ extension RosterStore {
       <= successor.addingReportingOverflow(SignedObjectVerifier.clockTolerance).partialValue
   }
 
+  /// Whether a relay admission record refused as naming an older roster than `head` could be a copy of a genuine
+  /// one, which anyone holding one can send: signed alone, as genuine records of the roster it names are, by one of
+  /// that roster's vault nodes (the development key under development trust), naming a stored roster at the epoch
+  /// it claims, and issued no later than the clock tolerance after the next roster was, since the vault signs a
+  /// record with every roster. A fresh one from a vault node the next roster no longer trusts is no copy.
+  public func isCopyOfOlderRelayAdmission(_ header: SignedObjectHeader, head: VerifiedRoster) -> Bool {
+    guard header.rosterVersion < head.rosterVersion, header.presenceSigner == nil,
+      let named = try? read({ try Self.checkpointFacts(ofVersion: header.rosterVersion, in: $0) }),
+      named.epoch == header.epoch, let successor = named.successorIssuedAt
+    else { return false }
+    switch header.signer {
+    case .developmentKey where head.acceptedUnderDevelopmentKey: break
+    case .rosterKey(let vaultNode)
+    where !head.acceptedUnderDevelopmentKey && named.vaultNodes.contains(vaultNode):
+      break
+    default: return false
+    }
+    return header.issuedAt
+      <= successor.addingReportingOverflow(SignedObjectVerifier.clockTolerance).partialValue
+  }
+
   /// A fork: a checkpoint by a vault node of `head` (the development key under development trust) naming
   /// another roster at a version held here. A mismatch comes after the signer check; a replay, which reuses a
   /// genuine checkpoint's unique id, before it.

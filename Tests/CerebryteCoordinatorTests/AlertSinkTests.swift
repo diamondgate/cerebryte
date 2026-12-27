@@ -27,6 +27,8 @@ private func queueAlert(_ token: AlertLabel) -> QueueAlert? {
   case .rosterRefused: .rosterRefused(reason: "malformed", source: .publish, claimedVersion: nil)
   case .rosterForkDetected: .rosterForkDetected(version: 2, held: "aa", published: "bb")
   case .rosterStale: .rosterStale(ageSeconds: nil, boundSeconds: 300)
+  case .relayAdmissionRefused: .relayAdmissionRefused(reason: "admission_mismatch", source: .publish)
+  case .relayAdmissionStale: .relayAdmissionStale(rosterVersion: 2, heldExpiresAt: nil)
   case .nodeWithoutPrekey: .nodeWithoutPrekey(node: Fleet.mac, missingSeconds: 60)
   case .jobWithoutRecipient: .jobWithoutRecipient(jobID: "cd")
   case .sealingCheckFailed: .sealingCheckFailed(check: .dropPrekeys, reason: "store_unavailable")
@@ -73,7 +75,7 @@ private func registry() -> MetricRegistry { MetricRegistry(role: .coordinator, n
   for token in AlertLabel.allCases {
     if let alert = queueAlert(token) { #expect(alert.token == token) }
   }
-  #expect(everyQueueAlert.count == 17)
+  #expect(everyQueueAlert.count == 19)
 }
 
 /// The share alert says the coordinator's own clock may be the one wrong, and where to look, with the counts and the

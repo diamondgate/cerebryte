@@ -1180,6 +1180,116 @@ func relayMarksNeedTheRostersRelayRecord(index: Int, kind: IdentityKind?, uses: 
   #expect(try verifyGenesis(genesis, fleet).document == genesis)
 }
 
+/// Keys for the client devices of ``markedGenesis(_:devices:)``, generated once per process: enough for one more
+/// marked identity than an admission record lists.
+private let deviceKeys = Result { try (0..<257).map { _ in try SoftwareCompositeSigningKey() } }
+
+/// A client device marked `client`, holding the `index`th of ``deviceKeys``.
+private func markedDevice(_ index: Int) throws -> RosterIdentity {
+  RosterIdentity(
+    id: "device-\(index)", kind: .clientDevice, owner: "operator",
+    identityKey: RosterPublicKey(
+      publicKey: try deviceKeys.get()[index].publicKey.rawRepresentation,
+      protection: KeyProtection(mldsa: .hardware, ecdsa: .hardware)),
+    presenceKey: nil, deviceClass: "mac", labels: [], bindings: [], status: .active, expires: nil,
+    relay: [.client])
+}
+
+/// The fixture's genesis beside a relay record, with a mark of every use, the vault node's push, the worker's route
+/// and the laptop's client, then `devices` client devices marked `client`: `devices` + 3 marked identities.
+private func markedGenesis(_ fleet: RosterFixture, devices: Int) throws -> RosterDocument {
+  var genesis = try fleet.genesis()
+  genesis.identities[0].relay = [.push]
+  genesis.identities[2].relay = [.route]
+  genesis.identities[3].relay = [.client]
+  genesis.identities += try (0..<devices).map(markedDevice)
+  genesis.relay = relayRecord
+  return genesis
+}
+
+/// At most 256 identities carry a relay mark, the most an admission record lists, whatever their uses: a roster at
+/// the limit is accepted, and the mark of the vault node (push), the worker (route) or the laptop (client) beyond it
+/// is refused.
+@Test(.timeLimit(.minutes(1)), arguments: [0, 2, 3])
+func relayMarksAreCountedToTheAdmissionLimit(lastMarked index: Int) throws {
+  let fleet = try RosterFixture()
+  var genesis = try markedGenesis(fleet, devices: 254)
+  #expect(genesis.identities.filter { $0.relay != nil }.count == 257)
+  #expect(throws: RosterRejection.invalidRelayUse, "\(index)") { try verifyGenesis(genesis, fleet) }
+  genesis.identities[index].relay = nil
+  #expect(try verifyGenesis(genesis, fleet).document == genesis)
+}
+
+/// Every marked identity counts, whatever its status or expiry, so whether a roster passes never depends on when it
+/// is checked.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (IdentityStatus.revoked, nil), (.suspended, nil), (.active, Fixture.now - 1), (.active, Fixture.now + 1),
+  ] as [(IdentityStatus, Int64?)])
+func markedIdentitiesCountWhateverTheirStatusOrExpiry(status: IdentityStatus, expires: Int64?) throws {
+  let fleet = try RosterFixture()
+  var genesis = try markedGenesis(fleet, devices: 253)
+  #expect(try verifyGenesis(genesis, fleet).document == genesis)
+  var device = try markedDevice(253)
+  device.status = status
+  device.expires = expires
+  genesis.identities.append(device)
+  #expect(throws: RosterRejection.invalidRelayUse) { try verifyGenesis(genesis, fleet) }
+}
+
+/// A revoked identity keeps its place under the limit until its mark is cleared, when a roster arrives and when a
+/// stored chain is verified again.
+@Test(.timeLimit(.minutes(1))) func clearingARevokedIdentitysMarkFreesItsPlace() throws {
+  let fleet = try RosterFixture()
+  let verifier = try fleet.developmentVerifier()
+  let firstObject = try fleet.signedByDevelopmentKey(try markedGenesis(fleet, devices: 253))
+  let first = try verifier.verify(firstObject, current: nil, highestEpochSeen: 0)
+  let reloaded = try verifier.reverify(firstObject, current: nil)
+  var next = first.document
+  next.version = 2
+  next.previousHash = first.contentHash
+  let revoked = try #require(next.identities.firstIndex { $0.id == "device-0" })
+  next.identities[revoked].status = .revoked
+  next.identities.append(try markedDevice(253))
+  let kept = try fleet.signedByDevelopmentKey(next, rosterVersion: 1)
+  #expect(throws: RosterRejection.invalidRelayUse) {
+    try verifier.verify(kept, current: first, highestEpochSeen: 1)
+  }
+  #expect(throws: RosterRejection.invalidRelayUse) { try verifier.reverify(kept, current: reloaded) }
+  next.identities[revoked].relay = nil
+  let cleared = try fleet.signedByDevelopmentKey(next, rosterVersion: 1)
+  #expect(try verifier.verify(cleared, current: first, highestEpochSeen: 1).document == next)
+  #expect(try verifier.reverify(cleared, current: reloaded).document == next)
+}
+
+/// The marks are counted once every identity, its mark and its keys are checked, and before the release keys, so
+/// before everything after the identities: the relay record, the scheduling bounds and liveness included.
+@Test(.timeLimit(.minutes(1))) func theMarksAreCountedAfterTheIdentitiesAndBeforeTheReleaseKeys() throws {
+  let fleet = try RosterFixture()
+  let over = try markedGenesis(fleet, devices: 254)
+  let last = over.identities.count - 1
+  var laterBadLabel = over
+  laterBadLabel.identities[last].labels = ["two words"]
+  var laterDuplicateKey = over
+  laterDuplicateKey.identities[last].identityKey.publicKey = over.identities[0].identityKey.publicKey
+  var duplicateReleaseKey = over
+  duplicateReleaseKey.releaseKeys[0].publicKey = over.identities[0].identityKey.publicKey
+  var badBounds = over
+  badBounds.scheduling = SchedulingBounds(queuedLimit: TuningBound(min: 5, max: 4))
+  var badRecord = over
+  badRecord.relay = RosterRelay(id: relayID, origins: ["https://relay.example.com:443"])
+  var noConsole = over
+  noConsole.identities[1].status = .suspended
+  for (document, expected) in [
+    (laterBadLabel, RosterRejection.invalidName), (laterDuplicateKey, .duplicateKey),
+    (duplicateReleaseKey, .invalidRelayUse), (badBounds, .invalidRelayUse), (badRecord, .invalidRelayUse),
+    (noConsole, .invalidRelayUse),
+  ] {
+    #expect(throws: expected) { try verifyGenesis(document, fleet) }
+  }
+}
+
 /// A repository scope entry is a repository name, `*`, or a prefix of one ending in `/` followed by `*`. A value no
 /// job could name is refused rather than matching nothing, and a prefix ending part way through a segment is
 /// refused since it also matches look-alike hosts, owners and names (docs/spec/roster.md, "Roles").

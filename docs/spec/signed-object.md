@@ -1,6 +1,6 @@
 # Signed objects
 
-Status: implemented in `CerebryteProtocol` (protocol version 1.0, suite 1), with test vectors in [`spec/vectors/signed-object.json`](../../spec/vectors/signed-object.json), [`spec/vectors/roster.json`](../../spec/vectors/roster.json), [`spec/vectors/roster-chain.json`](../../spec/vectors/roster-chain.json), [`spec/vectors/roster-checkpoint.json`](../../spec/vectors/roster-checkpoint.json) and [`spec/vectors/relay-admission.json`](../../spec/vectors/relay-admission.json).
+Status: implemented in `CerebryteProtocol` (protocol version 1.0, suite 1), with test vectors in [`spec/vectors/signed-object.json`](../../spec/vectors/signed-object.json), [`spec/vectors/roster.json`](../../spec/vectors/roster.json), [`spec/vectors/roster-limits.json`](../../spec/vectors/roster-limits.json), [`spec/vectors/roster-chain.json`](../../spec/vectors/roster-chain.json), [`spec/vectors/roster-checkpoint.json`](../../spec/vectors/roster-checkpoint.json) and [`spec/vectors/relay-admission.json`](../../spec/vectors/relay-admission.json).
 
 This is the wire format for every durable signed object: job specs, lease requests, roster changes and the like. It is written so another implementation can produce and verify objects from this page and the vectors alone. Design background is in [protocol.md](../protocol.md).
 
@@ -241,6 +241,8 @@ A `relay-admission`, audience `relay:<id>` for the current roster's relay, at mo
 - then each group added later, whose cases all carry the group's own anchor.
 
 A case with an `engine_version` is verified by an engine of that version; one without holds under any version from `0.1.1` up ([roster.md](roster.md#engine-version)), and so do the rosters of every other vector file. A step expecting `engine_too_old` has a `detail` of `minimum_engine_version` and `engine_version`, the versions its refusal names. No two groups share an anchor key or an object. New cases are appended as a new group with fresh keys, so adding them never changes an earlier case or object. Run each case with a fresh replay store, no current roster and a highest epoch seen of 0; each accepted step becomes the current roster and raises the highest epoch seen to its epoch.
+
+[`spec/vectors/roster-limits.json`](../../spec/vectors/roster-limits.json) holds rosters at and over the limit on relay-marked identities ([roster.md](roster.md#relay)), in the shape of `roster.json` and run the same way, with every case under the verifier block's anchor. They are kept apart from `roster.json` because each of their rosters is about 0.8 MB signed.
 
 [`spec/vectors/roster-chain.json`](../../spec/vectors/roster-chain.json) holds the chain cases: catch-up after expiry, signer expiry and liveness judged at `issued_at`, a future-dated roster, a gap, a fork, replay while held and the chain's refusal after retention, mirrored and recombined signatures, and a development catch-up, and a successor dated before its predecessor. Each step carries its own `now`; run each case with a fresh replay store and no current roster, under the verifier block's genesis anchor, the case's own `genesis_anchor` where it has one (as in the roster vectors), or, for cases marked `development`, the development public key.
 

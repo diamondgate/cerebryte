@@ -76,7 +76,10 @@ private func releaseBeforeDatabase(in directory: String) throws {
     after = try objects(of: database)
     #expect(before.allSatisfy(after.contains))
     #expect(
-      after.filter { !before.contains($0) && !addedByPartialReplaceGuards.contains($0) }
+      after.filter {
+        !before.contains($0) && !addedByPartialReplaceGuards.contains($0)
+          && !addedByRelayAdmission.contains($0)
+      }
         == addedByRequestFloors)
     #expect(
       try highWater(in: database) == ["\(Fleet.mac) \(Fleet.start)", "\(Fleet.otherMac) \(Fleet.start + 30)"])

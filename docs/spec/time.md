@@ -178,7 +178,7 @@ A worker:
 The coordinator:
 
 1. ends every session, logging `session_closed` with `reason` `clock_reset`; a client opens a new one;
-2. drops every node's prekey, the authority's enrollment prekey and the checkpoint that are dated ahead, logging `dated_ahead_dropped` with `object_type`, `issued_at` and, for a node's prekey, `node_id`. Each would otherwise shadow the newer genuine one published next. A node whose prekey was dropped is told it holds none (no `prekey_id` in its heartbeat answer) and publishes its own again;
+2. drops every node's prekey, the authority's enrollment prekey, the checkpoint and the relay admission record that are dated ahead, logging `dated_ahead_dropped` with `object_type`, `issued_at` and, for a node's prekey, `node_id`. Each would otherwise shadow the newer genuine one published next. A node whose prekey was dropped is told it holds none (no `prekey_id` in its heartbeat answer) and publishes its own again;
 3. keeps, for each node, the latest `issued_at` of a claim or heartbeat it took from that node as the node's floor for the reset, in the same transaction as step 2 ([Claims and heartbeats signed before a reset](#claims-and-heartbeats-signed-before-a-reset));
 4. brings back every time it stamped by its own clock after the new time, in the same transaction as step 2, logging `dated_ahead_moved` with the `column` and the `count` of rows moved. Only a clock that ran ahead stamped those times, and each would otherwise hold off what it times until true time passed it. Then it does the same with the times it holds in memory;
 5. records the completion.
@@ -209,6 +209,7 @@ For every other object, something besides the replay record refuses a second cop
 | `scheduling-tuning` | The tuning chain: a copy no longer follows the tuning in force, and nothing is recorded |
 | `roster` | The roster chain: a copy of a version held is no successor, and changes nothing |
 | `roster-checkpoint` | The newest is held, and one dated ahead dropped: a copy is no newer than the one held |
+| `relay-admission` | The newest of the current roster is held, and one dated ahead dropped: a copy is the one held, a repeat, or older, `stale_admission` ([relay.md](relay.md#ordering-repeats-and-conflicts)) |
 | `prekey`, `enrollment-prekey` | The newest is held for each node, and for the authority, and one dated ahead dropped: a copy is the one held, or older |
 | `enrollment-token` | The token's slot: swept at the ahead time, it may open again, but only until the token's own expiry, and the authority, which closed the token at its first use, answers a second request under it `token_used` |
 | `enrollment-response` | Held with its request: a copy is the response held, and a request swept at the ahead time is not held at all (`not_found`) |

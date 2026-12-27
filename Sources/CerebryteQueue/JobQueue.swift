@@ -22,9 +22,31 @@ public actor JobQueue {
   private let database: Database
   let gate: RequestGate
   /// The roster chain and checkpoint, kept in the coordinator database.
-  private let rosters: RosterStore
+  let rosters: RosterStore
   /// The newest checkpoint naming the current roster, delivered with every heartbeat reply.
   var checkpoint: VerifiedCheckpoint?
+  /// The newest relay admission record of the current roster, kept in the coordinator database
+  /// (docs/spec/relay.md, "Admission"); changed only in the turn that writes it.
+  var relayAdmission: HeldRelayAdmission? {
+    didSet {
+      heldRelayAdmissionCopy.withLock { $0 = relayAdmission }
+      if relayAdmission != nil { relayAdmissionAwaitedSince = nil }
+    }
+  }
+  /// `relayAdmission`, read off the queue: set in every turn that changes it, as it changes, so a publication
+  /// answers an exact repeat, and checks any other record, without waiting for the queue.
+  let heldRelayAdmissionCopy = Mutex<HeldRelayAdmission?>(nil)
+  /// When the coordinator adopted the first roster naming a relay since a record was last held, by its clock: nil
+  /// since a record was held, while the roster names no relay, and for a roster loaded at start.
+  /// `relay_admission_stale` waits the clock tolerance after it, for the record the vault signs with the roster, so
+  /// further adoptions without a record never put the alert off.
+  var relayAdmissionAwaitedSince: Int64?
+  /// Whether `relay_admission_stale` stands raised: from its crossing until an unexpired record is held, or the
+  /// roster names no relay.
+  var relayAdmissionStaleRaised = false
+  /// Checks relay admission records against the current roster, and records them against replay: only the verifier
+  /// that checked one can commit it.
+  let relayAdmissions: RelayAdmissionVerifier
   /// The staleness bounds the roster is past, each raised once when crossed.
   private var staleBoundsRaised: Set<Int64> = []
   private let clock: any VerifyingClock
@@ -153,7 +175,10 @@ public actor JobQueue {
     latestClockReset: @escaping @Sendable () -> LatestReset? = { nil }
   ) {
     self.database = database
-    self.gate = RequestGate(roster: roster, clock: clock, replayStore: SQLiteReplayStore(database: database))
+    let replayStore = SQLiteReplayStore(database: database)
+    self.gate = RequestGate(roster: roster, clock: clock, replayStore: replayStore)
+    self.relayAdmissions = RelayAdmissionVerifier(
+      fleetID: roster.fleet.fleetID, trust: roster.fleet.rosters, clock: clock, replayStore: replayStore)
     let storeErrors = StoreErrorReporter(
       metrics: metrics, notices: notices, now: { wholeSeconds(clock.now()) })
     self.storeErrors = storeErrors
@@ -209,7 +234,7 @@ public actor JobQueue {
   /// From two heartbeat intervals, so one lost exchange is not reported, to an hour.
   public static let clockUnmeasuredAfterRange: ClosedRange<Int64> = (2 * JobObjects.heartbeatInterval)...3_600
 
-  var now: Int64 { wholeSeconds(clock.now()) }
+  nonisolated var now: Int64 { wholeSeconds(clock.now()) }
 
   /// Whole seconds of ``elapsed``.
   nonisolated var elapsedSeconds: Int64 { elapsed().components.seconds }
@@ -1462,9 +1487,10 @@ public actor JobQueue {
   // MARK: Roster
 
   /// Loads the stored roster chain at start (docs/operations.md, "Coordinator state"): re-verifies it from
-  /// version 1 against the fleet trust, holds its head and checkpoint, then applies the head's policy and
-  /// suspensions at once rather than at the first request. A roster that fails re-verification refuses the
-  /// start, naming its version. A checkpoint that fails is not held, and raised.
+  /// version 1 against the fleet trust, holds its head, checkpoint and relay admission record, then applies the
+  /// head's policy and suspensions at once rather than at the first request. A roster that fails re-verification
+  /// refuses the start, naming its version. A checkpoint or relay admission record that fails is not held, and
+  /// raised.
   public func loadRoster() throws(RosterStartError) -> RosterLoad {
     let loaded: RosterLoad
     do {
@@ -1480,6 +1506,7 @@ public actor JobQueue {
     gate.roster.replace(with: RosterHolder.Trust(roster: held.head, highestEpochSeen: held.highestEpochSeen))
     checkpoint = held.checkpoint
     do {
+      try loadRelayAdmission(under: held.head)
       try refreshPolicy()
       try dropJobsOfInactiveSubmitters(under: held.head)
     } catch {
@@ -1555,11 +1582,19 @@ public actor JobQueue {
           objectType: .roster,
           at: now)
       }
+      // A relay admission names the roster it lists, so none is held across a roster change.
+      try connection.dropRelayAdmission()
       return roster
     }
     // Stored first, so memory is never ahead of the database.
     gate.roster.replace(with: RosterHolder.Trust(roster: roster, highestEpochSeen: roster.document.epoch))
     checkpoint = nil
+    relayAdmission = nil
+    if roster.document.relay == nil {
+      relayAdmissionAwaitedSince = nil
+    } else if relayAdmissionAwaitedSince == nil {
+      relayAdmissionAwaitedSince = now
+    }
     try refreshPolicy()
     try dropJobsOfInactiveSubmitters(under: roster)
     // The roster is adopted: a failure here is noticed, and the sweep drops the prekeys again.
@@ -1650,7 +1685,7 @@ public actor JobQueue {
   }
 
   /// Whether a refusal of `object` is raised now: not when the same object, by content hash, already was.
-  private nonisolated func isFirstRaise(of object: SignedObject?) -> Bool {
+  nonisolated func isFirstRaise(of object: SignedObject?) -> Bool {
     guard let object else { return true }
     return raisedRefusals.withLock { $0.insert(object.contentHash) }
   }
@@ -1726,6 +1761,7 @@ public actor JobQueue {
   public func sweep() throws(QueueRejection) {
     guard let takingWorkSince = clockRefusals().takingWorkSince else {
       raiseStaleness(at: now)
+      sweepRelayAdmission(at: now)
       refreshMetrics(at: now)
       return
     }
@@ -1735,6 +1771,7 @@ public actor JobQueue {
     // Heartbeats were refused while the clock refused work, so silence counts from when it took work again.
     let silentSince = max(startedAt, takingWorkSince)
     raiseStaleness(at: now)
+    sweepRelayAdmission(at: now)
     let requeued = try write { connection in
       try connection.pruneDevelopmentKeyAcceptances()
       try connection.sweepEnrollment(at: now)

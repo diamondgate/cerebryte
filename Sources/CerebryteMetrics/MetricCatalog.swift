@@ -202,6 +202,13 @@ public enum MetricCatalog {
   public static let rosterCheckpointRejectionsTotal = MetricFamily(
     "roster_checkpoint_rejections_total", .counter, "Roster checkpoints refused, by source and reason.",
     labels: [.enumeration("source", RosterSourceLabel.self), .enumeration("reason", Reason.self)])
+  public static let relayAdmissionRejectionsTotal = MetricFamily(
+    "relay_admission_rejections_total", .counter, "Relay admission records refused, by source and reason.",
+    labels: [.enumeration("source", RosterSourceLabel.self), .enumeration("reason", Reason.self)])
+  public static let relayAdmissionKeptTotal = MetricFamily(
+    "relay_admission_kept_total", .counter, "Relay admission records kept, each replacing the one held.")
+  public static let relayAdmissionAgeSeconds = MetricFamily(
+    "relay_admission_age_seconds", .gauge, unit: .seconds, "Age of the relay admission record held.")
   public static let rosterDeliveredTotal = MetricFamily(
     "roster_delivered_total", .counter, "Rosters sent to nodes with heartbeat replies.")
   public static let rosterDeliveryBytes = MetricFamily(
@@ -430,6 +437,7 @@ public enum MetricCatalog {
     nodeHeartbeatCreditFailuresTotal, nodeLivenessCreditedNodes, storeErrorsTotal,
     authzDecisionsTotal, authzRosterVersion, authzRosterAgeSeconds, rosterEpoch, rosterChainLength,
     rosterLoadSeconds, rosterAdoptionsTotal, rosterRejectionsTotal, rosterCheckpointRejectionsTotal,
+    relayAdmissionRejectionsTotal, relayAdmissionKeptTotal, relayAdmissionAgeSeconds,
     rosterDeliveredTotal, rosterDeliveryBytes,
     prekeyAgeSeconds, prekeyPublicationsTotal, prekeysHeld, sealedPayloadRejectsTotal, sealRecipients,
     directoryRequestsTotal, sealingChecksFailedTotal,

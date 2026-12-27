@@ -124,6 +124,12 @@ public enum QueueAlert: Equatable, Sendable {
   case livenessThresholdsAtEngineDefaults(rosterVersion: UInt64)
   /// A roster checkpoint was refused; a node holding no checkpoint is stale.
   case rosterCheckpointRefused(reason: String, source: RosterSource)
+  /// A relay admission record was refused: published, once its signature verified and unless it could be a copy of a
+  /// genuine one, or held and dropped at start.
+  case relayAdmissionRefused(reason: String, source: RosterSource)
+  /// The current roster names a relay, and the coordinator holds no unexpired record of whom it admits for it:
+  /// `heldExpiresAt` is the held record's expiry, nil with none held. Raised once per crossing.
+  case relayAdmissionStale(rosterVersion: UInt64, heldExpiresAt: Int64?)
   /// A published roster was refused. `claimedVersion` is what its body says, unverified.
   case rosterRefused(reason: String, source: RosterSource, claimedVersion: UInt64?)
   /// A roster with valid signatures names a different roster at a version the coordinator holds: two rosters

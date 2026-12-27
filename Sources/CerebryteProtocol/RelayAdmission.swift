@@ -6,7 +6,7 @@ import Foundation
 public enum RelayAdmission {
   /// Expiry minus issued-at, at most.
   public static let maximumLifetime: Int64 = 86_400
-  /// Entries in a body, at most.
+  /// Entries in a body, at most; also the most identities a roster may mark, so a projection always fits.
   public static let maximumIdentities = 256
   /// Bytes of the body, at most; the signed object around it is larger.
   public static let maximumBodySize = 1 << 20

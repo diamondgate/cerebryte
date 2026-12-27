@@ -225,8 +225,8 @@ private func dispatcher(
 
 /// The dispatcher never runs the handler of an operation its session's origin may not ask: in a relayed session each
 /// operation a relay may not carry is refused `transport_not_allowed`, counted, and its handler never called, and in a
-/// direct one it is refused only as an operation no session carries. A handler it does run sees the session's origin
-/// as the request's.
+/// direct one it is refused only as an operation no session carries, or, the relay admission record, which a session
+/// may carry, run. A handler it does run sees the session's origin as the request's.
 @Test(.timeLimit(.minutes(1))) func theDispatcherNeverRunsAHandlerItsSessionsOriginMayNotAsk() async throws {
   let scene = try SessionScene()
   let handlers = RecordedHandlers()
@@ -270,6 +270,10 @@ private func dispatcher(
     }
     for (route, rule) in restricted {
       let response = try await answer(SessionRequest(method: route.method.rawValue, path: path(route.path)))
+      guard origin == .relay || rule.use == .never else {
+        #expect(response.status == 200, "\(origin) \(rule.operation)")
+        continue
+      }
       #expect(response.status == 400, "\(origin) \(rule.operation)")
       #expect(
         try JSONDecoder().decode(Problem.self, from: response.body).reason
@@ -278,7 +282,7 @@ private func dispatcher(
     }
     #expect(try await answer(SessionRequest(method: "GET", path: "/jobs")).status == 200)
   }
-  #expect(called.withLock { $0 }.isEmpty)
+  #expect(called.withLock { $0 } == restricted.values.filter { $0.use != .never }.map(\.operation))
   #expect(origins.withLock { $0 } == [.relay, .direct])
   for rule in restricted.values {
     #expect(
