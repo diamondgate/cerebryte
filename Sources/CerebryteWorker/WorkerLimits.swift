@@ -19,6 +19,7 @@ public struct WorkerLimits: Equatable, Sendable {
   /// The coordinator's range for its `session_max_age_seconds`.
   public static let staleRosterSessionMaximumAgeRange: ClosedRange<Int64> = 300...43_200
   public static let sessionReopenMarginRange = SessionClient.reopenMarginSecondsRange
+  public static let sessionCloseRetriesRange = SessionClient.closeRetriesRange
   public static let clockOffsetWindowRange = ClockOffsetEstimator.windowRange
   public static let clockOffsetRestartFloorRange = ClockOffsetTolerance.floorRange
   public static let clockOffsetRestartDriftRange = ClockOffsetTolerance.driftRange
@@ -51,6 +52,9 @@ public struct WorkerLimits: Equatable, Sendable {
   /// How much of the maximum age the coordinator's accept states must be left for a session to carry a request: with
   /// less, the worker closes it and opens a new one. Capped at a tenth of the stated age.
   public let sessionReopenMarginSeconds: Int64
+  /// How many times a `close` sent before a new hello is sent again when no answer comes back, so the coordinator has
+  /// ended the session before the hello.
+  public let sessionCloseRetries: Int64
   /// The heartbeat exchanges the clock offset estimate is the narrowest of.
   public let clockOffsetWindow: Int64
   /// How far a sample's bounds may be from the estimate's, in milliseconds, plus parts per million of the time
@@ -68,6 +72,7 @@ public struct WorkerLimits: Equatable, Sendable {
     unknownPrekeyReplacementIntervalSeconds: 900, metricsReportIntervalSeconds: 60,
     staleRosterSessionMaximumAgeSeconds: 43_200,
     sessionReopenMarginSeconds: SessionClient.defaultReopenMarginSeconds,
+    sessionCloseRetries: SessionClient.defaultCloseRetries,
     clockOffsetWindow: ClockOffsetEstimator.defaultWindow,
     clockOffsetRestartFloorMilliseconds: ClockOffsetTolerance.defaultFloorMilliseconds,
     clockOffsetRestartDriftPpm: ClockOffsetTolerance.defaultDriftPartsPerMillion,
@@ -84,6 +89,7 @@ public struct WorkerLimits: Equatable, Sendable {
     metricsReportIntervalSeconds: Int64 = standard.metricsReportIntervalSeconds,
     staleRosterSessionMaximumAgeSeconds: Int64 = standard.staleRosterSessionMaximumAgeSeconds,
     sessionReopenMarginSeconds: Int64 = standard.sessionReopenMarginSeconds,
+    sessionCloseRetries: Int64 = standard.sessionCloseRetries,
     clockOffsetWindow: Int64 = standard.clockOffsetWindow,
     clockOffsetRestartFloorMilliseconds: Int64 = standard.clockOffsetRestartFloorMilliseconds,
     clockOffsetRestartDriftPpm: Int64 = standard.clockOffsetRestartDriftPpm,
@@ -111,6 +117,7 @@ public struct WorkerLimits: Equatable, Sendable {
       Self.staleRosterSessionMaximumAgeRange)
     try Self.check(
       "session_reopen_margin_seconds", sessionReopenMarginSeconds, Self.sessionReopenMarginRange)
+    try Self.check("session_close_retries", sessionCloseRetries, Self.sessionCloseRetriesRange)
     try Self.check("clock_offset_window", clockOffsetWindow, Self.clockOffsetWindowRange)
     try Self.check(
       "clock_offset_restart_floor_milliseconds", clockOffsetRestartFloorMilliseconds,
@@ -133,7 +140,7 @@ public struct WorkerLimits: Equatable, Sendable {
       unknownPrekeyReplacementIntervalSeconds: unknownPrekeyReplacementIntervalSeconds,
       metricsReportIntervalSeconds: metricsReportIntervalSeconds,
       staleRosterSessionMaximumAgeSeconds: staleRosterSessionMaximumAgeSeconds,
-      sessionReopenMarginSeconds: sessionReopenMarginSeconds,
+      sessionReopenMarginSeconds: sessionReopenMarginSeconds, sessionCloseRetries: sessionCloseRetries,
       clockOffsetWindow: clockOffsetWindow,
       clockOffsetRestartFloorMilliseconds: clockOffsetRestartFloorMilliseconds,
       clockOffsetRestartDriftPpm: clockOffsetRestartDriftPpm,
@@ -144,7 +151,8 @@ public struct WorkerLimits: Equatable, Sendable {
     unchecked retention: Int64, retryAfterCeilingSeconds: Int64, claimWaitMinimumSeconds: Int64,
     claimWaitMaximumSeconds: Int64, clockSkewBackoffFloorSeconds: Int64, clockSkewBackoffCapSeconds: Int64,
     unknownPrekeyReplacementIntervalSeconds: Int64, metricsReportIntervalSeconds: Int64,
-    staleRosterSessionMaximumAgeSeconds: Int64, sessionReopenMarginSeconds: Int64, clockOffsetWindow: Int64,
+    staleRosterSessionMaximumAgeSeconds: Int64, sessionReopenMarginSeconds: Int64, sessionCloseRetries: Int64,
+    clockOffsetWindow: Int64,
     clockOffsetRestartFloorMilliseconds: Int64, clockOffsetRestartDriftPpm: Int64,
     clockOffsetRefuseMilliseconds: Int64
   ) {
@@ -158,6 +166,7 @@ public struct WorkerLimits: Equatable, Sendable {
     self.metricsReportIntervalSeconds = metricsReportIntervalSeconds
     self.staleRosterSessionMaximumAgeSeconds = staleRosterSessionMaximumAgeSeconds
     self.sessionReopenMarginSeconds = sessionReopenMarginSeconds
+    self.sessionCloseRetries = sessionCloseRetries
     self.clockOffsetWindow = clockOffsetWindow
     self.clockOffsetRestartFloorMilliseconds = clockOffsetRestartFloorMilliseconds
     self.clockOffsetRestartDriftPpm = clockOffsetRestartDriftPpm
@@ -183,6 +192,7 @@ public struct WorkerLimits: Equatable, Sendable {
       ("metrics_report_interval_seconds", metricsReportIntervalSeconds),
       ("stale_roster_session_maximum_age_seconds", staleRosterSessionMaximumAgeSeconds),
       ("session_reopen_margin_seconds", sessionReopenMarginSeconds),
+      ("session_close_retries", sessionCloseRetries),
       ("clock_offset_window", clockOffsetWindow),
       ("clock_offset_restart_floor_milliseconds", clockOffsetRestartFloorMilliseconds),
       ("clock_offset_restart_drift_ppm", clockOffsetRestartDriftPpm),

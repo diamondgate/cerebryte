@@ -477,6 +477,35 @@ private func brokenPadding(_ session: InitiatorSession) throws -> Data {
   #expect(log.closeReasons == ["evicted"])
 }
 
+/// At its limit, a hello ends the identity's oldest pending session before any open one, however long that open one
+/// has been idle: a pending session carries no request, and its client gave up on it when it sent another hello. The
+/// pending sessions still count toward the limit, and the one left still opens.
+@Test(.timeLimit(.minutes(1))) func atItsLimitAHelloEndsTheOldestPendingSessionBeforeAnOpenOne() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  var settings = SessionSettings()
+  settings.perIdentity = 3
+  let sessions = store(scene, settings, log: log)
+  let idle = try openSession(sessions, scene)
+  scene.clock.advance(by: 1)
+  let older = try scene.initiator()
+  _ = try sessions.open(older.hello, as: scene.identity, from: .direct)
+  scene.clock.advance(by: 1)
+  let newer = try scene.initiator()
+  let accept = try sessions.open(newer.hello, as: scene.identity, from: .direct)
+  scene.clock.advance(by: 1)
+  _ = try openSession(sessions, scene)
+  #expect(log.closeReasons == ["evicted"])
+  #expect(log.lines("session_closed").first?["session_id"]?.description == older.sessionID.description)
+  #expect(try exchange(sessions, idle) == .response(SessionResponse(status: 200)))
+  let (session, finish) = try newer.accept(accept)
+  guard case .opened = try sessions.receive(finish, from: .direct) else {
+    throw SessionSceneError.unexpected("not opened")
+  }
+  #expect(try exchange(sessions, session) == .response(SessionResponse(status: 200)))
+  #expect(log.closeReasons == ["evicted"])
+}
+
 /// A read the store took and has not answered: its request in flight.
 private func takeRequest(_ store: SessionStore, _ session: InitiatorSession) throws -> SessionExchange {
   guard

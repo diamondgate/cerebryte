@@ -415,6 +415,65 @@ func aSessionEndedWhileItsClaimWaitsWithdrawsTheClaim(end: ClaimSessionEnd) asyn
   #expect(log.closeReasons == ["evicted"])
 }
 
+/// Which of a worker's two sessions it opens again.
+enum ReopenedSession: String, CaseIterable, Sendable {
+  case control
+  case claim
+}
+
+/// A worker that says hello again while the coordinator still holds its earlier hello pending, as after an accept it
+/// refused for a roster newer than its own, ends that pending session at its identity's least limit, not its other
+/// session: a claim waiting in the claim session goes on waiting while the control session reopens, and the control
+/// session goes on, though its last frame is older than the pending hello, while the claim session reopens. The sleeper
+/// never moves, so only the job can end the claim's wait.
+@Test(.timeLimit(.minutes(1)), arguments: ReopenedSession.allCases)
+func aHelloAgainAtTheLimitEndsTheWorkersPendingSessionNotItsOther(reopened: ReopenedSession) async throws {
+  let scene = try await ServedScene()
+  let fleet = scene.fleet
+  let queue = scene.coordinator.queue
+  var settings = SessionSettings()
+  settings.perIdentity = 2
+  let served = try SessionsServed(scene, settings: settings)
+  let log = served.log
+  try await Application(router: served.router).test(.router) { client in
+    _ = try await queue.heartbeat(try fleet.heartbeat())
+    await queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
+    let kept = try await client.openSession(try scene.initiator(as: Fleet.mac))
+    var claimed: Task<SessionResponse?, any Error>?
+    switch reopened {
+    case .control:
+      let claim = try fleet.claim(waitSeconds: 20)
+      claimed = Task { try await client.send(signed("POST", "/attempts/claim", claim), in: kept) }
+      try await eventually { await queue.waitingClaims == 1 }
+    case .claim:
+      #expect(
+        try await client.send(signed("POST", "/nodes/heartbeat", try fleet.heartbeat()), in: kept)?.status
+          == 200)
+    }
+    fleet.clock.advance(by: 1)
+    let given = try scene.initiator(as: Fleet.mac)
+    #expect(try await client.post("/sessions", given.hello).status == .ok)
+    fleet.clock.advance(by: 1)
+
+    let reopenedSession = try await client.openSession(try scene.initiator(as: Fleet.mac))
+    #expect(log.closeReasons == ["evicted"])
+    #expect(log.lines("session_closed").first?["session_id"]?.description == given.sessionID.description)
+    #expect(try await client.read("/jobs", in: reopenedSession) != nil)
+    if let claimed {
+      #expect(await queue.waitingClaims == 1)
+      guard case .created(let job) = try await queue.submit(try fleet.jobSpec()) else {
+        throw CoordinatorTestError.notCreated
+      }
+      let response = try #require(try await value(of: claimed))
+      #expect(response.status == 200)
+      #expect(try JSONDecoder().decode(AssignmentBody.self, from: response.body).job_id == job.jobID)
+    } else {
+      #expect(try await client.read("/jobs", in: kept) != nil)
+    }
+  }
+  #expect(log.closeReasons == ["evicted"])
+}
+
 /// A claim answered once its wait runs out no longer holds its session: the next hello at the limit ends it as the
 /// longest-idle session.
 @Test(.timeLimit(.minutes(1))) func aClaimWhoseWaitRanOutLeavesItsSessionEvictable() async throws {
