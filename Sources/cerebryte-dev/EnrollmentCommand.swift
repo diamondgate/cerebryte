@@ -286,16 +286,25 @@ struct EnrollmentCommand: ParsableCommand {
     }
 
     /// Publishes what `approved` wrote, in order: the roster, its checkpoint, the response, then the roster's relay
-    /// admission record, if any, last, so that a record refused leaves the device's enrollment whole.
+    /// admission record, if any, last, so that a record refused leaves the device's enrollment whole. A record not
+    /// published, the checkpoint's or the response's refusal included once the roster was adopted, is said through
+    /// `note` with what to do.
     static func publish(
-      _ approved: DevelopmentFleet.Approved, fleetDirectory: String, to coordinator: LoopbackCoordinator
+      _ approved: DevelopmentFleet.Approved, fleetDirectory: String, to coordinator: LoopbackCoordinator,
+      note: (String) -> Void = { printNote($0) }
     ) async throws {
-      for (path, endpoint) in [
-        (approved.roster, "/roster"), (approved.checkpoint, "/roster/checkpoint"),
-        (approved.response, "/enrollment/requests/\(approved.requestID.uuidString.lowercased())/response"),
-      ] {
+      func send(_ path: String, to endpoint: String) async throws {
         try await cerebryte_dev.publish(
           try Data(contentsOf: URL(fileURLWithPath: path)), to: endpoint, at: coordinator)
+      }
+      try await send(approved.roster, to: "/roster")
+      try await coordinator.namingRelayAdmission(
+        approved.relayAdmission, fleetDirectory: fleetDirectory, note: note
+      ) {
+        try await send(approved.checkpoint, to: "/roster/checkpoint")
+        try await send(
+          approved.response, to: "/enrollment/requests/\(approved.requestID.uuidString.lowercased())/response"
+        )
       }
       guard let record = approved.relayAdmission else { return }
       try await coordinator.publishRelayAdmission(

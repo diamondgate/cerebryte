@@ -381,6 +381,59 @@ private struct RelayFleet {
         "\ncerebryte-dev relay admission sign --dir '/fleet' --send --coordinator 'http://[::1]:23732'"))
 }
 
+/// Once the roster is adopted, a refusal of what follows it, before the record is sent, names the record as not
+/// published, with the command that sends it; a refusal of the roster itself names nothing more.
+@Test(.timeLimit(.minutes(1))) func aRecordNeverSentAfterAnAdoptedRosterIsNamed() async throws {
+  let fleet = try RelayFleet()
+  let change = try DevelopmentFleet.setStatus(
+    fleetDirectory: fleet.directory, id: "mac-b", status: .suspended, at: Fleet.start + 5)
+  let statusRecord = try #require(change.relayAdmission)
+  let notes = Mutex<[String]>([])
+  func noted(_ line: String) { notes.withLock { $0.append(line) } }
+
+  let refusingRoster = try ScriptedCoordinator.at(
+    port: 9209, refusing: ["/roster": [(409, "roster_conflict")]])
+  await #expect(throws: (any Error).self) {
+    try await FleetCommand.SetStatus.publish(
+      change, fleetDirectory: fleet.directory, to: refusingRoster, note: noted)
+  }
+  #expect(notes.withLock { $0 }.isEmpty)
+
+  let refusingCheckpoint = try ScriptedCoordinator.at(
+    port: 9210, refusing: ["/roster/checkpoint": [(409, "checkpoint_conflict")]])
+  await #expect(throws: (any Error).self) {
+    try await FleetCommand.SetStatus.publish(
+      change, fleetDirectory: fleet.directory, to: refusingCheckpoint, note: noted)
+  }
+  #expect(ScriptedCoordinator.seen(port: 9210).map(\.line) == ["PUT /roster", "PUT /roster/checkpoint"])
+  #expect(
+    notes.withLock { $0 } == [
+      refusingCheckpoint.notPublishedNote(
+        refusal: nil, writtenAt: statusRecord, fleetDirectory: fleet.directory)
+    ])
+
+  notes.withLock { $0 = [] }
+  let approved = try enrollNode(
+    "mac-f", key: try SoftwareCompositeSigningKey(), fleetDirectory: fleet.directory,
+    clock: ManualClock(Fleet.start + 10))
+  let approvalRecord = try #require(approved.relayAdmission)
+  let response = "/enrollment/requests/\(approved.requestID.uuidString.lowercased())/response"
+  let refusingResponse = try ScriptedCoordinator.at(port: 9211, refusing: [response: [(409, "request_gone")]])
+  await #expect(throws: (any Error).self) {
+    try await EnrollmentCommand.Approve.publish(
+      approved, fleetDirectory: fleet.directory, to: refusingResponse, note: noted)
+  }
+  #expect(
+    ScriptedCoordinator.seen(port: 9211).map(\.line) == [
+      "PUT /roster", "PUT /roster/checkpoint", "PUT \(response)",
+    ])
+  #expect(
+    notes.withLock { $0 } == [
+      refusingResponse.notPublishedNote(
+        refusal: nil, writtenAt: approvalRecord, fleetDirectory: fleet.directory)
+    ])
+}
+
 /// `roster sign` writes a roster naming a relay with its record, issued as it is signed; a roster naming none has
 /// none. Either file there already writes nothing.
 @Test(.timeLimit(.minutes(1))) func aSignedRosterNamingARelayComesWithItsRecord() throws {

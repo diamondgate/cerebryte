@@ -82,6 +82,22 @@ extension LoopbackCoordinator {
     throw ExitCode.failure
   }
 
+  /// Runs `steps`, what is published after a roster the coordinator adopted and before the roster's relay admission
+  /// record at `record`. If one fails, the record is never sent, so it is named as not published, through `note`,
+  /// with the command that sends it, before the failure is passed on.
+  func namingRelayAdmission(
+    _ record: String?, fleetDirectory: String, note: (String) -> Void, after steps: () async throws -> Void
+  ) async throws {
+    do {
+      try await steps()
+    } catch {
+      if let record {
+        note(notPublishedNote(refusal: nil, writtenAt: record, fleetDirectory: fleetDirectory))
+      }
+      throw error
+    }
+  }
+
   /// What to do about the record at `path` that `refusal` refused, or that got no answer when it is nil. The same
   /// bytes are worth sending again only past a refusal of the moment, a 5xx such as `verification_busy`,
   /// `store_unavailable`, `roster_unavailable` or `roster_stale`, or a failure to reach the coordinator. Any other
