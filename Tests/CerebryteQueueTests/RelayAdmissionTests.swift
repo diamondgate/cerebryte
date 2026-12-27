@@ -132,6 +132,26 @@ func aRecordOfTheCurrentRosterIsKeptExactly(trust: Fleet.Trust) async throws {
   #expect(kept(harness.queue) == 2)
 }
 
+/// An adoption replaces the roster off-queue readers see before it drops the record held under the roster before, so
+/// for that moment a publication reads the new roster beside the old record. The exact bytes of that record, read
+/// then, are checked against the new roster, not answered as a repeat of it.
+@Test(.timeLimit(.minutes(1))) func theBytesHeldUnderTheRosterBeforeAreCheckedAsItIsReplaced() async throws {
+  let (harness, relay) = try await relayHarness(trust: .production)
+  let record = try harness.fleet.relayAdmission(of: relay)
+  let held = try await harness.queue.publishRelayAdmission(record).held
+  _ = try await adoptingSuccessor(of: relay, in: harness)
+  // What a publication off the queue reads in that moment: the new roster, and the record held under the one before.
+  harness.queue.heldRelayAdmissionCopy.withLock { $0 = held }
+  let busy = BusyAdmission()
+  await expectRejection(.verificationBusy) {
+    try await harness.queue.publishRelayAdmission(record, outsideASession: busy)
+  }
+  #expect(busy.asked.withLock { $0 } == 1)
+  await expectRejection(.relayAdmission(.rosterNotCurrent)) {
+    try await harness.queue.publishRelayAdmission(record)
+  }
+}
+
 /// Bytes held that would no longer verify as a repeat, expired past the tolerance, are checked as any record is, and
 /// refused for it.
 @Test(.timeLimit(.minutes(1))) func anExactRepeatOfAnExpiredRecordIsChecked() async throws {
@@ -645,6 +665,19 @@ func aStoredRecordThatFailsAtStartIsDroppedAndRaised(change: StoredRowChange) as
   _ = try await harness.queue.publishRoster(after.encoded)
   try await harness.sweep(after: 121)
   #expect(harness.alerts.all == [.relayAdmissionStale(rosterVersion: 3, heldExpiresAt: nil)])
+}
+
+/// A clock set back during the wait restarts it from the time the clock shows now, so the wait is never over before
+/// it began: the alert is raised only once the clock tolerance has passed again.
+@Test(.timeLimit(.minutes(1))) func aClockSetBackDuringTheWaitRestartsIt() async throws {
+  let (harness, _) = try await relayHarness()
+  try await harness.sweep(after: 60)
+  try await harness.sweep(after: -100)
+  #expect(harness.alerts.all.isEmpty)
+  try await harness.sweep(after: 120)
+  #expect(harness.alerts.all.isEmpty)
+  try await harness.sweep(after: 1)
+  #expect(harness.alerts.all == [.relayAdmissionStale(rosterVersion: 2, heldExpiresAt: nil)])
 }
 
 /// A roster naming no relay awaits no record: the wait runs from the first roster adopted that names one.

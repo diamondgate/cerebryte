@@ -9,8 +9,9 @@ struct DevCommand: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "cerebryte-dev",
     abstract:
-      "Insecure development tooling: sign rosters, checkpoints and clock resets with the development key, set "
-      + "identities' status, and issue enrollment tokens and approve enrollments as the development authority.",
+      "Insecure development tooling: sign rosters, checkpoints, relay admission records and clock resets with the "
+      + "development key, set identities' status, and issue enrollment tokens and approve enrollments as the "
+      + "development authority.",
     discussion: """
       Everything this signs is accepted only by a node whose fleet-trust.json is in development mode. It \
       writes files; publish them with curl, or with --send where offered, to a coordinator on this Mac only. \
@@ -18,7 +19,7 @@ struct DevCommand: AsyncParsableCommand {
       """,
     version: CerebryteVersion.current,
     subcommands: [
-      FleetCommand.self, RosterCommand.self, CheckpointCommand.self, ClockCommand.self,
+      FleetCommand.self, RosterCommand.self, CheckpointCommand.self, RelayCommand.self, ClockCommand.self,
       EnrollmentCommand.self,
     ]
   )
@@ -72,9 +73,13 @@ struct FleetCommand: ParsableCommand {
       abstract: "Suspend, revoke or reactivate an identity in the next roster, signed and checkpointed.",
       discussion: """
         Writes roster-<version>.json, roster-<version>.cbo and checkpoint-<version>.cbo after the newest signed \
-        roster. Publish them in that order (PUT /roster, then PUT /roster/checkpoint), or use --send. Revocation \
-        is final: a revoked identity is never changed again, and a new key comes with a new id. Writes nothing if \
-        any file it would write exists.
+        roster, and, when the roster names a relay, its relay admission record, \
+        relay-admission-<version>-<issued at>.cbo. Publish them in that order (PUT /roster, PUT \
+        /roster/checkpoint, then PUT /relay/admission), or use --send, which sends each again as the same bytes \
+        while the coordinator refuses it verification_busy, and stops at the first other refusal; a record it \
+        could not publish is named with the command that sends it again. Revocation is final: a revoked \
+        identity is never changed again, and a new key comes with a new id. Writes nothing if any file it would \
+        write exists.
         """)
 
     @OptionGroup var fleet: FleetDirectoryOption
@@ -96,16 +101,37 @@ struct FleetCommand: ParsableCommand {
         Roster:          \(change.roster) (version \(change.rosterVersion), \(id) \(status.rawValue))
         Checkpoint:      \(change.checkpoint)
         """)
+      if let record = change.relayAdmission { print("Relay admission: \(record)") }
       guard let coordinator = try sending.target() else { return }
-      for (path, endpoint) in [(change.roster, "/roster"), (change.checkpoint, "/roster/checkpoint")] {
-        let answer = try await coordinator.send(
-          try Data(contentsOf: URL(fileURLWithPath: path)), to: endpoint, method: "PUT")
+      try await Self.publish(change, fleetDirectory: fleet.dir, to: coordinator)
+    }
+
+    /// Publishes what `change` wrote, in order: the roster, its checkpoint, then its relay admission record, if
+    /// any, each sent again as the same bytes while refused `verification_busy`. A refusal stops there; a record
+    /// not published, the checkpoint's refusal included once the roster was adopted, is said through `note` with
+    /// what to do.
+    static func publish(
+      _ change: DevelopmentFleet.StatusChange, fleetDirectory: String, to coordinator: LoopbackCoordinator,
+      sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+      note: (String) -> Void = { printNote($0) }
+    ) async throws {
+      func send(_ path: String, to endpoint: String) async throws {
+        let answer = try await coordinator.sendNotingBusy(
+          try Data(contentsOf: URL(fileURLWithPath: path)), to: endpoint, sleep: sleep)
         print("Sent to \(coordinator.url.absoluteString)\(endpoint): \(answer.status)")
         guard (200..<300).contains(answer.status) else {
           print(String(decoding: answer.body, as: UTF8.self))
           throw ExitCode.failure
         }
       }
+      try await send(change.roster, to: "/roster")
+      try await coordinator.namingRelayAdmission(
+        change.relayAdmission, fleetDirectory: fleetDirectory, note: note
+      ) { try await send(change.checkpoint, to: "/roster/checkpoint") }
+      guard let record = change.relayAdmission else { return }
+      try await coordinator.publishRelayAdmission(
+        try Data(contentsOf: URL(fileURLWithPath: record)), writtenAt: record, fleetDirectory: fleetDirectory,
+        sleep: sleep)
     }
   }
 
@@ -152,7 +178,12 @@ struct RosterCommand: ParsableCommand {
 
   struct Sign: ParsableCommand {
     static let configuration = CommandConfiguration(
-      abstract: "Sign a roster document, exactly as written, as the successor of a signed roster.")
+      abstract: "Sign a roster document, exactly as written, as the successor of a signed roster.",
+      discussion: """
+        When the roster names a relay, also writes its relay admission record, \
+        relay-admission-<version>-<issued at>.cbo, in the fleet directory: publish it with PUT /relay/admission \
+        after the roster and its checkpoint. Writes nothing if either file exists.
+        """)
 
     @OptionGroup var fleet: FleetDirectoryOption
 
@@ -166,10 +197,11 @@ struct RosterCommand: ParsableCommand {
     var output: String
 
     func run() throws {
-      try DevelopmentFleet.signRosterFile(
+      let record = try DevelopmentFleet.signRosterFile(
         fleetDirectory: fleet.dir, document: document, previous: previous, output: output,
         at: wholeSeconds(SystemWallClock().now()))
       print("Signed roster: \(output)")
+      if let record { print("Relay admission: \(record)") }
     }
   }
 }

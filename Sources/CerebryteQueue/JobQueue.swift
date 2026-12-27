@@ -35,7 +35,7 @@ public actor JobQueue {
   }
   /// `relayAdmission`, read off the queue: set in every turn that changes it, as it changes, so a publication
   /// answers an exact repeat, and checks any other record, without waiting for the queue.
-  let heldRelayAdmissionCopy = Mutex<HeldRelayAdmission?>(nil)
+  nonisolated let heldRelayAdmissionCopy = Mutex<HeldRelayAdmission?>(nil)
   /// When the coordinator adopted the first roster naming a relay since a record was last held, by its clock: nil
   /// since a record was held, while the roster names no relay, and for a roster loaded at start.
   /// `relay_admission_stale` waits the clock tolerance after it, for the record the vault signs with the roster, so

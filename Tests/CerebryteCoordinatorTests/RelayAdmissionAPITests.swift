@@ -148,6 +148,24 @@ func aRelayAdmissionIsKeptOverTheAPIAndLogged(listingTheCoordinator: Bool) async
   }
 }
 
+/// A signed record whose body is a byte over 1 MiB, inside the request limit, is read and checked: 400
+/// `body_too_large`, the record's own limit, not 413, the request's.
+@Test(.timeLimit(.minutes(1))) func aBodyOverItsLimitInsideTheRequestLimitIsChecked() async throws {
+  let (coordinator, relay) = try await relayCoordinator()
+  let empty = Data(#"{"identities":[]}"#.utf8)
+  let padding = RelayAdmission.maximumBodySize + 1 - empty.count
+  let body = empty + Data(repeating: UInt8(ascii: " "), count: padding)
+  let record = try coordinator.fleet.relayAdmission(of: relay, body: body)
+  #expect(body.count == RelayAdmission.maximumBodySize + 1)
+  #expect(record.count <= RelayAdmission.maximumBodySize + (64 << 10))
+  try await coordinator.application().test(.router) { client in
+    let response = try await client.put("/relay/admission", record)
+    #expect(response.status == .badRequest)
+    #expect(response.problem?.reason == "body_too_large")
+  }
+  #expect(await coordinator.queue.heldRelayAdmission() == nil)
+}
+
 /// A roster with no relay record takes no record: 409 `no_relay`. Before any roster, 503 `roster_unavailable`.
 @Test(.timeLimit(.minutes(1))) func aRelayAdmissionWithoutARelayIsRefused() async throws {
   let coordinator = try Coordinator(published: false)

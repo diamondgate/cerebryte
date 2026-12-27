@@ -111,7 +111,7 @@ swift run cerebryte-dev roster sign --dir "$F" --document "$F/roster-2.json" --p
 swift run cerebryte-dev checkpoint sign --dir "$F" --roster "$F/roster-2.cbo" --output "$F/checkpoint-2.cbo"
 ```
 
-A checkpoint is valid for 10 minutes after signing, so sign it just before publishing it. Without a current checkpoint, the coordinator logs `roster_stale` warnings; it still serves requests.
+When the roster names a relay, `roster sign` also writes its relay admission record ([below](#sign-relay-admission-records)). A checkpoint is valid for 10 minutes after signing, so sign it just before publishing it. Without a current checkpoint, the coordinator logs `roster_stale` warnings; it still serves requests.
 
 The coordinator listens on the loopback address by default. `--host` takes another address of this Mac, written out: another loopback address, such as `::1`, or one beyond loopback, for other Macs to reach it ([below](#reach-the-coordinator-from-another-mac)). `--port` takes another port. The state directory's rules, the trust file and restoring from a snapshot are in [Operations](operations.md#coordinator-state).
 
@@ -126,6 +126,18 @@ curl -sS -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$HOME/cerebryte-state
 Without the token it answers 401 `scrape_token_required`, whatever is asked ([Operations](operations.md#scraping-the-metrics)).
 
 The job API is described by `Sources/CerebryteAPI/openapi.yaml` and specified in [the job queue](spec/job-queue.md). Until a roster is published, every job endpoint answers HTTP 503 `roster_unavailable`. Job requests must be signed by identities in the roster: an enrolled operator device sends them with `cerebryte` ([below](#use-the-fleet-from-an-operator-device)).
+
+### Sign relay admission records
+
+A roster that names a relay, in its `relay` record ([roster.md](spec/roster.md#relay)), needs a relay admission record as well: the list of the identities the relay admits ([relay.md](spec/relay.md#admission)). In production the vault signs one with every roster and every hour ([vault.md](vault.md#epochs-and-journal)); in a development fleet the development key signs it. Sign one for the newest roster in the fleet directory, and publish it after that roster:
+
+```sh
+swift run cerebryte-dev relay admission sign --dir "$F" --send
+```
+
+The record lists the identities the roster marks for the relay that are active and unexpired now, is addressed to `relay:<id>` of the roster's `relay` record, and is valid for an hour (`--lifetime`, 1 to 86 400 s). `--roster` signs one for another signed roster, which must verify in the fleet directory as the successor of the roster before it. A roster another key signed, a production roster among them, is refused, and so is a roster that names no relay (`no_relay`). The record is written to `relay-admission-<version>-<issued at>.cbo` in the fleet directory, and to `--output` as well when it is given, and no file is ever replaced. While that file exists, signing again is refused, with `--output` or without: another record of the same roster signed in the same second is `admission_conflict`. `--send` publishes it with `PUT /relay/admission` to the coordinator on this Mac and prints the coordinator's answer, the record it holds. A record refused `verification_busy` is sent again as the same bytes, up to three times. A record that is not published is named on standard error with what to do next. After a refusal of the moment (a 5xx, such as `verification_busy`, `store_unavailable`, `roster_unavailable` or `roster_stale`), or when the coordinator could not be reached, it prints the curl command that sends the same file again. After any other refusal, such as `roster_not_current`, `expired`, `admission_conflict` or `stale_admission`, the same bytes would be refused again, so it says so and suggests `cerebryte-dev relay admission sign --send` instead, which signs a new record of the newest roster. A record signed in a later second is a new record. A coordinator that adopts a newer roster drops the record it held, and while its roster names a relay and it holds no unexpired record, it raises `relay_admission_stale`, after a 120 s wait from the first such roster ([relay.md](spec/relay.md#the-coordinator)). So sign a record with each roster that names a relay, and a fresh one before the last expires.
+
+Every command that writes a roster, `roster sign`, `enrollment approve` and `fleet set-status`, does this itself. When the roster it writes names a relay, it also writes that roster's record, issued as the roster is signed, and it writes nothing if the record's file exists already. `roster sign` sends nothing: publish its record after the roster and its checkpoint, with curl as above. With `--send`, `fleet set-status` publishes the record after the roster and its checkpoint, and `enrollment approve` publishes it last, after the response, so that a refused record leaves the device's enrollment whole. Each object refused `verification_busy` is sent again as the same bytes, up to three times. A refusal of anything before the record stops there; once the roster is adopted, the record is then named as not published, with the curl command that sends it. A record not published is named, with what to do next, as for `relay admission sign`. An approval stopped partway writes the record it decided when it is finished.
 
 ## Enroll the coordinator
 
@@ -294,7 +306,7 @@ It logs `listener_started` with `scope` `direct`, and listens there alone: nothi
 | `Sources/CerebryteSessionClient` | The initiator's side of a session with the coordinator, shared by every process that opens one: the session, the carriers that reach the coordinator, the roster it is checked against, and the API's generated client carried inside it. macOS only. |
 | `Sources/CerebryteClient` | The client's side: its state and roster, enrollment as an operator device, sealing and signing job requests, and checking results. macOS only. |
 | `Sources/cerebryte` | The `cerebryte` CLI ([cli.md](cli.md)). macOS only. |
-| `Sources/cerebryte-dev` | Insecure development tooling that plays a development fleet's authority: create the fleet, issue enrollment tokens and approve enrollments, set identities' status, and sign rosters and checkpoints with its development key, sending them on request to a coordinator on its own Mac, at a loopback address or an address of one of its interfaces. macOS only; never a release product. |
+| `Sources/cerebryte-dev` | Insecure development tooling that plays a development fleet's authority: create the fleet, issue enrollment tokens and approve enrollments, set identities' status, and sign rosters, checkpoints and relay admission records with its development key, sending them on request to a coordinator on its own Mac, at a loopback address or an address of one of its interfaces. macOS only; never a release product. |
 | `Tests/` | Swift Testing suites, one per target. |
 | `scripts/` | `setup-dev.sh`, the one-time setup for committing, and `clock-reset-check.sh`, a local end-to-end check of clock resets, and of a running worker's clock stepped, on real processes, for development only ([Operations](operations.md#checking-clock-resets-end-to-end)). |
 | `docs/` | Design reference, this guide and the deployment guide. `docs/spec/` holds the wire-format specifications. |

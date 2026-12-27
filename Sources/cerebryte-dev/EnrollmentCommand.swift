@@ -247,8 +247,10 @@ struct EnrollmentCommand: ParsableCommand {
       discussion: """
         Reads the last six words the device shows from standard input, never from the command line. On a match, \
         writes the next roster, roster-<version>.cbo, its checkpoint, checkpoint-<version>.cbo, and the response, \
-        enrollment-response-<request id>.cbo. Publish them in that order (PUT /roster, PUT /roster/checkpoint, \
-        PUT /enrollment/requests/<request id>/response), or use --send. \
+        enrollment-response-<request id>.cbo, and, when the roster names a relay, its relay admission record, \
+        relay-admission-<version>-<issued at>.cbo. Publish them in that order (PUT /roster, PUT \
+        /roster/checkpoint, PUT /enrollment/requests/<request id>/response, then PUT /relay/admission), or use \
+        --send; a record it could not publish is named with the command that sends it again. \
         \(EnrollmentAuthority.fingerprintAttempts) wrong attempts refuse the request. If a run stops after the \
         approval was decided, run this again for the same request to finish it; it asks for no words then.
         """)
@@ -278,13 +280,35 @@ struct EnrollmentCommand: ParsableCommand {
         Checkpoint: \(approved.checkpoint)
         Response:   \(approved.response)
         """)
+      if let record = approved.relayAdmission { print("Relay admission: \(record)") }
       guard let coordinator = try sending.target() else { return }
-      for (path, endpoint) in [
-        (approved.roster, "/roster"), (approved.checkpoint, "/roster/checkpoint"),
-        (approved.response, "/enrollment/requests/\(requestID.uuidString.lowercased())/response"),
-      ] {
-        try await publish(try Data(contentsOf: URL(fileURLWithPath: path)), to: endpoint, at: coordinator)
+      try await Self.publish(approved, fleetDirectory: fleet.dir, to: coordinator)
+    }
+
+    /// Publishes what `approved` wrote, in order: the roster, its checkpoint, the response, then the roster's relay
+    /// admission record, if any, last, so that a record refused leaves the device's enrollment whole. A record not
+    /// published, the checkpoint's or the response's refusal included once the roster was adopted, is said through
+    /// `note` with what to do.
+    static func publish(
+      _ approved: DevelopmentFleet.Approved, fleetDirectory: String, to coordinator: LoopbackCoordinator,
+      note: (String) -> Void = { printNote($0) }
+    ) async throws {
+      func send(_ path: String, to endpoint: String) async throws {
+        try await cerebryte_dev.publish(
+          try Data(contentsOf: URL(fileURLWithPath: path)), to: endpoint, at: coordinator)
       }
+      try await send(approved.roster, to: "/roster")
+      try await coordinator.namingRelayAdmission(
+        approved.relayAdmission, fleetDirectory: fleetDirectory, note: note
+      ) {
+        try await send(approved.checkpoint, to: "/roster/checkpoint")
+        try await send(
+          approved.response, to: "/enrollment/requests/\(approved.requestID.uuidString.lowercased())/response"
+        )
+      }
+      guard let record = approved.relayAdmission else { return }
+      try await coordinator.publishRelayAdmission(
+        try Data(contentsOf: URL(fileURLWithPath: record)), writtenAt: record, fleetDirectory: fleetDirectory)
     }
   }
 
@@ -319,11 +343,8 @@ private func parsedRequestID(_ text: String) throws -> UUID {
 private func publish(
   _ object: Data, to path: String, at coordinator: LoopbackCoordinator, method: String = "PUT"
 ) async throws -> Data {
-  let target = "\(coordinator.url.absoluteString)\(path)"
-  let answer = try await coordinator.sendWhileBusy(object, to: path, method: method) { wait in
-    printNote("Sent to \(target): 503 verification_busy; sending again in \(wait) s")
-  }
-  printNote("Sent to \(target): \(answer.status)")
+  let answer = try await coordinator.sendNotingBusy(object, to: path, method: method)
+  printNote("Sent to \(coordinator.url.absoluteString)\(path): \(answer.status)")
   guard (200..<300).contains(answer.status) else {
     printNote(String(decoding: answer.body, as: UTF8.self))
     throw ExitCode.failure
@@ -332,6 +353,6 @@ private func publish(
 }
 
 /// Writes `line` to standard error, keeping standard output for what a later command reads.
-private func printNote(_ line: String) {
+func printNote(_ line: String) {
   FileHandle.standardError.write(Data("\(line)\n".utf8))
 }

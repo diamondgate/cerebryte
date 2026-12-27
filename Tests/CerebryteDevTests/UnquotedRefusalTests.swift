@@ -18,6 +18,9 @@ private let refused: [(arguments: [String], command: String)] = [
   (["roster", key], "cerebryte-dev roster"),
   (["checkpoint", key], "cerebryte-dev checkpoint"),
   (["clock", key], "cerebryte-dev clock"),
+  (["relay", key], "cerebryte-dev relay"),
+  (["relay", "admission", key], "cerebryte-dev relay admission"),
+  (["relay", "admission", "sign"] + fleet + ["--lifetime", key], "cerebryte-dev relay admission sign"),
   (["enrollment", key], "cerebryte-dev enrollment"),
   (
     ["fleet", "set-status"] + fleet + ["--id", "laptop-1", "--status", key],
@@ -44,7 +47,8 @@ func aRefusedCommandLineIsNotRepeated(arguments: [String], command: String) asyn
 func aRefusedCommandLineNamesTheSubcommands() async throws {
   let root = try await LaunchedExecutable.ran("cerebryte-dev", [key])
   #expect(
-    root.output.contains("Subcommands: fleet, roster, checkpoint, clock, enrollment."), "\(root.output)")
+    root.output.contains("Subcommands: fleet, roster, checkpoint, relay, clock, enrollment."),
+    "\(root.output)")
   let group = try await LaunchedExecutable.ran("cerebryte-dev", ["enrollment", key])
   #expect(
     group.output.contains("Subcommands: prekey, random-id, token, pending, approve, deny."), "\(group.output)"

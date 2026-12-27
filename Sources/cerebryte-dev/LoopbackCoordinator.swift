@@ -10,7 +10,7 @@ import Synchronization
 /// through no proxy, never follows a redirect and reads no answer larger than any a coordinator sends, a piece at a
 /// time as it arrives.
 struct LoopbackCoordinator {
-  private static let signedObjectMediaType = "application/vnd.cerebryte.signed-object"
+  static let signedObjectMediaType = "application/vnd.cerebryte.signed-object"
   /// Above the largest answer: a directory reply carries up to about 2 MiB of rosters and at most 64 KiB of
   /// prekey per node, base64-encoded in JSON.
   static let answerLimit = 16 << 20
@@ -106,13 +106,29 @@ struct LoopbackCoordinator {
     return (answer.status, answer.body)
   }
 
+  /// Sends `object` as ``sendWhileBusy(_:to:method:retrying:sleep:)`` does, noting each wait on standard error.
+  func sendNotingBusy(
+    _ object: Data, to path: String, method: String = "PUT",
+    sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+  ) async throws -> (status: Int, body: Data) {
+    let target = "\(url.absoluteString)\(path)"
+    return try await sendWhileBusy(
+      object, to: path, method: method,
+      retrying: { wait in printNote("Sent to \(target): 503 verification_busy; sending again in \(wait) s") },
+      sleep: sleep)
+  }
+
   private struct Problem: Decodable {
     let reason: String
   }
 
+  /// The `reason` of a problem answer, if it is one.
+  static func reason(of body: Data) -> String? {
+    (try? JSONDecoder().decode(Problem.self, from: body))?.reason
+  }
+
   private static func isBusy(_ answer: Answer) -> Bool {
-    answer.status == 503
-      && (try? JSONDecoder().decode(Problem.self, from: answer.body))?.reason == "verification_busy"
+    answer.status == 503 && reason(of: answer.body) == "verification_busy"
   }
 
   /// Sends `object` to `path` with `method`, POST or PUT, answering the status, the body, and the `Retry-After`
