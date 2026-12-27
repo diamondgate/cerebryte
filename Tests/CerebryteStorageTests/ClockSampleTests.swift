@@ -484,6 +484,40 @@ func anExhaustedStartIsJudgedByTheNextReadingWithinTheSpread(step: Int64, judged
   #expect(events.first?.highWater == Fleet.start + 10)
 }
 
+/// A database whose only migration is the clock's: with no history when it applies, it seeds no mark.
+private let clockOnlyKind = DatabaseKind(
+  name: "clock", applicationID: 0x434C_434B, migrations: ClockMarkStore.migrations)
+
+/// A new node whose start's reading is exhausted holds guarded time at the mark its migrations seeded, which has no
+/// boot reading, or, on a database that seeded none, at that reading's system clock. A write before its first
+/// reading within the spread limit stores no boot reading either way, so the next start, 5 s or more past the mark,
+/// cannot tell time that passed from a step and fails closed: `start_unconfirmed`.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [(clockNodeKind, 0 as Int64?), (clockOnlyKind, nil)] as [(DatabaseKind, Int64?)])
+func aNewNodesExhaustedStartWritesNoBootReadingAndItsNextStartFailsClosed(kind: DatabaseKind, ahead: Int64?)
+  throws
+{
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  let boot = ManualBootClock()
+  do {
+    let node = try GuardedNode(
+      in: directory, system: system, boot: boot, kind: kind, startStalls: exhaustingStalls)
+    node.reads.stall(exhaustingStalls, .afterReading)
+    #expect(node.now == Fleet.start)
+    node.reads.stall(exhaustingStalls, .afterReading)
+    let written = try node.clockGuard.flush()
+    #expect(written.map(\.kind) == [.started])
+    #expect(written.first?.seconds == ahead)
+    #expect(written.first?.to == .unconfirmed)
+    #expect(try node.storedMark() == StoredMarkRow(highWater: Fleet.start, quarantined: false))
+  }
+  let node = try GuardedNode(in: directory, system: system, boot: boot, kind: kind)
+  #expect(node.state == .unconfirmed)
+  #expect(try node.clockGuard.checkpoint().map(\.kind) == [.started, .startUnconfirmed])
+}
+
 /// A reset whose own reading is exhausted is refused as for a node not `behind`: that reading leaves it
 /// `unconfirmed`. The next reading within the spread limit finds it `behind` again, and the reset applies.
 @Test(.timeLimit(.minutes(1))) func aResetWhoseReadingIsExhaustedIsRefused() throws {
