@@ -10,9 +10,9 @@ members are the same; its seeds and development key are present; the handshake's
 strings are what its objects give; and every object of the base is still there and reads the same once what each
 generation draws is set aside. For a signed object that is its header but the unique id, and its body with each
 value of the members in DRAWN read by its spelling alone: for a string, its length, its alphabet, its `=` padding,
-where its whitespace is and the unused low bits of its last character. For a frame it is its header, whether it
-names the handshake's session, and its length. A base object in ALLOWED_CHANGES may read otherwise, which is
-reported.
+each whitespace character and where it is, and the unused low bits of its last character; for any other value, the
+value. For a frame it is its header, whether it names the handshake's session, and its length. A base object in
+ALLOWED_CHANGES may read otherwise, which is reported.
 
 What it does not cover:
 - Signatures, body digests and salts: it verifies none. The Swift vector tests do.
@@ -96,7 +96,18 @@ class Reader:
 
 
 class Number(str):
-    """A JSON number as written, so that it is not read as a string."""
+    """A JSON number as written, equal only to a number written alike, never to a string."""
+
+    def __eq__(self, other):
+        return type(other) is Number and str.__eq__(self, other)
+
+    def __ne__(self, other):
+        return not self == other
+
+    __hash__ = str.__hash__
+
+    def __repr__(self):
+        return f"Number({str.__repr__(self)})"
 
 
 MEMBER_NAME = re.compile(rb'"((?:[^"\\]|\\.)*)"\s*:')
@@ -104,8 +115,10 @@ MEMBER_NAME = re.compile(rb'"((?:[^"\\]|\\.)*)"\s*:')
 
 def spelling(value):
     """How a drawn value is written, the bytes it holds set aside: for a string, its length, its alphabet (standard,
-    url-safe or other), its `=` padding, where its whitespace is and the unused low bits of its last character
-    (docs/spec/signed-object.md, "Conventions"); any other value as it is, as no generation draws one."""
+    url-safe or other), its `=` padding, each whitespace character and where it is, and the unused low bits of its
+    last character (docs/spec/signed-object.md, "Conventions"); any other value as it is, as no generation draws one.
+    The alphabet `other` lumps together every character outside the two, so one such character put for another reads
+    the same."""
     if type(value) is not str:
         return value
     text = "".join(character for character in value if not character.isspace())
@@ -116,7 +129,7 @@ def spelling(value):
         "length": len(value),
         "alphabet": "standard" if marks <= set("+/") else "url-safe" if marks <= set("-_") else "other",
         "padding": len(text) - len(digits),
-        "whitespace": [index for index, character in enumerate(value) if character.isspace()],
+        "whitespace": [[index, character] for index, character in enumerate(value) if character.isspace()],
         "unused_bits": None if last is None else last & ((1 << (6 * len(digits) % 8)) - 1),
     }
 

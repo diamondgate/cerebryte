@@ -129,6 +129,7 @@ def spelled(data, form):
         "unused-bits-set": canonical[:last] + chr(ord(canonical[last]) + 1) + canonical[last + 1:],
         "unpadded": canonical.rstrip("="),
         "line-break": canonical[:-4] + "\n" + canonical[-4:],
+        "space": canonical[:-4] + " " + canonical[-4:],
         "url-safe": canonical.replace("+", "-").replace("/", "_"),
     }[form]
 
@@ -337,7 +338,7 @@ class ManifestTests(unittest.TestCase):
         self.assertFalse(passed)
 
     def test_a_drawn_value_keeps_its_spelling(self):
-        forms = ("canonical", "unused-bits-set", "unpadded", "line-break", "url-safe")
+        forms = ("canonical", "unused-bits-set", "unpadded", "line-break", "space", "url-safe")
         for old_form in forms:
             for new_form in forms:
                 base = with_key(generated(1), spelled(b"\xfb\xef\xbe" * 10 + b"\x01\x02", old_form), 1)
@@ -350,10 +351,22 @@ class ManifestTests(unittest.TestCase):
             passed, lines = vector_manifest.compare(with_key(generated(1), old, 1), with_key(regenerated(), new, 2))
             self.assertEqual(passed, same, (old, new, lines))
 
+    def test_a_number_and_a_string_read_apart(self):
+        for old, new, same in ((0, 0, True), ("0", "0", True), (0, "0", False), ("0", 0, False)):
+            base, now = generated(1), regenerated()
+            for file, value, draw in ((base, old, 1), (now, new, 2)):
+                members = {"responder": "mac-2", "public_key": key(draw), "max_age_seconds": value}
+                replaced(file, "hello-replayed", signed("session-hello", "coordinator", members, draw))
+            passed, lines = vector_manifest.compare(base, now)
+            self.assertEqual(passed, same, (old, new, lines))
+        self.assertNotEqual(vector_manifest.Number("0"), "0")
+        self.assertNotEqual("0", vector_manifest.Number("0"))
+        self.assertEqual(vector_manifest.Number("0"), vector_manifest.Number("0"))
+
     def test_the_spelling_of_a_drawn_value(self):
         self.assertEqual(
             vector_manifest.spelling("AR==\n"),
-            {"length": 5, "alphabet": "standard", "padding": 2, "whitespace": [4], "unused_bits": 1})
+            {"length": 5, "alphabet": "standard", "padding": 2, "whitespace": [[4, "\n"]], "unused_bits": 1})
         self.assertEqual(vector_manifest.spelling("-_8")["alphabet"], "url-safe")
         self.assertEqual(vector_manifest.spelling("+_8=")["alphabet"], "other")
         self.assertEqual(vector_manifest.spelling("")["unused_bits"], None)
@@ -427,6 +440,18 @@ class FileProbeTests(unittest.TestCase):
             passed, lines = self.swapped(name, other)
             self.assertFalse(passed, name)
             self.assertTrue(any(line.startswith(f"FAIL object {name} reads as at the base: body.") for line in lines))
+
+    def test_an_accept_key_with_another_whitespace_character_fails(self):
+        def retab(new):
+            data = base64.b64decode(new["objects"]["accept-key-line-break"])
+            self.assertEqual(data.count(b"\\n"), 1)
+            new["objects"]["accept-key-line-break"] = base64.b64encode(data.replace(b"\\n", b"\\t")).decode()
+
+        passed, lines = self.probe(retab)
+        self.assertFalse(passed)
+        self.assertTrue(any(
+            line.startswith("FAIL object accept-key-line-break reads as at the base: body.public_key.whitespace")
+            for line in lines), lines)
 
     def test_a_frame_swapped_with_its_plaintext_digest_fails(self):
         for name, other in (
