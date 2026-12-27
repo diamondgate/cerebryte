@@ -48,6 +48,8 @@ public enum RosterRejection: Error, Equatable, Sendable {
   case engineTooOld(minimum: String, engine: String)
   case invalidName
   case duplicateName
+  /// An identity has one of ``RosterIdentity/reservedIDs``, which already name something else.
+  case reservedName
   case unknownRole
   case unknownTier
   case invalidPattern
@@ -123,6 +125,7 @@ public enum RosterRejection: Error, Equatable, Sendable {
     case .engineTooOld: "engine_too_old"
     case .invalidName: "invalid_name"
     case .duplicateName: "duplicate_name"
+    case .reservedName: "reserved_name"
     case .unknownRole: "unknown_role"
     case .unknownTier: "unknown_tier"
     case .invalidPattern: "invalid_pattern"
@@ -531,7 +534,7 @@ public struct RosterVerifier: Sendable {
     }
     try checkNames(document.tiers.map(\.name), matchable: true)
     try checkNames(document.roles.map(\.name), matchable: true)
-    try checkNames(document.identities.map(\.id))
+    try checkIdentityIDs(document.identities.map(\.id))
     try checkNames(document.releaseKeys.map(\.id))
     try checkNames(document.vaultNodes)
     let nodes = Set(document.identities.filter { $0.kind == .node }.map(\.id))
@@ -644,6 +647,12 @@ public struct RosterVerifier: Sendable {
   private func checkNames(_ names: [String], matchable: Bool = false) throws(RosterRejection) {
     guard names.allSatisfy(matchable ? isMatchable : Token.isValid) else { throw .invalidName }
     guard Set(names).count == names.count else { throw .duplicateName }
+  }
+
+  private func checkIdentityIDs(_ ids: [String]) throws(RosterRejection) {
+    guard ids.allSatisfy(RosterIdentity.isValidID) else { throw .invalidName }
+    try checkNames(ids)
+    guard RosterIdentity.reservedIDs.isDisjoint(with: ids) else { throw .reservedName }
   }
 
   private func isMatchable(_ name: String) -> Bool { Token.isValid(name) && !name.contains("*") }

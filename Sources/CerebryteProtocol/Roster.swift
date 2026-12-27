@@ -309,6 +309,18 @@ public struct RosterIdentity: Codable, Equatable, Sendable {
     self.relay = relay
   }
 
+  /// Ids no identity may have, since each already names something else: `development_key` is the signer the
+  /// development-key acceptance log records for the development key itself, `development-key` the development key's
+  /// seal recipient label, and `other` the node id that metrics give every node past their limit. Roster validation
+  /// refuses them, and the enrollment authority refuses a grant for one, both as `reserved_name`.
+  public static let reservedIDs: Set<String> = ["development_key", "development-key", "other"]
+
+  /// Whether `id` is an identity id's grammar: a token with no `:`, which `<kind>:<id>` audiences such as
+  /// `relay:<id>` keep for themselves. Other token fields keep the token grammar.
+  public static func isValidID(_ id: String) -> Bool {
+    Token.isValid(id) && !id.utf8.contains(UInt8(ascii: ":"))
+  }
+
   enum CodingKeys: String, CodingKey {
     case id, kind, owner
     case identityKey = "identity_key"

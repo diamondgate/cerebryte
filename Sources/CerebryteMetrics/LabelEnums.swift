@@ -143,6 +143,7 @@ public enum Reason: String, MetricLabelEnum {
   case invalidEngineVersion = "invalid_engine_version"
   case engineTooOld = "engine_too_old"
   case duplicateName = "duplicate_name"
+  case reservedName = "reserved_name"
   case rosterNotCurrent = "roster_not_current"
   case rosterMismatch = "roster_mismatch"
   // A relay admission's own refusals (CerebryteProtocol's `RelayAdmissionRejection`), and a stored one whose columns

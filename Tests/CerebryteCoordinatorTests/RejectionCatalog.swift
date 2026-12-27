@@ -20,7 +20,7 @@ let everyRosterRejection: [RosterRejection] = [
   .deviceOnlyPermissionBoundToNonDevice, .routeAndServeShared, .vaultNodeServes, .missingCapacityCaps,
   .invalidCapacityCaps, .invalidSchedulingBounds, .invalidRelay, .invalidRelayUse,
   .noActiveVaultNode,
-  .noActiveConsole,
+  .noActiveConsole, .reservedName,
 ]
 
 let everyCheckpointRejection: [RosterCheckpointRejection] = [
@@ -182,6 +182,7 @@ func caseName(_ value: RosterRejection) -> String {
   case .invalidRelayUse: "invalidRelayUse"
   case .noActiveVaultNode: "noActiveVaultNode"
   case .noActiveConsole: "noActiveConsole"
+  case .reservedName: "reservedName"
   }
 }
 
