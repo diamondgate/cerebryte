@@ -95,6 +95,18 @@ private struct SignIns {
     try verifier.check(encoded, current: current, highestEpochSeen: 1)
   }
 
+  /// gateway-1's sign-in, checked and committed: what a listener holds the link under.
+  func held() throws -> VerifiedGatewaySignIn { try verifier.commit(try check(try signIn())) }
+
+  /// The roster after the current one, with `change` made to it and gateway-1 at `gateway`, as a listener adopts it.
+  func next(_ change: (inout RosterDocument, _ gateway: Int) -> Void) throws -> VerifiedRoster {
+    var document = try fleet.update(of: current)
+    change(&document, try #require(document.identities.firstIndex { $0.id == "gateway-1" }))
+    return try fleet.productionVerifier().verify(
+      try fleet.signedByVaultAndConsole(document, rosterVersion: current.document.version), current: current,
+      highestEpochSeen: current.document.epoch)
+  }
+
   func rejection(_ encoded: Data) -> GatewaySignInRejection? {
     do {
       _ = try check(encoded)
@@ -248,5 +260,103 @@ struct GatewaySignInTests {
       try signIns.fleet.developmentVerifier().verify(
         try signIns.fleet.signedByDevelopmentKey(serving), current: nil, highestEpochSeen: 0)
     }
+  }
+
+  /// A roster that changes nothing about gateway-1 leaves it serving until the same second, and the held sign-in
+  /// unchanged.
+  @Test(.timeLimit(.minutes(1))) func aHeldLinkServesOnUnderAnUnchangedRoster() throws {
+    let signIns = try SignIns(bindingExpires: Fixture.now + 600)
+    let held = try signIns.held()
+    let next = try signIns.next { _, _ in }
+    #expect(try GatewaySignInVerifier.recheck(held, against: next, at: Fixture.now) == held)
+    #expect(try GatewaySignInVerifier.recheck(held, against: signIns.current, at: Fixture.now) == held)
+  }
+
+  /// The roster moves the serving time either way, and only the serving time.
+  @Test(.timeLimit(.minutes(1))) func aHeldLinkServesUntilWhatItsLatestRosterSays() throws {
+    let signIns = try SignIns(bindingExpires: Fixture.now + 600)
+    let held = try signIns.held()
+    for (bindingExpires, signerExpires, expected) in [
+      (Fixture.now + 100, nil, Fixture.now + 100), (Fixture.now + 900, nil, Fixture.now + 900),
+      (nil, nil, nil), (Fixture.now + 900, Fixture.now + 300, Fixture.now + 300),
+    ] as [(Int64?, Int64?, Int64?)] {
+      let next = try signIns.next { document, gateway in
+        document.identities[gateway].bindings[0].expires = bindingExpires
+        document.identities[gateway].expires = signerExpires
+      }
+      let rechecked = try GatewaySignInVerifier.recheck(held, against: next, at: Fixture.now)
+      #expect(rechecked.servesUntil == expected, "\(String(describing: bindingExpires))")
+      #expect(rechecked.signer == held.signer)
+      #expect(rechecked.epoch == held.epoch)
+      #expect(rechecked.uniqueID == held.uniqueID)
+      #expect(rechecked.acceptedUnderDevelopmentKey == held.acceptedUnderDevelopmentKey)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1))) func aHeldLinkWhoseSignerLostThePermissionServesNoMore() throws {
+    let signIns = try SignIns()
+    let held = try signIns.held()
+    let next = try signIns.next { document, gateway in document.identities[gateway].bindings = [] }
+    #expect(throws: GatewaySignInRejection.permissionDenied(.permissionNotGranted)) {
+      try GatewaySignInVerifier.recheck(held, against: next, at: Fixture.now)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1))) func aHeldLinkWhoseSignerIsSuspendedRevokedOrRemovedServesNoMore() throws {
+    let signIns = try SignIns()
+    let held = try signIns.held()
+    for (status, expected) in [
+      (IdentityStatus.suspended, SignedObjectRejection.signerNotActive), (.revoked, .signerNotActive),
+    ] {
+      let next = try signIns.next { document, gateway in document.identities[gateway].status = status }
+      #expect(throws: GatewaySignInRejection.object(expected), "\(status)") {
+        try GatewaySignInVerifier.recheck(held, against: next, at: Fixture.now)
+      }
+    }
+    let removed = try signIns.next { document, gateway in document.identities.remove(at: gateway) }
+    #expect(throws: GatewaySignInRejection.object(.unknownSigner)) {
+      try GatewaySignInVerifier.recheck(held, against: removed, at: Fixture.now)
+    }
+  }
+
+  /// A roster cannot name a node that holds `node.model.serve` in `vault_nodes`, so one that names gateway-1 there
+  /// takes its binding too; it is refused for being a vault node, the check before the permission.
+  @Test(.timeLimit(.minutes(1))) func aHeldLinkWhoseSignerBecameAVaultNodeServesNoMore() throws {
+    let signIns = try SignIns()
+    let held = try signIns.held()
+    let next = try signIns.next { document, gateway in
+      document.identities[gateway].bindings = []
+      document.vaultNodes.append("gateway-1")
+    }
+    #expect(throws: GatewaySignInRejection.vaultNodeServes) {
+      try GatewaySignInVerifier.recheck(held, against: next, at: Fixture.now)
+    }
+  }
+
+  /// Past its serving time the signer serves no more, under the roster it signed in under too: its serving
+  /// binding has expired, or it itself has.
+  @Test(.timeLimit(.minutes(1))) func aHeldLinkServesNoLongerThanItsServingTime() throws {
+    let binding = try SignIns(bindingExpires: Fixture.now + 600)
+    let bound = try binding.held()
+    #expect(
+      try GatewaySignInVerifier.recheck(bound, against: binding.current, at: Fixture.now + 600) == bound)
+    #expect(throws: GatewaySignInRejection.permissionDenied(.bindingExpired)) {
+      try GatewaySignInVerifier.recheck(bound, against: binding.current, at: Fixture.now + 601)
+    }
+    let signer = try SignIns(bindingExpires: Fixture.now + 600, signerExpires: Fixture.now + 300)
+    let expiring = try signer.held()
+    #expect(expiring.servesUntil == Fixture.now + 300)
+    #expect(throws: GatewaySignInRejection.object(.signerExpired)) {
+      try GatewaySignInVerifier.recheck(expiring, against: signer.current, at: Fixture.now + 301)
+    }
+  }
+
+  /// A new epoch alone ends nothing: the held sign-in keeps the epoch it was signed under.
+  @Test(.timeLimit(.minutes(1))) func aNewEpochAloneLeavesAHeldLinkServing() throws {
+    let signIns = try SignIns(bindingExpires: Fixture.now + 600)
+    let held = try signIns.held()
+    let next = try signIns.next { document, _ in document.epoch += 1 }
+    #expect(next.document.epoch == held.epoch + 1)
+    #expect(try GatewaySignInVerifier.recheck(held, against: next, at: Fixture.now) == held)
   }
 }

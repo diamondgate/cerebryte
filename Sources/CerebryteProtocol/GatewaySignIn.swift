@@ -58,8 +58,9 @@ public enum GatewaySignInRejection: Error, Equatable, Sendable {
 
 /// A sign-in that passed verification and was recorded against replay: ``signer`` may hold the link until
 /// ``servesUntil``. Once that second has passed the caller ends the link's sessions and closes it with
-/// ``LinkCloseCode/refused``, as it does when a roster it adopts no longer lets the signer serve: nothing here watches
-/// the clock or the roster after the commit.
+/// ``LinkCloseCode/refused``, as it does when a roster it adopts no longer lets the signer serve, which
+/// ``GatewaySignInVerifier/recheck(_:against:at:)`` tells: nothing here watches the clock or the roster after the
+/// commit.
 public struct VerifiedGatewaySignIn: Equatable, Sendable {
   /// The gateway's roster id.
   public let signer: String
@@ -139,21 +140,53 @@ public struct GatewaySignInVerifier: Sendable {
     guard try Self.decode(checked.object.body).service == GatewaySignIn.modelService else {
       throw .invalidBody
     }
+    let serving = try Self.serving(
+      identity, in: current, evidence: AuthorizationEvidence(checked), at: wholeSeconds(clock.now()))
+    return CheckedGatewaySignIn(
+      pending: VerifiedGatewaySignIn(
+        signer: signer, epoch: header.epoch, uniqueID: header.uniqueID, servesUntil: serving.until,
+        acceptedUnderDevelopmentKey: checked.acceptedUnderDevelopmentKey),
+      bindingsUntil: serving.bindingsUntil, checked: checked, verifier: verifier, checkedBy: instance)
+  }
+
+  /// Checks the signer of a link held under `held` against `roster`, a roster the listener adopts, at `now`, in Unix
+  /// seconds. It returns `held` with the last second its signer may now serve, which a roster may move either way,
+  /// or throws the reason it may no longer serve, and then the listener ends the link's sessions and closes it with
+  /// ``LinkCloseCode/refused``. It judges the signer as a sign-in does, by the same code: removed from the roster,
+  /// ``SignedObjectRejection/unknownSigner``; suspended or revoked, ``SignedObjectRejection/signerNotActive``; past
+  /// its expiry, ``SignedObjectRejection/signerExpired``; then ``GatewaySignInRejection/wrongIdentityKind``,
+  /// ``GatewaySignInRejection/vaultNodeServes``, and the evaluator's `permission_not_granted` once no binding grants
+  /// `node.model.serve`, or `binding_expired` once every one that does has expired. The roster's epoch is not
+  /// compared: a new epoch alone ends nothing.
+  public static func recheck(
+    _ held: VerifiedGatewaySignIn, against roster: VerifiedRoster, at now: Int64
+  ) throws(GatewaySignInRejection) -> VerifiedGatewaySignIn {
+    guard let identity = roster.document.identities.first(where: { $0.id == held.signer }) else {
+      throw .object(.unknownSigner)
+    }
+    guard identity.status == .active else { throw .object(.signerNotActive) }
+    if let expires = identity.expires, now > expires { throw .object(.signerExpired) }
+    let serving = try serving(identity, in: roster, evidence: .none, at: now)
+    return VerifiedGatewaySignIn(
+      signer: held.signer, epoch: held.epoch, uniqueID: held.uniqueID, servesUntil: serving.until,
+      acceptedUnderDevelopmentKey: held.acceptedUnderDevelopmentKey)
+  }
+
+  /// The checks of a sign-in's signer after its standing, which a sign-in and a held link's recheck share: a node,
+  /// not a vault node, holding `node.model.serve` at `now`. Then until when: ``bindingsUntil(_:in:at:)``, and that
+  /// capped by the identity's own expiry, since an identity past it holds no permission.
+  private static func serving(
+    _ identity: RosterIdentity, in roster: VerifiedRoster, evidence: AuthorizationEvidence, at now: Int64
+  ) throws(GatewaySignInRejection) -> (bindingsUntil: Int64?, until: Int64?) {
     guard identity.kind == .node else { throw .wrongIdentityKind }
-    guard !current.document.vaultNodes.contains(signer) else { throw .vaultNodeServes }
-    let now = wholeSeconds(clock.now())
-    if case .denied(let denial) = GrantEvaluator(roster: current).holds(
-      .nodeModelServe, by: signer, evidence: AuthorizationEvidence(checked), at: now)
+    guard !roster.document.vaultNodes.contains(identity.id) else { throw .vaultNodeServes }
+    if case .denied(let denial) = GrantEvaluator(roster: roster).holds(
+      .nodeModelServe, by: identity.id, evidence: evidence, at: now)
     {
       throw .permissionDenied(denial)
     }
-    let bindingsUntil = Self.bindingsUntil(identity, in: current.document, at: now)
-    let servesUntil = [bindingsUntil, identity.expires].compactMap { $0 }.min()
-    return CheckedGatewaySignIn(
-      pending: VerifiedGatewaySignIn(
-        signer: signer, epoch: header.epoch, uniqueID: header.uniqueID, servesUntil: servesUntil,
-        acceptedUnderDevelopmentKey: checked.acceptedUnderDevelopmentKey),
-      bindingsUntil: bindingsUntil, checked: checked, verifier: verifier, checkedBy: instance)
+    let bindingsUntil = bindingsUntil(identity, in: roster.document, at: now)
+    return (bindingsUntil, [bindingsUntil, identity.expires].compactMap { $0 }.min())
   }
 
   /// Records a checked sign-in against replay in the verifier's replay store. Time passes between check and commit,
