@@ -333,6 +333,8 @@ Then it catches up. The approval published the roster to the coordinator before 
 | In production, the roster that first lists the device carries the presence signature of the console the device's words showed, holding that key in the roster before it (or in the genesis anchor) | `console_mismatch` |
 | The checkpoint verifies against that roster as a node verifies a stored checkpoint: signed by one of its vault nodes (or the development key), without the freshness checks, since the response's own lifetime bounds the answer | the checkpoint reasons of [roster.md](roster.md#checkpoints) |
 
+A chain roster refused as `engine_too_old` means the device's engine is behind the fleet's, not that the answer is wrong: the enrollment ends as for any refusal, logging both versions in `detail`, but raises no `enrollment_response_refused`. The operator upgrades the engine and issues a new bundle.
+
 Only then does the device write its trust file, pin its id and store the chain. The trust it adopts was vouched for twice: by the key the bundle pinned, which signed the response and the checkpoint, and by the chain, which verifies from it to a roster naming that key. The coordinator only relays: a coordinator that withholds rosters stops the enrollment, and one that serves other rosters is refused.
 
 ## Replacement

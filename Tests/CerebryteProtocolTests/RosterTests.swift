@@ -645,6 +645,104 @@ private func verifyGenesis(_ genesis: RosterDocument, _ fleet: RosterFixture) th
     try fleet.signedByDevelopmentKey(genesis), current: nil, highestEpochSeen: 0)
 }
 
+/// The minimum engine version against the version the verifier is given (docs/spec/roster.md, "Engine version").
+@Test(.timeLimit(.minutes(1))) func aRosterForANewerEngineIsRefusedNamingBothVersions() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.minimumEngineVersion = "999.0.0"
+  let refusal = RosterRejection.engineTooOld(minimum: "999.0.0", engine: SemanticVersion.engine.description)
+  #expect(throws: refusal) { try verifyGenesis(genesis, fleet) }
+  #expect(refusal.reason == "engine_too_old")
+  #expect(
+    refusal.detail
+      == "the roster needs engine 999.0.0 or later; this engine is \(SemanticVersion.engine.description)")
+}
+
+/// The engine version is the running engine's unless the caller gives one.
+@Test(.timeLimit(.minutes(1))) func theRunningEngineMeetsItsOwnVersionAsAMinimum() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.minimumEngineVersion = SemanticVersion.engine.description
+  #expect(
+    try verifyGenesis(genesis, fleet).document.minimumEngineVersion == SemanticVersion.engine.description)
+}
+
+@Test(.timeLimit(.minutes(1))) func aMinimumThatIsNotASemanticVersionOfATokensLengthIsRefused() throws {
+  let fleet = try RosterFixture()
+  let longest = "0.0.0+" + String(repeating: "a", count: 249)
+  for (minimum, accepted) in [(longest, true), (longest + "a", false), ("0.1", false)] {
+    var genesis = try fleet.genesis()
+    genesis.minimumEngineVersion = minimum
+    if accepted {
+      #expect(try verifyGenesis(genesis, fleet).document.minimumEngineVersion == minimum)
+    } else {
+      #expect(throws: RosterRejection.invalidEngineVersion) { try verifyGenesis(genesis, fleet) }
+    }
+  }
+}
+
+/// A node re-verifying its stored chain after going back to an older engine refuses it.
+@Test(.timeLimit(.minutes(1))) func aStoredRosterForANewerEngineIsRefusedAgain() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.minimumEngineVersion = "2.0.0"
+  let encoded = try fleet.signedByDevelopmentKey(genesis)
+  let newer = try fleet.developmentVerifier(engineVersion: "2.0.0")
+  #expect(try newer.reverify(encoded, current: nil).document.minimumEngineVersion == "2.0.0")
+  let older = try fleet.developmentVerifier(engineVersion: "1.0.0")
+  #expect(throws: RosterRejection.engineTooOld(minimum: "2.0.0", engine: "1.0.0")) {
+    try older.reverify(encoded, current: nil)
+  }
+}
+
+/// The minimum is read before the body is decoded into the model, so it outranks what a newer roster brings
+/// with it. A minimum that is no string is left to that decoding, as any missing or mistyped member is.
+/// `minimum` is the member's value as JSON, or nil for no member.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (
+      #""999.0.0""#,
+      RosterRejection.engineTooOld(minimum: "999.0.0", engine: SemanticVersion.engine.description)
+    ),
+    (#""0.1""#, .invalidEngineVersion), (#""0.0.0""#, .unknownField), ("7", .malformedBody),
+    ("null", .malformedBody), (nil, .malformedBody),
+  ] as [(String?, RosterRejection)])
+func theMinimumEngineVersionIsCheckedBeforeTheBodyIsDecoded(
+  minimum: String?, refusal: RosterRejection
+) throws {
+  let fleet = try RosterFixture()
+  let encoded = try fleet.encode(fleet.genesis())
+  var json = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+  json["future_rule"] = true
+  json["minimum_engine_version"] = try minimum.map {
+    try JSONSerialization.jsonObject(with: Data($0.utf8), options: .fragmentsAllowed)
+  }
+  let roster = try fleet.signedByDevelopmentKey(body: try JSONSerialization.data(withJSONObject: json))
+  #expect(throws: refusal) {
+    try fleet.developmentVerifier().verify(roster, current: nil, highestEpochSeen: 0)
+  }
+}
+
+/// Only a roster whose signatures and signers pass can make an engine name its version.
+@Test(.timeLimit(.minutes(1))) func anUnauthenticatedRosterIsNotRefusedForItsMinimum() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.minimumEngineVersion = "999.0.0"
+  let forged = try fleet.signedByDevelopmentKey(genesis, key: try SoftwareCompositeSigningKey())
+  #expect(throws: RosterRejection.object(.invalidSignature)) {
+    try fleet.developmentVerifier().verify(forged, current: nil, highestEpochSeen: 0)
+  }
+  let current = try fleet.productionGenesis()
+  var next = try fleet.update(of: current)
+  next.minimumEngineVersion = "999.0.0"
+  let unauthorized = try fleet.sign(
+    next, rosterVersion: 1, signers: [.identity(.rosterKey("vault-1"), fleet.vaultNode)])
+  #expect(throws: RosterRejection.signersNotAuthorized) {
+    try fleet.productionVerifier().verify(unauthorized, current: current, highestEpochSeen: 1)
+  }
+}
+
 /// The origin grammar beyond the vectors (docs/spec/roster.md, "Relay"): each list is refused as a whole.
 @Test(
   .timeLimit(.minutes(1)),
@@ -1446,7 +1544,8 @@ struct RosterFixture {
         capacityCaps: kind == .node ? CapacityCaps(memoryBytes: 64 << 30, cpuMillis: 16_000) : nil)
     }
     return RosterDocument(
-      fleetID: Fixture.fleet, version: 1, previousHash: nil, epoch: 1, minimumEngineVersion: "0.1.0",
+      fleetID: Fixture.fleet, version: 1, previousHash: nil, epoch: 1,
+      minimumEngineVersion: SemanticVersion.engine.description,
       minimumSuite: 1,
       tiers: [
         RosterTier(name: "routine", ceremony: .auto), RosterTier(name: "sensitive", ceremony: .deploy),
@@ -1487,13 +1586,15 @@ struct RosterFixture {
 
   func developmentVerifier(
     replayStore: InMemoryReplayStore = InMemoryReplayStore(),
-    consoleOnly: Set<String> = RosterFixture.consoleOnly
+    consoleOnly: Set<String> = RosterFixture.consoleOnly,
+    engineVersion: String = SemanticVersion.engine.description
   ) throws -> RosterVerifier {
     RosterVerifier(
       fleetID: Fixture.fleet, audiences: ["fleet"],
       trust: .insecureDevelopment(developmentKey: developmentKey.publicKey),
       consoleOnlyPermissions: consoleOnly,
-      clock: clock, replayStore: replayStore)
+      clock: clock, replayStore: replayStore,
+      engineVersion: try #require(SemanticVersion(engineVersion)))
   }
 
   func anchor() -> GenesisAnchor {

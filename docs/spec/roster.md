@@ -1,6 +1,6 @@
 # Roster document
 
-Status: implemented in `CerebryteProtocol` (`RosterDocument`, `RosterVerifier`, `RosterCheckpointVerifier`), with test vectors in [`spec/vectors/roster.json`](../../spec/vectors/roster.json), [`spec/vectors/roster-chain.json`](../../spec/vectors/roster-chain.json) and [`spec/vectors/roster-checkpoint.json`](../../spec/vectors/roster-checkpoint.json). The roster chain and its newest checkpoint are stored by `CerebryteStorage` (`RosterStore`); the coordinator stores them, accepts them over its API and delivers them with heartbeat replies ([job-queue.md](job-queue.md#rosters)). Workers store the rosters delivered to them and check job specs and cancels against the newest ([worker.md](worker.md)). How grants are evaluated is specified in [grants.md](grants.md); how the coordinator tunes the queue within the scheduling bounds, in [job-queue.md](job-queue.md#tunable-values).
+Status: implemented in `CerebryteProtocol` (`RosterDocument`, `RosterVerifier`, `RosterCheckpointVerifier`), with test vectors in [`spec/vectors/roster.json`](../../spec/vectors/roster.json), [`spec/vectors/roster-chain.json`](../../spec/vectors/roster-chain.json) and [`spec/vectors/roster-checkpoint.json`](../../spec/vectors/roster-checkpoint.json). The relay's admission record, the projection of the relay marks, is implemented in `RelayAdmissionVerifier`, with test vectors in [`spec/vectors/relay-admission.json`](../../spec/vectors/relay-admission.json) ([relay.md](relay.md#admission)). The roster chain and its newest checkpoint are stored by `CerebryteStorage` (`RosterStore`); the coordinator stores them, accepts them over its API and delivers them with heartbeat replies ([job-queue.md](job-queue.md#rosters)). Workers store the rosters delivered to them and check job specs and cancels against the newest ([worker.md](worker.md)). How grants are evaluated is specified in [grants.md](grants.md); how the coordinator tunes the queue within the scheduling bounds, in [job-queue.md](job-queue.md#tunable-values).
 
 The roster is the JSON body of a signed object of type `roster` ([signed-object.md](signed-object.md#rosters)). Verifiers parse the exact bytes they verified and never re-encode them.
 
@@ -11,10 +11,11 @@ Two further rules, checked by the same scan: member names are ASCII after escape
 When a body breaks more than one rule, the verifier reports one reason, by this precedence:
 
 1. The byte scan (encoding, grammar, nesting depth, duplicate or non-ASCII member names, non-integer numbers) reports the first problem in document order.
-2. Decoding into the roster model: `malformed_body`.
-3. `unknown_field`, then `integer_out_of_range`.
-4. Agreement with the header (`header_mismatch`), then the chain (`epoch_regressed`, `version_not_increasing`, `chain_broken`, `issued_before_predecessor`) or, for a first roster, `invalid_genesis`, `anchor_mismatch` and `anchor_not_active`.
-5. Structural checks: `unsupported_minimum_suite`; names (`invalid_name`, `duplicate_name`) for the minimum engine version, tiers, roles, identities, release keys and `vault_nodes`; `invalid_vault_node`; roles and their grants (each grant: its permission name, then its scope, then `scope_not_allowed`, then `condition_not_allowed`); then each identity in document order (names and labels; `invalid_capacity_caps` for caps on an identity that is not a node, `missing_capacity_caps`, then `invalid_capacity_caps` for caps out of range; then each binding: `unknown_role`, its scope, `scope_not_allowed`, console-only permissions, node-only permissions; then its relay mark, `invalid_relay_use`, which also refuses a mark in a roster with no `relay` record; then keys); release and recovery keys; `invalid_scheduling_bounds`; `invalid_relay`, for the relay record and then for an identity with a relay id of the chain; and finally liveness (`no_active_vault_node`, then `no_active_console`). A scope is checked in this order: `empty_scope_list`, `invalid_pattern`, `unknown_tier`, `invalid_scope`.
+2. The minimum engine version, read by itself: `invalid_engine_version`, then `engine_too_old`. A newer roster usually raises the minimum for something older engines do not understand, so this is what they report. It comes before the chain checks, so an implementation that raises an alert for a [fork](#persistence-and-catch-up) raises it for an `invalid_engine_version` or `engine_too_old` roster too, when the chain checks would have shown one. A `minimum_engine_version` that is missing or no string is left to the next step.
+3. Decoding into the roster model: `malformed_body`.
+4. `unknown_field`, then `integer_out_of_range`.
+5. Agreement with the header (`header_mismatch`), then the chain (`epoch_regressed`, `version_not_increasing`, `chain_broken`, `issued_before_predecessor`) or, for a first roster, `invalid_genesis`, `anchor_mismatch` and `anchor_not_active`.
+6. Structural checks: `unsupported_minimum_suite`; names (`invalid_name`, `duplicate_name`) for the tiers, roles, identities, release keys and `vault_nodes`; `invalid_vault_node`; roles and their grants (each grant: its permission name, then its scope, then `scope_not_allowed`, then `condition_not_allowed`); then each identity in document order (names and labels; `invalid_capacity_caps` for caps on an identity that is not a node, `missing_capacity_caps`, then `invalid_capacity_caps` for caps out of range; then each binding: `unknown_role`, its scope, `scope_not_allowed`, console-only permissions, node-only permissions; then its relay mark, `invalid_relay_use`, which also refuses a mark in a roster with no `relay` record; then keys); release and recovery keys; `invalid_scheduling_bounds`; `invalid_relay`, for the relay record and then for an identity with a relay id of the chain; and finally liveness (`no_active_vault_node`, then `no_active_console`). A scope is checked in this order: `empty_scope_list`, `invalid_pattern`, `unknown_tier`, `invalid_scope`.
 
 Checks on the signed object itself, and `not_based_on_current_roster` and `signers_not_authorized`, come before all of these ([signed-object.md](signed-object.md#rosters)). Unknown fields are refused, because an engine that ignored a newer roster's field could apply looser rules than the roster intends. Optional fields are omitted when absent, never `null`.
 
@@ -28,7 +29,7 @@ Binary values (public keys, hashes) are standard base64. Public keys are RFC 100
 | `version` | integer | 1 for the first roster; then strictly increasing |
 | `previous_hash` | base64, optional | Content hash of the roster this one replaces; absent only at version 1 |
 | `epoch` | integer | Equals the signed header's epoch |
-| `minimum_engine_version` | token | Lowest engine version allowed in the fleet |
+| `minimum_engine_version` | SemVer 2.0.0 version, at most 255 bytes | Lowest engine version allowed in the fleet ([below](#engine-version)) |
 | `minimum_suite` | integer | Lowest suite, for signatures and [sealed boxes](sealed-box.md#layout) alike; must be one the verifier implements |
 | `tiers` | array of tier | Unique names |
 | `roles` | array of role | Unique names |
@@ -42,6 +43,21 @@ Binary values (public keys, hashes) are standard base64. Public keys are RFC 100
 Every public key in the roster (identity, presence, release and recovery keys) must be well formed and appear only once.
 
 Every roster must be replaceable: it must leave at least one active vault node in `vault_nodes` (`no_active_vault_node`) and at least one active `console` identity with a presence key (`no_active_console`). Active means `status` is `active` and `expires`, if set, is not before the roster's `issued_at` ([below](#acceptance-and-catch-up)). This applies to development rosters too, so a development fleet's rosters behave like production ones.
+
+## Engine version
+
+An engine's version and `minimum_engine_version` are [SemVer 2.0.0](https://semver.org/spec/v2.0.0.html) versions: `MAJOR.MINOR.PATCH`, then optionally `-` and a pre-release, then optionally `+` and build metadata, with no leading `v`. The minimum is also a token, so at most 255 bytes. Anything else is refused as `invalid_engine_version`.
+
+A roster whose minimum is above the version of the engine verifying it is refused as `engine_too_old`; the refusal's detail names both versions. "Above" is SemVer precedence (its section 11):
+
+- `MAJOR`, `MINOR` and `PATCH` compare as numbers of any size, in that order.
+- A pre-release sorts below its release: `0.2.0-dev` is below `0.2.0`.
+- Pre-releases compare identifier by identifier: numeric identifiers as numbers of any size and below any identifier that is not one, the others in ASCII order, and a pre-release that runs out first is the lower.
+- Build metadata is ignored: `1.0.0+x` and `1.0.0` are equal.
+
+Every engine component that verifies a roster applies this: the coordinator, the workers, and the CLI and the TUI, to each roster they accept and to each stored one they verify again at start. A client built separately from the engine states the engine version it implements; how it does so is not yet specified. An engine built from a release reports that release; any other build reports the next release with `-dev`, such as `0.2.1-dev`, which is below `0.2.1`. So a roster requiring `0.2.1` is refused by every engine older than that release, development builds included.
+
+A vector case in [`spec/vectors/roster.json`](../../spec/vectors/roster.json) with an `engine_version` is verified by an engine of that version; one without holds under any version from `0.1.1` up. A step there expecting `engine_too_old` has a `detail` with the `minimum_engine_version` and the `engine_version` its refusal names.
 
 ## Tiers, roles and grants
 
@@ -85,7 +101,7 @@ The optional top-level `scheduling` object sets, for each queue setting, the ran
 
 Refused as `invalid_scheduling_bounds`: a `min` above its `max`; `max_steps` above 10; and `node_lost_after_seconds.max` not above `node_suspect_after_seconds.min` when both are present, since no valid pair would exist. The engine's own safety ranges still apply after the bounds and win over them, so a bound wider than its safety range, or outside it, is not refused here; values stay within a bound only where it overlaps its safety range. A roster that narrows the bounds below the current tuning, or drops a setting's bound, is accepted: the coordinator clamps the tuned values into the new bounds and logs each change ([job-queue.md](job-queue.md#tunable-values)).
 
-Older engines refuse a roster with a `scheduling` object as `unknown_field`, so raise `minimum_engine_version` when you first add one.
+Older engines refuse a roster with a `scheduling` object as `unknown_field`, as they do one with a [`relay`](#relay) record or an identity's `relay` mark, so raise `minimum_engine_version` when you first add any of them. An engine that compares the minimum answers `engine_too_old`, not `unknown_field`, for a roster with a member it does not know whose minimum it does not meet, since the minimum is read first ([precedence](#roster-document)).
 
 ## Relay
 
@@ -113,9 +129,11 @@ No use is allowed on a `console` or an `agent`. Anything else is refused as `inv
 
 A mark also needs the roster's own `relay` record. A roster whose identities carry any mark but which has no record is refused as `invalid_relay_use` too, at the first marked identity in document order, whatever an earlier roster of the chain held. A record that is there carries the marks even when it breaks the rules above; it is then refused as `invalid_relay` at its own place, after `invalid_scheduling_bounds`. Without this rule, a mark left behind when the record was removed would stay in the roster unseen, and any record added later, whatever its id, would admit it again. So removing the relay means clearing every mark in the same roster change.
 
+The vault tells the relay whom to admit with a signed `relay-admission` record: the id, identity key and mark of every identity that is marked, active and unexpired ([relay.md](relay.md#admission)).
+
 A mark is part of the identity's roster entry, which the responder compares for its initiator and the client for its responder, so adding or removing a use ends that identity's sessions as `roster_entry_changed` ([session.md](session.md#roster-changes)). Marking the coordinator `route` therefore ends every client's and worker's session with it, once, and removing the relay ends the sessions of every identity that had a mark, once.
 
-Older engines refuse a roster with a `relay` record or mark as `unknown_field`, so upgrade every engine before publishing one ([operations.md](../operations.md#going-back-to-an-older-engine)).
+Older engines refuse a roster with a `relay` record or mark as `unknown_field`, so upgrade every engine before publishing one, and raise `minimum_engine_version` to the release that added them ([operations.md](../operations.md#going-back-to-an-older-engine)).
 
 ## Genesis anchor
 
@@ -203,7 +221,7 @@ sequenceDiagram
 | The coordinator is behind too | The node is as current as the coordinator; both stay stale until the vault publishes |
 | Behind an epoch rise, or no roster yet | The node signs its heartbeat under the epoch it holds (0 with no roster), so it is refused as `stale_epoch`. That refusal comes after the signatures verify, so it carries the rosters too ([job-queue.md](job-queue.md#rosters)); the node adopts them and signs again under the new epoch |
 | A version missing from a reply | `roster_stale` for the roster after the gap. The node keeps what it adopted before it and tries again with its next heartbeat |
-| Another roster at a version the node holds (a fork) | `version_not_increasing`, `chain_broken`, or `not_based_on_current_roster` or `replayed` (a reused unique id) when signed by a vault node and a console, with an alert; likewise a vault-signed checkpoint naming it. The node cannot continue on that chain and must be enrolled again |
+| Another roster at a version the node holds (a fork) | `version_not_increasing`, `chain_broken`, `invalid_engine_version` or `engine_too_old` for a roster that would be either, or `not_based_on_current_roster` or `replayed` (a reused unique id) when signed by a vault node and a console, with an alert; likewise a vault-signed checkpoint naming it. The node cannot continue on that chain and must be enrolled again |
 | The coordinator's store lost | The coordinator starts with no roster (`roster_unavailable`) until the vault publishes again from version 1 |
 | The node's own store lost | As a new node: the chain from version 1, against its trust file |
 

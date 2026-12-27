@@ -64,7 +64,8 @@ struct RosterCheckpointVectorFile: VectorDocument {
           vaultNode: anchor.vaultNode, vaultNodeKey: try publicKey(base64: anchor.vaultNodeKey),
           console: anchor.console, consolePresenceKey: try publicKey(base64: anchor.consolePresenceKey))),
       consoleOnlyPermissions: Set(verifier.consoleOnlyPermissions), clock: clock,
-      replayStore: InMemoryReplayStore())
+      replayStore: InMemoryReplayStore(),
+      engineVersion: try #require(SemanticVersion(unnamedVectorEngineVersion)))
     var current: VerifiedRoster?
     for name in verifier.rosters {
       current = try rosterVerifier.verify(

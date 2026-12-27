@@ -235,19 +235,27 @@ struct VectorCase: Codable {
   var steps: [VectorStep]
   /// Roster vectors only: the anchor this case is verified against, in place of the file's.
   var genesisAnchor: VectorAnchor? = nil
+  /// Roster vectors only: the engine version this case is verified as. A case without one holds under any engine
+  /// version from 0.1.1 up.
+  var engineVersion: String? = nil
   /// Roster chain vectors only: "development" for a case verified under the file's development key.
   var trust: String? = nil
   /// Checkpoint vectors only: issued-at of the checkpoint a node holds after the steps.
   var heldIssuedAt: Int64? = nil
   /// Sealed-box vectors only: who opens the case's boxes, and how.
   var opening: VectorOpening? = nil
+  /// Relay admission vectors only: the roster the case runs against, in place of the last of its trust's chain.
+  var roster: String? = nil
+  /// Relay admission vectors only: the object whose record is held after the steps.
+  var held: String? = nil
 
   enum CodingKeys: String, CodingKey {
     case name, description, steps
     case genesisAnchor = "genesis_anchor"
+    case engineVersion = "engine_version"
     case trust
     case heldIssuedAt = "held_issued_at"
-    case opening
+    case opening, roster, held
   }
 }
 
@@ -262,11 +270,25 @@ struct VectorStep: Codable {
   var now: Int64? = nil
   /// Sealed-box vectors only: what an `opened` step yields, base64.
   var plaintext: String? = nil
+  /// Roster vectors only: the versions an `engine_too_old` step's refusal names.
+  var detail: VectorEngineDetail? = nil
+  /// Relay admission vectors only: for a refused step, whether it raises an alert.
+  var alert: Bool? = nil
 
   enum CodingKeys: String, CodingKey {
     case object, expect
     case contentHash = "content_hash"
-    case now, plaintext
+    case now, plaintext, detail, alert
+  }
+}
+
+struct VectorEngineDetail: Codable, Equatable {
+  var minimumEngineVersion: String
+  var engineVersion: String
+
+  enum CodingKeys: String, CodingKey {
+    case minimumEngineVersion = "minimum_engine_version"
+    case engineVersion = "engine_version"
   }
 }
 
@@ -275,7 +297,9 @@ final class VectorObjects {
   private(set) var byName: [String: String] = [:]
   private var names: [Data: String] = [:]
 
-  func step(_ name: String, _ object: Data, _ expect: String, now: Int64? = nil) throws -> VectorStep {
+  func step(
+    _ name: String, _ object: Data, _ expect: String, now: Int64? = nil, alert: Bool? = nil
+  ) throws -> VectorStep {
     let stored: String
     if let existing = names[object] {
       stored = existing
@@ -286,7 +310,7 @@ final class VectorObjects {
       stored = name
     }
     let contentHash = expect == "accepted" ? try SignedObject(parsing: object).contentHash.hex : nil
-    return VectorStep(object: stored, expect: expect, contentHash: contentHash, now: now)
+    return VectorStep(object: stored, expect: expect, contentHash: contentHash, now: now, alert: alert)
   }
 }
 
@@ -580,3 +604,7 @@ struct VectorGenerator {
 extension Data {
   var hex: String { map { String(format: "%02x", $0) }.joined() }
 }
+
+/// The engine version the tests verify a vector case as when it names none: fixed, so that the vectors do not
+/// depend on the version of the engine checking them.
+let unnamedVectorEngineVersion = "0.1.1"

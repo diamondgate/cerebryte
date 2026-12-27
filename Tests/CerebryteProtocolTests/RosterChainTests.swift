@@ -128,7 +128,7 @@ private struct Chain {
   let adopted = try chain.accept(
     try chain.signed(chain.fleet.update(of: first), after: first, issuedAt: Fixture.now), after: first)
   var other = try chain.fleet.update(of: first)
-  other.minimumEngineVersion = "0.1.1"
+  other.minimumEngineVersion = "0.0.1"
   let forkSameVersion = try chain.fleet.signedByVaultAndConsole(other, rosterVersion: 2)
   #expect(throws: RosterRejection.versionNotIncreasing) { try chain.accept(forkSameVersion, after: adopted) }
   var forkSuccessor = try chain.fleet.update(of: adopted)

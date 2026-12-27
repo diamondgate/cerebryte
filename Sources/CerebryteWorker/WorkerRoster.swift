@@ -178,8 +178,9 @@ struct WorkerRoster {
     _ rejection: RosterRejection, of encoded: Data, from source: WorkerRosterSource
   ) {
     counters.rejections[source, default: [:]][rejection.reason, default: 0] += 1
-    logger.info(
-      "roster_delivery_refused", metadata: ["reason": "\(rejection.reason)", "source": "\(source.rawValue)"])
+    var metadata: Logger.Metadata = ["reason": "\(rejection.reason)", "source": "\(source.rawValue)"]
+    if let detail = rejection.detail { metadata["detail"] = "\(detail)" }
+    logger.info("roster_delivery_refused", metadata: metadata)
     let assessment = store.assess(rejection, of: encoded, after: held?.head)
     let object = try? SignedObject(parsing: encoded)
     if assessment.raisesAlert, isFirstRaise(of: object) {

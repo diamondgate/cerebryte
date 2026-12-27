@@ -281,7 +281,7 @@ private struct RosterRestore {
     var chain = [fleet.roster]
     for version in 2...(2 + newer) {
       chain.append(
-        try fleet.successor(of: chain[chain.count - 1]) { $0.minimumEngineVersion = "0.1.\(version)" })
+        try fleet.successor(of: chain[chain.count - 1]) { $0.minimumEngineVersion = "0.0.\(version)" })
     }
     let database = try StateDatabase.open(
       CoordinatorDatabase.kind, in: directory.path, at: fleet.clock.unixSeconds)

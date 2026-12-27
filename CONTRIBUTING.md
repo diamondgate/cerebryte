@@ -61,6 +61,31 @@ This adds `Signed-off-by: Your Name <you@example.com>`, matching your git author
 - **Commits:** [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `chore:` …), imperative mood.
 - **Never commit secrets**, credentials or real fleet configuration.
 
+## Releasing
+
+The engine's version is the constant in `Sources/CerebryteCore/CerebryteVersion.swift`, a [SemVer 2.0.0](https://semver.org/spec/v2.0.0.html) version that is never injected at build time. On `main` it ends in `-dev` and names the next release. A release is one pull request of two commits:
+
+```sh
+scripts/set-engine-version.sh 0.2.0      # the release commit
+git commit -s -am "chore: release 0.2.0"
+scripts/set-engine-version.sh 0.2.1-dev  # development of the next one
+git commit -s -am "chore: start 0.2.1-dev"
+```
+
+Merge it with a merge commit, never squashed, so that the release commit stays on `main` as it is. Then tag the release commit itself, the `chore: release 0.2.0` one, not the merge commit (whose constant ends in `-dev`), and push the tag. These commands tag only if the commit after it on `main` is the `-dev` one:
+
+```sh
+git fetch origin
+release=$(git log origin/main --no-merges --format='%H %s' |
+  awk '$2 == "chore:" && $3 == "release" && $4 == "0.2.0" && NF == 4 { print $1; exit }')
+next=$(git log --topo-order --reverse --ancestry-path --format=%s "$release..origin/main" | head -n 1)
+[ "$next" = "chore: start 0.2.1-dev" ] &&
+  git tag -a v0.2.0 -m "Release 0.2.0" "$release" &&
+  git push origin v0.2.0
+```
+
+The `version` workflow fails on a `v*` tag that is not `v` followed by the constant at that commit. On a pull request or a push to `main` that changes the constant or the script, it fails when the constant does not end in `-dev`. It is not a required check.
+
 ## Issues
 
 Search the open issues first. Use the issue forms (**Bug** or **Enhancement**); they set the type label and the body sections.

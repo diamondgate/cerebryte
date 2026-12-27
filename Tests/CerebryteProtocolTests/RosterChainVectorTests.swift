@@ -31,7 +31,7 @@ import Testing
 // that adds a group to it updates the digest.
 @Test(.timeLimit(.minutes(1))) func rosterVectorsAreUnchangedByTheChainRule() throws {
   let digest = SHA256.hash(data: try Data(contentsOf: RosterVectorFile.url))
-  #expect(Data(digest).hex == "bbccd496d05e0c29a64bdabadfc670cd09ced336d3bc51684427049cda006fa7")
+  #expect(Data(digest).hex == "1c328989751588f68f081f57d677f1113a582720c9358d62d6a32772ee16f9a8")
 }
 
 @Test(
@@ -112,7 +112,8 @@ struct RosterChainVectorFile: VectorDocument {
         trust: vectorCase.trust == "development"
           ? .insecureDevelopment(developmentKey: developmentKey) : .production(genesisAnchor: anchor),
         consoleOnlyPermissions: Set(settings.consoleOnlyPermissions), clock: clock,
-        replayStore: InMemoryReplayStore())
+        replayStore: InMemoryReplayStore(),
+        engineVersion: try #require(SemanticVersion(unnamedVectorEngineVersion)))
       var current: VerifiedRoster?
       for (index, step) in vectorCase.steps.enumerated() {
         guard let now = step.now else { throw VectorError(description: "\(vectorCase.name) has no now") }

@@ -97,7 +97,9 @@ struct ClockResetVectorFile: Codable {
     let roster = try RosterVerifier(
       fleetID: verifier.fleetID, audiences: Set(verifier.audiences), trust: trust,
       consoleOnlyPermissions: Set(verifier.consoleOnlyPermissions),
-      clock: ManualClock(verifier.rosterVerifiedAt), replayStore: InMemoryReplayStore()
+      clock: ManualClock(verifier.rosterVerifiedAt), replayStore: InMemoryReplayStore(),
+      // A fixed engine version, so that the vectors do not depend on the version of the engine checking them.
+      engineVersion: try #require(SemanticVersion("0.1.1"))
     ).verify(try object(verifier.roster), current: nil, highestEpochSeen: 0)
     var found: [String] = []
     for vectorCase in cases {

@@ -1,3 +1,4 @@
+import CerebryteCore
 import CerebryteDeviceEnrollment
 import CerebryteJobs
 import CerebryteProtocol
@@ -44,7 +45,7 @@ import Testing
 @Test(.timeLimit(.minutes(1))) func theClientCatchesUpThroughTheSignedDirectory() async throws {
   let scene = try ClientFleet()
   let version3 = try scene.changingCoordinator(of: scene.roster) { $0.labels = ["dispatch"] }
-  let version4 = try scene.successor(of: version3) { $0.minimumEngineVersion = "0.1.1" }
+  let version4 = try scene.successor(of: version3) { $0.minimumEngineVersion = "0.0.1" }
   let coordinator = DirectoryCoordinator(
     rosters: [scene.fleet.roster, scene.roster, version3, version4],
     checkpoint: try scene.fleet.checkpoint(of: version4))
@@ -145,7 +146,7 @@ import Testing
 /// A roster that does not verify is refused and logged; the client keeps what it held.
 @Test(.timeLimit(.minutes(1))) func aRosterThatDoesNotVerifyIsRefusedAndTheHeldOneKept() async throws {
   let scene = try ClientFleet()
-  var forged = try scene.successor(of: scene.roster) { $0.minimumEngineVersion = "0.1.1" }.encoded
+  var forged = try scene.successor(of: scene.roster) { $0.minimumEngineVersion = "0.0.1" }.encoded
   forged[forged.count - 1] ^= 0x01
   let coordinator = DirectoryCoordinator(rosters: [scene.fleet.roster, scene.roster])
   coordinator.state.withLock { [forged] in $0.rosters.append(forged) }
@@ -154,6 +155,31 @@ import Testing
   try await roster.refresh(through: coordinator)
   #expect(roster.held.head.rosterVersion == 2)
   #expect(log.entries("roster_delivery_refused").first?.metadata["source"] == "directory")
+}
+
+/// A client older than a roster asks for stays on the roster it holds and says which versions disagree.
+@Test(.timeLimit(.minutes(1))) func aDirectoryRosterForANewerEngineIsRefusedAndBothVersionsAreLogged()
+  async throws
+{
+  let scene = try ClientFleet()
+  var next = scene.roster.document
+  next.version += 1
+  next.previousHash = scene.roster.contentHash
+  next.minimumEngineVersion = "999.0.0"
+  let newer = try scene.fleet.signByDevelopmentKey(
+    .roster, body: scene.fleet.encode(next), audience: RosterVerifier.audience,
+    rosterVersion: scene.roster.rosterVersion)
+  let coordinator = DirectoryCoordinator(rosters: [scene.fleet.roster, scene.roster])
+  coordinator.state.withLock { $0.rosters.append(newer) }
+  let log = CapturedLog()
+  let roster = try scene.clientRoster(log: log)
+  try await roster.refresh(through: coordinator)
+  #expect(roster.held.head.rosterVersion == 2)
+  let refusal = try #require(log.entries("roster_delivery_refused").first)
+  #expect(refusal.metadata["reason"] == "engine_too_old")
+  #expect(
+    refusal.metadata["detail"]?.description
+      == "the roster needs engine 999.0.0 or later; this engine is \(CerebryteVersion.current)")
 }
 
 extension CompositePublicKey {

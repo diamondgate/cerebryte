@@ -219,7 +219,7 @@ private struct Checkpoints {
   let checkpoint = try checkpoints.verify(try checkpoints.signed())
   // Another roster at the checkpoint's version: a fork, which the checkpoint does not vouch for.
   var forked = try checkpoints.fleet.update(of: checkpoints.first)
-  forked.minimumEngineVersion = "0.9.0"
+  forked.minimumEngineVersion = "0.0.9"
   let fork = try checkpoints.fleet.productionVerifier().verify(
     try checkpoints.fleet.signedByVaultAndConsole(forked, rosterVersion: 1), current: checkpoints.first,
     highestEpochSeen: 1)

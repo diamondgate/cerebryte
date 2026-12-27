@@ -137,6 +137,8 @@ public enum Reason: String, MetricLabelEnum {
   case invalidSchedulingBounds = "invalid_scheduling_bounds"
   case invalidRelay = "invalid_relay"
   case invalidRelayUse = "invalid_relay_use"
+  case invalidEngineVersion = "invalid_engine_version"
+  case engineTooOld = "engine_too_old"
   case duplicateName = "duplicate_name"
   case rosterNotCurrent = "roster_not_current"
   case rosterMismatch = "roster_mismatch"
@@ -280,6 +282,7 @@ public enum ObjectTypeLabel: String, MetricLabelEnum {
   case clockReset = "clock-reset"
   case nodeMetrics = "node-metrics"
   case prekey
+  case relayAdmission = "relay-admission"
   case roster
   case rosterCheckpoint = "roster-checkpoint"
   case schedulingTuning = "scheduling-tuning"

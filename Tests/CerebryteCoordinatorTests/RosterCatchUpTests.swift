@@ -98,7 +98,7 @@ private struct Scene {
     for _ in 0..<count {
       let previous = rosters.last ?? last
       rosters.append(
-        try fleet.successor(of: previous) { $0.minimumEngineVersion = "0.1.\(previous.rosterVersion + 1)" })
+        try fleet.successor(of: previous) { $0.minimumEngineVersion = "0.0.\(previous.rosterVersion + 1)" })
     }
     return rosters
   }

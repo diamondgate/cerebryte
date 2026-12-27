@@ -1,3 +1,4 @@
+import CerebryteCore
 import Foundation
 
 /// Why a roster was refused. ``reason`` is a stable string suitable as a metric label.
@@ -41,6 +42,10 @@ public enum RosterRejection: Error, Equatable, Sendable {
   /// Issued more than the clock tolerance before the roster it replaces: a backdated successor.
   case issuedBeforePredecessor
   case unsupportedMinimumSuite
+  /// `minimum_engine_version` is not a SemVer 2.0.0 version of at most 255 bytes.
+  case invalidEngineVersion
+  /// `minimum_engine_version` is above the running engine's version by SemVer precedence.
+  case engineTooOld(minimum: String, engine: String)
   case invalidName
   case duplicateName
   case unknownRole
@@ -107,6 +112,8 @@ public enum RosterRejection: Error, Equatable, Sendable {
     case .chainBroken: "chain_broken"
     case .issuedBeforePredecessor: "issued_before_predecessor"
     case .unsupportedMinimumSuite: "unsupported_minimum_suite"
+    case .invalidEngineVersion: "invalid_engine_version"
+    case .engineTooOld: "engine_too_old"
     case .invalidName: "invalid_name"
     case .duplicateName: "duplicate_name"
     case .unknownRole: "unknown_role"
@@ -130,6 +137,12 @@ public enum RosterRejection: Error, Equatable, Sendable {
     case .noActiveVaultNode: "no_active_vault_node"
     case .noActiveConsole: "no_active_console"
     }
+  }
+
+  /// What the reason alone does not say, for the refusals that have more to say.
+  public var detail: String? {
+    guard case .engineTooOld(let minimum, let engine) = self else { return nil }
+    return "the roster needs engine \(minimum) or later; this engine is \(engine)"
   }
 }
 
@@ -217,7 +230,7 @@ private final class RosterVerifierInstance: Sendable {}
 /// measured by roster checkpoints.
 public struct RosterVerifier: Sendable {
   /// RFC 7493 §2.2: integers that every I-JSON implementation represents exactly.
-  static let maximumInteger: Int64 = (1 << 53) - 1
+  package static let maximumInteger: Int64 = (1 << 53) - 1
   /// The audience of roster and roster-checkpoint objects: every node in the fleet.
   public static let audience = "fleet"
 
@@ -227,13 +240,15 @@ public struct RosterVerifier: Sendable {
   private let consoleOnlyPermissions: Set<String>
   private let clock: any VerifyingClock
   private let replayStore: any ReplayStore
+  private let engineVersion: SemanticVersion
   private let instance = RosterVerifierInstance()
 
   /// - Parameter consoleOnlyPermissions: permissions that may only be bound to a console identity. Required
   ///   until the permission catalog lists the console permissions; there is deliberately no default.
+  /// - Parameter engineVersion: the version a roster's minimum is compared with.
   public init(
     fleetID: UUID, audiences: Set<String>, trust: RosterTrust, consoleOnlyPermissions: Set<String>,
-    clock: any VerifyingClock, replayStore: any ReplayStore
+    clock: any VerifyingClock, replayStore: any ReplayStore, engineVersion: SemanticVersion = .engine
   ) {
     self.fleetID = fleetID
     self.audiences = audiences
@@ -241,6 +256,7 @@ public struct RosterVerifier: Sendable {
     self.consoleOnlyPermissions = consoleOnlyPermissions
     self.clock = clock
     self.replayStore = replayStore
+    self.engineVersion = engineVersion
   }
 
   private var isDevelopment: Bool {
@@ -430,8 +446,9 @@ public struct RosterVerifier: Sendable {
   // MARK: Body
 
   private func decode(_ body: Data) throws(RosterRejection) -> RosterDocument {
+    let members: [StrictJSON.Member]?
     do {
-      try StrictJSON.validate(body)
+      members = try StrictJSON.validate(body)
     } catch .duplicateMemberName {
       throw .duplicateMemberName
     } catch .nonASCIIMemberName {
@@ -440,6 +457,11 @@ public struct RosterVerifier: Sendable {
       throw .nonIntegerNumber
     } catch {
       throw .malformedBody
+    }
+    // Before the model is applied: a roster that needs a newer engine usually has members or values this one
+    // does not know, and the version is what to report then.
+    if let minimum = Self.minimumEngineVersion(among: members, of: body) {
+      try checkEngineVersion(minimum)
     }
     let document: RosterDocument
     do {
@@ -467,6 +489,15 @@ public struct RosterVerifier: Sendable {
     return document
   }
 
+  /// The body's `minimum_engine_version`, read by itself; nil when it is missing or no string, which decoding the
+  /// whole body then refuses.
+  private static func minimumEngineVersion(among members: [StrictJSON.Member]?, of body: Data) -> String? {
+    let key = RosterDocument.CodingKeys.minimumEngineVersion.rawValue
+    guard let member = members?.first(where: { $0.name.elementsEqual(key.utf8) }) else { return nil }
+    let object = Data("{".utf8) + Data([UInt8](body)[member.span]) + Data("}".utf8)
+    return (try? JSONDecoder().decode([String: String].self, from: object))?.values.first
+  }
+
   /// Structural checks; returns the parsed keys by identity id.
   ///
   /// - Parameters:
@@ -478,7 +509,6 @@ public struct RosterVerifier: Sendable {
     guard SignatureSuite.supported.contains(SignatureSuite(rawValue: document.minimumSuite)) else {
       throw .unsupportedMinimumSuite
     }
-    guard Token.isValid(document.minimumEngineVersion) else { throw .invalidName }
     try checkNames(document.tiers.map(\.name), matchable: true)
     try checkNames(document.roles.map(\.name), matchable: true)
     try checkNames(document.identities.map(\.id))
@@ -549,6 +579,13 @@ public struct RosterVerifier: Sendable {
     }
     try checkLiveness(document, at: issuedAt)
     return entries
+  }
+
+  private func checkEngineVersion(_ text: String) throws(RosterRejection) {
+    guard Token.isValid(text), let minimum = SemanticVersion(text) else { throw .invalidEngineVersion }
+    guard minimum <= engineVersion else {
+      throw .engineTooOld(minimum: text, engine: engineVersion.description)
+    }
   }
 
   /// Refuses a roster that no roster could follow: it must leave an active vault node and an active console
@@ -744,7 +781,7 @@ extension RelayUse {
 /// Whether every object key in `value` also appears at the same place in `known`.
 extension RosterIdentity {
   /// Active status and not past its expiry, if any, at `now` (Unix seconds).
-  fileprivate func isActive(at now: Int64) -> Bool {
+  package func isActive(at now: Int64) -> Bool {
     status == .active && (expires.map { now <= $0 } ?? true)
   }
 }

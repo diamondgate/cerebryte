@@ -37,7 +37,7 @@ private func chain(
     let version = rosters.count + 1
     rosters.append(
       try harness.fleet.successor(of: rosters[rosters.count - 1]) { document in
-        document.minimumEngineVersion = "0.1.\(version)"
+        document.minimumEngineVersion = "0.0.\(version)"
         change(version, &document)
       })
   }
@@ -211,8 +211,8 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 2)
   try await publish(rosters, to: harness)
-  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.9.0" }
-  let built = try harness.fleet.successor(of: other) { $0.minimumEngineVersion = "0.9.1" }
+  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.0.90" }
+  let built = try harness.fleet.successor(of: other) { $0.minimumEngineVersion = "0.0.91" }
   await expectRejection(.roster(.chainBroken)) { try await harness.queue.publishRoster(built.encoded) }
   #expect(
     harness.alerts.all == [
@@ -232,6 +232,132 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
     ])
 }
 
+/// A roster refused for its minimum engine version, and where it puts itself: on another version 2 (`forked`) or the held one.
+struct NewerRoster: CustomTestStringConvertible, Sendable {
+  let testDescription: String
+  var version: UInt64 = 3
+  var forked = true
+  var epoch: UInt64 = 1
+  var headerEpoch: UInt64 = 1
+  var minimum = "999.0.0"
+  var fleetID = Fleet.fleetID
+  /// Whether it shows a fork: of the previous hash it names, or of its own content when its version is held.
+  let fork: Bool
+}
+
+/// The minimum is reported before the chain is checked, so a high one must not hide a fork.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    NewerRoster(testDescription: "after another version 2", fork: true),
+    NewerRoster(testDescription: "another version 2", version: 2, fork: true),
+    NewerRoster(testDescription: "the next version", forked: false, fork: false),
+    NewerRoster(testDescription: "a version skipped ahead", version: 9, forked: false, fork: false),
+    NewerRoster(testDescription: "an epoch its header does not have", epoch: 2, fork: false),
+    NewerRoster(testDescription: "a fleet its header does not name", fleetID: UUID(), fork: false),
+    NewerRoster(testDescription: "a version no roster may have", version: 1 << 53, fork: false),
+    NewerRoster(
+      testDescription: "an epoch no roster may have", epoch: 1 << 53, headerEpoch: 1 << 53, fork: false),
+    NewerRoster(testDescription: "a minimum that is no version", minimum: "1.0", fork: true),
+  ])
+func aForkThatNeedsANewerEngineIsStillRaised(newer: NewerRoster) async throws {
+  let harness = try Harness(published: false)
+  let rosters = try chain(harness, 2)
+  try await publish(rosters, to: harness)
+  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.0.90" }
+  var document = rosters[1].document
+  document.version = newer.version
+  document.previousHash =
+    newer.version == 2 ? rosters[0].contentHash : (newer.forked ? other : rosters[1]).contentHash
+  document.epoch = newer.epoch
+  document.fleetID = newer.fleetID
+  document.minimumEngineVersion = newer.minimum
+  // Signed here for a header epoch the fleet's signing helpers do not take.
+  let issued = harness.fleet.clock.unixSeconds
+  let header = SignedObjectHeader(
+    protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: .roster, fleetID: Fleet.fleetID,
+    uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: issued, expiresAt: issued + 60,
+    epoch: newer.headerEpoch, rosterVersion: 2, signer: .developmentKey, presenceSigner: nil,
+    audience: RosterVerifier.audience)
+  let encoded = try SignedObject.sign(
+    header: header, body: try harness.fleet.encode(document),
+    signers: [.identity(.developmentKey, harness.fleet.developmentKey)]
+  ).encoded
+  let rejection =
+    newer.minimum == "999.0.0"
+    ? RosterRejection.engineTooOld(minimum: newer.minimum, engine: SemanticVersion.engine.description)
+    : .invalidEngineVersion
+  await expectRejection(.roster(rejection)) { try await harness.queue.publishRoster(encoded) }
+  let published = newer.version == 2 ? try SignedObject(parsing: encoded).contentHash : other.contentHash
+  let raised = QueueAlert.rosterForkDetected(
+    version: 2, held: rosters[1].contentHash.lowercaseHex, published: published.lowercaseHex)
+  #expect(
+    harness.alerts.all
+      == [.rosterRefused(reason: rejection.reason, source: .publish, claimedVersion: newer.version)]
+      + (newer.fork ? [raised] : []))
+}
+
+/// A minimum is raised for what older engines cannot read, so a fork is found in a roster that carries some: a
+/// member this engine does not know, or a value its model cannot decode.
+@Test(.timeLimit(.minutes(1)), arguments: ["future_rule", "tiers"])
+func aForkThisEngineCannotReadIsStillRaised(member: String) async throws {
+  let harness = try Harness(published: false)
+  let rosters = try chain(harness, 2)
+  try await publish(rosters, to: harness)
+  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.0.90" }
+  var document = rosters[1].document
+  document.version = 3
+  document.previousHash = other.contentHash
+  document.minimumEngineVersion = "999.0.0"
+  var json = try #require(
+    try JSONSerialization.jsonObject(with: try harness.fleet.encode(document)) as? [String: Any])
+  json[member] = 1
+  let encoded = try harness.fleet.signByDevelopmentKey(
+    .roster, body: try JSONSerialization.data(withJSONObject: json), audience: RosterVerifier.audience,
+    rosterVersion: 2)
+  await expectRejection(
+    .roster(.engineTooOld(minimum: "999.0.0", engine: SemanticVersion.engine.description))
+  ) { try await harness.queue.publishRoster(encoded) }
+  #expect(
+    harness.alerts.all == [
+      // The alert's own reading of the version is the whole model's, which `tiers` defeats.
+      .rosterRefused(reason: "engine_too_old", source: .publish, claimedVersion: member == "tiers" ? nil : 3),
+      .rosterForkDetected(
+        version: 2, held: rosters[1].contentHash.lowercaseHex, published: other.contentHash.lowercaseHex),
+    ])
+}
+
+/// The same for a roster refused before its signers are checked, which the vault node and a console signed.
+@Test(.timeLimit(.minutes(1))) func anOlderForkThisEngineCannotDecodeIsStillRaised() async throws {
+  let harness = try Harness(trust: .production, published: false)
+  let rosters = try chain(harness, 2)
+  try await publish(rosters, to: harness)
+  var json = try #require(
+    try JSONSerialization.jsonObject(with: try harness.fleet.encode(rosters[1].document)) as? [String: Any])
+  json["tiers"] = 1
+  let issued = harness.fleet.clock.unixSeconds
+  let header = SignedObjectHeader(
+    protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: .roster, fleetID: Fleet.fleetID,
+    uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: issued, expiresAt: issued + 60, epoch: 1,
+    rosterVersion: 1, signer: .rosterKey(Fleet.vault), presenceSigner: .rosterKey(Fleet.console),
+    audience: RosterVerifier.audience)
+  let encoded = try SignedObject.sign(
+    header: header, body: try JSONSerialization.data(withJSONObject: json),
+    signers: [
+      .identity(.rosterKey(Fleet.vault), harness.fleet.key(Fleet.vault)),
+      .presence(.rosterKey(Fleet.console), harness.fleet.consolePresenceKey),
+    ]
+  ).encoded
+  await expectRejection(.rosterOutOfOrder(basedOn: 1, current: 2)) {
+    try await harness.queue.publishRoster(encoded)
+  }
+  #expect(
+    harness.alerts.all.last
+      == .rosterForkDetected(
+        version: 2, held: rosters[1].contentHash.lowercaseHex,
+        published: try SignedObject(parsing: encoded).contentHash.lowercaseHex))
+}
+
 /// An older roster at a held version is a fork only when the vault node and a console signed it; any other
 /// identity of the roster can sign such an object, and is only refused.
 @Test(.timeLimit(.minutes(1))) func anOlderRosterAtAHeldVersionIsAForkOnlyFromTheRosterSigners() async throws
@@ -239,7 +365,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   let harness = try Harness(trust: .production, published: false)
   let rosters = try chain(harness, 2)
   try await publish(rosters, to: harness)
-  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.9.0" }
+  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.0.90" }
   await expectRejection(.rosterOutOfOrder(basedOn: 1, current: 2)) {
     try await harness.queue.publishRoster(other.encoded)
   }
@@ -265,7 +391,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   let harness = try Harness(trust: .production, published: false)
   let rosters = try chain(harness, 2)
   try await publish(rosters, to: harness)
-  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.9.0" }
+  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.0.90" }
   await expectRejection(.checkpoint(.rosterMismatch)) {
     try await harness.queue.publishCheckpoint(try harness.fleet.checkpoint(of: other))
   }
@@ -385,7 +511,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   try await publish(rosters, to: harness)
   let checkpoint = try harness.fleet.checkpoint(of: rosters[1])
   _ = try await harness.queue.publishCheckpoint(checkpoint)
-  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.9.0" }
+  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.0.90" }
   let forged = try signedByDevelopmentKey(
     .roster, body: try SignedObject(parsing: other.encoded).body,
     reusing: rosters[1].encoded, rosterVersion: 1, in: harness)
@@ -492,7 +618,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 2)
   try await publish(rosters, to: harness)
-  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.9.0" }
+  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.0.90" }
   let now = harness.fleet.clock.unixSeconds
   let header = SignedObjectHeader(
     protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: .roster, fleetID: Fleet.fleetID,
@@ -537,7 +663,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   try await publish(rosters, to: harness)
   let heartbeat = try harness.fleet.heartbeat(rosterVersion: 2)
   _ = try await harness.queue.heartbeat(heartbeat)
-  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.9.0" }
+  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.0.90" }
   let byNode = try harness.fleet.sign(
     .rosterCheckpoint, body: try harness.fleet.encode(CheckpointBody(rosterHash: other.contentHash)),
     by: Fleet.mac, lifetime: 300, audience: RosterVerifier.audience,
@@ -570,7 +696,7 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
   try await publish(rosters, to: harness)
   let heartbeat = try harness.fleet.heartbeat(by: Fleet.vault, rosterVersion: 2)
   _ = try await harness.queue.heartbeat(heartbeat)
-  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.9.0" }
+  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.0.90" }
   let byVault = try harness.fleet.sign(
     .rosterCheckpoint, body: try harness.fleet.encode(CheckpointBody(rosterHash: other.contentHash)),
     by: Fleet.vault, lifetime: 300, audience: RosterVerifier.audience,
@@ -625,7 +751,7 @@ private func signedByDevelopmentKey(
       rejected("roster-checkpoint", "roster_stale"): 5,
     ])
   try await publish([rosters[1]], to: harness)
-  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.9.0" }
+  let other = try harness.fleet.successor(of: rosters[0]) { $0.minimumEngineVersion = "0.0.90" }
   for _ in 0..<2 {
     await expectRejection(.rosterOutOfOrder(basedOn: 1, current: 2)) {
       try await harness.queue.publishRoster(other.encoded)
