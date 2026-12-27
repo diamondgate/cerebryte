@@ -31,7 +31,7 @@ Conventions (integers, `short`, `long`, tokens, `||`) are those of [signed-objec
 
 ## Handshake
 
-The three messages are signed objects ([signed-object.md](signed-object.md)), so freshness, replay, suite floors, roster standing and their rejection reasons are the signed-object verifier's. Each is signed with its signer's identity key alone, under its roster's version and epoch, and lives 120 s at most. None may carry a presence signature: a session carries no presence evidence, so nothing done in one can satisfy the `device` condition. Their bodies are strict I-JSON; binary members are base64.
+The three messages are signed objects ([signed-object.md](signed-object.md)), so freshness, replay, suite floors, roster standing and their rejection reasons are the signed-object verifier's. Each is signed with its signer's identity key alone, under its roster's version and epoch, and lives 120 s at most. None may carry a presence signature: a session carries no presence evidence, so nothing done in one can satisfy the `device` condition. Their bodies are strict I-JSON; binary members are canonical base64 ([signed-object.md](signed-object.md#conventions)).
 
 | Message | Carried | Signed by | Audience | Body |
 |---|---|---|---|---|

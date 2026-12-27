@@ -24,13 +24,14 @@ import Testing
 }
 
 /// A clock without `applied_reset` and with a content hash, taken; no clock at all, a hash of the wrong length, one
-/// that is not base64, an unknown member and a time that is not an integer, refused.
+/// that is not base64 or not canonical base64, an unknown member and a time that is not an integer, refused.
 @Test(.timeLimit(.minutes(1))) func heartbeatVectorsCoverTheClockAndTheAppliedReset() throws {
   let cases = try HeartbeatVectorFile.load().cases
   #expect(cases.contains { $0.refused == nil && $0.clock != nil && $0.clock?.appliedReset == nil })
   #expect(cases.contains { $0.refused == nil && $0.clock?.appliedReset?.count == 32 })
   #expect(cases.filter { $0.refused == nil }.allSatisfy { $0.clock != nil })
   #expect(cases.first { $0.name == "no clock" }?.refused == "malformed_body")
+  #expect(cases.first { $0.name == "an applied_reset with an unused bit set" }?.refused == "malformed_body")
   #expect(
     Set(cases.compactMap(\.refused)) == [
       "invalid_body", "malformed_body", "non_integer_number", "unknown_field",
@@ -125,7 +126,7 @@ struct HeartbeatVectorFile: Codable {
         it had an answer to: when it signed that one, and when the answer came. See \
         docs/spec/job-spec.md, "heartbeat", and docs/spec/time.md, "Delivery" and "Measurement".
         """,
-      cases: clockCases + exchangeCases)
+      cases: clockCases + exchangeCases + spellingCases)
   }
 
   /// The clock's state, mark and applied reset, each case signed a second after the last, a quarter second into it.
@@ -270,6 +271,20 @@ struct HeartbeatVectorFile: Codable {
       let issuedAt = Fleet.start + 60 + Int64(index)
       return HeartbeatVectorCase(entry.0, entry.1(issuedAt)).issued(at: issuedAt)
     }
+  }()
+
+  /// An applied reset of 32 bytes with an unused bit of its base64 set, which a lenient decoder reads as those bytes,
+  /// signed two minutes past the start.
+  private static let spellingCases: [HeartbeatVectorCase] = {
+    let issuedAt = Fleet.start + 120
+    let spelling = NonCanonicalBase64.unusedBitsSet.spelling(of: Data((1...32).map { UInt8($0) })) ?? ""
+    let sent = #""sent_at_milliseconds": \#(issuedAt * 1_000 + 250)"#
+    return [
+      HeartbeatVectorCase(
+        "an applied_reset with an unused bit set", clock(appliedReset: #""\#(spelling)""#, sent)
+      )
+      .issued(at: issuedAt)
+    ]
   }()
 
   /// A body whose clock has the members given.

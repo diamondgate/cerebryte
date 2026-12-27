@@ -169,3 +169,55 @@ func anIntegerOfAnySizeInAnIgnoredMemberIsTaken(digits: Int) throws {
       members: WithNested.members)
       == WithNested(inner: WithNested.Inner(value: 1)))
 }
+
+// Byte members are canonical base64 (docs/spec/signed-object.md, "Conventions"): one spelling for each byte string.
+
+/// A model with a byte member, required, and one that is optional.
+private struct WithBytes: Codable, Equatable {
+  var bytes: Data
+  var more: Data?
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case bytes, more
+  }
+
+  static let members = Set(CodingKeys.allCases.map(\.stringValue))
+}
+
+/// Spellings Foundation's `Data(base64Encoded:)` takes or refuses, of which only the canonical one is taken.
+private let nonCanonicalSpellings = [
+  "AR==",  // the byte 1, with an unused bit set: Foundation alone reads it as AQ==
+  "AQ", "AQ=",  // unpadded, short padding
+  "A Q==", "AQ==\n", " AQ==",  // whitespace and line breaks
+  "AQ==AQ==",  // padding before the end
+  "-_8=",  // the URL-safe alphabet: +/8= is canonical
+  "AQ===", "====",
+]
+
+@Test(.timeLimit(.minutes(1))) func onlyCanonicalBase64SpellsBytes() {
+  #expect(StrictJSONBody.bytes(base64: "AQ==") == Data([1]))
+  #expect(StrictJSONBody.bytes(base64: "+/8=") == Data([0xFB, 0xFF]))
+  #expect(StrictJSONBody.bytes(base64: "AQID") == Data([1, 2, 3]))
+  #expect(StrictJSONBody.bytes(base64: "") == Data())
+  for spelling in nonCanonicalSpellings {
+    #expect(StrictJSONBody.bytes(base64: spelling) == nil, "\(spelling.debugDescription)")
+  }
+}
+
+/// A byte member in any spelling but the canonical one is `malformed_body`, whether or not unknown members are
+/// ignored, and whether the member is required or optional.
+@Test(.timeLimit(.minutes(1)), arguments: nonCanonicalSpellings)
+func aByteMemberNotInCanonicalBase64IsMalformed(spelling: String) throws {
+  let text = try #require(String(data: JSONEncoder().encode(spelling), encoding: .utf8))
+  for body in [#"{"bytes":\#(text)}"#, #"{"bytes":"AQ==","more":\#(text)}"#] {
+    #expect(throws: StrictJSONBodyError.malformedBody, "\(body)") {
+      try StrictJSONBody.decode(WithBytes.self, from: Data(body.utf8))
+    }
+    #expect(throws: StrictJSONBodyError.malformedBody, "\(body)") {
+      try ignoring(WithBytes.self, body, members: WithBytes.members)
+    }
+  }
+  #expect(
+    try StrictJSONBody.decode(WithBytes.self, from: Data(#"{"bytes":"AQ==","more":"+/8="}"#.utf8))
+      == WithBytes(bytes: Data([1]), more: Data([0xFB, 0xFF])))
+}

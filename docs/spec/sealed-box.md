@@ -121,7 +121,7 @@ A prekey is a signed object of type `prekey` ([signed-object.md](signed-object.m
 | Signed by | A `node` identity, with its identity key alone |
 | Audience | `fleet` |
 | Longest lifetime | 172 800 s |
-| Body | Strict I-JSON `{"public_key": "<base64>"}`: a 1216-byte X-Wing public key |
+| Body | Strict I-JSON `{"public_key": "<base64>"}`: a 1216-byte X-Wing public key, in canonical base64 ([signed-object.md](signed-object.md#conventions)) |
 | Body limit | 64 KiB, as sent to the coordinator |
 | Prekey id | The object's unique id |
 

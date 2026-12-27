@@ -1,5 +1,6 @@
 import CerebryteJobs
 import CerebryteProtocol
+import CerebryteTestSupport
 import Foundation
 import Testing
 
@@ -153,6 +154,18 @@ func invalidSchedulesAreRefused(json: String, reason: String) {
   let body = Data(#"{"schedule": \#(minimal), "payload": "not base64!"}"#.utf8)
   let decoded = try StrictJSONBody.decode(JobSpecBody.self, from: body)
   #expect(throws: JobBodyError.invalidBody("payload is not base64")) { try decoded.validated() }
+}
+
+/// The payload is a byte member, so canonical base64 alone spells it (docs/spec/signed-object.md, "Conventions"):
+/// a spec refuses any other spelling of a box, and the payload's box is never read from one.
+@Test(.timeLimit(.minutes(1)), arguments: NonCanonicalBase64.allCases)
+func aPayloadNotInCanonicalBase64IsRefused(form: NonCanonicalBase64) throws {
+  let spelling = try #require(form.spelling(of: Data([0xFB, 0xFF, 0x01, 0x02])))
+  let text = try #require(String(data: JSONEncoder().encode(spelling), encoding: .utf8))
+  let body = Data(#"{"schedule": \#(minimal), "payload": \#(text)}"#.utf8)
+  let decoded = try StrictJSONBody.decode(JobSpecBody.self, from: body)
+  #expect(throws: JobBodyError.invalidBody("payload is not base64")) { try decoded.validated() }
+  #expect(throws: PayloadSealRejection.notSealed) { try decoded.sealedPayload() }
 }
 
 @Test(.timeLimit(.minutes(1))) func resultBodiesCheckTheirValues() throws {
