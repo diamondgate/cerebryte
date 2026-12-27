@@ -952,6 +952,32 @@ func issuingRefusesAnIDWithAColon(id: String) throws {
   }
 }
 
+/// A clock that moves a second each time it is read.
+private final class TickingClock: VerifyingClock, SigningClock {
+  let base: ManualClock
+
+  init(_ base: ManualClock) { self.base = base }
+
+  func now() -> Date {
+    base.advance(by: 1)
+    return base.now()
+  }
+}
+
+/// A token's announcement is issued at the second its lifetime is counted from, so the slot it opens closes at the
+/// token's expiry however the clock moves while it is signed.
+@Test(.timeLimit(.minutes(1))) func anAnnouncementExpiresWithItsToken() throws {
+  let harness = try AuthorityHarness()
+  let authority = try EnrollmentAuthority(
+    trust: harness.fleet.fleetTrust, signer: AuthorityHarness.signer(harness.fleet),
+    clock: TickingClock(harness.fleet.clock))
+  let bundle = try authority.issue(
+    AuthorityFixture.grant(), addressHint: "127.0.0.1:7600", chain: [harness.genesis])
+  let tokenExpiry = try #require(authority.ledger.tokens.first?.expiresAt)
+  let announced = try authority.announce(bundle.token.id, current: harness.genesis)
+  #expect(try SignedObject(parsing: announced).header.expiresAt == tokenExpiry)
+}
+
 @Test(.timeLimit(.minutes(1))) func theAuthorityIsRedacted() throws {
   var harness = try AuthorityHarness()
   _ = try harness.pending()
@@ -976,7 +1002,7 @@ func issuingRefusesAnIDWithAColon(id: String) throws {
     (.staleGrant, "stale_grant"), (.idReused, "id_reused"), (.chainNotHeld, "chain_not_held"),
     (.roster(.duplicateKey), "duplicate_key"),
     (.signingFailed, "signing_failed"), (.sealingFailed, "sealing_failed"),
-    (.responseTooLarge, "response_too_large"),
+    (.responseTooLarge, "response_too_large"), (.invalidMaximumRefusals, "invalid_maximum_refusals"),
   ]
   for (error, reason) in reasons { #expect(error.reason == reason) }
 }

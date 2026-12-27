@@ -42,7 +42,7 @@ private func isRandomID(_ id: String) -> Bool {
     fleetDirectory: directory, grant: grant, addressHint: "http://127.0.0.1:23732", clock: clock)
   let mistyped = String(id.dropLast()) + (id.last == "0" ? "1" : "0")
   func receive(as claimed: String) throws -> (
-    refused: [DevelopmentFleet.RefusedRequest], pending: [PendingApproval]
+    refused: [DevelopmentFleet.RefusedRequest], droppedRefusals: Int, pending: [PendingApproval]
   ) {
     let device = try deviceRequest(
       issued, id: claimed, key: try SoftwareCompositeSigningKey(), fleetDirectory: directory, clock: clock)
