@@ -472,16 +472,15 @@ struct ClockReckoning: Sendable {
     let reached = agreement == .disputes ? min(system, highWater + elapsed) : system
     latest = reading
     let settlingStep: Settling? = if case .unconfirmed(let settling) = condition { settling } else { nil }
+    let track = settlingStep?.track(at: monotonic)
     // Back inside the limit of the old timeline, each reading's uncertainty counted, a step is undone; otherwise it
     // is adopted once settled. The rounding allowance leans this check to keeping the step, as it leans the step's
     // own check to seeing one; no case is known where it changes the result here, as a step is seen only past the
     // exact floor too.
-    if var settling = settlingStep,
-      system + settling.uncertainty + reading.uncertainty + Self.roundingAllowance
-        >= settling.track(at: monotonic) + limit,
+    if var settling = settlingStep, let track,
+      system + settling.uncertainty + reading.uncertainty + Self.roundingAllowance >= track + limit,
       system >= settling.floor + limit
     {
-      let track = settling.track(at: monotonic)
       if step + uncertainty >= limit || step <= -limit {
         settling.since = monotonic
         settling.vetoed = false
