@@ -46,14 +46,14 @@ The token id is public: the coordinator learns it, and the device names it. The 
 
 A token is issued for a **grant**: everything the roster identity it adds will hold. That is the kind, a new id, the owner, the device class, labels, role bindings, capacity caps (on a node, and on no other kind), an optional expiry, whether the identity is a vault node, and optionally the id of the identity it replaces. A roster id is readable by others: every session hello shows it to anyone who can see the hello, a relay included, and every roster lists it, with the identity's owner, device class, labels and role bindings, in the clear to anyone who can see the traffic of a direct connection outside a session ([session.md](session.md)). So an id should tell nothing about the device, and its owner, device class and labels should hold nothing that may not be read there. In a development fleet, `cerebryte-dev enrollment random-id` draws a random id, to give both to the token's `--id` and to the device's `enroll`, and `enrollment token` without `--id` draws one itself. A random id is 16 characters, each drawn uniformly by the system's cryptographically secure generator from the 32 digits and lowercase letters but `i`, `l`, `o` and `u` (`0123456789abcdefghjkmnpqrstvwxyz`): 80 bits. An id that describes the device, such as `mac-1`, is for local development only. The authority issues a token under the chain it holds: every roster from the first. It refuses a chain that is not [whole](#approval) (`chain_not_held`). It refuses an id that any roster of the chain gives an identity or the [relay](roster.md#relay) (`id_reused`), as approval does. It records the version and content hash of the chain's head, the roster the token is issued under, and refuses a grant that does not fit that roster (`invalid_grant`), for any of these:
 
-- an id that is not a token;
+- an id that is not a token, or that has a `:` ([roster.md](roster.md#identities));
 - an owner or device class that is not a token, or a label that is not a token or contains `*`;
 - a role the roster does not define;
 - caps missing their memory or CPU on a node, or present on another kind;
 - a vault-node grant on a kind other than `node`;
 - a superseded id that is not in the roster, or is the grant's own id.
 
-An address hint that is not a token is refused too (`invalid_bundle`).
+A grant that fits is then refused for an id of `development_key`, `development-key` or `other`, which no roster gives an identity (`reserved_name`, [roster.md](roster.md#reserved-ids)), and only then for an id a roster of the chain held (`id_reused`). An address hint that is not a token is refused too (`invalid_bundle`).
 
 ## Bundle
 

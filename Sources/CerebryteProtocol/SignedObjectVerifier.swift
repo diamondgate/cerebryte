@@ -161,6 +161,17 @@ public struct CheckedObject: Sendable {
   let rosterContentHash: Data
 }
 
+/// An object that passed step 1, structure, floors and every signature, and nothing after it yet. Only the
+/// verifier that checked it can carry on with it.
+struct SignaturesVerified: Sendable {
+  let object: SignedObject
+  /// The clock as step 1 read it, which the later steps compare with.
+  fileprivate let checkedAt: Date
+  /// The signers' entries, in slot order.
+  fileprivate let entries: [DirectoryEntry]
+  fileprivate let checkedBy: VerifierInstance
+}
+
 /// An object the replay store holds that passed every other check again: a repeat, which a caller answers
 /// with what the first copy did and never acts on anew. It cannot be committed; a caller that acts on it only
 /// after further steps confirms it (``SignedObjectVerifier/confirm(_:)``).
@@ -266,12 +277,22 @@ public struct SignedObjectVerifier: Sendable {
     highestEpochSeen: UInt64,
     presenceMayBeAnotherSigner: Bool, replay: ReplayExpectation = .notRecorded, time: TimeRule = .atReceipt
   ) throws(SignedObjectRejection) -> CheckedObject {
+    try checkFreshness(
+      checkSignatures(
+        encoded, expecting: objectType, signers: signers,
+        presenceMayBeAnotherSigner: presenceMayBeAnotherSigner),
+      signers: signers, highestEpochSeen: highestEpochSeen, replay: replay, time: time)
+  }
+
+  /// Step 1 alone, for a caller with a check of its own between the signatures and freshness. Follow it with
+  /// ``checkFreshness(_:signers:highestEpochSeen:replay:time:)`` against the same `signers`.
+  func checkSignatures(
+    _ encoded: Data, expecting objectType: ObjectType, signers: some SignerDirectory,
+    presenceMayBeAnotherSigner: Bool
+  ) throws(SignedObjectRejection) -> SignaturesVerified {
     let object = try SignedObject(parsing: encoded)
     let header = object.header
     let checkedAt = clock.now()
-    let now = wholeSeconds(checkedAt)
-    // A signer's standing is judged when it signed for objects accepted for their place in a chain.
-    let standingAt = time == .atReceipt ? now : header.issuedAt
 
     // Step 1. Parsing has checked the structure, version floor and signer list.
     guard SignatureSuite.supported.contains(header.suite) else { throw .unknownSuite }
@@ -294,6 +315,23 @@ public struct SignedObjectVerifier: Sendable {
       }
     }
     guard object.bodyMatchesDigest else { throw .bodyDigestMismatch }
+    return SignaturesVerified(
+      object: object, checkedAt: checkedAt, entries: resolved.map(\.signer.entry), checkedBy: instance)
+  }
+
+  /// Steps 2 and 3 of an object whose signatures this verifier's
+  /// ``checkSignatures(_:expecting:signers:presenceMayBeAnotherSigner:)`` verified against the same `signers`.
+  func checkFreshness(
+    _ verified: SignaturesVerified, signers: some SignerDirectory, highestEpochSeen: UInt64,
+    replay: ReplayExpectation = .notRecorded, time: TimeRule = .atReceipt
+  ) throws(SignedObjectRejection) -> CheckedObject {
+    guard verified.checkedBy === instance else { throw .checkedByAnotherVerifier }
+    let object = verified.object
+    let header = object.header
+    let checkedAt = verified.checkedAt
+    let now = wholeSeconds(checkedAt)
+    // A signer's standing is judged when it signed for objects accepted for their place in a chain.
+    let standingAt = time == .atReceipt ? now : header.issuedAt
 
     // Step 2.
     let replayKey = ReplayKey(signer: header.signer, uniqueID: header.uniqueID)
@@ -324,7 +362,7 @@ public struct SignedObjectVerifier: Sendable {
 
     // Step 3.
     guard header.rosterVersion <= signers.rosterVersion else { throw .rosterStale }
-    for (_, (_, entry)) in resolved {
+    for entry in verified.entries {
       guard entry.isActive else { throw .signerNotActive }
       if let expiresAt = entry.expiresAt, standingAt > expiresAt { throw .signerExpired }
     }
@@ -332,7 +370,7 @@ public struct SignedObjectVerifier: Sendable {
     return CheckedObject(
       object: object, checkedBy: instance, replayKey: replayKey,
       retainUntil: Date(timeIntervalSince1970: TimeInterval(header.lastFreshSecond)),
-      signersExpireAt: resolved.compactMap(\.signer.entry.expiresAt).min(),
+      signersExpireAt: verified.entries.compactMap(\.expiresAt).min(),
       acceptedUnderDevelopmentKey: signers.acceptedUnderDevelopmentKey
         || object.signatures.contains { $0.signer == .developmentKey },
       time: time, rosterContentHash: signers.rosterContentHash)

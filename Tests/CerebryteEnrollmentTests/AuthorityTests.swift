@@ -364,6 +364,30 @@ struct AuthorityHarness {
   #expect(badHint.refusal == .bundle(.invalidBundle))
 }
 
+/// The ids no identity may have are refused when the token is issued, as the roster would refuse them (issue #197).
+@Test(.timeLimit(.minutes(1)), arguments: ["development_key", "development-key", "other"])
+func issuingRefusesAReservedID(id: String) throws {
+  var harness = try AuthorityHarness()
+  #expect(harness.issuing(AuthorityFixture.grant(id: id)).refusal == .reservedName)
+  // The grant must fit the roster first: a reserved id with a role the roster does not define is invalid_grant.
+  var unfit = AuthorityFixture.grant(id: id)
+  unfit.bindings = [RoleBinding(role: "admin", scope: nil, expires: nil)]
+  #expect(harness.issuing(unfit).refusal == .invalidGrant)
+  #expect(harness.authority.ledger.tokens.isEmpty)
+}
+
+/// An id with a `:` is refused as no id; labels, the owner and the device class keep the token grammar.
+@Test(.timeLimit(.minutes(1)), arguments: ["relay:5f0c8e2a9b7d4c31a6e8f2b0d9c7a514", "mac:2", ":"])
+func issuingRefusesAnIDWithAColon(id: String) throws {
+  var harness = try AuthorityHarness()
+  #expect(harness.issuing(AuthorityFixture.grant(id: id)).refusal == .invalidGrant)
+  var grant = AuthorityFixture.grant()
+  grant.owner = "development_key"
+  grant.deviceClass = "mac:studio"
+  grant.labels = ["other", "zone:a"]
+  _ = try harness.issue(grant)
+}
+
 // MARK: - Approval refusals
 
 /// The operator must type the device's last two groups; wrong words leave the request pending.
@@ -863,7 +887,8 @@ private final class TickingClock: VerifyingClock, SigningClock {
 @Test(.timeLimit(.minutes(1))) func authorityErrorReasonsAreStable() {
   let reasons: [(EnrollmentAuthorityError, String)] = [
     (.signerNotAuthority, "signer_not_authority"), (.invalidLifetime, "invalid_lifetime"),
-    (.invalidGrant, "invalid_grant"), (.bundle(.invalidBundle), "invalid_bundle"),
+    (.invalidGrant, "invalid_grant"), (.reservedName, "reserved_name"),
+    (.bundle(.invalidBundle), "invalid_bundle"),
     (.noOpenToken, "no_open_token"), (.tokenUsed, "token_used"), (.tokenExpired, "token_expired"),
     (.duplicateRequest, "duplicate_request"), (.request(.invalidProof), "invalid_proof"),
     (.unknownRequest, "unknown_request"), (.requestNotPending, "request_not_pending"),

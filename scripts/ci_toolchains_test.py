@@ -10,6 +10,15 @@ import ci_toolchains
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
+# How the macOS shard runs its tests, without `swift test`: the parts the workflow and its mirror share.
+HELPER_RUN = (
+    "-print-target-info",
+    '["target"]["unversionedTriple"]',
+    "libexec/swift/pm/swiftpm-testing-helper",
+    "xcrun --sdk macosx --show-sdk-platform-path",
+    "--testing-library swift-testing --filter \"$filter\"",
+)
+
 WORKFLOW = """name: swift
 env:
   # the pinned image
@@ -121,7 +130,7 @@ class WorkflowTests(unittest.TestCase):
             "test_shard.py --total \"$SHARD_TOTAL\" --check",
             "test_shard.py --total \"$SHARD_TOTAL\" --index",
             "test_shard.py --total \"$SHARD_TOTAL\" --members",
-            "swift test --skip-build --filter",
+            *HELPER_RUN,
         ):
             self.assertIn(
                 command,
@@ -129,6 +138,10 @@ class WorkflowTests(unittest.TestCase):
                 msg=f"the macos-build and macos-shard jobs in swift.yml no longer run `{command}`: update macos_test in "
                 "scripts/ci-toolchains.sh, which mirrors it, and this list",
             )
+        with open(SCRIPT) as file:
+            script = file.read()
+        for command in HELPER_RUN:
+            self.assertIn(command, script, msg=f"macos_test in scripts/ci-toolchains.sh no longer runs `{command}`")
 
     def test_the_linux_jobs_run_the_commands_the_mirror_and_the_docs_rely_on(self):
         with open(os.path.join(HERE, "..", ".github", "workflows", "swift.yml")) as file:
