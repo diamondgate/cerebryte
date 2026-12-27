@@ -130,23 +130,23 @@ private final class Enrolling: @unchecked Sendable {
   /// - Parameters:
   ///   - scoped: whether the grant is held to the `routine` tier, below the ceiling.
   ///   - addressHint: the coordinator's address the bundle carries.
-  ///   - superseding: the identity the grant supersedes, with the relay marks a second roster, naming a relay,
-  ///     gives it before the token is issued.
+  ///   - superseding: the identity the grant supersedes.
+  ///   - marks: relay marks a second roster, naming a relay, gives identities before the token is issued.
   init(
-    scoped: Bool = true, addressHint: String = "127.0.0.1:23732",
-    superseding: (id: String, marks: [RelayUse])? = nil
+    scoped: Bool = true, addressHint: String = "127.0.0.1:23732", superseding: String? = nil,
+    marks: [String: [RelayUse]]? = nil
   ) throws {
     grant = EnrollmentGrant(
       kind: .operatorDevice, id: Enrolling.id, owner: "operator", deviceClass: "laptop",
       bindings: [
         RoleBinding(
           role: "operator-submit", scope: scoped ? GrantScope(tiers: ["routine"]) : nil, expires: nil)
-      ], supersedes: superseding?.id)
+      ], supersedes: superseding)
     let fleet = try Fleet(trust: .development)
     self.fleet = fleet
     chain =
       try [fleet.roster]
-      + (superseding.map { [try fleet.relayRoster(after: fleet.roster, marks: [$0.id: $0.marks])] } ?? [])
+      + (marks.map { [try fleet.relayRoster(after: fleet.roster, marks: $0)] } ?? [])
     scene = try EnrollmentScene(fleet: fleet)
     parent = try TemporaryDirectory()
     bundle = try scene.authority.issue(grant, addressHint: addressHint, chain: chain)
@@ -324,11 +324,12 @@ func enrollPrintsJSONLines() async throws {
 }
 
 /// The bundle carries no relay mark: `enroll` says the marks the roster it adopts gives the device, here those of
-/// the identity its grant supersedes, as text and as JSON (issue #215).
+/// the identity its grant supersedes, not those of another marked identity, as text and as JSON (issue #215).
 @Test(.timeLimit(.minutes(1)))
 func enrollSaysTheRelayMarksTheAdoptedRosterGivesIt() async throws {
   for json in [false, true] {
-    let enrolling = try Enrolling(superseding: (Fleet.laptop, [.client]))
+    let enrolling = try Enrolling(
+      superseding: Fleet.laptop, marks: [Fleet.mac: [.push], Fleet.laptop: [.client]])
     let ran = try await enrolling.runApproving(
       ["enroll", "--bundle", "-", "--id", Enrolling.id, "--software-key"] + (json ? ["--json"] : []),
       input: [enrolling.bundle.line])

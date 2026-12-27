@@ -364,19 +364,6 @@ private let fingerprintKeys = "words-0"
 }
 
 /// The directory requests are signed by the new key: under version 0 first, then the newest version received.
-/// The bundle carries no relay mark: the worker learns the marks it carries from the roster it adopts, and logs them
-/// with `enrollment_completed`. A replacement carries the marks of the identity it supersedes (issue #215).
-@Test(.timeLimit(.minutes(1))) func theWorkerLogsTheRelayMarksTheRosterGivesIt() async throws {
-  let enrolling = try Enrolling(
-    grant: EnrollmentScene.nodeGrant(supersedes: Fleet.mac), marks: [Fleet.mac: [.route, .push]])
-  try enrolling.handOff()
-  var enrollment = enrolling.enrollment()
-  try await enrolling.settle(&enrollment)
-  try enrolling.approve()
-  #expect(try await enrolling.settle(&enrollment) == .enrolled)
-  #expect(enrolling.log.entries("enrollment_completed").first?.metadata["relay"] == "route,push")
-}
-
 @Test(.timeLimit(.minutes(1))) func theWorkerCatchesUpTheChainSignedByItsNewKey() async throws {
   let enrolling = try Enrolling()
   enrolling.coordinator.state.withLock { $0.perReply = 1 }
@@ -397,6 +384,21 @@ private let fingerprintKeys = "words-0"
       try #require(request.signatures.first).signature, for: request.signatureInput,
       context: request.header.objectType.signatureContext(major: request.header.protocolVersion.major))
   }
+}
+
+/// The bundle carries no relay mark: the worker learns the marks it carries from the roster it adopts, and logs them
+/// with `enrollment_completed`. A replacement carries the marks of the identity it supersedes, not those of another
+/// marked identity (issue #215).
+@Test(.timeLimit(.minutes(1))) func theWorkerLogsTheRelayMarksTheRosterGivesIt() async throws {
+  let enrolling = try Enrolling(
+    grant: EnrollmentScene.nodeGrant(supersedes: Fleet.mac),
+    marks: [Fleet.mac: [.route, .push], Fleet.otherMac: [.push]])
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment()
+  try await enrolling.settle(&enrollment)
+  try enrolling.approve()
+  #expect(try await enrolling.settle(&enrollment) == .enrolled)
+  #expect(enrolling.log.entries("enrollment_completed").first?.metadata["relay"] == "route,push")
 }
 
 /// The worker judges the enrollment by its mark and signs its directory requests at what its clock reads: with its

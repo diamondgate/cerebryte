@@ -261,6 +261,34 @@ struct AuthorityHarness {
   #expect(identities.count { $0.relay != nil } == marked.document.identities.count { $0.relay != nil })
 }
 
+/// At the cap of 256 marked identities, a replacement of a marked node is approved, and the count stays at the cap:
+/// leaving the revoked identity's mark would make it 257, which every node refuses as `invalid_relay_use`.
+@Test(.timeLimit(.minutes(1))) func aReplacementAtTheMarkCapKeepsTheCount() throws {
+  var harness = try AuthorityHarness()
+  let marked = try harness.fleet.relayRoster(after: harness.genesis, marks: [Fleet.mac: [.push]])
+  let keys = try (1..<RelayAdmission.maximumIdentities).map { _ in try SoftwareCompositeSigningKey() }
+  let atCap = try harness.fleet.successor(of: marked) { document in
+    for (index, key) in keys.enumerated() {
+      document.identities.append(
+        RosterIdentity(
+          id: "cap-\(index)", kind: .node, owner: "operator",
+          identityKey: RosterPublicKey(
+            publicKey: key.publicKey.rawRepresentation, protection: AuthorityFixture.hardware),
+          presenceKey: nil, deviceClass: "mac", labels: [], bindings: [], status: .active, expires: nil,
+          capacityCaps: Fleet.defaultCaps, relay: [.push]))
+    }
+  }
+  #expect(atCap.document.identities.count { $0.relay != nil } == RelayAdmission.maximumIdentities)
+  let chain = [harness.genesis, marked, atCap]
+  let grant = AuthorityFixture.grant(supersedes: Fleet.mac)
+  let pending = try harness.device(harness.issue(grant, chain: chain), replyKey: PrekeyPrivateKey())
+  _ = try harness.receiving(pending, chain: chain).get()
+  let identities = try harness.approve(pending, grant: grant, chain: chain).roster.document.identities
+  #expect(identities.count { $0.relay != nil } == RelayAdmission.maximumIdentities)
+  #expect(identities.first { $0.id == AuthorityFixture.deviceID }?.relay == [.push])
+  #expect(identities.first { $0.id == Fleet.mac }?.relay == nil)
+}
+
 @Test(.timeLimit(.minutes(1))) func aVaultNodeGrantNamesTheIdentityInVaultNodes() throws {
   var harness = try AuthorityHarness()
   var grant = AuthorityFixture.grant()
