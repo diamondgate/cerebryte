@@ -5,8 +5,9 @@ import CerebryteProtocol
 import CerebryteQueue
 import CerebryteSession
 
-// Every refusal the coordinator can give, one value of each case, for the tests that hold the metric labels to
-// their sources. Each list has an exhaustive switch beside it, so a new case stops the build until it is listed.
+// Every refusal the coordinator can give, and a model gateway's refusals of a model request, one value of each case,
+// for the tests that hold the metric labels to their sources. Each list has an exhaustive switch beside it, so a new
+// case stops the build until it is listed.
 
 let everyRosterRejection: [RosterRejection] = [
   .object(.expired), .notBasedOnCurrentRoster, .signersNotAuthorized, .trustModeMismatch, .genesisNotAnchored,
@@ -20,7 +21,7 @@ let everyRosterRejection: [RosterRejection] = [
   .deviceOnlyPermissionBoundToNonDevice, .routeAndServeShared, .vaultNodeServes, .missingCapacityCaps,
   .invalidCapacityCaps, .invalidSchedulingBounds, .invalidRelay, .invalidRelayUse,
   .noActiveVaultNode,
-  .noActiveConsole,
+  .noActiveConsole, .reservedName,
 ]
 
 let everyCheckpointRejection: [RosterCheckpointRejection] = [
@@ -54,6 +55,12 @@ let everyEnrollmentRequestRejection: [EnrollmentRequestRejection] = [
 ]
 
 let everyPayloadSealRejection: [PayloadSealRejection] = [.notSealed, .box(.invalidSealedPayload)]
+
+let everyModelRequestRejection: [ModelRequestRejection] = [
+  .bodyTooLarge, .object(.expired), .body(.malformedBody), .invalidBody,
+  .requestDigestMismatch,
+  .signerNotPeer, .maxCostExceeded(reservation: 1),
+]
 
 let everySessionRejection: [SessionRejection] = [
   .object(.expired), .signersNotAuthorized, .body(.malformedBody), .responderMismatch, .responderNotRouting,
@@ -182,6 +189,7 @@ func caseName(_ value: RosterRejection) -> String {
   case .invalidRelayUse: "invalidRelayUse"
   case .noActiveVaultNode: "noActiveVaultNode"
   case .noActiveConsole: "noActiveConsole"
+  case .reservedName: "reservedName"
   }
 }
 
@@ -285,5 +293,17 @@ func caseName(_ value: SessionRejection) -> String {
   case .keyGenerationFailed: "keyGenerationFailed"
   case .signingFailed: "signingFailed"
   case .sealingFailed: "sealingFailed"
+  }
+}
+
+func caseName(_ value: ModelRequestRejection) -> String {
+  switch value {
+  case .bodyTooLarge: "bodyTooLarge"
+  case .object: "object"
+  case .body: "body"
+  case .invalidBody: "invalidBody"
+  case .requestDigestMismatch: "requestDigestMismatch"
+  case .signerNotPeer: "signerNotPeer"
+  case .maxCostExceeded: "maxCostExceeded"
   }
 }
