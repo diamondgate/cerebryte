@@ -122,7 +122,8 @@ struct LinkFrameVectorFile: Codable {
         }
       case ("refused", .failure(let error)):
         let expected = LinkMessageOutcome.refusedInAccept(
-          requestID: try parsedRequestID(vector.requestID), status: vector.status ?? 0)
+          requestID: try parsedRequestID(vector.requestID), status: vector.status ?? 0,
+          reason: try required(vector.reason, "reason"))
         if error.outcome != expected {
           found.append("\(vector.name): expected \(expected), got \(error.outcome)")
         }
@@ -194,12 +195,14 @@ struct LinkFrameVectorCase: Codable {
   /// The message, hex, then `zero_fill` zero bytes when present.
   var message: String
   var zeroFill: Int?
-  /// "decoded", "closed" with `close_code`, or "refused" with `request_id` and `status`: answered by an accept.
+  /// "decoded", "closed" with `close_code`, or "refused" with `request_id`, `status` and `reason`: answered by an
+  /// accept holding a Problem with that reason.
   var expect: String
   var decoded: LinkFrameVectorFields?
   var closeCode: UInt16?
   var requestID: String?
   var status: UInt16?
+  var reason: String?
 
   enum CodingKeys: String, CodingKey {
     case name, description
@@ -209,7 +212,7 @@ struct LinkFrameVectorCase: Codable {
     case expect, decoded
     case closeCode = "close_code"
     case requestID = "request_id"
-    case status
+    case status, reason
   }
 
   func bytes() throws -> Data {
@@ -383,8 +386,8 @@ enum LinkFrameVectorGenerator {
     + "decoded case gives the message's fields, which encode back to exactly its bytes; the byte field that runs "
     + "to the message's end is followed by the same zero_fill zero bytes, and the request id is a decimal string. "
     + "A closed case closes the link with close_code. A refused case is a hello answered by an accept with "
-    + "request_id and status, holding a Problem, the link staying open. The size is checked before any of the "
-    + "message is read."
+    + "request_id and status, holding a Problem with reason, the link staying open. The size is checked before "
+    + "any of the message is read."
 
   static func file() -> LinkFrameVectorFile {
     LinkFrameVectorFile(description: description, constants: .engine, cases: cases().map(\.vector))
@@ -430,10 +433,11 @@ enum LinkFrameVectorGenerator {
         zeroFill: zeroFill == 0 ? nil : zeroFill, expect: "closed")
       switch error.outcome {
       case .close(let code): vector.closeCode = code.rawValue
-      case .refusedInAccept(let id, let status):
+      case .refusedInAccept(let id, let status, let reason):
         vector.expect = "refused"
         vector.requestID = String(id)
         vector.status = status
+        vector.reason = reason
       }
       cases.append(GeneratedLinkFrameCase(vector: vector, error: error))
     }

@@ -250,7 +250,9 @@ public enum LinkMessageError: Error, Equatable, Sendable {
   public var outcome: LinkMessageOutcome {
     switch self {
     case .tooLarge: .close(.tooLarge)
-    case .unknownOrigin(let requestID): .refusedInAccept(requestID: requestID, status: 400)
+    // Its framing is sound, but its origin is not an allowed value, as `invalid_body` says of a signed body.
+    case .unknownOrigin(let requestID):
+      .refusedInAccept(requestID: requestID, status: 400, reason: "invalid_body")
     case .shortHeader, .unknownKind, .signInRequestID, .zeroRequestID, .payloadLength, .unknownPingFlag,
       .truncatedReason, .invalidReason, .trailingBytes:
       .close(.protocolError)
@@ -262,7 +264,7 @@ public enum LinkMessageError: Error, Equatable, Sendable {
 public enum LinkMessageOutcome: Equatable, Sendable {
   /// It closes the link with this code.
   case close(LinkCloseCode)
-  /// It answers the hello with an accept of this status, holding a Problem whose reason is `invalid_body`, and the
-  /// link stays open.
-  case refusedInAccept(requestID: UInt64, status: UInt16)
+  /// It answers the hello with an accept of this status, holding a Problem with this reason, and the link stays
+  /// open.
+  case refusedInAccept(requestID: UInt64, status: UInt16, reason: String)
 }

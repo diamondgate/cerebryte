@@ -46,7 +46,9 @@ private let sessionID = Data(repeating: 0xA5, count: 16)
   ] {
     #expect(error.outcome == .close(.protocolError), "\(error)")
   }
-  #expect(LinkMessageError.unknownOrigin(requestID: 9).outcome == .refusedInAccept(requestID: 9, status: 400))
+  #expect(
+    LinkMessageError.unknownOrigin(requestID: 9).outcome
+      == .refusedInAccept(requestID: 9, status: 400, reason: "invalid_body"))
   #expect(LinkCloseCode.allCases.map(\.rawValue) == [1000, 1002, 1003, 1008, 1009])
 }
 

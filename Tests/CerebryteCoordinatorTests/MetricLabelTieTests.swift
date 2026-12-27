@@ -55,6 +55,9 @@ struct MetricLabelTieTests {
       "PayloadSealRejection": everyPayloadSealRejection.map(\.reason),
       "SessionRejection": everySessionRejection.map(\.reason),
       "ModelRequestRejection": everyModelRequestRejection.map(\.reason),
+      "LinkMessageOutcome": [LinkMessageError.unknownOrigin(requestID: 1).outcome].compactMap {
+        if case .refusedInAccept(_, _, let reason) = $0 { reason } else { nil }
+      },
     ]
     for (source, tokens) in sources {
       let unmapped = Set(tokens.filter { Reason(rawValue: $0).map { $0 == .other || $0 == .none } ?? true })

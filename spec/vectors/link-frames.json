@@ -594,6 +594,7 @@
       "expect" : "refused",
       "message" : "01000000000000000700612073657373696f6e2d68656c6c6f206f626a6563742c206173207265636569766564",
       "name" : "hello-origin-0",
+      "reason" : "invalid_body",
       "request_id" : "7",
       "sent_by" : "listener",
       "status" : 400
@@ -603,6 +604,7 @@
       "expect" : "refused",
       "message" : "01000000000000000703612073657373696f6e2d68656c6c6f206f626a6563742c206173207265636569766564",
       "name" : "hello-origin-3",
+      "reason" : "invalid_body",
       "request_id" : "7",
       "sent_by" : "listener",
       "status" : 400
@@ -612,6 +614,7 @@
       "expect" : "refused",
       "message" : "010000000000000007ff612073657373696f6e2d68656c6c6f206f626a6563742c206173207265636569766564",
       "name" : "hello-origin-255",
+      "reason" : "invalid_body",
       "request_id" : "7",
       "sent_by" : "listener",
       "status" : 400
@@ -621,6 +624,7 @@
       "expect" : "refused",
       "message" : "01000000000000000803",
       "name" : "hello-origin-3-only",
+      "reason" : "invalid_body",
       "request_id" : "8",
       "sent_by" : "listener",
       "status" : 400
@@ -672,5 +676,5 @@
     "silence_limit_seconds" : 60,
     "subprotocol" : "cerebryte-link.v1"
   },
-  "description" : "Link messages (docs/spec/link.md, \"Messages\"): u8 kind || u64 request_id || payload, big-endian. Decode each case's message, its hex followed by zero_fill zero bytes when present, as sent by sent_by: only a kind 0 message reads by its sender, the dialer's being its sign-in and the listener's the sign-in's answer. A decoded case gives the message's fields, which encode back to exactly its bytes; the byte field that runs to the message's end is followed by the same zero_fill zero bytes, and the request id is a decimal string. A closed case closes the link with close_code. A refused case is a hello answered by an accept with request_id and status, holding a Problem, the link staying open. The size is checked before any of the message is read."
+  "description" : "Link messages (docs/spec/link.md, \"Messages\"): u8 kind || u64 request_id || payload, big-endian. Decode each case's message, its hex followed by zero_fill zero bytes when present, as sent by sent_by: only a kind 0 message reads by its sender, the dialer's being its sign-in and the listener's the sign-in's answer. A decoded case gives the message's fields, which encode back to exactly its bytes; the byte field that runs to the message's end is followed by the same zero_fill zero bytes, and the request id is a decimal string. A closed case closes the link with close_code. A refused case is a hello answered by an accept with request_id and status, holding a Problem with reason, the link staying open. The size is checked before any of the message is read."
 }
