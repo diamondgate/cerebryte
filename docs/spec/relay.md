@@ -18,7 +18,7 @@ A `relay-admission` record is the vault's list of the identities the relay admit
 | Lifetime | At most 86 400 seconds (24 hours) |
 | Body | Strict I-JSON `{"identities": [entry]}`, at most 1 MiB (1 048 576 bytes) |
 
-The body follows the signed-body rules of [roster.md](roster.md): I-JSON checked on the exact bytes, ASCII member names, integer numbers, no unknown member (`unknown_field`) and no missing one (`malformed_body`). `identities` holds at most 256 entries, each exactly:
+The body follows the signed-body rules of [roster.md](roster.md): I-JSON checked on the exact bytes, ASCII member names, integer numbers, no unknown member (`unknown_field`) and no missing one (`malformed_body`). `identities` holds at most 256 entries. A roster marks at most 256 identities ([roster.md](roster.md#relay)), so a current roster's projection never exceeds the limit. Each entry is exactly:
 
 | Member | Type | Rule |
 |---|---|---|

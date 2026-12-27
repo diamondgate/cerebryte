@@ -83,7 +83,7 @@ public enum RosterRejection: Error, Equatable, Sendable {
   /// "Relay"; or an identity has the id of the relay of this roster or an earlier one.
   case invalidRelay
   /// An identity's `relay` mark is empty, out of order or repeats a use, or has a use its kind may not have; or the
-  /// roster has no `relay` record for it.
+  /// roster has no `relay` record for it; or more identities carry a mark than ``RelayAdmission/maximumIdentities``.
   case invalidRelayUse
   /// No `vault_nodes` entry is an active identity, so no roster could follow this one.
   case noActiveVaultNode
@@ -568,6 +568,11 @@ public struct RosterVerifier: Sendable {
           try keys.register(key.publicKey)
         },
         isActive: identity.status == .active, expiresAt: identity.expires)
+    }
+    // Every mark counts, whatever its identity's status or expiry, so a roster's projection at any time fits an
+    // admission record, and whether the roster passes never depends on when it is checked.
+    guard document.identities.count(where: { $0.relay != nil }) <= RelayAdmission.maximumIdentities else {
+      throw .invalidRelayUse
     }
     for releaseKey in document.releaseKeys { _ = try keys.register(releaseKey.publicKey) }
     if let recoveryKey = document.recoveryKey { _ = try keys.register(recoveryKey.publicKey) }
