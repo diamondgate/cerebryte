@@ -61,11 +61,21 @@ private func coordinatorState(_ fleet: Fleet) throws -> TemporaryDirectory {
   return directory
 }
 
-/// Starts the coordinator on `directory`, its system clock the fleet's.
+/// Starts the coordinator on `directory`, its system clock the fleet's, once a coordinator stopped before has let go
+/// of the database: a stopped server can release it after its run returns.
 private func start(_ directory: TemporaryDirectory, _ fleet: Fleet) async throws -> OpenedQueue {
-  try await CoordinatorServer.openQueue(
-    stateDirectory: directory.path, clocks: .coordinator(following: fleet.clock), sleeper: ManualSleepClock(),
-    alerts: { _ in }, metrics: .forTests())
+  var opened: OpenedQueue?
+  try await eventually {
+    do {
+      opened = try await CoordinatorServer.openQueue(
+        stateDirectory: directory.path, clocks: .coordinator(following: fleet.clock),
+        sleeper: ManualSleepClock(), alerts: { _ in }, metrics: .forTests())
+      return true
+    } catch CoordinatorStartupError.storage(.alreadyOpenInThisProcess) {
+      return false
+    }
+  }
+  return try #require(opened)
 }
 
 private func application(_ opened: OpenedQueue, log: CapturedLog? = nil) throws -> some ApplicationProtocol {
@@ -90,8 +100,10 @@ private func heartbeat(by node: String, freshUntil seconds: Int64, before time: 
   let directory = try coordinatorState(fleet)
   let opened = try await start(directory, fleet)
   let marked = Fleet.start + 300
+  // Moved on before the application's sweep runs: a following guard reading the clock as it moves forward takes the
+  // move for a step.
+  fleet.clock.advance(by: 300)
   try await application(opened).testInSession { client in
-    fleet.clock.advance(by: 300)
     #expect(try await client.post("/nodes/heartbeat", try fleet.heartbeat()).status == .ok)
     fleet.clock.advance(by: -4)
     let stale = try await client.post(
@@ -139,8 +151,9 @@ private func heartbeat(by node: String, freshUntil seconds: Int64, before time: 
   let marked = Fleet.start + 300
   do {
     let opened = try await start(directory, fleet)
+    // Before the sweep runs, as in the test above.
+    fleet.clock.advance(by: 300)
     try await application(opened).test(.live) { _ in
-      fleet.clock.advance(by: 300)
       _ = try await opened.queue.heartbeat(try fleet.heartbeat())
     }
   }
