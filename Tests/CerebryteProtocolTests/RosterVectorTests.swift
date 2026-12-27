@@ -784,23 +784,29 @@ struct RosterVectorGenerator {
       document.roles = [coordinatorRole, gatewayRole]
       document.identities.append(node(["coordinator", "model-gateway"]))
     }
-    let shared = genesis(sharedRouteAndServe)
-    var development = VectorCase(
-      name: "model-route-and-serve-shared-development",
-      description: [
-        "The same node bound to coordinator and model-gateway, signed by a development key alone and verified",
-        "under it: development trust lets one identity both route and serve.",
-      ].joined(separator: " "),
-      steps: [
-        try objects.step(
-          "model-route-and-serve-shared-development",
-          try fleet.sign(
-            body: fleet.encode(shared), rosterVersion: 0, epoch: shared.epoch,
-            signers: [.identity(.developmentKey, fleet.developmentKey)]),
-          "accepted")
-      ])
-    development.trust = "development"
-    development.developmentKey = fleet.developmentKey.publicKey.rawRepresentation.base64EncodedString()
+    /// A case signed by a development key alone and verified under it.
+    func underDevelopment(
+      _ name: String, _ description: String, expect: String, _ change: (inout RosterDocument) -> Void
+    ) throws -> VectorCase {
+      let document = genesis(change)
+      var developmentCase = VectorCase(
+        name: name, description: description,
+        steps: [
+          try objects.step(
+            name,
+            try fleet.sign(
+              body: fleet.encode(document), rosterVersion: 0, epoch: document.epoch,
+              signers: [.identity(.developmentKey, fleet.developmentKey)]),
+            expect)
+        ])
+      developmentCase.trust = "development"
+      developmentCase.developmentKey = fleet.developmentKey.publicKey.rawRepresentation.base64EncodedString()
+      return developmentCase
+    }
+    func vaultNodeServes(_ document: inout RosterDocument) {
+      document.roles = [gatewayRole]
+      document.identities[0].bindings = [RoleBinding(role: "model-gateway", scope: nil, expires: nil)]
+    }
     return try [
       single(
         "model-gateway-role", "The built-in model-gateway role bound to a node.", expect: "accepted"
@@ -888,13 +894,19 @@ struct RosterVectorGenerator {
         "model-route-and-serve-shared",
         "A node bound to coordinator and model-gateway, under production trust: one identity may not route and serve.",
         expect: "route_and_serve_shared", sharedRouteAndServe),
-      development,
+      underDevelopment(
+        "model-route-and-serve-shared-development",
+        [
+          "The same node bound to coordinator and model-gateway, signed by a development key alone and verified",
+          "under it: development trust lets one identity both route and serve.",
+        ].joined(separator: " "), expect: "accepted", sharedRouteAndServe),
       single(
-        "model-vault-node-serves", "The vault node bound to model-gateway.", expect: "vault_node_serves"
-      ) {
-        $0.roles = [gatewayRole]
-        $0.identities[0].bindings = [RoleBinding(role: "model-gateway", scope: nil, expires: nil)]
-      },
+        "model-vault-node-serves", "The vault node bound to model-gateway.", expect: "vault_node_serves",
+        vaultNodeServes),
+      underDevelopment(
+        "model-vault-node-serves-development",
+        "The vault node bound to model-gateway, under development trust: a vault node never serves, whatever the trust.",
+        expect: "vault_node_serves", vaultNodeServes),
       single(
         "model-vault-node-serves-and-routes",
         [
