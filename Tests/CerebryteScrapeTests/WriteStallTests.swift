@@ -159,23 +159,22 @@ private struct Connection {
 }
 
 /// A listener's closings, counted in a registry of their own, logged to a log of their own, with an allowance of
-/// 10 s, a rate of 1,000 bytes a second and a cap of 100 s unless given others. Its start checks the kernel's
-/// `TCP_INFO` only when given what the check reads (`startup`), so that what a test pins does not rest on the kernel
-/// it runs on; the listeners' own check is ``WriteStalls/kernelTCPInfoLength``.
+/// 10 s, a rate of 1,000 bytes a second and a cap of 100 s unless given others. Its start checks whether the kernel
+/// counts the bytes acknowledged only when given what the check finds (`startup`), so that what a test pins does not
+/// rest on the kernel it runs on; the listeners' own check on Linux is ``AcknowledgmentCheck/probe(readingTCPInfo:)``.
 private struct Closings {
   let metrics = MetricRegistry(role: .coordinator, nodeID: nil, startedAt: 1_700_000_000)
   let clock = ManualClock(1_700_000_000)
   let log = CapturedLog()
   let stalls: WriteStalls
 
-  init(allowance: Int64 = 10, rate: Int64 = 1_000, cap: Int64 = 100, startup: TCPInfoLength? = nil) {
+  init(allowance: Int64 = 10, rate: Int64 = 1_000, cap: Int64 = 100, startup: AcknowledgmentCheck? = nil) {
     let log = self.log
-    var tcpInfoLength: (@Sendable () -> TCPInfoLength)?
-    if let startup { tcpInfoLength = { startup } }
+    var check: (@Sendable () -> AcknowledgmentCheck)?
+    if let startup { check = { startup } }
     stalls = WriteStalls(
       listener: .scrape, allowanceSeconds: allowance, minimumBytesPerSecond: rate, maximumWaitSeconds: cap,
-      metrics: metrics, clock: clock, logger: Logger(label: "test") { _ in log }, tcpInfoLength: tcpInfoLength
-    )
+      metrics: metrics, clock: clock, logger: Logger(label: "test") { _ in log }, acknowledgmentCheck: check)
   }
 
   var tooSlow: Double? { metrics.value(MetricCatalog.listenerWriteStallClosedTotal, ["listener": "scrape"]) }
@@ -412,17 +411,33 @@ func aWaitWhoseAcknowledgmentsCannotBeReadCanCloseAPipeliningReader(looks: Looks
   #expect(closings.unread == 1)
 }
 
-/// A listener whose start finds the kernel's `TCP_INFO` too short to reach `tcpi_bytes_acked`, or cannot read it,
-/// reads no count of bytes acknowledged for any wait: each counts the bytes the kernel took, and is counted in
-/// `listener_write_ack_unread_total`. The start logs `listener_write_ack_unavailable` once, with what it found.
+/// A listener whose start finds the kernel cannot be trusted to count the bytes acknowledged reads no count for any
+/// wait: each counts the bytes the kernel took, and is counted in `listener_write_ack_unread_total`. The start logs
+/// `listener_write_ack_unavailable` once, with why: `TCP_INFO` too short to reach `tcpi_bytes_acked`, a call that
+/// failed, a wait that outlasted the check's bound, or a count short of the bytes the check sent and its peer read,
+/// as a stack that never sets it reports.
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
-    (TCPInfoLength.returned(104), ["tcp_info_length": "104"] as Logger.Metadata),
-    (TCPInfoLength.failed(errno: 22), ["errno": "22"] as Logger.Metadata),
+    (
+      AcknowledgmentCheck.shortTCPInfo(length: 104),
+      ["reason": "tcp_info_short", "tcp_info_length": "104"] as Logger.Metadata
+    ),
+    (
+      AcknowledgmentCheck.failed(call: .socket, errno: 22),
+      ["reason": "call_failed", "call": "socket", "errno": "22"] as Logger.Metadata
+    ),
+    (
+      AcknowledgmentCheck.timedOut(call: .connect),
+      ["reason": "timed_out", "call": "connect"] as Logger.Metadata
+    ),
+    (
+      AcknowledgmentCheck.acknowledgedShort(acknowledged: 0, sent: 65_536),
+      ["reason": "acknowledged_short", "acknowledged": "0", "sent": "65536"] as Logger.Metadata
+    ),
   ])
 func aStartThatCannotReadTheKernelsAcknowledgmentsCountsTheBytesTaken(
-  startup: TCPInfoLength, found: Logger.Metadata
+  startup: AcknowledgmentCheck, found: Logger.Metadata
 ) throws {
   let closings = Closings(startup: startup)
   #expect(
@@ -444,17 +459,43 @@ func aStartThatCannotReadTheKernelsAcknowledgmentsCountsTheBytesTaken(
   #expect(closings.log.lines("listener_write_ack_unavailable").count == 1)
 }
 
-/// The start's check passes once `TCP_INFO` returns the 128 bytes through `tcpi_bytes_acked`, and not one fewer,
-/// and logs nothing. A failed call does not pass.
+/// A start whose check passes logs nothing, and its waits read the bytes acknowledged: a client acknowledging none of
+/// the 18,000 bytes its kernel took is closed at the first look past the 10 s allowance.
+@Test(.timeLimit(.minutes(1))) func aStartWhoseCheckPassesReadsTheKernelsAcknowledgments() throws {
+  let closings = Closings(startup: .available)
+  #expect(closings.log.lines("listener_write_ack_unavailable").isEmpty)
+  let connection = try Connection(stalls: closings.stalls)
+  connection.kernel.acknowledged = 0
+  connection.socket.room = 18_000
+  connection.answer(20_000)
+  #expect(connection.kernel.reads.count == 1)
+  connection.at(.seconds(11) - .nanoseconds(1))
+  #expect(connection.isOpen)
+  connection.at(.seconds(11))
+  #expect(connection.socket.closes == [.all])
+  #expect(closings.unread == nil)
+}
+
+/// The start's check reads `TCP_INFO` as far as `tcpi_bytes_acked`, the 128 bytes to its end, and not one fewer.
 @Test(.timeLimit(.minutes(1))) func theStartsCheckNeedsTCPInfoThroughTheBytesAcknowledged() {
   #expect(AcknowledgmentCheck.tcpInfoBytesNeeded == 128)
-  #expect(AcknowledgmentCheck(.returned(128)) == .available)
-  #expect(AcknowledgmentCheck(.returned(280)) == .available)
-  #expect(AcknowledgmentCheck(.returned(127)) == .shortTCPInfo(length: 127))
-  #expect(AcknowledgmentCheck(.returned(0)) == .shortTCPInfo(length: 0))
-  #expect(AcknowledgmentCheck(.failed(errno: 22)) == .failed(errno: 22))
-  let closings = Closings(startup: .returned(128))
-  #expect(closings.log.lines("listener_write_ack_unavailable").isEmpty)
+  #expect(AcknowledgmentCheck.reachesBytesAcknowledged(tcpInfoLength: 128))
+  #expect(AcknowledgmentCheck.reachesBytesAcknowledged(tcpInfoLength: 280))
+  #expect(!AcknowledgmentCheck.reachesBytesAcknowledged(tcpInfoLength: 127))
+  #expect(!AcknowledgmentCheck.reachesBytesAcknowledged(tcpInfoLength: 0))
+}
+
+/// The start's check passes once the kernel counts every byte it sent, 64 KiB, as acknowledged, and not one fewer.
+@Test(.timeLimit(.minutes(1))) func theStartsCheckNeedsEveryByteItSentAcknowledged() {
+  #expect(AcknowledgmentCheck.probeBytes == 64 << 10)
+  #expect(AcknowledgmentCheck.probeBound == .seconds(1))
+  #expect(AcknowledgmentCheck(acknowledged: 65_536, sent: 65_536) == .available)
+  #expect(AcknowledgmentCheck(acknowledged: 65_537, sent: 65_536) == .available)
+  #expect(
+    AcknowledgmentCheck(acknowledged: 65_535, sent: 65_536)
+      == .acknowledgedShort(acknowledged: 65_535, sent: 65_536))
+  #expect(
+    AcknowledgmentCheck(acknowledged: 0, sent: 65_536) == .acknowledgedShort(acknowledged: 0, sent: 65_536))
 }
 
 /// On macOS the bytes acknowledged are those the kernel took less those its send buffer still holds, `SO_NWRITE`:
@@ -470,10 +511,31 @@ func aStartThatCannotReadTheKernelsAcknowledgmentsCountsTheBytesTaken(
 }
 
 #if os(Linux)
-  /// The kernel the tests run on returns `TCP_INFO` through `tcpi_bytes_acked`, read as the type the listener reads.
-  @Test(.timeLimit(.minutes(1))) func thisKernelsTCPInfoReachesTheBytesAcknowledged() {
+  /// The kernel the tests run on counts the bytes it sent on a loopback connection as its peer acknowledges them,
+  /// read through `TCP_INFO` as the type the listener reads.
+  @Test(.timeLimit(.minutes(1))) func thisKernelCountsTheBytesAcknowledged() {
     #expect(MemoryLayout<TCPInfoPrefix>.size == AcknowledgmentCheck.tcpInfoBytesNeeded)
-    #expect(AcknowledgmentCheck(WriteStalls.kernelTCPInfoLength()) == .available)
+    #expect(AcknowledgmentCheck.probe() == .available)
+  }
+
+  /// A kernel that never counts a byte acknowledged, as a stack that leaves `tcpi_bytes_acked` unset, fails the check
+  /// once its bound has passed, and not much later: the listener's start waits no longer.
+  @Test(.timeLimit(.minutes(1))) func aKernelThatCountsNoneAcknowledgedFailsTheCheckAtItsBound() {
+    let started = ContinuousClock.now
+    let check = AcknowledgmentCheck.probe { _ in .read(length: 128, acknowledged: 0) }
+    let took = ContinuousClock.now - started
+    #expect(check == .acknowledgedShort(acknowledged: 0, sent: AcknowledgmentCheck.probeBytes))
+    #expect(took >= AcknowledgmentCheck.probeBound)
+    #expect(took < AcknowledgmentCheck.probeBound + .seconds(2))
+  }
+
+  /// A `TCP_INFO` too short to reach `tcpi_bytes_acked`, or one that cannot be read, fails the check at once.
+  @Test(.timeLimit(.minutes(1))) func aTCPInfoThatCannotReachTheBytesAcknowledgedFailsTheCheck() {
+    let started = ContinuousClock.now
+    #expect(
+      AcknowledgmentCheck.probe { _ in .read(length: 104, acknowledged: 0) } == .shortTCPInfo(length: 104))
+    #expect(AcknowledgmentCheck.probe { _ in .failed(errno: 22) } == .failed(call: .getsockopt, errno: 22))
+    #expect(ContinuousClock.now - started < AcknowledgmentCheck.probeBound)
   }
 #endif
 

@@ -8,8 +8,6 @@ import Synchronization
 
 #if canImport(Darwin)
   import Darwin
-#elseif canImport(Glibc)
-  import Glibc
 #endif
 
 /// A listener's connections, set up and served as `base` sets them up and serves them, each with its bounds on how
@@ -252,10 +250,10 @@ final class WriteStallBound: ChannelOutboundHandler, RemovableChannelHandler {
 /// One listener's bounds on delivering its answers, its connections whose answers wait, and the connections it closed
 /// for either bound: each counted, and logged at most once per window for each bound.
 ///
-/// As it is made, before its listener accepts, it checks on Linux that the kernel's `TCP_INFO` reaches
-/// `tcpi_bytes_acked` (``AcknowledgmentCheck``). The length the kernel returns depends on the kernel, not the socket,
-/// so one check holds for every connection. When it does not, the listener reads no count of bytes acknowledged: it
-/// logs `listener_write_ack_unavailable` once, and every wait counts the bytes the kernel took.
+/// As it is made, before its listener listens, it checks on Linux that the kernel counts the bytes acknowledged, on
+/// a loopback connection of its own (``AcknowledgmentCheck/probe(readingTCPInfo:)``). When it does not, the listener
+/// reads no count of bytes acknowledged: it logs `listener_write_ack_unavailable` once, with why, and every wait
+/// counts the bytes the kernel took.
 public final class WriteStalls: Sendable {
   /// Seconds between two `listener_write_stall` lines of one listener, two `listener_write_wait` lines, or two
   /// `listener_write_ack_unread` lines; the events between are counted.
@@ -287,16 +285,16 @@ public final class WriteStalls: Sendable {
     self.init(
       listener: listener, allowanceSeconds: allowanceSeconds, minimumBytesPerSecond: minimumBytesPerSecond,
       maximumWaitSeconds: maximumWaitSeconds, metrics: metrics, clock: clock, logger: logger,
-      tcpInfoLength: Self.startupCheck)
+      acknowledgmentCheck: Self.startupCheck)
   }
 
   /// - Parameters:
-  ///   - tcpInfoLength: what the start's check reads of the kernel's `TCP_INFO`; nil where there is none to make, as
-  ///     on macOS, which reads its send buffer at each look instead.
+  ///   - acknowledgmentCheck: the start's check of whether the kernel counts the bytes acknowledged; nil where there
+  ///     is none to make, as on macOS, which reads its send buffer at each look instead.
   init(
     listener: ListenerLabel, allowanceSeconds: Int64, minimumBytesPerSecond: Int64, maximumWaitSeconds: Int64,
     metrics: MetricRegistry, clock: any WallClock, logger: Logger,
-    tcpInfoLength: (@Sendable () -> TCPInfoLength)?
+    acknowledgmentCheck: (@Sendable () -> AcknowledgmentCheck)?
   ) {
     self.listener = listener
     self.allowanceSeconds = allowanceSeconds
@@ -305,7 +303,7 @@ public final class WriteStalls: Sendable {
     self.metrics = metrics
     self.clock = clock
     self.logger = logger
-    let check = tcpInfoLength.map { AcknowledgmentCheck($0()) } ?? .available
+    let check = acknowledgmentCheck?() ?? .available
     readsAcknowledgments = check == .available
     metrics.set(MetricCatalog.listenerConnectionsWaiting, to: 0, labels: [LabelValue(listener)])
     if var found = check.found {
@@ -315,24 +313,9 @@ public final class WriteStalls: Sendable {
   }
 
   #if os(Linux)
-    static let startupCheck: (@Sendable () -> TCPInfoLength)? = { kernelTCPInfoLength() }
-
-    /// The length the kernel returns for `TCP_INFO` asked for the bytes through `tcpi_bytes_acked`, on a fresh TCP
-    /// socket that is never connected, or the errno of the call that failed. The socket is closed on every path.
-    static func kernelTCPInfoLength() -> TCPInfoLength {
-      let descriptor = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
-      guard descriptor >= 0 else { return .failed(errno: errno) }
-      defer { close(descriptor) }
-      var info = [UInt8](repeating: 0, count: AcknowledgmentCheck.tcpInfoBytesNeeded)
-      var length = socklen_t(info.count)
-      let result = info.withUnsafeMutableBytes {
-        getsockopt(descriptor, CInt(IPPROTO_TCP), TCP_INFO, $0.baseAddress, &length)
-      }
-      guard result == 0 else { return .failed(errno: errno) }
-      return .returned(Int(length))
-    }
+    static let startupCheck: (@Sendable () -> AcknowledgmentCheck)? = { AcknowledgmentCheck.probe() }
   #else
-    static let startupCheck: (@Sendable () -> TCPInfoLength)? = nil
+    static let startupCheck: (@Sendable () -> AcknowledgmentCheck)? = nil
   #endif
 
   func waitBegan() { changeWaiting(by: 1) }
@@ -384,49 +367,6 @@ public final class WriteStalls: Sendable {
     return window.withLock { $0.admit(listener.rawValue, at: now) }
   }
 }
-
-/// What a listener's start reads of the kernel's `TCP_INFO`: the length it returned, or the errno of the call that
-/// failed.
-enum TCPInfoLength: Equatable, Sendable {
-  case returned(Int)
-  case failed(errno: Int32)
-}
-
-/// What a listener's start found of whether the kernel can say how many bytes of a connection its client has
-/// acknowledged: on Linux, whether `TCP_INFO` reaches `tcpi_bytes_acked`.
-enum AcknowledgmentCheck: Equatable, Sendable {
-  case available
-  /// `TCP_INFO` returned fewer bytes than reach the end of `tcpi_bytes_acked`.
-  case shortTCPInfo(length: Int)
-  case failed(errno: Int32)
-
-  /// The bytes of the kernel's `struct tcp_info` through `tcpi_bytes_acked`, a `__u64` at byte 120
-  /// (include/uapi/linux/tcp.h).
-  static let tcpInfoBytesNeeded = 128
-
-  init(_ length: TCPInfoLength) {
-    switch length {
-    case .returned(let length) where length >= Self.tcpInfoBytesNeeded: self = .available
-    case .returned(let length): self = .shortTCPInfo(length: length)
-    case .failed(let errno): self = .failed(errno: errno)
-    }
-  }
-
-  /// What it found, for the line it is logged with; nil when the count is available.
-  var found: Logger.Metadata? {
-    switch self {
-    case .available: nil
-    case .shortTCPInfo(let length): ["tcp_info_length": "\(length)"]
-    case .failed(let errno): ["errno": "\(errno)"]
-    }
-  }
-}
-
-#if os(Linux)
-  /// The kernel's `struct tcp_info` through `tcpi_bytes_acked`, its 16th 64-bit word (include/uapi/linux/tcp.h).
-  /// Glibc's `tcp_info` stops before it.
-  typealias TCPInfoPrefix = InlineArray<16, UInt64>
-#endif
 
 /// A listener's cap on how long its answers may wait that is shorter than the largest answer takes at its rate after
 /// its allowance: it would close a client that reads at the rate. `serve`, and a worker with a scrape listener,
