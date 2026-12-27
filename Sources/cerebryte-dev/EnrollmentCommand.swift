@@ -193,7 +193,10 @@ struct EnrollmentCommand: ParsableCommand {
         print("No request is pending.")
         return
       }
-      print(pending.map(Self.describe).joined(separator: "\n\n"))
+      let head = try DevelopmentFleet.withAuthority(fleetDirectory: fleet.dir, clock: clock) {
+        $0.head.document
+      }
+      print(pending.map { Self.describe($0, under: head) }.joined(separator: "\n\n"))
     }
 
     /// A refusal, with the id its token was issued for when the request names a token the ledger holds: a request
@@ -206,8 +209,11 @@ struct EnrollmentCommand: ParsableCommand {
       return "Refused:  \(request) (\(refused.reason)\(token))"
     }
 
-    static func describe(_ pending: PendingApproval) -> String {
+    /// `pending` as the operator approves it under `head`, with the relay marks the identity would carry from the
+    /// one it supersedes, which approval reads from the head again.
+    static func describe(_ pending: PendingApproval, under head: RosterDocument) -> String {
       let claim = pending.claim
+      let relay = pending.grant.relayMarks(carriedIn: head)
       let caps =
         pending.grant.capacityCaps.map {
           "memory \($0.memoryBytes.map(String.init) ?? "none") bytes, "
@@ -220,6 +226,7 @@ struct EnrollmentCommand: ParsableCommand {
         "  Labels:       \(pending.grant.labels.isEmpty ? "none" : pending.grant.labels.joined(separator: ", "))",
         "  Roles:        \(pending.grant.bindings.map(\.role).joined(separator: ", "))",
         "  Caps:         \(caps)",
+        "  Relay:        \(EnrollmentCommand.describe(relay ?? []))",
         "  Identity key: \(protection(claim.identityKey))",
       ]
       if let presence = claim.presenceKey { lines.append("  Presence key: \(protection(presence))") }
@@ -275,15 +282,21 @@ struct EnrollmentCommand: ParsableCommand {
           return typed
         }, clock: UnguardedSystemClock())
       if approved.resumed { printNote("Finished the approval an earlier run decided.") }
-      print(
-        """
-        Roster:     \(approved.roster) (version \(approved.rosterVersion))
-        Checkpoint: \(approved.checkpoint)
-        Response:   \(approved.response)
-        """)
-      if let record = approved.relayAdmission { print("Relay admission: \(record)") }
+      print(Self.describe(approved))
       guard let coordinator = try sending.target() else { return }
       try await Self.publish(approved, fleetDirectory: fleet.dir, to: coordinator)
+    }
+
+    /// What `approved` wrote, by path, and the relay marks the identity carries in its roster.
+    static func describe(_ approved: DevelopmentFleet.Approved) -> String {
+      var lines = [
+        "Roster:     \(approved.roster) (version \(approved.rosterVersion))",
+        "Checkpoint: \(approved.checkpoint)",
+        "Response:   \(approved.response)",
+        "Relay:      \(EnrollmentCommand.describe(approved.relay))",
+      ]
+      if let record = approved.relayAdmission { lines.append("Relay admission: \(record)") }
+      return lines.joined(separator: "\n")
     }
 
     /// Publishes what `approved` wrote, in order: the roster, its checkpoint, the response, then the roster's relay
@@ -329,6 +342,13 @@ struct EnrollmentCommand: ParsableCommand {
         fleetDirectory: fleet.dir, requestID: requestID, clock: UnguardedSystemClock())
       print("Denied \(requestID.uuidString.lowercased()).")
     }
+  }
+}
+
+extension EnrollmentCommand {
+  /// Relay marks as the screens show them: the uses, or `none`.
+  static func describe(_ marks: [RelayUse]) -> String {
+    marks.isEmpty ? "none" : marks.map(\.rawValue).joined(separator: ", ")
   }
 }
 

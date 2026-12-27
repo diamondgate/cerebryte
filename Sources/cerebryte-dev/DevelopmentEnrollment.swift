@@ -230,7 +230,16 @@ extension DevelopmentFleet {
   ) throws -> IssuedToken {
     try withAuthority(fleetDirectory: fleetDirectory, clock: clock) { restored in
       let prekey = try currentPrekey(restored)
-      let bundle = try restored.authority.issue(grant, addressHint: addressHint, chain: restored.chain)
+      let bundle: EnrollmentBundle
+      do {
+        bundle = try restored.authority.issue(grant, addressHint: addressHint, chain: restored.chain)
+      } catch EnrollmentAuthorityError.invalidGrant {
+        let unheld = grant.relayMarksItCannotHold(carriedIn: restored.head.document)
+        guard let superseded = grant.supersedes, !unheld.isEmpty else {
+          throw EnrollmentAuthorityError.invalidGrant
+        }
+        throw DevelopmentFleetError.relayMarksNotHeld(superseded: superseded, marks: unheld.map(\.rawValue))
+      }
       try restored.storeLedger()
       let tokenID = bundle.token.id.uuidString.lowercased()
       let announced = try restored.authority.announce(bundle.token.id, current: restored.head)
@@ -346,6 +355,9 @@ extension DevelopmentFleet {
     let rosterVersion: UInt64
     /// Whether this run finished an approval an earlier run decided.
     let resumed: Bool
+    /// The relay marks the roster gives the identity approved: those of the identity it supersedes, if any. Set
+    /// only by ``DevelopmentFleet/approve(fleetDirectory:requestID:typedWords:clock:)``.
+    var relay: [RelayUse] = []
   }
 
   /// An approval decided and not yet wholly written: everything it writes, kept whole in `enrollment-approval.json`
@@ -363,6 +375,12 @@ extension DevelopmentFleet {
     let ledger: Data
     /// The record's `request_approved` line.
     let record: [String: String]
+
+    /// The relay marks the decided roster gives the identity the record names.
+    func relayMarks() throws -> [RelayUse] {
+      let document = try StrictJSONBody.decode(RosterDocument.self, from: SignedObject(parsing: roster).body)
+      return document.identities.first { $0.id == record["id"] }?.relay ?? []
+    }
 
     func paths(in fleetDirectory: String, resumed: Bool) -> Approved {
       approvedPaths(
@@ -417,7 +435,9 @@ extension DevelopmentFleet {
         resumed = false
       }
       for step in approvalSteps(decided, in: fleetDirectory, resumed: resumed) { try step() }
-      return decided.paths(in: fleetDirectory, resumed: resumed)
+      var approved = decided.paths(in: fleetDirectory, resumed: resumed)
+      approved.relay = try decided.relayMarks()
+      return approved
     }
   }
 
