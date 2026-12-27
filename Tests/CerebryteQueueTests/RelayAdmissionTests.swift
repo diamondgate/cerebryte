@@ -647,6 +647,19 @@ func aStoredRecordThatFailsAtStartIsDroppedAndRaised(change: StoredRowChange) as
   #expect(harness.alerts.all == [.relayAdmissionStale(rosterVersion: 3, heldExpiresAt: nil)])
 }
 
+/// A clock set back during the wait restarts it from the time the clock shows now, so the wait is never over before
+/// it began: the alert is raised only once the clock tolerance has passed again.
+@Test(.timeLimit(.minutes(1))) func aClockSetBackDuringTheWaitRestartsIt() async throws {
+  let (harness, _) = try await relayHarness()
+  try await harness.sweep(after: 60)
+  try await harness.sweep(after: -100)
+  #expect(harness.alerts.all.isEmpty)
+  try await harness.sweep(after: 120)
+  #expect(harness.alerts.all.isEmpty)
+  try await harness.sweep(after: 1)
+  #expect(harness.alerts.all == [.relayAdmissionStale(rosterVersion: 2, heldExpiresAt: nil)])
+}
+
 /// A roster naming no relay awaits no record: the wait runs from the first roster adopted that names one.
 @Test(.timeLimit(.minutes(1))) func theWaitRunsFromTheFirstRosterNamingARelay() async throws {
   let harness = try Harness(published: false)
