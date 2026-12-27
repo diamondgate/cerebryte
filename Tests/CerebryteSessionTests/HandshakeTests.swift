@@ -767,7 +767,7 @@ private func replacing(_ old: Data, with new: Data, in data: Data) throws -> Dat
 /// A session with a model gateway: the hello and the finish are addressed to the gateway's roster id, and the
 /// initiator requires `node.model.serve` of the accept's signer. The coordinator's own sessions are as before.
 @Test(.timeLimit(.minutes(1))) func aModelSessionIsAddressedToItsGatewayAndOpens() throws {
-  let fleet = try SessionFleet()
+  let fleet = try SessionFleet(serving: true)
   let initiator = try fleet.initiator(to: SessionFleet.gateway, for: .model)
   #expect(initiator.service == .model)
   let hello = try SignedObject(parsing: initiator.hello)
@@ -789,7 +789,7 @@ private func replacing(_ old: Data, with new: Data, in data: Data) throws -> Dat
 
 /// The service is the coordinator unless named, on both sides.
 @Test(.timeLimit(.minutes(1))) func theServiceIsTheCoordinatorUnlessNamed() throws {
-  let fleet = try SessionFleet()
+  let fleet = try SessionFleet(serving: true)
   let initiator = try fleet.initiator()
   #expect(initiator.service == .coordinator)
   #expect(try SignedObject(parsing: initiator.hello).header.audience == SessionHandshake.audience)
@@ -802,7 +802,7 @@ private func replacing(_ old: Data, with new: Data, in data: Data) throws -> Dat
 /// For the model service, a node that does not hold `node.model.serve` is refused even when it routes; for the
 /// coordinator, a gateway is refused, as it does not hold `node.route`.
 @Test(.timeLimit(.minutes(1))) func anAcceptByANodeWithoutTheServicesPermissionIsRefused() throws {
-  let fleet = try SessionFleet()
+  let fleet = try SessionFleet(serving: true)
   for node in [SessionFleet.worker, SessionFleet.responder] {
     let initiator = try fleet.initiator(to: node, for: .model)
     let pending = try fleet.responder(as: node, service: .model).accept(initiator.hello)
@@ -816,7 +816,7 @@ private func replacing(_ old: Data, with new: Data, in data: Data) throws -> Dat
 /// Each responder answers the audience of its own service alone: a coordinator's hello is refused at a gateway, a
 /// gateway's at the coordinator and at another gateway.
 @Test(.timeLimit(.minutes(1))) func aResponderTakesOnlyItsServicesAudience() throws {
-  let fleet = try SessionFleet()
+  let fleet = try SessionFleet(serving: true)
   let toCoordinator = try fleet.initiator(to: SessionFleet.gateway)
   #expect(throws: SessionRejection.object(.wrongAudience)) {
     try fleet.responder(as: SessionFleet.gateway, service: .model).accept(toCoordinator.hello)
@@ -834,7 +834,7 @@ private func replacing(_ old: Data, with new: Data, in data: Data) throws -> Dat
 /// A routed pending session takes only a finish addressed to its gateway, and the coordinator's only one addressed
 /// to `coordinator`.
 @Test(.timeLimit(.minutes(1))) func aFinishAddressedToAnotherServiceIsRefused() throws {
-  let fleet = try SessionFleet()
+  let fleet = try SessionFleet(serving: true)
   let cases: [(ResponderService, responder: String, wrong: String)] = [
     (.model, SessionFleet.gateway, SessionHandshake.audience),
     (.coordinator, SessionFleet.responder, SessionFleet.gateway),
@@ -856,7 +856,7 @@ private func replacing(_ old: Data, with new: Data, in data: Data) throws -> Dat
 /// development trust, where one node may hold both `node.route` and `node.model.serve`, such a node could otherwise
 /// pass the accept's checks.
 @Test(.timeLimit(.minutes(1))) func aRoutedServiceIsRefusedWithAResponderNamedCoordinator() throws {
-  let fleet = try SessionFleet()
+  let fleet = try SessionFleet(serving: true)
   #expect(fleet.fleet.trust == .development)
   for service in RoutedService.allCases.map(\.service) {
     #expect(throws: SessionRejection.responderNotServing) {

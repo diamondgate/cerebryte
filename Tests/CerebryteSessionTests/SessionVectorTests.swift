@@ -67,6 +67,7 @@ import Testing
     SessionVectorCase("d", "", .finish, responder: SessionFleet.gateway, []),
     SessionVectorCase("e", "", .hello, accept: "routed-accept", []),
     SessionVectorCase("f", "", .requests, accept: "routed-accept", []),
+    SessionVectorCase("j", "", .responses, roster: "roster-3", []),
   ]
   for vectorCase in refused {
     #expect(throws: VectorError.self, "\(vectorCase.name)") { try vectorCase.checkedService() }
@@ -184,11 +185,15 @@ struct SessionVectorCase: Codable {
   var responder: String?
   /// The service the steps are checked for, a ``ResponderService`` raw value: `coordinator` when absent.
   var service: String?
+  /// For `hello`, `accept` and `finish` cases, a roster accepted after the file's, which is then both parties'
+  /// roster for the case.
+  var roster: String?
   var steps: [SessionVectorStep]
 
   init(
     _ name: String, _ description: String, _ side: Side, hello: String? = nil, accept: String? = nil,
-    responder: String? = nil, service: ResponderService? = nil, _ steps: [SessionVectorStep]
+    responder: String? = nil, service: ResponderService? = nil, roster: String? = nil,
+    _ steps: [SessionVectorStep]
   ) {
     self.name = name
     self.description = description
@@ -197,6 +202,7 @@ struct SessionVectorCase: Codable {
     self.accept = accept
     self.responder = responder
     self.service = service?.rawValue
+    self.roster = roster
     self.steps = steps
   }
 
@@ -206,6 +212,7 @@ struct SessionVectorCase: Codable {
   func checkedService() throws -> ResponderService {
     let unread = [
       ("service", service != nil && [.requests, .responses].contains(side)),
+      ("roster", roster != nil && [.requests, .responses].contains(side)),
       ("responder", responder != nil && side != .hello), ("accept", accept != nil && side != .finish),
     ].filter(\.1).map(\.0)
     guard unread.isEmpty else { throw VectorError(description: "\(name): \(side) case names \(unread)") }
@@ -309,8 +316,8 @@ extension SessionVectorFile {
       seedRepresentation: decodeBase64(krSeed, "accept seed"), publicKey: nil)
   }
 
-  /// Both parties' roster: the rosters accepted in order under development trust.
-  func roster() throws -> VerifiedRoster {
+  /// Both parties' roster: the rosters accepted in order under development trust, then `extra` if given.
+  func roster(adding extra: String? = nil) throws -> VerifiedRoster {
     let verifier = RosterVerifier(
       fleetID: fleetID, audiences: [RosterVerifier.audience],
       trust: .insecureDevelopment(
@@ -320,7 +327,7 @@ extension SessionVectorFile {
       // A fixed engine version, so that the vectors do not depend on the version of the engine checking them.
       engineVersion: try #require(SemanticVersion("0.1.1")))
     var current: VerifiedRoster?
-    for name in rosters {
+    for name in rosters + [extra].compactMap({ $0 }) {
       current = try verifier.verify(
         try object(name), current: current, highestEpochSeen: current?.document.epoch ?? 0)
     }
@@ -329,10 +336,12 @@ extension SessionVectorFile {
   }
 
   func mismatches() throws -> [String] {
-    let parties = try roster()
+    var parties = [String?: VerifiedRoster]()
     var found: [String] = []
     for vectorCase in cases {
-      let outcomes = try results(of: vectorCase, under: parties)
+      let roster = try parties[vectorCase.roster] ?? roster(adding: vectorCase.roster)
+      parties[vectorCase.roster] = roster
+      let outcomes = try results(of: vectorCase, under: roster)
       for (index, (step, result)) in zip(vectorCase.steps, outcomes).enumerated() where step != result {
         found.append("\(vectorCase.name) step \(index): expected \(step.expect), got \(result.expect)")
       }
@@ -712,21 +721,26 @@ struct SessionVectorGenerator {
   ]
 
   let fleet: SessionFleet
+  /// The fleet of the routed cases, at roster 3.
+  let servingFleet: SessionFleet
   let ki: XWingMLKEM768X25519.PrivateKey
   let kr: XWingMLKEM768X25519.PrivateKey
 
   init() throws {
     fleet = try SessionFleet()
+    servingFleet = try SessionFleet(serving: true)
     ki = try XWingMLKEM768X25519.PrivateKey.generate()
     kr = try XWingMLKEM768X25519.PrivateKey.generate()
   }
 
   private var now: Int64 { fleet.clock.unixSeconds }
 
-  /// A hello by the initiator to `responder` for `service` with Ki.
-  private func hello(to responder: String, for service: ResponderService = .coordinator) throws
-    -> SessionInitiator
-  {
+  /// A hello by the initiator to `responder` for `service` with Ki, under the roster of `fleet`, the base fleet's
+  /// unless given.
+  private func hello(
+    to responder: String, for service: ResponderService = .coordinator, in fleet: SessionFleet? = nil
+  ) throws -> SessionInitiator {
+    let fleet = fleet ?? self.fleet
     let identity = fleet.identity(SessionFleet.initiator)
     let object = try identity.sign(
       .sessionHello,
@@ -1094,7 +1108,8 @@ struct SessionVectorGenerator {
         "the accept's signer instead of node.route. A hello case's responder, when given, is the roster id of the",
         "responder that checks its steps in place of the file's responder. A finish case's hello and accept, when",
         "given, are those of its pending session in place of the handshake's; its accept was made with the key",
-        "whose seed is kr_seed too. Request and response cases name none of these.",
+        "whose seed is kr_seed too. A case's roster, when given, is accepted after the file's rosters and is then",
+        "both parties' roster for the case. Request and response cases name none of these.",
         "Signing and encapsulation are randomized, so check an implementation by",
         "verifying and opening these, never by comparing what it makes; the info strings, hashes and message",
         "encodings are deterministic and given in hex. Keys are throwaway; only the X-Wing seeds are included.",
@@ -1444,13 +1459,19 @@ struct SessionVectorGenerator {
     return cases
   }
 
-  /// Sessions with a model gateway, linux-1, which roster 2 binds to `model-gateway`: after every other case, so that
-  /// the file's earlier cases stay as they were.
+  /// Sessions with a model gateway, linux-1, which roster 3 binds to `model-gateway`, each under roster 3: after every
+  /// other case, so that the file's earlier cases and rosters stay as they were.
   private func routedCases(
     _ add: (String, Data) -> String, hello helloName: String, initiator: SessionInitiator,
     pending: PendingSession
   ) throws -> [SessionVectorCase] {
     let gateway = SessionFleet.gateway
+    let fleet = servingFleet
+    let roster = add("roster-3", fleet.roster.encoded)
+    func hello(to responder: String, for service: ResponderService = .coordinator) throws -> SessionInitiator
+    {
+      try self.hello(to: responder, for: service, in: fleet)
+    }
     func helloSigned(_ name: String, naming responder: String, audience: String) throws -> String {
       add(
         name,
@@ -1593,7 +1614,11 @@ struct SessionVectorGenerator {
               "finish-to-a-gateway-audience", answering: pending.accept, to: initiator, audience: gateway),
             "wrong_audience")
         ]),
-    ]
+    ].map { routedCase in
+      var routedCase = routedCase
+      routedCase.roster = roster
+      return routedCase
+    }
   }
 
   /// How the vectors describe a spelling that is not canonical base64.

@@ -6,15 +6,16 @@ import Foundation
 @testable import CerebryteSession
 
 /// The test fleet at roster version 2, which adds a `router` role granting `node.route` and binds it to
-/// ``responder``, a node, writes out the built-in `model-gateway` role and binds it alone to ``gateway``, and suspends
-/// ``suspended``. ``initiator`` is the operator's laptop. The responder also has a presence key,
-/// ``responderPresenceKey``, so that a presence signature by it verifies.
+/// ``responder``, a node, and suspends ``suspended``. ``initiator`` is the operator's laptop. The
+/// responder also has a presence key, ``responderPresenceKey``, so that a presence signature by it verifies. A
+/// serving fleet is at roster version 3 instead, which also writes out the built-in `model-gateway` role and binds it
+/// alone to ``gateway``.
 struct SessionFleet {
   static let initiator = Fleet.laptop
   static let responder = Fleet.otherMac
   /// A node without `node.route` or `node.model.serve`.
   static let worker = Fleet.mac
-  /// A node holding `node.model.serve`, a model gateway, without `node.route`.
+  /// In a serving fleet, a node holding `node.model.serve`, a model gateway, without `node.route`.
   static let gateway = Fleet.linux
   /// An identity whose roster entry is suspended, so what it signs is `signer_not_active`.
   static let suspended = Fleet.otherAgent
@@ -39,15 +40,6 @@ struct SessionFleet {
         RosterRole(
           name: "router", builtin: false,
           grants: [Grant(permission: "node.route", scope: GrantScope(), condition: .none)]))
-      document.roles.append(
-        RosterRole(
-          name: "model-gateway", builtin: true,
-          grants: ["node.model.serve", "node.heartbeat", "roster.read"].map {
-            Grant(permission: $0, scope: GrantScope(), condition: .none)
-          }))
-      for index in document.identities.indices where document.identities[index].id == gateway {
-        document.identities[index].bindings = [RoleBinding(role: "model-gateway", scope: nil, expires: nil)]
-      }
       for index in document.identities.indices where document.identities[index].id == responder {
         document.identities[index].bindings.append(RoleBinding(role: "router", scope: nil, expires: nil))
         document.identities[index].presenceKey = RosterPublicKey(
@@ -60,9 +52,24 @@ struct SessionFleet {
     }
   }
 
-  init() throws {
+  private static let servingRoster = Result {
+    try Fleet().successor(of: routingRoster.get()) { document in
+      document.roles.append(
+        RosterRole(
+          name: "model-gateway", builtin: true,
+          grants: ["node.model.serve", "node.heartbeat", "roster.read"].map {
+            Grant(permission: $0, scope: GrantScope(), condition: .none)
+          }))
+      for index in document.identities.indices where document.identities[index].id == gateway {
+        document.identities[index].bindings = [RoleBinding(role: "model-gateway", scope: nil, expires: nil)]
+      }
+    }
+  }
+
+  /// - Parameter serving: whether the fleet is at roster version 3, with ``gateway`` serving.
+  init(serving: Bool = false) throws {
     fleet = try Fleet()
-    roster = try Self.routingRoster.get()
+    roster = try (serving ? Self.servingRoster : Self.routingRoster).get()
   }
 
   func identity(_ id: String) -> SessionIdentity { SessionIdentity(id: id, key: fleet.key(id)) }
