@@ -167,13 +167,15 @@ struct AuthzGuardTests {
     #expect(heartbeat.authz?["also_requires"] as? [String] == ["node.jobs.run"])
   }
 
-  /// `node.route` carries ciphertext and authorizes nothing (docs/permissions.md): no operation is allowed because
-  /// of who routed it, so none names it.
-  @Test(.timeLimit(.minutes(1))) func noOperationRestsOnRouting() {
+  /// `node.route` carries ciphertext and `node.model.serve` answers model requests, and neither authorizes anything
+  /// (docs/permissions.md): no operation is allowed because of who routed or served it, so none names either.
+  @Test(.timeLimit(.minutes(1))) func noOperationRestsOnRoutingOrServing() {
     for op in operations {
-      #expect(op.authz?["permission"] as? String != "node.route", "\(op.id) rests on node.route")
-      let also = op.authz?["also_requires"] as? [String] ?? []
-      #expect(!also.contains("node.route"), "\(op.id) also requires node.route")
+      for permission in ["node.route", "node.model.serve"] {
+        #expect(op.authz?["permission"] as? String != permission, "\(op.id) rests on \(permission)")
+        let also = op.authz?["also_requires"] as? [String] ?? []
+        #expect(!also.contains(permission), "\(op.id) also requires \(permission)")
+      }
     }
   }
 
@@ -394,7 +396,7 @@ struct AuthzGuardTests {
     let cataloged = try #require(Permission.catalog.first { $0.name == "metrics.read" })
     #expect(cataloged.scopes.isEmpty)
     #expect(cataloged.floor == .condition(.none))
-    #expect(!cataloged.nodeOnly)
+    #expect(cataloged.boundTo == .anyone)
   }
 
   /// The handshake and the frames come before a session or are one, enrollment is never relayed, and the health

@@ -977,19 +977,24 @@ func malformedRelayRecordsAreRefused(relay: String, expected: RosterRejection) t
 }
 
 /// Which uses each kind may carry, beside a relay record: the fixture's vault node (0), console (1), worker node (2)
-/// and operator device (3), the device given another kind where `kind` says so.
+/// and operator device (3), the device given another kind where `kind` says so. The worker holds no
+/// `node.model.serve`, and may still be marked `serve`.
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
     (2, nil, [RelayUse.route, .push], true), (2, nil, [.route], true), (2, nil, [.push], true),
     (2, nil, [.client], false), (2, nil, [.client, .route, .push], false),
+    (2, nil, [.serve], true), (2, nil, [.route, .push, .serve], true), (2, nil, [.client, .serve], false),
     (0, nil, [.push], true), (0, nil, [.route], false), (0, nil, [.route, .push], false),
-    (0, nil, [.client], false),
+    (0, nil, [.client], false), (0, nil, [.serve], false), (0, nil, [.push, .serve], false),
     (1, nil, [.client], false), (1, nil, [.route], false), (1, nil, [.push], false),
-    (3, nil, [.client], true), (3, nil, [.route], false), (3, nil, [.push], false),
+    (1, nil, [.serve], false),
+    (3, nil, [.client], true), (3, nil, [.route], false), (3, nil, [.push], false), (3, nil, [.serve], false),
     (3, IdentityKind.clientDevice, [.client], true), (3, .clientDevice, [.route], false),
     (3, .clientDevice, [.push], false), (3, .clientDevice, [.client, .push], false),
+    (3, .clientDevice, [.serve], false), (3, .clientDevice, [.client, .serve], false),
     (3, .agent, [.client], false), (3, .agent, [.route], false), (3, .agent, [.push], false),
+    (3, .agent, [.serve], false),
   ] as [(Int, IdentityKind?, [RelayUse], Bool)])
 func relayUsesFollowTheIdentitysKind(index: Int, kind: IdentityKind?, uses: [RelayUse], accepted: Bool) throws
 {
@@ -1005,13 +1010,13 @@ func relayUsesFollowTheIdentitysKind(index: Int, kind: IdentityKind?, uses: [Rel
   }
 }
 
-/// A mark lists each use at most once, in the order client, route, push, and is never empty, even beside a relay
-/// record.
+/// A mark lists each use at most once, in the order client, route, push, serve, and is never empty, even beside a
+/// relay record.
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
     [RelayUse](), [.push, .route], [.route, .route], [.push, .push], [.route, .push, .push],
-    [.push, .route, .push],
+    [.push, .route, .push], [.serve, .push], [.serve, .route], [.serve, .serve], [.route, .serve, .push],
   ])
 func relayUsesAreOrderedUniqueAndNeverEmpty(uses: [RelayUse]) throws {
   let fleet = try RosterFixture()
@@ -1026,6 +1031,7 @@ func relayUsesAreOrderedUniqueAndNeverEmpty(uses: [RelayUse]) throws {
   .timeLimit(.minutes(1)),
   arguments: [
     ("null", RosterRejection.unknownField), (#"["relay"]"#, .malformedBody), (#"["Route"]"#, .malformedBody),
+    (#"["Serve"]"#, .malformedBody),
     (#"["route",null]"#, .malformedBody), (#"[1]"#, .malformedBody), (#""route""#, .malformedBody),
     (#"{"route":true}"#, .malformedBody),
   ])
@@ -1218,6 +1224,20 @@ func relayMarksAreCountedToTheAdmissionLimit(lastMarked index: Int) throws {
   #expect(throws: RosterRejection.invalidRelayUse, "\(index)") { try verifyGenesis(genesis, fleet) }
   genesis.identities[index].relay = nil
   #expect(try verifyGenesis(genesis, fleet).document == genesis)
+}
+
+/// A `serve` mark counts to the limit like any other, though no admission record lists it.
+@Test(.timeLimit(.minutes(1))) func aServeMarkCountsToTheAdmissionLimit() throws {
+  let fleet = try RosterFixture()
+  var genesis = try markedGenesis(fleet, devices: 253)
+  genesis.identities[2].relay = [.serve]
+  #expect(try verifyGenesis(genesis, fleet).document == genesis)
+  var gateway = try markedDevice(253)
+  gateway.kind = .node
+  gateway.capacityCaps = CapacityCaps(memoryBytes: 64 << 30, cpuMillis: 16_000)
+  gateway.relay = [.serve]
+  genesis.identities.append(gateway)
+  #expect(throws: RosterRejection.invalidRelayUse) { try verifyGenesis(genesis, fleet) }
 }
 
 /// Every marked identity counts, whatever its status or expiry, so whether a roster passes never depends on when it
@@ -1427,9 +1447,233 @@ func nodeRouteBoundToANonNodeIsRefused(identity index: Int) throws {
 @Test(.timeLimit(.minutes(1))) func nodeRouteIsNodeOnlyWithNoFloorAndNoScopes() throws {
   let route = try #require(Permission.catalog.first { $0.name == "node.route" })
   #expect(route == .nodeRoute)
-  #expect(route.nodeOnly)
+  #expect(route.boundTo == .nodesOnly)
   #expect(route.floor == .condition(.none))
   #expect(route.scopes.isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) func theModelPermissionsAreCataloged() {
+  #expect(Permission.modelInvoke.name == "model.invoke")
+  #expect(Permission.modelInvoke.scopes == [.modelRoutes])
+  #expect(Permission.modelInvoke.floor == .condition(.none))
+  #expect(Permission.modelInvoke.boundTo == .devicesOnly)
+  #expect(Permission.nodeModelServe.name == "node.model.serve")
+  #expect(Permission.nodeModelServe.scopes.isEmpty)
+  #expect(Permission.nodeModelServe.floor == .condition(.none))
+  #expect(Permission.nodeModelServe.boundTo == .nodesOnly)
+  #expect(Permission.modelUsageRead.name == "model.usage.read")
+  #expect(Permission.modelUsageRead.scopes == [.own])
+  #expect(Permission.modelUsageRead.floor == .condition(.none))
+  #expect(Permission.modelUsageRead.boundTo == .anyone)
+}
+
+/// Each binding class against each kind of identity.
+@Test(.timeLimit(.minutes(1))) func eachBindingClassAllowsItsKinds() {
+  let kinds: [IdentityKind] = [.operatorDevice, .clientDevice, .agent, .node, .console]
+  #expect(kinds.filter(BindingClass.anyone.allows) == kinds)
+  #expect(kinds.filter(BindingClass.nodesOnly.allows) == [.node])
+  #expect(kinds.filter(BindingClass.devicesOnly.allows) == [.operatorDevice, .clientDevice])
+}
+
+/// A role holding `model.invoke`, on the routes it names.
+private func modelUser(_ routes: [String]? = ["fleet-*", "local"]) -> RosterRole {
+  RosterRole(
+    name: "model-user", builtin: false,
+    grants: [Grant(permission: "model.invoke", scope: GrantScope(modelRoutes: routes), condition: .none)])
+}
+
+/// The built-in gateway role, as docs/permissions.md writes it out.
+func modelGatewayRole() -> RosterRole {
+  RosterRole(
+    name: "model-gateway", builtin: true,
+    grants: ["node.model.serve", "node.heartbeat", "roster.read"].map {
+      Grant(permission: $0, scope: GrantScope(), condition: .none)
+    })
+}
+
+/// `model.invoke` binds only to the devices people hold: the fixture's operator device (3), given another kind
+/// where `kind` says so, or another identity of the fixture.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (3, nil, true), (3, IdentityKind.clientDevice, true), (3, .agent, false), (2, nil, false),
+    (1, nil, false),
+  ] as [(Int, IdentityKind?, Bool)])
+func modelInvokeBindsOnlyToDevices(index: Int, kind: IdentityKind?, accepted: Bool) throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.roles.append(modelUser())
+  if let kind { genesis.identities[index].kind = kind }
+  genesis.identities[index].bindings.append(RoleBinding(role: "model-user", scope: nil, expires: nil))
+  if accepted {
+    #expect(try verifyGenesis(genesis, fleet).document == genesis)
+  } else {
+    #expect(throws: RosterRejection.deviceOnlyPermissionBoundToNonDevice, "\(index)") {
+      try verifyGenesis(genesis, fleet)
+    }
+  }
+}
+
+/// A route entry is a route name or a prefix of one followed by `*`; the list is never empty; only `model.invoke`
+/// has the dimension, in a grant or a binding's narrowing.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (["local"], nil), (["fleet-*", "local"], nil), (["*"], nil), (["fle*et"], RosterRejection.invalidPattern),
+    (["*-large"], .invalidPattern), (["two words"], .invalidPattern), ([], .emptyScopeList),
+  ] as [([String], RosterRejection?)])
+func modelRoutesAreRouteNamesOrPrefixes(routes: [String], expected: RosterRejection?) throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.roles.append(modelUser(routes))
+  genesis.identities[3].bindings.append(RoleBinding(role: "model-user", scope: nil, expires: nil))
+  if let expected {
+    #expect(throws: expected, "\(routes)") { try verifyGenesis(genesis, fleet) }
+  } else {
+    #expect(try verifyGenesis(genesis, fleet).document == genesis)
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func onlyModelInvokeTakesModelRoutes() throws {
+  let fleet = try RosterFixture()
+  let routes = GrantScope(modelRoutes: ["local"])
+  for permission in ["node.model.serve", "model.usage.read", "jobs.status.read"] {
+    var genesis = try fleet.genesis()
+    genesis.roles.append(
+      RosterRole(
+        name: "routed", builtin: false,
+        grants: [Grant(permission: permission, scope: routes, condition: .none)]))
+    #expect(throws: RosterRejection.scopeNotAllowed, "\(permission)") { try verifyGenesis(genesis, fleet) }
+  }
+  // A binding narrows routes only on a role that has them.
+  var genesis = try fleet.genesis()
+  genesis.roles.append(modelUser(nil))
+  genesis.identities[3].bindings.append(RoleBinding(role: "model-user", scope: routes, expires: nil))
+  #expect(try verifyGenesis(genesis, fleet).document == genesis)
+  genesis.identities[3].bindings[0].scope = routes
+  #expect(throws: RosterRejection.scopeNotAllowed) { try verifyGenesis(genesis, fleet) }
+  // A permission the engine does not know restricts any dimension, and loads.
+  genesis = try fleet.genesis()
+  genesis.roles.append(
+    RosterRole(
+      name: "future", builtin: false,
+      grants: [Grant(permission: "model.invoke.batch", scope: routes, condition: .device)]))
+  genesis.identities[2].bindings.append(RoleBinding(role: "future", scope: nil, expires: nil))
+  #expect(try verifyGenesis(genesis, fleet).document == genesis)
+}
+
+@Test(.timeLimit(.minutes(1))) func theModelGatewayRoleIsBuiltInAndBindsToANode() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.roles.append(modelGatewayRole())
+  genesis.identities[2].bindings = [RoleBinding(role: "model-gateway", scope: nil, expires: nil)]
+  #expect(try verifyGenesis(genesis, fleet).document == genesis)
+  for index in [1, 3] {
+    var other = genesis
+    other.identities[index].bindings.append(RoleBinding(role: "model-gateway", scope: nil, expires: nil))
+    #expect(throws: RosterRejection.nodeOnlyPermissionBoundToNonNode) { try verifyGenesis(other, fleet) }
+  }
+  // Only the engine's name is built in.
+  for name in ["model_gateway", "model-gateways", "Model-gateway"] {
+    var misspelled = genesis
+    misspelled.roles[misspelled.roles.count - 1].name = name
+    misspelled.identities[2].bindings[0].role = name
+    #expect(throws: RosterRejection.invalidBuiltinRole, "\(name)") { try verifyGenesis(misspelled, fleet) }
+  }
+}
+
+@Test(
+  .timeLimit(.minutes(1)), arguments: [GrantCondition.device, .vault, .console])
+func nodeModelServeTakesNoCondition(condition: GrantCondition) throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.roles.append(
+    RosterRole(
+      name: "server", builtin: false,
+      grants: [Grant(permission: "node.model.serve", scope: GrantScope(), condition: condition)]))
+  #expect(throws: RosterRejection.conditionNotAllowed) { try verifyGenesis(genesis, fleet) }
+}
+
+/// The fixture's worker node bound to the coordinator's role and the gateway's, by `bindings`.
+private func routingAndServing(
+  _ fleet: RosterFixture,
+  bindings: [RoleBinding] = ["coordinator", "model-gateway"].map {
+    RoleBinding(role: $0, scope: nil, expires: nil)
+  }
+) throws -> RosterDocument {
+  var genesis = try fleet.genesis()
+  genesis.roles += [coordinatorRole(), modelGatewayRole()]
+  genesis.identities[2].bindings = bindings
+  return genesis
+}
+
+/// Under production trust, the coordinator and a gateway are separate identities, whichever roles carry the two
+/// permissions and whatever the bindings' expiry; under development trust, one identity may be both.
+@Test(.timeLimit(.minutes(1))) func routeAndServeAreNeverSharedUnderProduction() throws {
+  let fleet = try RosterFixture()
+  var oneRole = try fleet.genesis()
+  oneRole.roles.append(
+    RosterRole(
+      name: "both", builtin: false,
+      grants: ["node.route", "node.model.serve"].map {
+        Grant(permission: $0, scope: GrantScope(), condition: .none)
+      }
+    ))
+  oneRole.identities[2].bindings = [RoleBinding(role: "both", scope: nil, expires: nil)]
+  let expired = try routingAndServing(
+    fleet,
+    bindings: [
+      RoleBinding(role: "coordinator", scope: nil, expires: nil),
+      RoleBinding(role: "model-gateway", scope: nil, expires: Fixture.now - 1),
+    ])
+  for document in [try routingAndServing(fleet), oneRole, expired] {
+    #expect(throws: RosterRejection.routeAndServeShared) {
+      try fleet.productionVerifier().verify(
+        try fleet.signedByVaultAndConsole(document, rosterVersion: 0), current: nil, highestEpochSeen: 0)
+    }
+    #expect(try verifyGenesis(document, fleet).document == document)
+  }
+  // Each alone, under production.
+  for role in ["coordinator", "model-gateway"] {
+    let document = try routingAndServing(fleet, bindings: [RoleBinding(role: role, scope: nil, expires: nil)])
+    _ = try fleet.productionVerifier().verify(
+      try fleet.signedByVaultAndConsole(document, rosterVersion: 0), current: nil, highestEpochSeen: 0)
+  }
+}
+
+/// No vault node serves, under either trust, whatever the binding's expiry; a vault node may still be bound to the
+/// coordinator's role.
+@Test(.timeLimit(.minutes(1)), arguments: [nil, Fixture.now - 1] as [Int64?])
+func aVaultNodeNeverServes(expires: Int64?) throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.roles += [coordinatorRole(), modelGatewayRole()]
+  genesis.identities[0].bindings = [RoleBinding(role: "model-gateway", scope: nil, expires: expires)]
+  #expect(throws: RosterRejection.vaultNodeServes) { try verifyGenesis(genesis, fleet) }
+  #expect(throws: RosterRejection.vaultNodeServes) {
+    try fleet.productionVerifier().verify(
+      try fleet.signedByVaultAndConsole(genesis, rosterVersion: 0), current: nil, highestEpochSeen: 0)
+  }
+  genesis.identities[0].bindings = [RoleBinding(role: "coordinator", scope: nil, expires: expires)]
+  #expect(try verifyGenesis(genesis, fleet).document == genesis)
+}
+
+/// The serving rules come after every binding of an identity, the vault node's before the shared identity's, and
+/// before its relay mark.
+@Test(.timeLimit(.minutes(1))) func theServingRulesFollowTheBindingsAndPrecedeTheMark() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.roles += [coordinatorRole(), modelGatewayRole(), modelUser()]
+  genesis.identities[0].bindings = ["coordinator", "model-gateway"].map {
+    RoleBinding(role: $0, scope: nil, expires: nil)
+  }
+  genesis.identities[0].relay = [.client]
+  #expect(throws: RosterRejection.vaultNodeServes) {
+    try fleet.productionVerifier().verify(
+      try fleet.signedByVaultAndConsole(genesis, rosterVersion: 0), current: nil, highestEpochSeen: 0)
+  }
+  genesis.identities[0].bindings.append(RoleBinding(role: "model-user", scope: nil, expires: nil))
+  #expect(throws: RosterRejection.deviceOnlyPermissionBoundToNonDevice) { try verifyGenesis(genesis, fleet) }
 }
 
 /// Caps are fixed keys, so a misspelled cap is refused rather than ignored; a missing required cap has its own

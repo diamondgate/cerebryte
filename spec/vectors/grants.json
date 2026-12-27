@@ -1109,9 +1109,147 @@
       "permission" : "jobs.cancel",
       "presence" : false,
       "subject" : "grace"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "route" : "local"
+      },
+      "description" : "A route listed exactly in the grant.",
+      "expect" : "allowed",
+      "name" : "invoke-route-exact",
+      "permission" : "model.invoke",
+      "presence" : false,
+      "subject" : "vera"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "route" : "fleet-large"
+      },
+      "description" : "A route covered by the fleet-* prefix.",
+      "expect" : "allowed",
+      "name" : "invoke-route-prefix",
+      "permission" : "model.invoke",
+      "presence" : false,
+      "subject" : "vera"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "route" : "local-large"
+      },
+      "description" : "An exact entry is not a prefix: local-large.",
+      "expect" : "out_of_scope",
+      "name" : "invoke-route-outside",
+      "permission" : "model.invoke",
+      "presence" : false,
+      "subject" : "vera"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "route" : "fleet"
+      },
+      "description" : "fleet-* does not match fleet, which lacks the dash.",
+      "expect" : "out_of_scope",
+      "name" : "invoke-route-prefix-is-not-the-value",
+      "permission" : "model.invoke",
+      "presence" : false,
+      "subject" : "vera"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+
+      },
+      "description" : "A grant restricting routes, on a request naming none.",
+      "expect" : "out_of_scope",
+      "name" : "invoke-route-not-supplied",
+      "permission" : "model.invoke",
+      "presence" : false,
+      "subject" : "vera"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "route" : "fleet-large"
+      },
+      "description" : "A binding narrowing the routes to fleet-small, on fleet-large.",
+      "expect" : "out_of_scope",
+      "name" : "invoke-binding-narrows-routes",
+      "permission" : "model.invoke",
+      "presence" : false,
+      "subject" : "walt"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "route" : "fleet-small"
+      },
+      "description" : "The same binding, on fleet-small.",
+      "expect" : "allowed",
+      "name" : "invoke-binding-in-scope",
+      "permission" : "model.invoke",
+      "presence" : false,
+      "subject" : "walt"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "route" : "local"
+      },
+      "description" : "A grant of model.invoke.batch, a permission the catalog does not have: it never matches model.invoke.",
+      "expect" : "permission_not_granted",
+      "name" : "invoke-unknown-permission",
+      "permission" : "model.invoke",
+      "presence" : false,
+      "subject" : "xena"
+    },
+    {
+      "at" : 1800000000,
+      "description" : "A gateway holds node.model.serve.",
+      "expect" : "allowed",
+      "name" : "holds-serve",
+      "permission" : "node.model.serve",
+      "presence" : false,
+      "subject" : "gateway-1"
+    },
+    {
+      "at" : 1800000000,
+      "description" : "node.model.serve satisfies no other permission.",
+      "expect" : "permission_not_granted",
+      "name" : "serve-is-not-invoke",
+      "permission" : "model.invoke",
+      "presence" : false,
+      "subject" : "gateway-1"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "own" : true
+      },
+      "description" : "model.usage.read restricted to own, on the subject's own usage.",
+      "expect" : "allowed",
+      "name" : "usage-read-own",
+      "permission" : "model.usage.read",
+      "presence" : false,
+      "subject" : "yara"
+    },
+    {
+      "at" : 1800000000,
+      "attributes" : {
+        "own" : false
+      },
+      "description" : "The same grant, on another identity's usage.",
+      "expect" : "out_of_scope",
+      "name" : "usage-read-not-own",
+      "permission" : "model.usage.read",
+      "presence" : false,
+      "subject" : "yara"
     }
   ],
-  "description" : "Grant evaluation vectors (docs/spec/grants.md). Build a roster from roles and identities; identities carry no keys, only their presence key's protection record. For each case, evaluate permission for subject at time at, with a presence signature by the subject when presence is true. The request's signatures were checked against the roster whose content hash is roster_content_hash, or evidence_roster_content_hash when present. With attributes, evaluate the request; without, ask whether the subject holds the permission whatever the scope. tiers are the roster's tiers; attributes without tiers name no tier set, which a by-tier floor cannot evaluate. expect is \"allowed\" or a denial reason.",
+  "description" : "Grant evaluation vectors (docs/spec/grants.md). Build a roster from roles and identities; identities carry no keys, only their presence key's protection record. For each case, evaluate permission for subject at time at, with a presence signature by the subject when presence is true. The request's signatures were checked against the roster whose content hash is roster_content_hash, or evidence_roster_content_hash when present. With attributes, evaluate the request; without, ask whether the subject holds the permission whatever the scope. A request without route names no model route. tiers are the roster's tiers; attributes without tiers name no tier set, which a by-tier floor cannot evaluate. expect is \"allowed\" or a denial reason.",
   "identities" : [
     {
       "bindings" : [
@@ -1480,6 +1618,77 @@
         "mldsa" : "hardware"
       },
       "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "model-user"
+        }
+      ],
+      "id" : "vera",
+      "kind" : "operator-device",
+      "presence_key_protection" : {
+        "ecdsa" : "hardware",
+        "mldsa" : "hardware"
+      },
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "model-user",
+          "scope" : {
+            "model_routes" : [
+              "fleet-small"
+            ]
+          }
+        }
+      ],
+      "id" : "walt",
+      "kind" : "client-device",
+      "presence_key_protection" : {
+        "ecdsa" : "hardware",
+        "mldsa" : "hardware"
+      },
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "model-future"
+        }
+      ],
+      "id" : "xena",
+      "kind" : "operator-device",
+      "presence_key_protection" : {
+        "ecdsa" : "hardware",
+        "mldsa" : "hardware"
+      },
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "usage-reader"
+        }
+      ],
+      "id" : "yara",
+      "kind" : "operator-device",
+      "presence_key_protection" : {
+        "ecdsa" : "hardware",
+        "mldsa" : "hardware"
+      },
+      "status" : "active"
+    },
+    {
+      "bindings" : [
+        {
+          "role" : "model-gateway"
+        }
+      ],
+      "id" : "gateway-1",
+      "kind" : "node",
+      "status" : "active"
     }
   ],
   "roles" : [
@@ -1724,6 +1933,75 @@
         }
       ],
       "name" : "touch-submitter"
+    },
+    {
+      "builtin" : false,
+      "grants" : [
+        {
+          "condition" : "none",
+          "permission" : "model.invoke",
+          "scope" : {
+            "model_routes" : [
+              "fleet-*",
+              "local"
+            ]
+          }
+        }
+      ],
+      "name" : "model-user"
+    },
+    {
+      "builtin" : false,
+      "grants" : [
+        {
+          "condition" : "none",
+          "permission" : "model.usage.read",
+          "scope" : {
+            "own" : true
+          }
+        }
+      ],
+      "name" : "usage-reader"
+    },
+    {
+      "builtin" : true,
+      "grants" : [
+        {
+          "condition" : "none",
+          "permission" : "node.model.serve",
+          "scope" : {
+
+          }
+        },
+        {
+          "condition" : "none",
+          "permission" : "node.heartbeat",
+          "scope" : {
+
+          }
+        },
+        {
+          "condition" : "none",
+          "permission" : "roster.read",
+          "scope" : {
+
+          }
+        }
+      ],
+      "name" : "model-gateway"
+    },
+    {
+      "builtin" : false,
+      "grants" : [
+        {
+          "condition" : "none",
+          "permission" : "model.invoke.batch",
+          "scope" : {
+
+          }
+        }
+      ],
+      "name" : "model-future"
     }
   ],
   "roster_content_hash" : "1111111111111111111111111111111111111111111111111111111111111111",

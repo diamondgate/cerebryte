@@ -71,6 +71,13 @@ public enum RosterRejection: Error, Equatable, Sendable {
   case consoleOnlyPermissionBoundRemotely
   /// A role holding a node-only permission is bound to an identity other than a node.
   case nodeOnlyPermissionBoundToNonNode
+  /// A role holding a device-only permission is bound to an identity other than an `operator-device` or a
+  /// `client-device`.
+  case deviceOnlyPermissionBoundToNonDevice
+  /// Under production trust, one identity holds both `node.route` and `node.model.serve`.
+  case routeAndServeShared
+  /// An identity named in `vault_nodes` holds `node.model.serve`.
+  case vaultNodeServes
   /// A node has no `capacity_caps`, or its caps lack `memory_bytes` or `cpu_millis`.
   case missingCapacityCaps
   /// `capacity_caps` is on an identity other than a node, or a cap is beyond what any node can have.
@@ -129,6 +136,9 @@ public enum RosterRejection: Error, Equatable, Sendable {
     case .invalidVaultNode: "invalid_vault_node"
     case .consoleOnlyPermissionBoundRemotely: "console_only_permission_bound_remotely"
     case .nodeOnlyPermissionBoundToNonNode: "node_only_permission_bound_to_non_node"
+    case .deviceOnlyPermissionBoundToNonDevice: "device_only_permission_bound_to_non_device"
+    case .routeAndServeShared: "route_and_serve_shared"
+    case .vaultNodeServes: "vault_node_serves"
     case .missingCapacityCaps: "missing_capacity_caps"
     case .invalidCapacityCaps: "invalid_capacity_caps"
     case .invalidSchedulingBounds: "invalid_scheduling_bounds"
@@ -526,7 +536,9 @@ public struct RosterVerifier: Sendable {
         try check(grant.scope, tiers: tierNames)
         if let permission = Permission.named(grant.permission) {
           guard grant.scope.restricted.isSubset(of: permission.scopes) else { throw .scopeNotAllowed }
-          guard !permission.nodeOnly || grant.condition == .none else { throw .conditionNotAllowed }
+          guard permission.boundTo != .nodesOnly || grant.condition == .none else {
+            throw .conditionNotAllowed
+          }
         }
       }
       roles[role.name] = role
@@ -551,12 +563,15 @@ public struct RosterVerifier: Sendable {
         {
           throw .consoleOnlyPermissionBoundRemotely
         }
-        if identity.kind != .node,
-          role.grants.contains(where: { Permission.named($0.permission)?.nodeOnly == true })
-        {
+        let classes = Self.bindingClasses(of: role)
+        if classes.contains(.nodesOnly), !BindingClass.nodesOnly.allows(identity.kind) {
           throw .nodeOnlyPermissionBoundToNonNode
         }
+        if classes.contains(.devicesOnly), !BindingClass.devicesOnly.allows(identity.kind) {
+          throw .deviceOnlyPermissionBoundToNonDevice
+        }
       }
+      try checkServing(identity, roles: roles, isVaultNode: document.vaultNodes.contains(identity.id))
       if let uses = identity.relay {
         try check(
           uses, of: identity, isVaultNode: document.vaultNodes.contains(identity.id),
@@ -584,6 +599,18 @@ public struct RosterVerifier: Sendable {
     }
     try checkLiveness(document, at: issuedAt)
     return entries
+  }
+
+  /// A gateway is an identity, and a process, of its own: it is never a vault node, and under production trust never
+  /// the coordinator. Every binding counts, whatever its expiry, so whether a roster passes never depends on when it
+  /// is checked.
+  private func checkServing(
+    _ identity: RosterIdentity, roles: [String: RosterRole], isVaultNode: Bool
+  ) throws(RosterRejection) {
+    let held = Set(identity.bindings.compactMap { roles[$0.role] }.flatMap(\.grants).map(\.permission))
+    guard held.contains(Permission.nodeModelServe.name) else { return }
+    guard !isVaultNode else { throw .vaultNodeServes }
+    guard isDevelopment || !held.contains(Permission.nodeRoute.name) else { throw .routeAndServeShared }
   }
 
   private func checkEngineVersion(_ text: String) throws(RosterRejection) {
@@ -656,6 +683,11 @@ public struct RosterVerifier: Sendable {
       RelayGrammar.areDistinct(relay.origins)
     else { throw .invalidRelay }
     guard !listedIDs.contains(id) else { throw .invalidRelay }
+  }
+
+  /// The binding classes of `role`'s cataloged permissions. A permission outside the catalog has none.
+  private static func bindingClasses(of role: RosterRole) -> Set<BindingClass> {
+    Set(role.grants.compactMap { Permission.named($0.permission)?.boundTo })
   }
 
   /// The dimensions a binding of `role` may narrow: those of its cataloged permissions. A permission outside
@@ -772,12 +804,13 @@ private struct KeyRegistry {
 }
 
 extension RelayUse {
-  /// `client` on the devices people hold, `route` on a node that is not a vault node, and `push` on any node: a
-  /// vault node signs push requests but never connects to a relay. None on a console or an agent.
+  /// `client` on the devices people hold, `route` and `serve` on a node that is not a vault node, and `push` on any
+  /// node: a vault node signs push requests but never connects to a relay. None on a console or an agent. A `serve`
+  /// holder need not hold `node.model.serve`: the coordinator checks that when it forwards.
   fileprivate func isAllowed(on kind: IdentityKind, isVaultNode: Bool) -> Bool {
     switch self {
     case .client: kind == .operatorDevice || kind == .clientDevice
-    case .route: kind == .node && !isVaultNode
+    case .route, .serve: kind == .node && !isVaultNode
     case .push: kind == .node
     }
   }

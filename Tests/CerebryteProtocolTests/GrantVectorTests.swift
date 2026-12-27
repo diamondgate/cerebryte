@@ -81,7 +81,7 @@ struct GrantVectorFile: Codable {
             attributes: RequestAttributes(
               jobClass: attributes.jobClass, nodeLabels: attributes.nodeLabels.map(Set.init),
               own: attributes.own, tiers: attributes.tiers.map(Set.init),
-              repos: attributes.repos.map(Set.init)),
+              repos: attributes.repos.map(Set.init), route: attributes.route),
             evidence: evidence, at: vectorCase.at)
         } else {
           evaluator.holds(permission, by: vectorCase.subject, evidence: evidence, at: vectorCase.at)
@@ -168,11 +168,12 @@ struct GrantVectorAttributes: Codable {
   var own: Bool?
   var tiers: [String]?
   var repos: [String]?
+  var route: String?
 
   enum CodingKeys: String, CodingKey {
     case jobClass = "job_class"
     case nodeLabels = "node_labels"
-    case own, tiers, repos
+    case own, tiers, repos, route
   }
 }
 
@@ -233,6 +234,15 @@ extension GrantVectorFile {
         attributes: GrantVectorAttributes(jobClass: "build", own: own), presence: false,
         evidenceRosterContentHash: nil, at: now, expect: expect)
     }
+    func invoke(_ name: String, _ description: String, _ subject: String, route: String?, expect: String)
+      -> GrantVectorCase
+    {
+      GrantVectorCase(
+        name: name, description: description, permission: "model.invoke", subject: subject,
+        attributes: GrantVectorAttributes(route: route), presence: false, evidenceRosterContentHash: nil,
+        at: now,
+        expect: expect)
+    }
     func holds(
       _ name: String, _ description: String, _ permission: String, _ subject: String, expect: String
     ) -> GrantVectorCase {
@@ -248,7 +258,8 @@ extension GrantVectorFile {
         "subject at time at, with a presence signature by the subject when presence is true. The request's",
         "signatures were checked against the roster whose content hash is roster_content_hash, or",
         "evidence_roster_content_hash when present. With attributes, evaluate the request; without, ask",
-        "whether the subject holds the permission whatever the scope. tiers are the roster's tiers; attributes",
+        "whether the subject holds the permission whatever the scope. A request without route names no model",
+        "route. tiers are the roster's tiers; attributes",
         "without tiers name no tier set, which a by-tier floor cannot evaluate.",
         "expect is \"allowed\" or a denial reason.",
       ].joined(separator: " "),
@@ -295,6 +306,15 @@ extension GrantVectorFile {
           grants: [grant("jobs.submit", GrantScope(nodeLabels: ["macos"]))]),
         RosterRole(
           name: "touch-submitter", builtin: false, grants: [grant("jobs.submit", GrantScope(), .device)]),
+        RosterRole(
+          name: "model-user", builtin: false,
+          grants: [grant("model.invoke", GrantScope(modelRoutes: ["fleet-*", "local"]))]),
+        RosterRole(
+          name: "usage-reader", builtin: false, grants: [grant("model.usage.read", GrantScope(own: true))]),
+        RosterRole(
+          name: "model-gateway", builtin: true,
+          grants: [grant("node.model.serve"), grant("node.heartbeat"), grant("roster.read")]),
+        RosterRole(name: "model-future", builtin: false, grants: [grant("model.invoke.batch")]),
       ],
       identities: [
         subject("alice", roles: ["reader"]),
@@ -344,6 +364,15 @@ extension GrantVectorFile {
         subject("sam", roles: ["repo-submitter"]),
         subject("tara", roles: ["mac-submitter"]),
         subject("uma", roles: ["touch-submitter"]),
+        subject("vera", roles: ["model-user"]),
+        subject(
+          "walt", .clientDevice,
+          bindings: [
+            RoleBinding(role: "model-user", scope: GrantScope(modelRoutes: ["fleet-small"]), expires: nil)
+          ]),
+        subject("xena", roles: ["model-future"]),
+        subject("yara", roles: ["usage-reader"]),
+        subject("gateway-1", .node, presence: nil, roles: ["model-gateway"]),
       ],
       cases: [
         read(
@@ -581,6 +610,51 @@ extension GrantVectorFile {
           "cancel-not-own", "A cancel of another submitter's job, under an own-only grant.", "grace",
           own: false,
           expect: "out_of_scope"),
+        invoke(
+          "invoke-route-exact", "A route listed exactly in the grant.", "vera", route: "local",
+          expect: "allowed"),
+        invoke(
+          "invoke-route-prefix", "A route covered by the fleet-* prefix.", "vera", route: "fleet-large",
+          expect: "allowed"),
+        invoke(
+          "invoke-route-outside", "An exact entry is not a prefix: local-large.", "vera",
+          route: "local-large",
+          expect: "out_of_scope"),
+        invoke(
+          "invoke-route-prefix-is-not-the-value", "fleet-* does not match fleet, which lacks the dash.",
+          "vera",
+          route: "fleet", expect: "out_of_scope"),
+        invoke(
+          "invoke-route-not-supplied", "A grant restricting routes, on a request naming none.", "vera",
+          route: nil,
+          expect: "out_of_scope"),
+        invoke(
+          "invoke-binding-narrows-routes", "A binding narrowing the routes to fleet-small, on fleet-large.",
+          "walt",
+          route: "fleet-large", expect: "out_of_scope"),
+        invoke(
+          "invoke-binding-in-scope", "The same binding, on fleet-small.", "walt", route: "fleet-small",
+          expect: "allowed"),
+        invoke(
+          "invoke-unknown-permission",
+          "A grant of model.invoke.batch, a permission the catalog does not have: it never matches model.invoke.",
+          "xena", route: "local", expect: "permission_not_granted"),
+        holds(
+          "holds-serve", "A gateway holds node.model.serve.", "node.model.serve", "gateway-1",
+          expect: "allowed"),
+        holds(
+          "serve-is-not-invoke", "node.model.serve satisfies no other permission.", "model.invoke",
+          "gateway-1",
+          expect: "permission_not_granted"),
+        GrantVectorCase(
+          name: "usage-read-own",
+          description: "model.usage.read restricted to own, on the subject's own usage.",
+          permission: "model.usage.read", subject: "yara", attributes: GrantVectorAttributes(own: true),
+          presence: false, evidenceRosterContentHash: nil, at: now, expect: "allowed"),
+        GrantVectorCase(
+          name: "usage-read-not-own", description: "The same grant, on another identity's usage.",
+          permission: "model.usage.read", subject: "yara", attributes: GrantVectorAttributes(own: false),
+          presence: false, evidenceRosterContentHash: nil, at: now, expect: "out_of_scope"),
       ])
   }
 }

@@ -238,8 +238,11 @@ struct VectorCase: Codable {
   /// Roster vectors only: the engine version this case is verified as. A case without one holds under any engine
   /// version from 0.1.1 up.
   var engineVersion: String? = nil
-  /// Roster chain vectors only: "development" for a case verified under the file's development key.
+  /// Roster and roster chain vectors: "development" for a case verified under a development key, the chain file's
+  /// or, in the roster vectors, the case's own.
   var trust: String? = nil
+  /// Roster vectors only: the development key a case with trust "development" is verified under.
+  var developmentKey: String? = nil
   /// Checkpoint vectors only: issued-at of the checkpoint a node holds after the steps.
   var heldIssuedAt: Int64? = nil
   /// Sealed-box vectors only: who opens the case's boxes, and how.
@@ -254,6 +257,7 @@ struct VectorCase: Codable {
     case genesisAnchor = "genesis_anchor"
     case engineVersion = "engine_version"
     case trust
+    case developmentKey = "development_public_key"
     case heldIssuedAt = "held_issued_at"
     case opening, roster, held
   }

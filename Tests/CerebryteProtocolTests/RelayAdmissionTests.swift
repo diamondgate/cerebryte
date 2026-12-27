@@ -157,6 +157,40 @@ private struct Admissions {
   }
 }
 
+/// `serve` is never admitted: the projection drops it from a mark, and leaves out an identity marked `serve` alone.
+@Test(.timeLimit(.minutes(1))) func theProjectionLeavesServeOut() throws {
+  let admissions = try Admissions()
+  let roster = try admissions.next { document in
+    document.identities[2].relay = [.route, .push, .serve]
+    document.identities[3].relay = nil
+  }
+  let worker = try #require(roster.document.identities.first { $0.id == "worker-1" })
+  #expect(
+    RelayAdmission.projection(of: roster.document, at: Fixture.now).identities == [
+      RelayAdmission.Entry(id: "worker-1", identityKey: worker.identityKey.publicKey, uses: [.route, .push])
+    ])
+  let serveOnly = try admissions.next(after: roster) { $0.identities[2].relay = [.serve] }
+  #expect(RelayAdmission.projection(of: serveOnly.document, at: Fixture.now).identities.isEmpty)
+  #expect(try admissions.verify(try admissions.signed(of: serveOnly), against: serveOnly).identities.isEmpty)
+}
+
+/// An entry listing `serve` is refused for its uses, whatever the roster marks.
+@Test(.timeLimit(.minutes(1))) func anEntryListingServeIsRefused() throws {
+  let admissions = try Admissions()
+  let roster = try admissions.next { $0.identities[2].relay = [.route, .serve] }
+  let worker = try #require(roster.document.identities.first { $0.id == "worker-1" })
+  for uses in [[RelayUse.serve], [.route, .serve]] {
+    let body = try JSONEncoder().encode(
+      RelayAdmission.Body(identities: [
+        RelayAdmission.Entry(id: "worker-1", identityKey: worker.identityKey.publicKey, uses: uses)
+      ]))
+    let (rejection, alert) = admissions.refusal(
+      try admissions.signed(body: body, of: roster), against: roster, highestEpochSeen: 1)
+    #expect(rejection == .invalidRelayUse, "\(uses)")
+    #expect(alert)
+  }
+}
+
 @Test(.timeLimit(.minutes(1))) func aBodyHoldsAtMost256Identities() throws {
   let admissions = try Admissions()
   let key = try #require(admissions.current.document.identities.first?.identityKey.publicKey)

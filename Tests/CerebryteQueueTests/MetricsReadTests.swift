@@ -33,8 +33,8 @@ private func decision(_ result: String, _ reason: String) -> [String: String] {
   await expectRejection(.permissionDenied(.permissionNotGranted)) {
     _ = try await harness.queue.metricsSnapshot(for: Fleet.agent, collectedAt: 0)
   }
-  // Every other permission, unrestricted, is not this one.
-  let others = Permission.catalog.filter { $0 != .metricsRead && !$0.nodeOnly }.map {
+  // Every other permission a device may hold, unrestricted, is not this one.
+  let others = Permission.catalog.filter { $0 != .metricsRead && $0.boundTo.allows(.operatorDevice) }.map {
     Grant(permission: $0.name, scope: GrantScope(), condition: .none)
   }
   try harness.changeRoster { $0.bind(Fleet.laptop, toRoleWith: others) }

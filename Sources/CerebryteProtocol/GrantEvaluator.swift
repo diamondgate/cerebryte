@@ -14,16 +14,19 @@ public struct RequestAttributes: Equatable, Sendable {
   public var tiers: Set<String>?
   /// The repositories the work uses, as `host/owner/name`. Covered when every one is; naming none is covered.
   public var repos: Set<String>?
+  /// The model route the request names.
+  public var route: String?
 
   public init(
     jobClass: String? = nil, nodeLabels: Set<String>? = nil, own: Bool? = nil, tiers: Set<String>? = nil,
-    repos: Set<String>? = nil
+    repos: Set<String>? = nil, route: String? = nil
   ) {
     self.jobClass = jobClass
     self.nodeLabels = nodeLabels
     self.own = own
     self.tiers = tiers
     self.repos = repos
+    self.route = route
   }
 }
 
@@ -228,6 +231,9 @@ public struct GrantEvaluator: Sendable {
       case .repos: return covers(attributes.repos, scope.repos)
       case .templates: return scope.templates == nil
       case .endpoints: return scope.endpoints == nil
+      case .modelRoutes:
+        guard let entries = scope.modelRoutes else { return true }
+        return attributes.route.map { ScopePattern.matches($0, anyOf: entries) } ?? false
       case .own: return scope.own == nil || attributes.own == true
       }
     }
