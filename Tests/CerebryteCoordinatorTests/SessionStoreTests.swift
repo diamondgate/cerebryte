@@ -506,6 +506,26 @@ private func brokenPadding(_ session: InitiatorSession) throws -> Data {
   #expect(log.closeReasons == ["evicted"])
 }
 
+/// Pending sessions are ended in the order the store took them, not by the whole second of their accepts: of two held
+/// within one second, the hello at the limit ends the first. Repeated, as session ids would settle a tie at random.
+@Test(.timeLimit(.minutes(1))) func pendingSessionsTakenInOneSecondAreEndedInTheOrderTaken() throws {
+  for attempt in 1...16 {
+    let scene = try SessionScene()
+    let log = CapturedLog()
+    var settings = SessionSettings()
+    settings.perIdentity = 2
+    let sessions = store(scene, settings, log: log)
+    let first = try scene.initiator()
+    _ = try sessions.open(first.hello, as: scene.identity, from: .direct)
+    _ = try sessions.open(try scene.initiator().hello, as: scene.identity, from: .direct)
+    _ = try sessions.open(try scene.initiator().hello, as: scene.identity, from: .direct)
+    #expect(log.closeReasons == ["evicted"], "\(attempt)")
+    #expect(
+      log.lines("session_closed").first?["session_id"]?.description == first.sessionID.description,
+      "\(attempt)")
+  }
+}
+
 /// A read the store took and has not answered: its request in flight.
 private func takeRequest(_ store: SessionStore, _ session: InitiatorSession) throws -> SessionExchange {
   guard
