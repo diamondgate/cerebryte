@@ -233,11 +233,26 @@ jobs:
             echo "::error::matrix.shard is '$SHARD_LABEL' but this is matrix job $shard of $SHARD_TOTAL; the shard list must be exactly 1..N in order"
             exit 1
           fi
+          # Diagnostic for #243, to be removed after one run: GitHub stamps each line, so the marks time the sub-steps,
+          # and the sampler shows what SwiftPM is running meanwhile. It prints names and CPU times, no arguments, and
+          # leaves the commands as they were: extra verbosity flags would also change what `swift test list` prints.
+          sample() {
+            for _ in $(seq 40); do
+              ps -Ao pid,etime,time,comm | grep -E 'swift|clang|manifest|xctest' | grep -v grep | sed 's/^/diag: ps /' || true
+              sleep 3
+            done
+          }
+          sample &
+          sampler=$!
+          trap 'kill "$sampler" 2>/dev/null || true' EXIT
           list="$RUNNER_TEMP/tests.txt"
+          echo "diag: swift test list starts"
           swift test list --skip-build > "$list"
+          echo "diag: swift test list ended, partition starts"
           python3 scripts/test_shard.py --total "$SHARD_TOTAL" --check "$list"
           filter=$(python3 scripts/test_shard.py --total "$SHARD_TOTAL" --index "$shard" "$list")
           expected=$(python3 scripts/test_shard.py --total "$SHARD_TOTAL" --members "$shard" "$list" | wc -l | tr -d ' ')
+          echo "diag: swift test starts"
           SECONDS=0
           swift test --skip-build --filter "$filter" 2>&1 | tee "$RUNNER_TEMP/test.log"
           echo "::notice::shard $shard/$SHARD_TOTAL: test process took ${SECONDS}s for $expected tests"
