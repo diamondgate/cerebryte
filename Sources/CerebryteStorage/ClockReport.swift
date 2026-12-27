@@ -26,16 +26,17 @@ public struct ClockReport: Sendable {
     readSpreadMilliseconds = settings.readSpreadMilliseconds
   }
 
-  /// A line for each reading of `reads` that ran out of tries, oldest first, with the spread of the sample it used.
-  public func report(_ reads: ClockReads) -> [Line] {
-    reads.exhausted.map { spread in
-      Line(
-        token: "clock_read_exhausted", isWarning: true,
-        metadata: [
-          "spread_milliseconds": "\(roundedUpMilliseconds(spread))",
-          "limit_milliseconds": "\(readSpreadMilliseconds)", "tries": "\(ClockGuard.readTries)",
-        ])
-    }
+  /// One line for the readings of `reads` that ran out of tries, if any did: how many, and the widest spread of the
+  /// samples they used. The node logs it as it writes its mark, so a starved process logs once a write, not once a
+  /// reading.
+  public func report(_ reads: ClockReads) -> Line? {
+    guard let widest = reads.exhausted.max() else { return nil }
+    return Line(
+      token: "clock_read_exhausted", isWarning: true,
+      metadata: [
+        "readings": "\(reads.exhausted.count)", "max_spread_milliseconds": "\(roundedUpMilliseconds(widest))",
+        "limit_milliseconds": "\(readSpreadMilliseconds)", "tries": "\(ClockGuard.readTries)",
+      ])
   }
 
   /// The lines and alerts of `events`, oldest first.

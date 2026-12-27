@@ -104,7 +104,7 @@ final class CoordinatorClock: Sendable {
   private func recordReads() {
     let reads = clockGuard.takeReads()
     metrics.countClockReads(reads)
-    for line in report.withLock({ $0.report(reads) }) {
+    if let line = report.withLock({ $0.report(reads) }) {
       logger.warning("\(line.token)", metadata: line.metadata.mapValues { .string($0) })
     }
   }

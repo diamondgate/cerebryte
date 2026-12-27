@@ -829,9 +829,9 @@ func anOfferMadeAfterARefusalEndsLapsesOnTime(claim: ClaimAfterRefusal) async th
   #expect(metrics.value(MetricCatalog.clockState, ["state": "ok"]) == 1)
 }
 
-/// A reading whose every sample stalls past the spread limit is logged `clock_read_exhausted` and counted at the next
-/// checkpoint, with the spread of the sample it used, and the samples taken again are counted; the stall it holds is
-/// judged as any reading is, here a step.
+/// Readings whose every sample stalls past the spread limit are logged in one `clock_read_exhausted` at the next
+/// checkpoint, two of them as `readings` 2 with the widest spread of the samples they used, and each is counted, with
+/// the samples taken again; the stall each holds is judged as any reading is, here a step.
 @Test(.timeLimit(.minutes(1))) func aReadingThatRunsOutOfTriesIsLoggedAndCountedAtTheNextCheckpoint() throws {
   let fleet = try Fleet()
   let monotonic = ManualSleepClock()
@@ -852,19 +852,25 @@ func anOfferMadeAfterARefusalEndsLapsesOnTime(claim: ClaimAfterRefusal) async th
   clock.checkpoint()
   reads.stall([.seconds(40), .seconds(20), .seconds(30), .seconds(50)], .afterReading)
   _ = clockGuard.clock.now()
+  // A second reading that runs out of tries before the write: its tightest sample is 25 s apart.
+  reads.stall([.seconds(25), .seconds(35), .seconds(45), .seconds(55)], .afterReading)
+  _ = clockGuard.clock.now()
   #expect(clockGuard.status.state == .unconfirmed)
   #expect(log.all.filter { $0.1 == "clock_read_exhausted" }.isEmpty)
   clock.checkpoint()
   let exhausted = log.all.filter { $0.1 == "clock_read_exhausted" }
   #expect(exhausted.map(\.0) == [.warning])
-  #expect(exhausted.first?.2 == ["spread_milliseconds": "20000", "limit_milliseconds": "10", "tries": "4"])
+  #expect(
+    exhausted.first?.2 == [
+      "readings": "2", "max_spread_milliseconds": "25000", "limit_milliseconds": "10", "tries": "4",
+    ])
   #expect(log.all.contains { $0.1 == "clock_stepped_forward" })
-  #expect(metrics.value(MetricCatalog.clockReadRetriesTotal) == 3)
-  #expect(metrics.value(MetricCatalog.clockReadExhaustedTotal) == 1)
+  #expect(metrics.value(MetricCatalog.clockReadRetriesTotal) == 6)
+  #expect(metrics.value(MetricCatalog.clockReadExhaustedTotal) == 2)
   #expect(metrics.value(MetricCatalog.clockState, ["state": "unconfirmed"]) == 1)
   clock.checkpoint()
   #expect(log.all.filter { $0.1 == "clock_read_exhausted" }.count == 1)
-  #expect(metrics.value(MetricCatalog.clockReadExhaustedTotal) == 1)
+  #expect(metrics.value(MetricCatalog.clockReadExhaustedTotal) == 2)
 }
 
 /// A clock setting other than its default is logged at start, as every coordinator setting is.

@@ -144,16 +144,20 @@ func aReadingWhoseEverySampleStallsIsJudgedAsItIs(
   #expect(metrics.value(MetricCatalog.clockReadRetriesTotal) == 3)
   #expect(metrics.value(MetricCatalog.clockReadExhaustedTotal) == 1)
   #expect(
-    ClockReport(settings: .defaults).report(reads) == [
-      ClockReport.Line(
+    ClockReport(settings: .defaults).report(reads)
+      == ClockReport.Line(
         token: "clock_read_exhausted", isWarning: true,
-        metadata: ["spread_milliseconds": "20000", "limit_milliseconds": "10", "tries": "4"])
-    ])
+        metadata: [
+          "readings": "1", "max_spread_milliseconds": "20000", "limit_milliseconds": "10", "tries": "4",
+        ]))
 }
 
-/// The spread a line gives is rounded up, so a spread just past the limit never reads as within it.
-@Test(.timeLimit(.minutes(1))) func anExhaustedReadingsSpreadIsLoggedRoundedUp() {
-  let lines = ClockReport(settings: .defaults).report(
-    ClockReads(retries: 3, exhausted: [.microseconds(10_001), .milliseconds(12)]))
-  #expect(lines.map { $0.metadata["spread_milliseconds"] } == ["11", "12"])
+/// The readings that ran out of tries since the last write make one line: how many, and the widest spread of the
+/// samples they used, rounded up, so a spread just past the limit never reads as within it. With none, no line.
+@Test(.timeLimit(.minutes(1))) func exhaustedReadingsAreReportedAsOneLine() {
+  let report = ClockReport(settings: .defaults)
+  let line = report.report(ClockReads(retries: 6, exhausted: [.microseconds(10_001), .milliseconds(9)]))
+  #expect(line?.metadata["readings"] == "2")
+  #expect(line?.metadata["max_spread_milliseconds"] == "11")
+  #expect(report.report(ClockReads(retries: 2)) == nil)
 }

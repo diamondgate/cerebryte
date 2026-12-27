@@ -392,7 +392,7 @@ public actor WorkerEngine {
   private static func recordClockReads(_ report: ClockReport, _ environment: WorkerEnvironment) {
     let reads = environment.clockGuard.takeReads()
     environment.metrics.countClockReads(reads)
-    for line in report.report(reads) {
+    if let line = report.report(reads) {
       environment.logger.warning("\(line.token)", metadata: line.metadata.mapValues { .string($0) })
     }
   }

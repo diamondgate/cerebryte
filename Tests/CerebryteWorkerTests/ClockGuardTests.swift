@@ -497,8 +497,9 @@ private func cancelRefusals(_ setup: EngineSetup) -> [String?] {
   #expect(line?.metadata["cause"] == "step")
 }
 
-/// A reading whose every sample stalls past the spread limit is logged `clock_read_exhausted` and counted at the
-/// worker's next watch, as on the coordinator, once; the stall it holds is judged as any reading is, here a step.
+/// Readings whose every sample stalls past the spread limit are logged in one `clock_read_exhausted` at the worker's
+/// next watch, as on the coordinator, and each is counted; the stall each holds is judged as any reading is, here a
+/// step.
 @Test(.timeLimit(.minutes(1))) func aWorkerLogsAndCountsAReadingThatRunsOutOfTriesAtItsNextWatch()
   async throws
 {
@@ -518,18 +519,25 @@ private func cancelRefusals(_ setup: EngineSetup) -> [String?] {
   let clockGuard = await engine.environment.clockGuard
   reads.stall([.seconds(40), .seconds(20), .seconds(30), .seconds(50)], .afterReading)
   _ = clockGuard.clock.now()
+  // A second reading that runs out of tries before the write: its tightest sample is 25 s apart.
+  reads.stall([.seconds(25), .seconds(35), .seconds(45), .seconds(55)], .afterReading)
+  _ = clockGuard.clock.now()
   #expect(setup.log.entries("clock_read_exhausted").isEmpty)
   await engine.watch()
   let exhausted = setup.log.entries("clock_read_exhausted")
   #expect(exhausted.map(\.level) == [.warning])
   #expect(
-    exhausted.first?.metadata == ["spread_milliseconds": "20000", "limit_milliseconds": "10", "tries": "4"])
-  #expect(setup.alerts.all.contains(.clockSteppedForward(stepSeconds: 10, settleSeconds: 120)))
-  #expect(engine.metrics.value(MetricCatalog.clockReadRetriesTotal) == 3)
-  #expect(engine.metrics.value(MetricCatalog.clockReadExhaustedTotal) == 1)
+    exhausted.first?.metadata == [
+      "readings": "2", "max_spread_milliseconds": "25000", "limit_milliseconds": "10", "tries": "4",
+    ])
+  // The second reading's tightest sample put the system clock 12.5 s behind its midpoint; the watch's clean reading
+  // sees it ahead again.
+  #expect(setup.alerts.all.contains(.clockSteppedForward(stepSeconds: 12, settleSeconds: 120)))
+  #expect(engine.metrics.value(MetricCatalog.clockReadRetriesTotal) == 6)
+  #expect(engine.metrics.value(MetricCatalog.clockReadExhaustedTotal) == 2)
   await engine.watch()
   #expect(setup.log.entries("clock_read_exhausted").count == 1)
-  #expect(engine.metrics.value(MetricCatalog.clockReadExhaustedTotal) == 1)
+  #expect(engine.metrics.value(MetricCatalog.clockReadExhaustedTotal) == 2)
 }
 
 /// A start logs how far its clock is ahead of the stored mark, and the state it starts in: within the backwards
