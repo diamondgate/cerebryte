@@ -276,3 +276,93 @@ func aStepWhileStoppedIsSeenThoughTheStartsBootReadStalls(stallSeconds: Int64) t
   #expect(try node.clockGuard.checkpoint().isEmpty)
 }
 
+// MARK: - Judging within a sample's spread
+
+private let pendingJudging: Comment =
+  "pending a decision on how a step within a sample's spread, and an exhausted reading, are judged (#254)"
+
+/// A node with the least backwards limit, 1 s, and the widest spread limit, 500 ms.
+private func wideNode(_ directory: TemporaryDirectory) throws -> GuardedNode {
+  try GuardedNode(
+    in: directory, system: ManualClock(Fleet.start),
+    settings: clockSettings(limit: 1, settle: 120, spread: 500))
+}
+
+/// A real step of exactly the limit is seen though a stall within the spread limit, after the system clock's read,
+/// puts that read behind the sample's midpoint.
+@Test(.timeLimit(.minutes(1)), .disabled(pendingJudging))
+func aStepAtTheLimitIsSeenThoughAStallWithinTheSpreadHidesPartOfIt() throws {
+  let directory = try TemporaryDirectory()
+  let node = try wideNode(directory)
+  node.pass(10)
+  node.system.advance(by: 1.0)
+  node.reads.stall([.milliseconds(500)], .afterReading)
+  _ = node.clockGuard.clock.now()
+  node.reads.stall([.milliseconds(500)], .afterReading)
+  #expect(node.state == .unconfirmed)
+  for _ in 0..<5 { node.pass(1) }
+  #expect(try node.clockGuard.checkpoint().map(\.kind).contains(.steppedForward))
+}
+
+/// A real step past the limit is seen though every reading after it stalls within the spread limit, after the
+/// system clock's read.
+@Test(.timeLimit(.minutes(1)), .disabled(pendingJudging))
+func aStepPastTheLimitIsSeenThoughEveryReadingStallsWithinTheSpread() throws {
+  let directory = try TemporaryDirectory()
+  let node = try wideNode(directory)
+  node.pass(10)
+  node.system.advance(by: 1.2)
+  for _ in 0..<20 {
+    node.reads.stall([.milliseconds(500)], .afterReading)
+    _ = node.clockGuard.clock.now()
+  }
+  node.reads.stall([.milliseconds(500)], .afterReading)
+  #expect(node.state == .unconfirmed)
+  node.reads.stall([.milliseconds(500)], .afterReading)
+  #expect(try node.clockGuard.checkpoint().map(\.kind).contains(.steppedForward))
+}
+
+/// A real step past the limit is seen though stalls within the spread limit first put every read ahead of its
+/// sample's midpoint, long enough for the drift bucket to drain, and then behind it.
+@Test(.timeLimit(.minutes(1)), .disabled(pendingJudging))
+func aStepIsSeenThoughStallsWithinTheSpreadSwingFromAheadToBehind() throws {
+  let directory = try TemporaryDirectory()
+  let node = try wideNode(directory)
+  node.pass(10)
+  node.reads.stall([.milliseconds(500)], .beforeReading)
+  _ = node.clockGuard.clock.now()
+  // What the stalls put in the bucket, 0.25 s, drains at 500 parts per million in 500 s.
+  for _ in 0..<60 {
+    node.system.advance(by: 20)
+    node.boot.advance(by: .seconds(20))
+    node.monotonic.advance(by: .seconds(20))
+    node.reads.stall([.milliseconds(500)], .beforeReading)
+    _ = node.clockGuard.clock.now()
+  }
+  _ = try node.clockGuard.checkpoint()
+  node.system.advance(by: 1.45)
+  for _ in 0..<5 {
+    node.reads.stall([.milliseconds(500)], .afterReading)
+    _ = node.clockGuard.clock.now()
+  }
+  node.reads.stall([.milliseconds(500)], .afterReading)
+  #expect(node.state == .unconfirmed)
+  node.reads.stall([.milliseconds(500)], .afterReading)
+  #expect(try node.clockGuard.checkpoint().map(\.kind).contains(.steppedForward))
+}
+
+/// A reading that runs out of tries refuses work, though its stalls, after the system clock's read, would hide a
+/// real step of 8 s, past the 5 s limit, that came with it.
+@Test(.timeLimit(.minutes(1)), .disabled(pendingJudging))
+func anExhaustedReadingRefusesWorkThoughItsStallsHideAStep() throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  node.pass(10)
+  _ = try node.clockGuard.checkpoint()
+  node.system.advance(by: 8)
+  node.reads.stall([.seconds(8), .seconds(8), .seconds(8), .seconds(8)], .afterReading)
+  _ = node.clockGuard.clock.now()
+  node.reads.stall([.seconds(8), .seconds(8), .seconds(8), .seconds(8)], .afterReading)
+  #expect(node.state == .unconfirmed)
+  #expect(node.state.refusesWork)
+}
