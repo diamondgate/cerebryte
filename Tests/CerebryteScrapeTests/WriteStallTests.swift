@@ -340,9 +340,10 @@ func aPeerThatAcknowledgesNothingIsClosedAtTheFirstLookPastTheAllowance(looks: L
 }
 
 /// Where the count of bytes acknowledged cannot be read, at a wait's start or at a look, the look counts the bytes
-/// the kernel took, which are never fewer: the 18,000 the flush took keep the wait open to 28 s, where the client's
-/// acknowledging none would close it past 10 s. Each such wait is counted once in `listener_write_ack_unread_total`,
-/// however many of its looks cannot read it, and logged as `listener_write_ack_unread` at most once per window.
+/// the kernel took since the wait began: here more than were acknowledged, as the 18,000 the flush took keep the wait
+/// open to 28 s, where the client's acknowledging none would close it past 10 s. Each such wait is counted once in
+/// `listener_write_ack_unread_total`, however many of its looks cannot read it, and logged as
+/// `listener_write_ack_unread` at most once per window.
 @Test(.timeLimit(.minutes(1))) func aWaitWhoseAcknowledgmentsCannotBeReadCountsTheBytesTaken() throws {
   let closings = Closings()
   let unreadAtTheStart = try Connection(stalls: closings.stalls)
@@ -380,6 +381,35 @@ func aPeerThatAcknowledgesNothingIsClosedAtTheFirstLookPastTheAllowance(looks: L
   next.answer(100)
   #expect(closings.unread == 3)
   #expect(closings.log.lines("listener_write_ack_unread").last == ["listener": "scrape", "suppressed": "1"])
+}
+
+/// Counting the bytes taken where the bytes acknowledged cannot be read can hold a client harder, as earlier releases
+/// did: the bytes taken since a wait began are fewer than those acknowledged by as many as its send buffer drained.
+/// A wait that begins with an earlier answer's 30,000 bytes in the buffer, unacknowledged, and whose own bytes the
+/// kernel takes none of, is closed at the first look past the 10 s allowance once its count cannot be read, where
+/// its client's acknowledging 1,000 bytes a second would keep it open to 40 s.
+@Test(.timeLimit(.minutes(1)), arguments: Looks.allCases)
+func aWaitWhoseAcknowledgmentsCannotBeReadCanCloseAPipeliningReader(looks: Looks) throws {
+  let closings = Closings()
+  let connection = try Connection(stalls: closings.stalls, looks: looks)
+  connection.answer(30_000)
+  connection.at(.milliseconds(150))
+  connection.socket.take()
+  connection.at(looks.interval)
+  connection.kernel.acknowledged = 0
+
+  let start = TimeAmount.seconds(2)
+  connection.at(start)
+  connection.answer(20_000)
+  #expect(closings.unread == nil)
+  connection.kernel.readable = false
+  let closing = start + looks.first(after: .seconds(10))
+  connection.at(closing - .nanoseconds(1))
+  #expect(connection.isOpen)
+  connection.at(closing)
+  #expect(connection.socket.closes == [.all])
+  #expect(closings.tooSlow == 1)
+  #expect(closings.unread == 1)
 }
 
 /// A listener whose start finds the kernel's `TCP_INFO` too short to reach `tcpi_bytes_acked`, or cannot read it,

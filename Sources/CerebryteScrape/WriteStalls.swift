@@ -61,9 +61,10 @@ public enum AnswerWait: Sendable {
 ///   the client's receive buffer as a wait begins were acknowledged before it, so a pipelining client must read one
 ///   step of its own kernel's window within the allowance at the rate.
 /// - Where the kernel's count cannot be read, at a wait's start or at a look, the look counts the bytes the kernel
-///   took instead, which are never fewer, so it holds no client harder. Each such wait is counted in
-///   `listener_write_ack_unread_total` and logged as `listener_write_ack_unread`, at most once per window. A listener
-///   whose start found the kernel cannot say counts every wait so (``WriteStalls``).
+///   took since the wait began instead, as earlier releases did. They can be fewer than those acknowledged, by as
+///   many as the send buffer drained, so such a wait can close a pipelining client the count would not. Each such
+///   wait is counted in `listener_write_ack_unread_total` and logged as `listener_write_ack_unread`, at most once per
+///   window. A listener whose start found the kernel does not count them counts every wait so (``WriteStalls``).
 /// - Nothing is looked at while nothing waits, so a connection whose answers go out at once costs no timer.
 ///
 /// It sits first in the pipeline, next to the socket, so it counts the bytes written as the socket takes them, and
@@ -176,8 +177,7 @@ final class WriteStallBound: ChannelOutboundHandler, RemovableChannelHandler {
     lookAgain(context)
   }
 
-  /// The bytes acknowledged between two counts, or, when either could not read them, the bytes taken, which are never
-  /// fewer.
+  /// The bytes acknowledged between two counts, or, when either could not read them, the bytes taken.
   private func sent(since before: Count, to now: Count) -> Int {
     if let acknowledgedBefore = before.acknowledged, let acknowledged = now.acknowledged {
       return acknowledged - acknowledgedBefore
