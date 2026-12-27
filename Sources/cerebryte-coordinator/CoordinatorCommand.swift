@@ -62,6 +62,13 @@ struct ClockGuardOptions: ParsableArguments {
       """)
   var clockDriftDrainPpm = ClockGuardSettings.defaults.driftDrainPPM
 
+  @Option(
+    help: """
+      Milliseconds the monotonic clock may move across a read of the system clock before the read is taken \
+      again. From 1 to 250.
+      """)
+  var clockReadSpreadMilliseconds = ClockGuardSettings.defaults.readSpreadMilliseconds
+
   #if DEBUG
     /// **Development only**, hidden, and in debug builds alone: the system clock read this many seconds ahead of the
     /// machine's, or behind it, to inject a clock fault without changing the machine's clock.
@@ -81,6 +88,7 @@ struct ClockGuardOptions: ParsableArguments {
     settings.backwardsLimitSeconds = clockBackwardsLimitSeconds
     settings.stepSettleSeconds = clockStepSettleSeconds
     settings.driftDrainPPM = clockDriftDrainPpm
+    settings.readSpreadMilliseconds = clockReadSpreadMilliseconds
     return settings
   }
 

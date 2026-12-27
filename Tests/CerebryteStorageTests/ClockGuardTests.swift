@@ -16,22 +16,33 @@ let clockNodeKind = DatabaseKind(
 struct GuardedNode {
   let system: ManualClock
   let boot: ManualBootClock
-  let monotonic = ManualSleepClock()
+  let monotonic: ManualSleepClock
+  /// The system clock as the guard reads it, whose reads a test can stall: a stall is time passing on every clock.
+  let reads: StallingClock
   let database: Database
   let clockGuard: ClockGuard
 
   /// - Parameter boot: the machine's boot clock; a new one, the default, is a reboot since the last start.
+  /// - Parameter startStalls: stalls of the first reads, the start's among them, each after the system clock is read.
   init(
     in directory: TemporaryDirectory, system: ManualClock, boot: ManualBootClock = ManualBootClock(),
     settings: ClockGuardSettings = .defaults,
     markWriteInterval: Duration = ClockGuard.workerMarkWriteInterval,
-    kind: DatabaseKind = clockNodeKind
+    kind: DatabaseKind = clockNodeKind, startStalls: [Duration] = []
   ) throws {
     self.system = system
     self.boot = boot
+    let monotonic = ManualSleepClock()
+    self.monotonic = monotonic
+    reads = StallingClock(system) { stall in
+      system.advance(by: stall)
+      boot.advance(by: stall)
+      monotonic.advance(by: stall)
+    }
+    reads.stall(startStalls, .afterReading)
     database = try StateDatabase.open(kind, in: directory.path, at: system.unixSeconds)
     clockGuard = try ClockGuard(
-      store: ClockMarkStore(database: database), system: system, monotonic: monotonic, boot: boot,
+      store: ClockMarkStore(database: database), system: reads, monotonic: monotonic, boot: boot,
       settings: settings, markWriteInterval: markWriteInterval)
   }
 
@@ -1064,21 +1075,25 @@ func anAppliedResetLowersTheMarkAndQuarantinesTheNodeUntilItsQuarantineIsComplet
 // MARK: - Settings
 
 @Test(.timeLimit(.minutes(1))) func clockSettingsOutsideTheirRangesAreRefusedBeforeTheGuardStarts() throws {
-  #expect(ClockGuardSettings.defaults == clockSettings(limit: 5, settle: 120, drain: 500))
-  for (limit, settle, drain) in [(1, 30, 100), (60, 3600, 1000)] as [(Int64, Int64, Int64)] {
-    try clockSettings(limit: limit, settle: settle, drain: drain).validate()
+  #expect(ClockGuardSettings.defaults == clockSettings(limit: 5, settle: 120, drain: 500, spread: 10))
+  for (limit, settle, drain, spread) in [(1, 30, 100, 1), (60, 3600, 1000, 250)]
+    as [(Int64, Int64, Int64, Int64)]
+  {
+    try clockSettings(limit: limit, settle: settle, drain: drain, spread: spread).validate()
   }
-  let refused: [(Int64, Int64, Int64, ClockGuardSettings.OutOfRange)] = [
-    (0, 120, 500, .init(name: "clock_backwards_limit_seconds", value: 0, range: 1...60)),
-    (61, 120, 500, .init(name: "clock_backwards_limit_seconds", value: 61, range: 1...60)),
-    (5, 29, 500, .init(name: "clock_step_settle_seconds", value: 29, range: 30...3600)),
-    (5, 3601, 500, .init(name: "clock_step_settle_seconds", value: 3601, range: 30...3600)),
-    (5, 120, 99, .init(name: "clock_drift_drain_ppm", value: 99, range: 100...1000)),
-    (5, 120, 1001, .init(name: "clock_drift_drain_ppm", value: 1001, range: 100...1000)),
+  let refused: [(Int64, Int64, Int64, Int64, ClockGuardSettings.OutOfRange)] = [
+    (0, 120, 500, 10, .init(name: "clock_backwards_limit_seconds", value: 0, range: 1...60)),
+    (61, 120, 500, 10, .init(name: "clock_backwards_limit_seconds", value: 61, range: 1...60)),
+    (5, 29, 500, 10, .init(name: "clock_step_settle_seconds", value: 29, range: 30...3600)),
+    (5, 3601, 500, 10, .init(name: "clock_step_settle_seconds", value: 3601, range: 30...3600)),
+    (5, 120, 99, 10, .init(name: "clock_drift_drain_ppm", value: 99, range: 100...1000)),
+    (5, 120, 1001, 10, .init(name: "clock_drift_drain_ppm", value: 1001, range: 100...1000)),
+    (5, 120, 500, 0, .init(name: "clock_read_spread_milliseconds", value: 0, range: 1...250)),
+    (5, 120, 500, 251, .init(name: "clock_read_spread_milliseconds", value: 251, range: 1...250)),
   ]
   let directory = try TemporaryDirectory()
-  for (limit, settle, drain, refusal) in refused {
-    let settings = clockSettings(limit: limit, settle: settle, drain: drain)
+  for (limit, settle, drain, spread, refusal) in refused {
+    let settings = clockSettings(limit: limit, settle: settle, drain: drain, spread: spread)
     #expect(throws: refusal) { try settings.validate() }
     #expect(throws: refusal) {
       try GuardedNode(in: directory, system: ManualClock(Fleet.start), settings: settings)
@@ -1086,11 +1101,20 @@ func anAppliedResetLowersTheMarkAndQuarantinesTheNodeUntilItsQuarantineIsComplet
   }
 }
 
-func clockSettings(limit: Int64, settle: Int64, drain: Int64 = 500) -> ClockGuardSettings {
+/// The spread limit's range keeps it at most a quarter of the least backwards limit: a sample within it is off by at
+/// most half of it, so two such samples can never show a step between them.
+@Test(.timeLimit(.minutes(1))) func theSpreadLimitCanNeverLetTwoSamplesShowAStep() throws {
+  let spread = try #require(ClockGuardSettings.settings.first { $0.name == "clock_read_spread_milliseconds" })
+  #expect(spread.range.upperBound * 4 <= ClockGuardSettings.backwardsLimitRange.lowerBound * 1_000)
+}
+
+func clockSettings(limit: Int64, settle: Int64, drain: Int64 = 500, spread: Int64 = 10) -> ClockGuardSettings
+{
   var settings = ClockGuardSettings()
   settings.backwardsLimitSeconds = limit
   settings.stepSettleSeconds = settle
   settings.driftDrainPPM = drain
+  settings.readSpreadMilliseconds = spread
   return settings
 }
 
@@ -1124,6 +1148,31 @@ func clockSettings(limit: Int64, settle: Int64, drain: Int64 = 500) -> ClockGuar
   #expect(second.bootID == first.bootID)
   #expect(first.elapsed > .zero)
   #expect(second.elapsed >= first.elapsed)
+}
+
+/// The machine's boot clock reads the boot's id once, as it is made, and never with a reading: every sample of the
+/// clocks reads the boot clock, and a boot's id does not change while a process runs in it.
+@Test(.timeLimit(.minutes(1))) func theMachinesBootClockReadsItsBootIDOnceNotWithEachReading() throws {
+  var reads = 0
+  let clock = SystemBootClock(readingBootID: {
+    reads += 1
+    return "boot-a"
+  })
+  for _ in 0..<5 { #expect(clock.now()?.bootID == "boot-a") }
+  #expect(reads == 1)
+}
+
+/// A boot's id the machine did not give as the clock was made leaves it saying nothing for as long as it is used,
+/// as a machine with no boot clock does: the guard then takes a start as after a reboot, and fails closed.
+@Test(.timeLimit(.minutes(1))) func aBootIDThatCouldNotBeReadLeavesTheBootClockSayingNothing() throws {
+  var reads = 0
+  let clock = SystemBootClock(readingBootID: {
+    reads += 1
+    return nil
+  })
+  #expect(clock.now() == nil)
+  #expect(clock.now() == nil)
+  #expect(reads == 1)
 }
 
 /// A state refuses new work exactly when it gives a reason for it, and each reason names its state.

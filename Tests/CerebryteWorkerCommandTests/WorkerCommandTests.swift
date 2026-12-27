@@ -122,7 +122,10 @@ func anInvalidSettingIsRefusedByName(arguments: [String], message: String) {
   #expect(try Run.parse(["--state-dir", "/private/tmp/worker"]).clockGuard.settings == .defaults)
   let defaults = ClockGuardSettings.defaults
   #expect(
-    [defaults.backwardsLimitSeconds, defaults.stepSettleSeconds, defaults.driftDrainPPM] == [5, 120, 500])
+    [
+      defaults.backwardsLimitSeconds, defaults.stepSettleSeconds, defaults.driftDrainPPM,
+      defaults.readSpreadMilliseconds,
+    ] == [5, 120, 500, 10])
 }
 
 @Test(.timeLimit(.minutes(1)), arguments: ClockGuardSettings.settings)
@@ -154,12 +157,13 @@ func aClockSettingOutOfRangeIsRefused(setting: ClockGuardSettings.Setting) {
   let parsed = try Run.parse(
     state + [
       "--clock-backwards-limit-seconds", "10", "--clock-step-settle-seconds", "600",
-      "--clock-drift-drain-ppm", "250",
+      "--clock-drift-drain-ppm", "250", "--clock-read-spread-milliseconds", "20",
     ])
   var expected = ClockGuardSettings()
   expected.backwardsLimitSeconds = 10
   expected.stepSettleSeconds = 600
   expected.driftDrainPPM = 250
+  expected.readSpreadMilliseconds = 20
   let directory = try TemporaryDirectory()
   let database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start)
   #expect(try parsed.clocks.clockGuard(on: database).settings == expected)
