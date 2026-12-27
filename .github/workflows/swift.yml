@@ -273,75 +273,13 @@ jobs:
           NO_COLOR=1 \
             DYLD_FRAMEWORK_PATH="$platform/Developer/Library/Frameworks:$platform/Developer/Library/PrivateFrameworks" \
             DYLD_LIBRARY_PATH="$usr/lib/swift/macosx/testing:$platform/Developer/usr/lib" \
-            "$helper" --test-bundle-path "$bundle" "$bundle" --testing-library swift-testing --filter "$filter" \
-            --xunit-output "$RUNNER_TEMP/helper.xml" 2>&1 | tee "$RUNNER_TEMP/test.log"
+            "$helper" --test-bundle-path "$bundle" "$bundle" --testing-library swift-testing --filter "$filter" 2>&1 | tee "$RUNNER_TEMP/test.log"
           echo "::notice::shard $shard/$SHARD_TOTAL: test process took ${SECONDS}s for $expected tests"
           ran=$(sed -n 's/.*Test run with \([0-9][0-9]*\) tests.*/\1/p' "$RUNNER_TEMP/test.log" | tail -1)
           if [ "$ran" != "$expected" ]; then
             echo "::error::shard $shard ran ${ran:-no} tests, but the partition gives it $expected"
             exit 1
           fi
-      # Temporary, for one CI run of #243, and reverted before merge: runs the shard again through `swift test`
-      # and compares the two runs' test counts and the names of the tests each passed, failed and skipped.
-      - name: Compare the helper run with swift test (temporary)
-        if: ${{ !cancelled() }}
-        shell: bash
-        env:
-          SHARD_INDEX: ${{ strategy.job-index }}
-          SHARD_TOTAL: ${{ strategy.job-total }}
-          SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: "12"
-        run: |
-          shard=$((SHARD_INDEX + 1))
-          if [ ! -s "$RUNNER_TEMP/helper.xml" ]; then
-            echo "::error::comparison: the helper run of shard $shard left no results to compare"
-            exit 1
-          fi
-          filter=$(python3 scripts/test_shard.py --total "$SHARD_TOTAL" --index "$shard" "$RUNNER_TEMP/products/tests.txt")
-          SECONDS=0
-          code=0
-          swift test --skip-build --filter "$filter" --xunit-output "$RUNNER_TEMP/swift-test.xml" 2>&1 | tee "$RUNNER_TEMP/swift-test.log" || code=$?
-          echo "::notice::comparison: swift test of shard $shard took ${SECONDS}s and exited $code"
-          count() { sed -n 's/.*Test run with \([0-9][0-9]*\) tests.*/\1/p' "$1" | tail -1; }
-          helper_ran=$(count "$RUNNER_TEMP/test.log")
-          swift_test_ran=$(count "$RUNNER_TEMP/swift-test.log")
-          if [ "$helper_ran" != "$swift_test_ran" ]; then
-            echo "::error::comparison: shard $shard ran ${helper_ran:-no} tests through the helper and ${swift_test_ran:-no} through swift test"
-            exit 1
-          fi
-          # SwiftPM writes the Swift Testing results to <path>-swift-testing.xml.
-          python3 - "$shard" "$RUNNER_TEMP/helper.xml" "$RUNNER_TEMP/swift-test-swift-testing.xml" <<'EOF'
-          import collections
-          import sys
-          import xml.etree.ElementTree as ET
-
-          def outcomes(path):
-              found = collections.Counter()
-              for case in ET.parse(path).iter("testcase"):
-                  if case.find("failure") is not None or case.find("error") is not None:
-                      outcome = "failed"
-                  elif case.find("skipped") is not None:
-                      outcome = "skipped"
-                  else:
-                      outcome = "passed"
-                  found[(outcome, case.get("classname", "") + "/" + case.get("name", ""))] += 1
-              return found
-
-          def summary(results):
-              totals = collections.Counter()
-              for (outcome, _), n in results.items():
-                  totals[outcome] += n
-              return ", ".join(f"{totals[o]} {o}" for o in ("passed", "failed", "skipped"))
-
-          shard, helper, swift_test = sys.argv[1], outcomes(sys.argv[2]), outcomes(sys.argv[3])
-          for outcome, name in sorted((helper - swift_test).elements()):
-              print(f"only in the helper run: {outcome} {name}")
-          for outcome, name in sorted((swift_test - helper).elements()):
-              print(f"only in the swift test run: {outcome} {name}")
-          if helper != swift_test:
-              print(f"::error::comparison: shard {shard} differs: helper {summary(helper)}; swift test {summary(swift_test)}")
-              sys.exit(1)
-          print(f"::notice::comparison: shard {shard} matches: {summary(helper)}, the same tests in both runs")
-          EOF
 
   # The "macos (format, build, test)" check, required by the main ruleset. Its name is unchanged from the single
   # job it replaces, so the ruleset did not change. It is green only when the format check and build passed and
