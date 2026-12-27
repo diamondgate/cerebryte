@@ -207,6 +207,48 @@ func aRefusedBodyStillBeingSentGetsItsWholeAnswerThenAnOrderlyClose() async thro
   #expect(coordinator.queue.metrics.value(MetricCatalog.listenerReadDeadlineClosedTotal, api) == 1)
 }
 
+/// What the listener counted of one connection it answered 408: its closings at the read deadline, and idle.
+private struct Lingered {
+  let atDeadline: Double?
+  let idle: Double?
+}
+
+/// Sends a publication whose head is whole only 2 s after its first byte, and which never has its body, to a listener
+/// with a 4 s deadline and a 3 s idle bound, then holds the connection until the listener has closed it. The 408 comes
+/// at 4 s and the close at 8 s, so an idle bound the 408 started again would run out at 7 s.
+///
+/// Nil when the answer was not a 408: a stall let the idle bound close the connection first, which shows nothing.
+private func lingerAfterA408() async throws -> Lingered? {
+  let coordinator = try Coordinator()
+  let metrics = coordinator.queue.metrics
+  var lingered: Lingered?
+  try await servingAPI(coordinator, settings(requestReadSeconds: 4, idleSeconds: 3)) { port in
+    let connection = try await startedRequest(String(unfinishedPublication.dropLast()), to: port)
+    try await Task.sleep(for: .seconds(2))
+    guard try await connection.write("\r\n") else { return }
+    let answer = try await connection.receive(within: testWaitLimit) { _ in false }
+    guard isTimedOut(answer.bytes) else { return }
+    // The listener has only shut its write side: the connection is its own until this side closes, or it closes it.
+    try await eventually { metrics.value(MetricCatalog.listenerConnections, api) == 0 }
+    withExtendedLifetime(connection) {}
+    lingered = Lingered(
+      atDeadline: metrics.value(MetricCatalog.listenerReadDeadlineClosedTotal, api),
+      idle: metrics.value(MetricCatalog.listenerIdleClosedTotal, api))
+  }
+  return lingered
+}
+
+/// The API listener runs the read deadline's handler before the idle bound's, so the idle bound hears that a
+/// connection is lingering and never sees the 408: the connection is counted once, at the deadline. In the other
+/// order it would be closed, and counted, idle too.
+@Test(.timeLimit(.minutes(1)))
+func theAPIListenerLeavesALingeringConnectionToTheReadDeadline() async throws {
+  var lingered = try await lingerAfterA408()
+  while lingered == nil { lingered = try await lingerAfterA408() }
+  #expect(lingered?.atDeadline == 1)
+  #expect(lingered?.idle == nil)
+}
+
 /// A connection that sends nothing is closed by the idle bound, not held for the server's own 60 s. The closing is
 /// counted and logged.
 @Test(.timeLimit(.minutes(1))) func aSilentConnectionIsClosedByTheIdleBound() async throws {
