@@ -24,9 +24,21 @@ protocol BootClock: Sendable {
 /// The machine's boot clock: the clock `ContinuousClock` reads, which `ContinuousClock` itself does not expose as
 /// time since boot, with the boot's id. On Darwin, `CLOCK_MONOTONIC_RAW` and `kern.bootsessionuuid`; on Linux,
 /// `CLOCK_BOOTTIME` and `/proc/sys/kernel/random/boot_id`.
+///
+/// The boot's id is read once per process, the first time a clock is made: a boot's id does not change while a
+/// process runs in it, and every sample of the clocks reads the boot clock. One the machine did not give then leaves
+/// the clock saying nothing for the life of the process.
 struct SystemBootClock: BootClock {
+  private static let processBootID = bootID()
+  private let bootID: String?
+
+  init() { bootID = Self.processBootID }
+
+  /// A clock whose boot id `readingBootID` reads, once, as it is made.
+  init(readingBootID: () -> String?) { bootID = readingBootID() }
+
   func now() -> BootReading? {
-    guard let bootID = Self.bootID(), let elapsed = Self.elapsed() else { return nil }
+    guard let bootID, let elapsed = Self.elapsed() else { return nil }
     return BootReading(bootID: bootID, elapsed: elapsed)
   }
 

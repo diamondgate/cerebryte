@@ -114,9 +114,9 @@ Request <request id> is waiting for approval. Compare these words with the autho
 If the first six match, type the last six at the authority to approve.
 ```
 
-It then waits. Once the request is approved it checks the answer, adopts the fleet's rosters and exits with `Enrolled as <id>, an operator device, at roster version <n>.` A denied, expired or refused request ends with exit code 1 and the reason. If `enroll` is stopped while it waits, run `cerebryte enroll` again with no `--bundle` to resume it: it sends to the coordinator its request was sent to. Resuming at another coordinator can end the enrollment: one that answers that it does not hold the request ends it as `request_not_held`. A directory that is enrolled refuses another bundle (`already_enrolled`).
+It then waits. Once the request is approved it checks the answer, adopts the fleet's rosters and exits with `Enrolled as <id>, an operator device, at roster version <n>, with relay marks: <marks>.`, the marks being those the roster gives the id, such as `client`, or `none`: the bundle carries none, so the roster is where the device learns them. A denied, expired or refused request ends with exit code 1 and the reason. If `enroll` is stopped while it waits, run `cerebryte enroll` again with no `--bundle` to resume it: it sends to the coordinator its request was sent to. Resuming at another coordinator can end the enrollment: one that answers that it does not hold the request ends it as `request_not_held`. A directory that is enrolled refuses another bundle (`already_enrolled`).
 
-With `--json`, `enroll` prints `{"request_id": ..., "words": [[...], ...]}` once the request is held and `{"identity_id": ..., "roster_version": ...}` once enrolled, one line each.
+With `--json`, `enroll` prints `{"request_id": ..., "words": [[...], ...]}` once the request is held and `{"identity_id": ..., "relay": [...], "roster_version": ...}` once enrolled, `relay` empty for no mark, one line each.
 
 Before it makes a key or sends anything, `enroll` measures the coordinator's clock against this Mac's as it reads the authority ([time.md](spec/time.md#enrollment)), and says so on standard error:
 

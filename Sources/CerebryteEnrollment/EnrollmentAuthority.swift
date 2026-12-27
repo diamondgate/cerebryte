@@ -14,7 +14,8 @@ public enum EnrollmentAuthorityError: Error, Equatable, Sendable {
   /// valid: the reason the device's check gives, or `invalid_public_key` for another key.
   case invalidPrekey(AuthorityRejection)
   /// The grant does not fit the chain's head: an id not a token or with a `:`, an unknown role or superseded
-  /// identity, or caps or a vault role on the wrong kind.
+  /// identity, caps or a vault role on the wrong kind, or an identity that cannot hold the superseded one's relay
+  /// marks.
   case invalidGrant
   /// The grant's id is one of ``RosterIdentity/reservedIDs``, which no roster gives an identity.
   case reservedName
@@ -41,7 +42,8 @@ public enum EnrollmentAuthorityError: Error, Equatable, Sendable {
   case wideningRefused
   /// The request was confirmed remotely or holds a software key, and the grant goes above what that allows.
   case ceilingExceeded
-  /// The roster changed since the token was issued: the superseded identity is gone.
+  /// The roster changed since the token was issued: the superseded identity is gone, or holds a relay mark the
+  /// grant cannot carry.
   case staleGrant
   /// An identity, or the relay, of some roster of the chain held the id: an id is never used twice.
   case idReused
@@ -343,6 +345,7 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
       && grant.bindings.allSatisfy { roles.contains($0.role) }
       && (isNode ? caps?.memoryBytes != nil && caps?.cpuMillis != nil : caps == nil)
       && (isNode || !grant.vaultNode)
+      && grant.relayMarksItCannotHold(carriedIn: roster).isEmpty
   }
 
   // MARK: Requests
@@ -532,8 +535,8 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
 
   /// Approves a pending request as `grant`, the token's or a narrowing of it, once the operator has typed the last
   /// two groups the device shows: writes the roster after `chain`'s head with the identity added (and a superseded one
-  /// revoked), checks it as a node would, and signs a checkpoint and the response. `typedWords` is compared and
-  /// never kept, logged or returned, nor is any refusal's reason built from it.
+  /// revoked, its relay marks passing to the new one), checks it as a node would, and signs a checkpoint and the
+  /// response. `typedWords` is compared and never kept, logged or returned, nor is any refusal's reason built from it.
   public func approve(
     _ requestID: UUID, typedWords: String, grant: EnrollmentGrant, chain: [VerifiedRoster]
   ) throws(EnrollmentAuthorityError) -> EnrollmentApproval {
@@ -600,15 +603,21 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
     after head: VerifiedRoster, adding grant: EnrollmentGrant, claim: EnrollmentClaim
   ) throws(EnrollmentAuthorityError) -> VerifiedRoster {
     var next = head.document
+    let relay = grant.relayMarks(carriedIn: next)
     if let superseded = grant.supersedes {
-      guard let index = next.identities.firstIndex(where: { $0.id == superseded }) else { throw .staleGrant }
+      guard let index = next.identities.firstIndex(where: { $0.id == superseded }),
+        grant.relayMarksItCannotHold(carriedIn: next).isEmpty
+      else { throw .staleGrant }
       next.identities[index].status = .revoked
+      // The marks pass to the new identity: the count of marked identities stays as it was.
+      next.identities[index].relay = nil
     }
     next.identities.append(
       RosterIdentity(
         id: grant.id, kind: grant.kind, owner: grant.owner, identityKey: claim.identityKey,
         presenceKey: claim.presenceKey, deviceClass: grant.deviceClass, labels: grant.labels,
-        bindings: grant.bindings, status: .active, expires: grant.expires, capacityCaps: grant.capacityCaps))
+        bindings: grant.bindings, status: .active, expires: grant.expires, capacityCaps: grant.capacityCaps,
+        relay: relay))
     if grant.vaultNode { next.vaultNodes.append(grant.id) }
     next.version += 1
     next.previousHash = head.contentHash

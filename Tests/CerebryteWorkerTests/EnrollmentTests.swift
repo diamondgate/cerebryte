@@ -105,19 +105,24 @@ private struct Enrolling {
   let alerts = CapturedAlerts()
   let bundle: EnrollmentBundle
   let grant: EnrollmentGrant
+  /// The rosters the token is issued and approved under.
+  let chain: [VerifiedRoster]
 
   /// With `fixedKeys`, the fleet's keys and the node's are the same in every run, so the words of the fingerprint
   /// are too. The node key is left as a step cut short by a restart leaves it, which the enrollment takes up again.
   /// With `deviceClockAhead`, the worker's clock is that many seconds from the fleet's, which the authority and the
-  /// coordinator keep.
+  /// coordinator keep. With `marks`, the token is issued under a second roster naming a relay, with these relay
+  /// marks.
   init(
     trust: Fleet.Trust = .development, grant: EnrollmentGrant = EnrollmentScene.nodeGrant(),
-    fixedKeys: String? = nil, deviceClockAhead: TimeInterval = 0
+    fixedKeys: String? = nil, deviceClockAhead: TimeInterval = 0, marks: [String: [RelayUse]]? = nil
   ) throws {
     self.grant = grant
     fleet = try Fleet(trust: trust, keys: fixedKeys.map { .fixed($0) } ?? .shared)
+    let fleet = fleet
+    chain = try [fleet.roster] + (marks.map { [try fleet.relayRoster(after: fleet.roster, marks: $0)] } ?? [])
     scene = try EnrollmentScene(fleet: fleet)
-    bundle = try scene.issue(grant).bundle
+    bundle = try scene.issue(grant, chain: chain).bundle
     fleet.clock.advance(by: deviceClockAhead)
     directory = try TemporaryDirectory()
     if let fixedKeys {
@@ -127,11 +132,11 @@ private struct Enrolling {
     database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: fleet.clock.unixSeconds)
     clockGuard = try NodeClocks.worker(following: fleet.clock).clockGuard(on: database)
     let served = (key: scene.authorityKey.rawRepresentation, prekey: scene.prekeyObject)
-    let genesis = fleet.roster.encoded
+    let rosters = chain.map(\.encoded)
     let clock = fleet.clock
     coordinator.state.withLock {
       $0.authority = served
-      $0.rosters = [genesis]
+      $0.rosters = rosters
       $0.clock = clock
       $0.clockAheadMilliseconds = -Int64(deviceClockAhead * 1_000)
     }
@@ -165,7 +170,7 @@ private struct Enrolling {
   /// the response.
   @discardableResult
   func approve() throws -> EnrollmentApproval {
-    let approval = try scene.approve(try pending(), grant: grant)
+    let approval = try scene.approve(try pending(), grant: grant, chain: chain)
     let roster = approval.roster.encoded
     let response = approval.response
     let requestID = try pending().requestID
@@ -324,6 +329,7 @@ private let fingerprintKeys = "words-0"
     #expect(
       enrolling.log.entries("enrollment_completed").first?.metadata == [
         "node_id": "mac-10", "request_id": "\(pending.requestID.lowercased)", "roster_version": "2",
+        "relay": "none",
       ])
     #expect(
       enrolling.log.entries("roster_adopted").map { $0.metadata["source"] } == ["enrollment", "enrollment"])
@@ -378,6 +384,21 @@ private let fingerprintKeys = "words-0"
       try #require(request.signatures.first).signature, for: request.signatureInput,
       context: request.header.objectType.signatureContext(major: request.header.protocolVersion.major))
   }
+}
+
+/// The bundle carries no relay mark: the worker learns the marks it carries from the roster it adopts, and logs them
+/// with `enrollment_completed`. A replacement carries the marks of the identity it supersedes, not those of another
+/// marked identity (issue #215).
+@Test(.timeLimit(.minutes(1))) func theWorkerLogsTheRelayMarksTheRosterGivesIt() async throws {
+  let enrolling = try Enrolling(
+    grant: EnrollmentScene.nodeGrant(supersedes: Fleet.mac),
+    marks: [Fleet.mac: [.route, .push], Fleet.otherMac: [.push]])
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment()
+  try await enrolling.settle(&enrollment)
+  try enrolling.approve()
+  #expect(try await enrolling.settle(&enrollment) == .enrolled)
+  #expect(enrolling.log.entries("enrollment_completed").first?.metadata["relay"] == "route,push")
 }
 
 /// The worker judges the enrollment by its mark and signs its directory requests at what its clock reads: with its

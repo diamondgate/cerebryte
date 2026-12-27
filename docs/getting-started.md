@@ -217,7 +217,7 @@ swift run cerebryte-dev enrollment token --dir "$F" --kind operator-device --id 
   | swift run cerebryte enroll --bundle - --id "$device"
 ```
 
-`enroll` prints the 12 words once the coordinator holds the request, and waits. In another terminal, compare and approve them with `enrollment pending` and `enrollment approve`, as for the worker. `enroll` then adopts the fleet's rosters and prints `Enrolled as <id>, an operator device, at roster version <n>.`, with the id in `$device`. Check what the device holds, and that a session opens:
+`enroll` prints the 12 words once the coordinator holds the request, and waits. In another terminal, compare and approve them with `enrollment pending` and `enrollment approve`, as for the worker. `enroll` then adopts the fleet's rosters and prints `Enrolled as <id>, an operator device, at roster version <n>, with relay marks: none.`, with the id in `$device`. Check what the device holds, and that a session opens:
 
 ```sh
 swift run cerebryte whoami
