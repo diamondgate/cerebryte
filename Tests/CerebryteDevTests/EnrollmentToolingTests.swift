@@ -231,7 +231,7 @@ private func granted(_ arguments: [String]) throws -> EnrollmentGrant {
 
 /// A refused request is refused once: two `pending --send` runs offered the same refused requests, one made for a
 /// mistyped id and one that does not parse, record and show one refusal for each. The ledger stored after their
-/// token's lifetime keeps neither.
+/// token's lifetime and the clock tolerance keeps neither.
 @Test(.timeLimit(.minutes(1))) func aRefusedRequestIsRefusedAndRecordedOnce() throws {
   let fleet = try Authority()
   let mistyped = try fleet.device(try fleet.issue(), id: "mac-2")
@@ -245,7 +245,7 @@ private func granted(_ arguments: [String]) throws -> EnrollmentGrant {
   #expect(refusals.map { $0["request_id"] } == [mistyped.pending.requestID.uuidString.lowercased(), "none"])
   #expect(try fleet.storedRefusals() == 2)
 
-  fleet.clock.advance(by: TimeInterval(EnrollmentToken.lifetime) + 1)
+  fleet.clock.advance(by: TimeInterval(EnrollmentToken.lifetime + SignedObjectVerifier.clockTolerance + 1))
   _ = try fleet.issue("mac-3")
   #expect(try fleet.storedRefusals() == 0)
 }
@@ -278,6 +278,22 @@ private func granted(_ arguments: [String]) throws -> EnrollmentGrant {
   try FileManager.default.moveItem(atPath: aside, toPath: prekeys)
   let received = try fleet.receive([device.pending.envelope.encoded])
   #expect(received.refused.isEmpty && received.pending.map(\.requestID) == [device.pending.requestID])
+}
+
+/// A request whose box names a prekey id this authority never published, such as one patched by anyone who saw it,
+/// is refused as a prekey not held, and recorded once however many runs it is offered to.
+@Test(.timeLimit(.minutes(1))) func aRequestNamingAnUnpublishedPrekeyIsRecordedOnce() throws {
+  let fleet = try Authority()
+  let issued = try fleet.issue()
+  let device = try fleet.device(issued)
+  let prekeyID = try SignedObject(parsing: issued.prekey.object).header.uniqueID
+  var patched = device.pending.envelope.encoded
+  let at = try #require(patched.firstRange(of: withUnsafeBytes(of: prekeyID.uuid) { Data($0) })).lowerBound
+  patched[at] ^= 1
+  #expect(try fleet.receive([patched]).refused.map(\.reason) == ["prekey_not_held"])
+  #expect(try fleet.receive([patched]).refused.isEmpty)
+  #expect(try fleet.recordLines().filter { $0["event"] == "request_refused" }.count == 1)
+  #expect(try fleet.storedRefusals() == 1)
 }
 
 /// Past the maximum, the oldest refusals are dropped from the ledger, and the record says how many, once a run.
@@ -503,12 +519,14 @@ private struct AnotherRun {
   try Data(otherVersion.utf8).write(to: URL(fileURLWithPath: ledger))
   #expect(throws: DevelopmentFleetError.malformedLedger(ledger)) { try fleet.issue("mac-3") }
 
-  // A ledger stored before refusals were kept is taken up, and stored again in the current form.
-  let text = String(decoding: stored, as: UTF8.self)
-  #expect(text.contains(#""refusals":[],"#) && text.contains(#""version":2"#))
-  let earlier = text.replacingOccurrences(of: #""refusals":[],"#, with: "")
-    .replacingOccurrences(of: #""version":2"#, with: #""version":1"#)
-  try Data(earlier.utf8).write(to: URL(fileURLWithPath: ledger))
+  // A ledger stored before refusals and published prekeys were kept is taken up, and stored again in the current
+  // form.
+  var earlier = try #require(try JSONSerialization.jsonObject(with: stored) as? [String: Any])
+  #expect(earlier["version"] as? Int == 2)
+  earlier["version"] = 1
+  earlier["refusals"] = nil
+  earlier["published_prekeys"] = nil
+  try JSONSerialization.data(withJSONObject: earlier).write(to: URL(fileURLWithPath: ledger))
   _ = try fleet.issue("mac-3")
   #expect(try fleet.storedRefusals() == 0)
 }

@@ -248,7 +248,10 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
     let encoded = try sign(
       .enrollmentPrekey, body: encode(body), lifetime: lifetime, audience: AuthorityPrekey.audience,
       after: current)
-    state.withLock { $0.prekeys[encoded.uniqueID] = HeldPrekey(key: key, expiresAt: encoded.expiresAt) }
+    state.withLock { state in
+      state.prekeys[encoded.uniqueID] = HeldPrekey(key: key, expiresAt: encoded.expiresAt)
+      state.ledger.notePublished(encoded.uniqueID, expiresAt: encoded.expiresAt)
+    }
     return encoded.data
   }
 
@@ -269,7 +272,10 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
         == signer.console?.presenceKey.publicKey.rawRepresentation
     else { throw .invalidPrekey(.invalidConsole) }
     guard verified.publicKey == key.publicKeyRepresentation else { throw .invalidPrekey(.invalidPublicKey) }
-    state.withLock { $0.prekeys[verified.prekeyID] = HeldPrekey(key: key, expiresAt: verified.expiresAt) }
+    state.withLock { state in
+      state.prekeys[verified.prekeyID] = HeldPrekey(key: key, expiresAt: verified.expiresAt)
+      state.ledger.notePublished(verified.prekeyID, expiresAt: verified.expiresAt)
+    }
   }
 
   // MARK: Tokens
@@ -307,9 +313,10 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
     guard token.isOpen else { throw .tokenUsed }
     // A slot opened at the token's last second would close before any request reached it.
     guard now < token.expiresAt else { throw .tokenExpired }
+    // Issued at the same second the lifetime is counted from, so the slot closes at the token's expiry.
     return try sign(
       .enrollmentToken, body: encode(EnrollmentTokenBody(tokenID: tokenID)), lifetime: token.expiresAt - now,
-      audience: EnrollmentRouting.audience, after: current
+      audience: EnrollmentRouting.audience, after: current, issuedAt: now
     ).data
   }
 
@@ -340,30 +347,45 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
   /// proved it holds the token spends the token, as does acceptance. Every refusal about the request is kept in the
   /// ledger (``hasRefused(_:)``) until the request's token expires, or for a token's lifetime when the ledger holds no
   /// token it names, so that the same envelope offered again is skipped rather than refused again. A refusal for the
-  /// authority's own state (``refusesTheAuthority(_:)``) is not kept.
+  /// authority's own state (``refusesTheAuthority(_:missingPrekey:)``) is not kept.
+  ///
+  /// Check ``holds(_:)`` first: a router offers a request it holds until its response is stored, and a request held
+  /// taken in again is refused `duplicate_request`, and that refusal kept.
   public func receive(
     _ encoded: Data, chain: [VerifiedRoster]
   ) throws(EnrollmentAuthorityError) -> PendingApproval {
+    var missingPrekey: UUID?
     do {
-      return try check(encoded, chain: chain)
+      return try check(encoded, chain: chain, missingPrekey: &missingPrekey)
     } catch {
-      if !Self.refusesTheAuthority(error) { keepRefusal(of: encoded) }
+      if !refusesTheAuthority(error, missingPrekey: missingPrekey) { keepRefusal(of: encoded) }
       throw error
     }
   }
 
-  /// Whether `refusal` comes from the authority's own state, not the request: its chain is not whole, its signer does
-  /// not fit the head's minimum suite, or it holds no prekey the request was sealed to. Such a refusal says nothing
-  /// about the request, and a later authority with that state restored opens it.
-  private static func refusesTheAuthority(_ refusal: EnrollmentAuthorityError) -> Bool {
+  /// Whether `refusal` comes from the authority's own state, not the request: its chain is not whole; its signer
+  /// cannot be sealed to, which only a session certificate could be, and the initializer refuses one; or it does not
+  /// hold `missingPrekey`, the prekey the box names, which it published and which has not expired. Such a refusal
+  /// says nothing about the request, and a later authority with that state restored opens it. A box naming a prekey
+  /// the authority never published, or one past its expiry, is the request's: anyone can write any prekey id there.
+  private func refusesTheAuthority(_ refusal: EnrollmentAuthorityError, missingPrekey: UUID?) -> Bool {
     switch refusal {
-    case .chainNotHeld, .signerNotAuthority, .request(.box(.prekeyNotHeld)): true
-    default: false
+    case .chainNotHeld, .signerNotAuthority:
+      return true
+    case .request(.box(.prekeyNotHeld)):
+      guard let missingPrekey else { return false }
+      let now = now
+      return state.withLock { state in
+        state.ledger.publishedPrekeys.contains { $0.id == missingPrekey && now <= $0.expiresAt }
+      }
+    default:
+      return false
     }
   }
 
+  /// - Parameter missingPrekey: set to the prekey id the box names when the authority holds no key for it.
   private func check(
-    _ encoded: Data, chain: [VerifiedRoster]
+    _ encoded: Data, chain: [VerifiedRoster], missingPrekey: inout UUID?
   ) throws(EnrollmentAuthorityError) -> PendingApproval {
     let current = try Self.head(of: chain)
     let envelope: EnrollmentEnvelope
@@ -394,7 +416,14 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
       let checked = Result { () throws(EnrollmentRequestRejection) in
         try ReceivedEnrollment.check(
           envelope, tokenHash: token.hash, grant: token.grant, authority: authority,
-          supersededKey: supersededKey, privateKey: { prekeys[$0]?.key })
+          supersededKey: supersededKey,
+          privateKey: { id in
+            guard let key = prekeys[id]?.key else {
+              missingPrekey = id
+              return nil
+            }
+            return key
+          })
       }
       switch checked {
       case .success: state.ledger.tokens[index].isOpen = false
@@ -466,10 +495,12 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
     let now = now
     state.withLock { state in
       guard !state.ledger.refusals.contains(where: { $0.envelopeHash == envelopeHash }) else { return }
-      // A router holds a request only under a slot this authority opened, which closes by the token's expiry: one
-      // naming no token the ledger holds is kept for as long as any slot stays open.
+      // A router holds a request only under a slot this authority opened, which closes by the token's expiry on the
+      // router's clock, up to the clock tolerance behind this one: one naming no token the ledger holds is kept for as
+      // long as any slot stays open.
+      let tokenExpiry = state.ledger.tokens.first { $0.id == tokenID }?.expiresAt
       let expiresAt =
-        state.ledger.tokens.first { $0.id == tokenID }?.expiresAt ?? now + EnrollmentToken.lifetime
+        tokenExpiry.map { $0 + SignedObjectVerifier.clockTolerance } ?? now + EnrollmentToken.lifetime
       let excess = state.ledger.refusals.count + 1 - maximumRefusals
       if excess > 0 {
         state.ledger.refusals.removeFirst(excess)
@@ -615,13 +646,13 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
 
   // MARK: Signing
 
-  /// Signs as the authority, at `roster`'s epoch and version; with the console's presence signature too when
-  /// `presence` is set and the authority has a console.
+  /// Signs as the authority, at `roster`'s epoch and version, issued at `issuedAt` or now; with the console's presence
+  /// signature too when `presence` is set and the authority has a console.
   private func sign(
     _ type: ObjectType, body: Data, lifetime: Int64, audience: String, after roster: VerifiedRoster,
-    presence: Bool = false, uniqueID: UUID = SignedObjectHeader.newUniqueID()
+    presence: Bool = false, uniqueID: UUID = SignedObjectHeader.newUniqueID(), issuedAt: Int64? = nil
   ) throws(EnrollmentAuthorityError) -> (data: Data, uniqueID: UUID, expiresAt: Int64) {
-    let issued = now
+    let issued = issuedAt ?? now
     let console = presence ? signer.console : nil
     let header = SignedObjectHeader(
       protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: type, fleetID: trust.fleetID,

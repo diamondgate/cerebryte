@@ -2,8 +2,9 @@ import Crypto
 import Foundation
 
 /// What an authority remembers between operations (docs/spec/enrollment.md, "Ledger"): each token's hash, grant and
-/// expiry and whether it is spent, each request received under one, with its claim, and each request refused, until
-/// it is swept. Nothing in it is secret, and the authority's prekeys are not in it.
+/// expiry and whether it is spent, each request received under one, with its claim, each request refused, and the id
+/// and expiry of each prekey published, until it is swept. Nothing in it is secret, and the authority's prekeys'
+/// private keys are not in it.
 ///
 /// Store it after every operation that changes it, before acting on the result, and give it to the next authority
 /// that runs. A refused operation can change it too: a request refused once it proved it holds its token spends the
@@ -85,25 +86,41 @@ public struct EnrollmentLedger: Codable, Equatable, Sendable {
     }
   }
 
+  /// A prekey this authority published or restored: a box sealed to it before its expiry asks for a key the authority
+  /// is owed, so a refusal for not holding that key is the authority's, not the request's.
+  struct PublishedPrekey: Codable, Equatable, Sendable {
+    let id: UUID
+    /// Unix seconds: the last second it opens a request.
+    let expiresAt: Int64
+
+    enum CodingKeys: String, CodingKey {
+      case id
+      case expiresAt = "expires_at"
+    }
+  }
+
   /// The version of the stored form. A ledger of another version is not loaded, but for one of
   /// ``versionBeforeRefusals``.
   static let version = 2
-  /// The version stored before refusals were kept: loaded as keeping none.
+  /// The version stored before refusals and published prekeys were kept: loaded as keeping none.
   static let versionBeforeRefusals = 1
 
   var tokens: [Token]
   var requests: [Request]
   /// Oldest first.
   var refusals: [Refusal]
+  var publishedPrekeys: [PublishedPrekey]
 
   public init() {
     tokens = []
     requests = []
     refusals = []
+    publishedPrekeys = []
   }
 
   enum CodingKeys: String, CodingKey {
     case version, tokens, requests, refusals
+    case publishedPrekeys = "published_prekeys"
   }
 
   public init(from decoder: any Decoder) throws {
@@ -111,13 +128,16 @@ public struct EnrollmentLedger: Codable, Equatable, Sendable {
     switch try container.decode(Int.self, forKey: .version) {
     case Self.version:
       refusals = try container.decode([Refusal].self, forKey: .refusals)
-    case Self.versionBeforeRefusals where !container.contains(.refusals):
+      publishedPrekeys = try container.decode([PublishedPrekey].self, forKey: .publishedPrekeys)
+    case Self.versionBeforeRefusals
+    where !container.contains(.refusals) && !container.contains(.publishedPrekeys):
       refusals = []
+      publishedPrekeys = []
     default:
       throw DecodingError.dataCorruptedError(
         forKey: .version, in: container,
         debugDescription: "not an enrollment ledger of version \(Self.version), or of version "
-          + "\(Self.versionBeforeRefusals) without refusals")
+          + "\(Self.versionBeforeRefusals) without refusals or published prekeys")
     }
     tokens = try container.decode([Token].self, forKey: .tokens)
     requests = try container.decode([Request].self, forKey: .requests)
@@ -129,17 +149,26 @@ public struct EnrollmentLedger: Codable, Equatable, Sendable {
     try container.encode(tokens, forKey: .tokens)
     try container.encode(requests, forKey: .requests)
     try container.encode(refusals, forKey: .refusals)
+    try container.encode(publishedPrekeys, forKey: .publishedPrekeys)
   }
 
   /// Removes every token whose lifetime has passed at `now`, and the requests received under it, which can no
-  /// longer be approved, and every refusal past its expiry, which no router offers any more. Returns how many
-  /// entries were removed.
+  /// longer be approved, every refusal past its expiry, which no router offers any more, and every published prekey
+  /// past its expiry, which opens nothing. Returns how many tokens, requests and refusals were removed: a prekey is
+  /// counted once, by the authority that held it.
   mutating func sweep(at now: Int64) -> Int {
     let before = tokens.count + requests.count + refusals.count
     tokens.removeAll { now > $0.expiresAt }
     let kept = Set(tokens.map(\.id))
     requests.removeAll { !kept.contains($0.tokenID) }
     refusals.removeAll { now > $0.expiresAt }
+    publishedPrekeys.removeAll { now > $0.expiresAt }
     return before - tokens.count - requests.count - refusals.count
+  }
+
+  /// Records `id` as published until `expiresAt`, once.
+  mutating func notePublished(_ id: UUID, expiresAt: Int64) {
+    guard !publishedPrekeys.contains(where: { $0.id == id }) else { return }
+    publishedPrekeys.append(PublishedPrekey(id: id, expiresAt: expiresAt))
   }
 }

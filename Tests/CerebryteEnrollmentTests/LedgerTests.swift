@@ -38,7 +38,10 @@ extension AuthorityHarness {
       #expect(stored.range(of: Data(text.utf8)) == nil)
     }
   }
-  #expect(stored.range(of: Data("prekey".utf8)) == nil)
+  // The ids of the prekeys published are kept, under `published_prekeys`; nothing else of a prekey is.
+  let withoutPublished = String(decoding: stored, as: UTF8.self)
+    .replacingOccurrences(of: #""published_prekeys""#, with: "")
+  #expect(!withoutPublished.contains("prekey"))
 
   let ledger = try JSONDecoder().decode(EnrollmentLedger.self, from: stored)
   #expect(ledger == harness.authority.ledger)
@@ -213,8 +216,8 @@ extension AuthorityHarness {
 }
 
 /// The stored ledger names its format version, and a ledger of another version or none is not loaded. One of
-/// version 1, stored before refusals were kept, is loaded as keeping none, and stored again as version 2; one of
-/// version 1 that lists refusals, or of version 2 that lists none, is not loaded.
+/// version 1, stored before refusals and published prekeys were kept, is loaded as keeping none, and stored again as
+/// version 2; one of version 1 that lists either, or of version 2 that lacks either, is not loaded.
 @Test(.timeLimit(.minutes(1))) func aStoredLedgerNamesItsVersion() throws {
   var harness = try AuthorityHarness()
   _ = try harness.issue()
@@ -222,29 +225,38 @@ extension AuthorityHarness {
   let stored = try JSONEncoder().encode(harness.authority.ledger)
   let object = try #require(try JSONSerialization.jsonObject(with: stored) as? [String: Any])
   #expect(object["version"] as? Int == 2)
-  #expect((object["refusals"] as? [Any])?.count == 1)
+  #expect((object["refusals"] as? [Any])?.count == 1 && (object["published_prekeys"] as? [Any])?.count == 1)
   #expect(try JSONDecoder().decode(EnrollmentLedger.self, from: stored) == harness.authority.ledger)
-  for version: Any? in [1, 3, 0, "2", nil] {
-    var changed = object
-    changed["version"] = version
+  func refused(_ changed: [String: Any]) throws {
     let data = try JSONSerialization.data(withJSONObject: changed)
     #expect(throws: DecodingError.self) { try JSONDecoder().decode(EnrollmentLedger.self, from: data) }
   }
-  var unlisted = object
-  unlisted["refusals"] = nil
-  let withoutRefusals = try JSONSerialization.data(withJSONObject: unlisted)
-  #expect(throws: DecodingError.self) {
-    try JSONDecoder().decode(EnrollmentLedger.self, from: withoutRefusals)
+  for version: Any? in [1, 3, 0, "2", nil] {
+    var changed = object
+    changed["version"] = version
+    try refused(changed)
+  }
+  for member in ["refusals", "published_prekeys"] {
+    var lacking = object
+    lacking[member] = nil
+    try refused(lacking)
+    lacking["version"] = 1
+    try refused(lacking)
   }
 
-  unlisted["version"] = 1
+  var earlierForm = object
+  earlierForm["version"] = 1
+  earlierForm["refusals"] = nil
+  earlierForm["published_prekeys"] = nil
   let earlier = try JSONDecoder().decode(
-    EnrollmentLedger.self, from: JSONSerialization.data(withJSONObject: unlisted))
+    EnrollmentLedger.self, from: JSONSerialization.data(withJSONObject: earlierForm))
   let ledger = harness.authority.ledger
-  #expect(earlier.tokens == ledger.tokens && earlier.requests == ledger.requests && earlier.refusals.isEmpty)
+  #expect(earlier.tokens == ledger.tokens && earlier.requests == ledger.requests)
+  #expect(earlier.refusals.isEmpty && earlier.publishedPrekeys.isEmpty)
   let storedAgain = try #require(
     try JSONSerialization.jsonObject(with: JSONEncoder().encode(earlier)) as? [String: Any])
   #expect(storedAgain["version"] as? Int == 2 && (storedAgain["refusals"] as? [Any])?.isEmpty == true)
+  #expect((storedAgain["published_prekeys"] as? [Any])?.isEmpty == true)
 }
 
 /// A stored refusal names the SHA-256 of one envelope and the last second it is kept.
@@ -253,6 +265,7 @@ extension AuthorityHarness {
   func ledger(_ refusal: [String: Any]) throws -> Data {
     try JSONSerialization.data(withJSONObject: [
       "version": 2, "tokens": [Any](), "requests": [Any](), "refusals": [refusal],
+      "published_prekeys": [Any](),
     ])
   }
   let stored = try JSONDecoder().decode(
@@ -272,8 +285,8 @@ extension AuthorityHarness {
 
 // MARK: - Refusals
 
-/// A refused envelope is kept by its SHA-256 until its token would have expired, and is known as refused when it is
-/// offered again, however often it is refused again; an envelope never refused is not.
+/// A refused envelope is kept by its SHA-256 until its token would have expired, and the clock tolerance after, and is
+/// known as refused when it is offered again, however often it is refused again; an envelope never refused is not.
 @Test(.timeLimit(.minutes(1))) func aRefusedEnvelopeIsKeptByItsHash() throws {
   var harness = try AuthorityHarness()
   let bundle = try harness.issue()
@@ -286,7 +299,9 @@ extension AuthorityHarness {
   }
   #expect(
     harness.authority.ledger.refusals == [
-      .init(envelopeHash: Data(SHA256.hash(data: envelope)), expiresAt: tokenExpiry)
+      .init(
+        envelopeHash: Data(SHA256.hash(data: envelope)),
+        expiresAt: tokenExpiry + SignedObjectVerifier.clockTolerance)
     ])
   #expect(harness.authority.hasRefused(envelope))
   let corrected = try harness.device(bundle, replyKey: PrekeyPrivateKey())
@@ -345,23 +360,78 @@ extension AuthorityHarness {
   #expect(!harness.authority.hasRefused(Data("garbagf".utf8)))
 }
 
-/// A sweep keeps a refusal through its last second and drops it the second after: one under a token with the token.
+/// A refusal under a token is kept until the token's expiry and the clock tolerance after, however late in the token's
+/// life it was made, as the router's slot may close that much later by this clock; one under no token for a token's
+/// lifetime from the refusal. A sweep keeps each through its last second and drops it the second after.
 @Test(.timeLimit(.minutes(1))) func aSweepDropsARefusalOnceItExpires() throws {
   var harness = try AuthorityHarness()
   let mistyped = try harness.device(harness.issue(), id: "mac-10", replyKey: PrekeyPrivateKey())
+  let tokenExpiry = try #require(harness.authority.ledger.tokens.first?.expiresAt)
+  harness.fleet.clock.advance(by: 300)
   _ = harness.receiving(mistyped)
-  harness.fleet.clock.advance(by: TimeInterval(EnrollmentToken.lifetime))
   let garbage = Data("garbage".utf8)
   _ = harness.receiving(garbage)
+  let keptUntil = tokenExpiry + SignedObjectVerifier.clockTolerance
+  let garbageKeptUntil = harness.fleet.clock.unixSeconds + EnrollmentToken.lifetime
+  #expect(harness.authority.ledger.refusals.map(\.expiresAt) == [keptUntil, garbageKeptUntil])
+
+  harness.fleet.clock.advance(by: TimeInterval(tokenExpiry + 1 - harness.fleet.clock.unixSeconds))
+  #expect(harness.authority.sweep() == 1)
+  #expect(harness.authority.ledger.tokens.isEmpty && harness.authority.hasRefused(mistyped.envelope.encoded))
+  harness.fleet.clock.advance(by: TimeInterval(keptUntil - harness.fleet.clock.unixSeconds))
   #expect(harness.authority.sweep() == 0)
   harness.fleet.clock.advance(by: 1)
-  #expect(harness.authority.sweep() == 2)
+  #expect(harness.authority.sweep() == 1)
   #expect(!harness.authority.hasRefused(mistyped.envelope.encoded) && harness.authority.hasRefused(garbage))
-  harness.fleet.clock.advance(by: TimeInterval(EnrollmentToken.lifetime) - 1)
+  harness.fleet.clock.advance(by: TimeInterval(garbageKeptUntil - harness.fleet.clock.unixSeconds))
   #expect(harness.authority.sweep() == 0)
   harness.fleet.clock.advance(by: 1)
   #expect(harness.authority.sweep() == 1)
   #expect(harness.authority.ledger.refusals.isEmpty)
+}
+
+/// A box naming a prekey id this authority never published is the request's refusal, though it reads as a prekey not
+/// held: anyone can write any id there. It is kept, and a later run given every prekey skips it.
+@Test(.timeLimit(.minutes(1))) func aBoxNamingAnUnpublishedPrekeyIsKept() throws {
+  var harness = try AuthorityHarness()
+  let pending = try harness.device(harness.issue(), replyKey: PrekeyPrivateKey())
+  let prekeyID = try SignedObject(parsing: harness.prekeyObject).header.uniqueID.bytes
+  var patched = pending.envelope.encoded
+  let at = try #require(patched.firstRange(of: prekeyID)).lowerBound
+  patched[at] ^= 1
+  #expect(harness.receiving(patched).refusal == .request(.box(.prekeyNotHeld)))
+  #expect(harness.authority.ledger.refusals.count == 1 && harness.authority.hasRefused(patched))
+
+  harness.authority = try harness.reloaded(harness.authority.ledger)
+  try harness.authority.restorePrekey(harness.prekey, published: harness.prekeyObject)
+  #expect(harness.authority.hasRefused(patched) && !harness.authority.hasRefused(pending.envelope.encoded))
+  #expect(try harness.receive(pending).requestID == pending.requestID)
+}
+
+/// A box naming a prekey this authority published but that has expired asks for a key no authority holds any more:
+/// the refusal is kept.
+@Test(.timeLimit(.minutes(1))) func aBoxNamingAnExpiredPrekeyIsKept() throws {
+  var harness = try AuthorityHarness()
+  let shortLived = try harness.publishing(lifetime: 60).get()
+  let pending = try harness.device(harness.issue(), prekey: shortLived, replyKey: PrekeyPrivateKey())
+  harness.fleet.clock.advance(by: 61)
+  #expect(harness.receiving(pending).refusal == .request(.box(.prekeyNotHeld)))
+  #expect(harness.authority.hasRefused(pending.envelope.encoded))
+}
+
+/// The ledger notes each prekey the authority publishes or restores, once, until its expiry.
+@Test(.timeLimit(.minutes(1))) func theLedgerNotesEachPrekeyPublished() throws {
+  var harness = try AuthorityHarness()
+  let header = try SignedObject(parsing: harness.prekeyObject).header
+  let noted = EnrollmentLedger.PublishedPrekey(id: header.uniqueID, expiresAt: header.expiresAt)
+  #expect(harness.authority.ledger.publishedPrekeys == [noted])
+  harness.authority = try harness.reloaded(EnrollmentLedger())
+  try harness.authority.restorePrekey(harness.prekey, published: harness.prekeyObject)
+  try harness.authority.restorePrekey(harness.prekey, published: harness.prekeyObject)
+  #expect(harness.authority.ledger.publishedPrekeys == [noted])
+  harness.fleet.clock.advance(by: TimeInterval(header.expiresAt - harness.fleet.clock.unixSeconds + 1))
+  _ = harness.authority.sweep()
+  #expect(harness.authority.ledger.publishedPrekeys.isEmpty)
 }
 
 /// The ledger keeps at most the authority's maximum of refusals. Past it the oldest are dropped, and counted; a
