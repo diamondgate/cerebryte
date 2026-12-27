@@ -41,6 +41,8 @@ private struct Connected {
   ///   - reopenMargin: the client's reopen margin; nil for the client's default, which the command-line client takes.
   ///   - reopenLead: the client's reopen lead, given only with `reopenMargin`, as a worker gives both.
   ///   - closeRetries: how many times the client sends a `close` again before a hello when no answer comes back.
+  ///   - responder: whom the client opens its sessions to; the coordinator answers as the gateway for the model
+  ///     service.
   ///   - carrier: what the client reaches the coordinator through, the coordinator itself unless given.
   init(
     scene: ClientFleet? = nil, coordinatorRoster: VerifiedRoster? = nil,
@@ -49,7 +51,7 @@ private struct Connected {
     onSessionEnded: (@Sendable (ClientSessionEnd) -> Void)? = nil,
     staleRosterSessionMaximumAge: Duration? = nil, maximumAgeSeconds: Int64? = nil,
     reopenMargin: Duration? = nil, reopenLead: Duration = .zero,
-    closeRetries: Int64 = SessionClient.defaultCloseRetries,
+    closeRetries: Int64 = SessionClient.defaultCloseRetries, responder: SessionResponderChoice = .coordinator,
     carrier: ((SessionCoordinator) -> any SessionCarrier)? = nil
   ) throws {
     let scene = try scene ?? ClientFleet()
@@ -60,7 +62,7 @@ private struct Connected {
     self.scene = scene
     coordinator = SessionCoordinator(
       scene: scene, roster: published, directory: directory, clockAhead: coordinatorClockAhead,
-      monotonic: monotonic, acceptTakes: acceptTakes)
+      monotonic: monotonic, acceptTakes: acceptTakes, service: responder.service)
     coordinator.state.withLock { $0.maximumAgeSeconds = maximumAgeSeconds }
     let carrier = carrier?(coordinator) ?? coordinator
     roster = try scene.clientRoster(log: log)
@@ -74,28 +76,28 @@ private struct Connected {
       switch (staleRosterSessionMaximumAge, reopenMargin) {
       case (let maximumAge?, let margin?):
         SessionClient(
-          identity: identity, roster: roster, carrier: carrier, clock: scene.clock,
+          identity: identity, roster: roster, carrier: carrier, responder: responder, clock: scene.clock,
           signingClock: scene.clock,
           logger: log.logger, monotonic: monotonic, resends: resends,
           staleRosterSessionMaximumAge: maximumAge, reopenMargin: margin, reopenLead: reopenLead,
           closeRetries: closeRetries, onSessionOpened: onSessionOpened, onSessionEnded: onSessionEnded)
       case (let maximumAge?, nil):
         SessionClient(
-          identity: identity, roster: roster, carrier: carrier, clock: scene.clock,
+          identity: identity, roster: roster, carrier: carrier, responder: responder, clock: scene.clock,
           signingClock: scene.clock,
           logger: log.logger, monotonic: monotonic, resends: resends,
           staleRosterSessionMaximumAge: maximumAge,
           closeRetries: closeRetries, onSessionOpened: onSessionOpened, onSessionEnded: onSessionEnded)
       case (nil, let margin?):
         SessionClient(
-          identity: identity, roster: roster, carrier: carrier, clock: scene.clock,
+          identity: identity, roster: roster, carrier: carrier, responder: responder, clock: scene.clock,
           signingClock: scene.clock,
           logger: log.logger, monotonic: monotonic, resends: resends, reopenMargin: margin,
           reopenLead: reopenLead,
           closeRetries: closeRetries, onSessionOpened: onSessionOpened, onSessionEnded: onSessionEnded)
       case (nil, nil):
         SessionClient(
-          identity: identity, roster: roster, carrier: carrier, clock: scene.clock,
+          identity: identity, roster: roster, carrier: carrier, responder: responder, clock: scene.clock,
           signingClock: scene.clock,
           logger: log.logger, monotonic: monotonic, resends: resends, closeRetries: closeRetries,
           onSessionOpened: onSessionOpened, onSessionEnded: onSessionEnded)
@@ -1399,4 +1401,101 @@ private final class HoldingCarrier: SessionCarrier {
   await #expect(throws: ClientFailure.rosterStale) { try await connected.client.send(listing) }
   #expect(connected.roster.held.head.rosterVersion == 3)
   #expect(connected.coordinator.hellos.isEmpty)
+}
+
+// MARK: Routed sessions
+
+private let toTheGateway = SessionResponderChoice.serving(.model, id: ClientFleet.gateway)
+
+/// The default client asks for the hint and opens a session with the coordinator, as before: its hello is addressed
+/// to `coordinator`, and what it logs and hands on names the coordinator's service.
+@Test(.timeLimit(.minutes(1))) func theDefaultClientOpensToTheCoordinatorByTheHint() async throws {
+  let opened = Mutex<[OpenedSession]>([])
+  let connected = try Connected(onSessionOpened: { session in opened.withLock { $0.append(session) } })
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.hints == 1)
+  let hello = try #require(connected.coordinator.hellos.first)
+  #expect(hello.header.audience == "coordinator")
+  #expect(try StrictJSONBody.decode(SessionHelloBody.self, from: hello.body).responder == ClientFleet.coordinator)
+  #expect(opened.withLock { $0.map(\.service) } == [.coordinator])
+  #expect(connected.log.entries("session_opened").first?.metadata["service"] == "coordinator")
+}
+
+/// A client for the model service names its gateway: it asks for no hint, and once its roster lists the gateway as
+/// holding `node.model.serve` it sends a hello addressed to the gateway, which the gateway accepts and finishes.
+@Test(.timeLimit(.minutes(1))) func aClientForTheModelServiceOpensToTheGatewayItNames() async throws {
+  let scene = try ClientFleet()
+  let version3 = try scene.servingGateway(of: scene.roster)
+  let connected = try Connected(scene: scene, coordinatorRoster: version3, responder: toTheGateway)
+  try connected.roster.receive(
+    DeliveredRosters(
+      rosters: [version3.encoded], rosterVersion: 3, checkpoint: try scene.fleet.checkpoint(of: version3)))
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.hints == 0)
+  #expect(connected.coordinator.directory.directoryRequests.isEmpty)
+  let hello = try #require(connected.coordinator.hellos.first)
+  #expect(connected.coordinator.hellos.count == 1)
+  #expect(hello.header.audience == ClientFleet.gateway)
+  #expect(try StrictJSONBody.decode(SessionHelloBody.self, from: hello.body).responder == ClientFleet.gateway)
+  #expect(try await connected.client.openedSession().service == .model)
+  let opened = try #require(connected.log.entries("session_opened").first)
+  #expect(opened.metadata["responder"] == "\(ClientFleet.gateway)")
+  #expect(opened.metadata["service"] == "model")
+  await connected.client.close()
+  #expect(connected.coordinator.closes == 1)
+  #expect(connected.log.entries("session_closed").first?.metadata["service"] == "model")
+}
+
+/// A gateway the client's roster does not list yet: the client asks the directory once, and opens to it once the
+/// newer roster lists it.
+@Test(.timeLimit(.minutes(1))) func theClientRefreshesOnceForAGatewayItsRosterDoesNotList() async throws {
+  let scene = try ClientFleet()
+  let connected = try Connected(scene: scene, responder: toTheGateway)
+  let version3 = try scene.servingGateway(of: scene.roster)
+  connected.coordinator.adopt(version3, checkpoint: try scene.fleet.checkpoint(of: version3))
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.directory.directoryRequests.count == 1)
+  #expect(connected.roster.held.head.rosterVersion == 3)
+  #expect(connected.coordinator.hellos.map(\.header.audience) == [ClientFleet.gateway])
+  #expect(connected.coordinator.hints == 0)
+}
+
+/// A node the client's roster does not list as holding `node.model.serve`, even after asking the directory once, is
+/// refused without a hello: one unknown, a worker, and the coordinator, which routes but does not serve.
+@Test(.timeLimit(.minutes(1))) func theClientRefusesANamedNodeThatDoesNotServe() async throws {
+  for named in [ClientFleet.gateway, Fleet.mac, ClientFleet.coordinator] {
+    let connected = try Connected(responder: .serving(.model, id: named))
+    await #expect(throws: ClientFailure.responderNotServing(named)) {
+      try await connected.client.send(listing)
+    }
+    #expect(ClientFailure.responderNotServing(named).reason == "responder_not_serving")
+    #expect(connected.coordinator.hellos.isEmpty)
+    #expect(connected.coordinator.hints == 0)
+    #expect(connected.coordinator.directory.directoryRequests.count == 1)
+    #expect(connected.log.entries("session_refused").first?.metadata["reason"] == "responder_not_serving")
+  }
+}
+
+/// A role edited to drop `node.model.serve` leaves the gateway's entry and the epoch as they were: the client closes
+/// the session before its next call, and opens none to the gateway.
+@Test(.timeLimit(.minutes(1))) func theClientClosesTheSessionWhenTheGatewayStopsServing() async throws {
+  let scene = try ClientFleet()
+  let version3 = try scene.servingGateway(of: scene.roster)
+  let connected = try Connected(scene: scene, coordinatorRoster: version3, responder: toTheGateway)
+  #expect(try await connected.client.send(listing).status == 200)
+  let version4 = try scene.successor(of: version3) { document in
+    for index in document.roles.indices where document.roles[index].name == "model-gateway" {
+      document.roles[index].grants.removeAll { $0.permission == "node.model.serve" }
+    }
+  }
+  connected.coordinator.adopt(version4, checkpoint: try scene.fleet.checkpoint(of: version4))
+  try connected.roster.receive(
+    DeliveredRosters(
+      rosters: [version4.encoded], rosterVersion: 4, checkpoint: try scene.fleet.checkpoint(of: version4)))
+  await #expect(throws: ClientFailure.responderNotServing(ClientFleet.gateway)) {
+    try await connected.client.send(listing)
+  }
+  #expect(connected.coordinator.closes == 1)
+  #expect(connected.coordinator.hellos.count == 1)
+  #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["responder_not_serving"])
 }

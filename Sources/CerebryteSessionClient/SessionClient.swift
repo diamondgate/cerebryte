@@ -22,6 +22,9 @@ public enum ClientSessionEnd: String, CaseIterable, Sendable {
   case epochChanged = "epoch_changed"
   /// The client's roster no longer lists the responder as an active node holding `node.route`.
   case responderNotRouting = "responder_not_routing"
+  /// The client's roster no longer lists the responder as an active node holding the serving permission of the
+  /// client's service, `node.model.serve` for a model gateway.
+  case responderNotServing = "responder_not_serving"
   /// The client's roster is past the freshness bound, even after asking the directory for a newer one.
   case rosterStale = "client_roster_stale"
   /// A session kept with the roster past the bound grew older than the client keeps one for.
@@ -37,16 +40,34 @@ public enum ClientSessionEnd: String, CaseIterable, Sendable {
   case unreachable
 }
 
-/// The client's side of its session with the coordinator (docs/spec/session.md, "The client"). It opens a session
-/// when it first needs one: with a fresh roster, caught up through the directory when it is not, and only to the
-/// responder the hint names once its own roster lists that responder as an active node holding `node.route`. It
-/// carries one request at a time, in the order they were made. When the coordinator no longer holds the session or a
-/// frame is refused, it opens a new one once and sends the request again, unless made to leave every resend to its
-/// caller. Before each request it closes the session, then opens a new one, once less than its margin and lead is left
-/// of the maximum age the accept stated. It refreshes a roster past the bound, and closes the session if the
-/// coordinator's entry in its roster or the roster's epoch changed since the handshake, or the coordinator no longer
-/// holds `node.route`. A `close` sent before a new hello is sent again when no answer comes back, up to its close
-/// retries. ``close()`` sends `close`. Nothing of a session is written anywhere.
+/// Which responder a ``SessionClient`` opens its sessions to (docs/spec/session.md, "The client").
+public enum SessionResponderChoice: Equatable, Sendable {
+  /// The coordinator, by the responder hint it answers, holding `node.route`.
+  case coordinator
+  /// The node with roster id `id`, named by the caller, holding the permission of `service`: no hint is asked for.
+  case serving(ResponderService, id: String)
+
+  /// The service the client's sessions open.
+  var service: ResponderService {
+    switch self {
+    case .coordinator: .coordinator
+    case .serving(let service, _): service
+    }
+  }
+}
+
+/// The client's side of its session with one responder (docs/spec/session.md, "The client"): the coordinator, or a
+/// node the caller names for a routed service, each in a client of its own. It opens a session when it first needs
+/// one: with a fresh roster, caught up through the directory when it is not, and only to the responder the hint names,
+/// or the caller named, once its own roster lists that responder as an active node holding the service's permission,
+/// `node.route` for the coordinator. It carries one request at a time, in the order they were made. When the
+/// coordinator no longer holds the session or a frame is refused, it opens a new one once and sends the request again,
+/// unless made to leave every resend to its caller. Before each request it closes the session, then opens a new one,
+/// once less than its margin and lead is left of the maximum age the accept stated. It refreshes a roster past the
+/// bound, and closes the session if the responder's entry in its roster or the roster's epoch changed since the
+/// handshake, or the responder no longer holds the service's permission. A `close` sent before a new hello is sent
+/// again when no answer comes back, up to its close retries. ``close()`` sends `close`. Nothing of a session is
+/// written anywhere.
 public actor SessionClient {
   /// The range of a reopen margin, in seconds, that a setting of it is held to.
   public static let reopenMarginSecondsRange: ClosedRange<Int64> = 5...300
@@ -85,6 +106,7 @@ public actor SessionClient {
   private let identity: SessionIdentity
   private let roster: any SessionRoster
   private let carrier: any SessionCarrier
+  private let responderChoice: SessionResponderChoice
   private let clock: any VerifyingClock
   private let signingClock: any SigningClock
   private let logger: Logger
@@ -108,15 +130,16 @@ public actor SessionClient {
   ///     `ContinuousClock` does on Darwin and on Linux (docs/spec/session.md, "The client").
   ///   - onSessionOpened: handed each session as it opens, a new one after the coordinator lost the last included, so
   ///     its caller can warn of the clock offset as it chooses.
+  ///   - responder: whom every session opens to: the coordinator unless the caller names a node.
   public init(
     identity: SessionIdentity, roster: any SessionRoster, carrier: any SessionCarrier,
-    clock: any VerifyingClock & SigningClock,
+    responder: SessionResponderChoice = .coordinator, clock: any VerifyingClock & SigningClock,
     logger: Logger, monotonic: any Clock<Duration> = ContinuousClock(),
     onSessionOpened: (@Sendable (OpenedSession) -> Void)? = nil
   ) {
     self.init(
-      identity: identity, roster: roster, carrier: carrier, clock: clock, signingClock: clock, logger: logger,
-      monotonic: monotonic, onSessionOpened: onSessionOpened)
+      identity: identity, roster: roster, carrier: carrier, responder: responder, clock: clock,
+      signingClock: clock, logger: logger, monotonic: monotonic, onSessionOpened: onSessionOpened)
   }
 
   /// - Parameters:
@@ -139,8 +162,11 @@ public actor SessionClient {
   ///   - closeRetries: how many times a `close` sent before a new hello is sent again when no answer comes back, all
   ///     within ``closeDeadline``. A setting of it is held to ``closeRetriesRange``.
   ///   - onSessionEnded: handed why each session ended, as it ends.
+  ///   - responder: whom every session opens to: the coordinator unless the caller names a node. One client holds
+  ///     sessions with one responder.
   public init(
     identity: SessionIdentity, roster: any SessionRoster, carrier: any SessionCarrier,
+    responder: SessionResponderChoice = .coordinator,
     clock: any VerifyingClock, signingClock: any SigningClock, logger: Logger,
     monotonic: any Clock<Duration> = ContinuousClock(), resends: Bool = true,
     staleRosterSessionMaximumAge: Duration? = nil,
@@ -151,6 +177,7 @@ public actor SessionClient {
     self.identity = identity
     self.roster = roster
     self.carrier = carrier
+    responderChoice = responder
     self.clock = clock
     self.signingClock = signingClock
     self.logger = logger
@@ -204,7 +231,7 @@ public actor SessionClient {
     await takeTurn()
     defer { passTurn() }
     guard !isClosed else { throw .closed }
-    return OpenedSession(try await openSession().session)
+    return OpenedSession(try await openSession().session, service: responderChoice.service)
   }
 
   /// Closes the open session and opens a new one when it has less than its margin and lead left of the maximum age its
@@ -278,11 +305,17 @@ public actor SessionClient {
   }
 
   /// Why `session` must close under `held`: the epoch, or the responder's entry, is not the one at the handshake,
-  /// or the responder no longer holds `node.route` now, as when its binding expired or its role was edited.
+  /// or the responder no longer holds the service's permission now, as when its binding expired or its role was
+  /// edited.
   private func change(under held: HeldRoster, of session: OpenSession) -> ClientSessionEnd? {
     if held.head.document.epoch != session.epoch { return .epochChanged }
     if entry(of: session.session.responder, in: held) != session.entry { return .rosterEntryChanged }
-    if !isRouting(session.session.responder, under: held) { return .responderNotRouting }
+    if !holdsService(session.session.responder, under: held) {
+      switch responderChoice.service {
+      case .coordinator: return .responderNotRouting
+      case .model: return .responderNotServing
+      }
+    }
     return nil
   }
 
@@ -302,14 +335,14 @@ public actor SessionClient {
     }
   }
 
-  /// Opens a session: with a fresh roster, to a routing responder; caught up once when the accept was signed under a
-  /// newer roster or the hello under an epoch the coordinator has left, and shaken again once when the coordinator
-  /// lost the pending session before the finish.
+  /// Opens a session: with a fresh roster, to a responder holding the service's permission; caught up once when the
+  /// accept was signed under a newer roster or the hello under an epoch the coordinator has left, and shaken again once
+  /// when the coordinator lost the pending session before the finish.
   private func handshake() async throws(ClientFailure) -> OpenSession {
     var caughtUp = false
     var finishResent = false
     while true {
-      let (responder, held) = try await routingResponder(under: try await roster.fresh(through: carrier))
+      let (responder, held) = try await checkedResponder(under: try await roster.fresh(through: carrier))
       // Read before the initiator is made, so this reading falls outside the two that time the handshake for the clock
       // offset.
       let age = Self.stopwatch(monotonic)
@@ -330,7 +363,7 @@ public actor SessionClient {
           switch try await send(finish: finish) {
           case nil:
             logOpened(session, under: held)
-            onSessionOpened?(OpenedSession(session))
+            onSessionOpened?(OpenedSession(session, service: responderChoice.service))
             return OpenSession(
               session: session, entry: entry(of: responder, in: held), epoch: held.head.document.epoch,
               age: age, maximumAge: session.maximumAgeSeconds.map { .seconds($0) }, sinceAccept: sinceAccept)
@@ -367,31 +400,42 @@ public actor SessionClient {
     }
   }
 
-  /// The responder the hint names, once `held` lists it as routing; otherwise after asking the directory once for a
-  /// newer roster that does. Either way the roster must still be fresh once the hint is back.
-  private func routingResponder(
+  /// The responder the hint names, or the caller named, once `held` lists it as holding the service's permission;
+  /// otherwise after asking the directory once for a newer roster that does. Either way the roster must still be
+  /// fresh once the hint is back.
+  private func checkedResponder(
     under held: HeldRoster
   ) async throws(ClientFailure) -> (responder: String, held: HeldRoster) {
-    guard let answer = try? await carrier.responder() else { throw .unreachable }
-    let hint: ResponderHint
-    switch answer {
-    case .answer(let named): hint = named
-    case .refused(let problem): throw .refused(problem)
+    let id: String
+    switch responderChoice {
+    case .coordinator:
+      guard let answer = try? await carrier.responder() else { throw .unreachable }
+      switch answer {
+      case .answer(let named): id = named.id
+      case .refused(let problem): throw .refused(problem)
+      }
+    case .serving(_, let named): id = named
     }
-    var routing = held
-    if !isRouting(hint.id, under: held) {
-      routing = try await roster.refresh(through: carrier)
-      guard isRouting(hint.id, under: routing) else { throw .responderNotRouting(hint.id) }
+    var checked = held
+    if !holdsService(id, under: held) {
+      checked = try await roster.refresh(through: carrier)
+      guard holdsService(id, under: checked) else {
+        switch responderChoice.service {
+        case .coordinator: throw .responderNotRouting(id)
+        case .model: throw .responderNotServing(id)
+        }
+      }
     }
     // The hint, and a refresh, can take as long as a call may: the roster may have gone past the bound meanwhile.
     guard roster.isFresh(at: now) else { throw .rosterStale }
-    return (hint.id, routing)
+    return (id, checked)
   }
 
-  /// Whether `id` holds `node.route` in `held` now: an active, unexpired node with a live binding to a role that
-  /// grants it.
-  private func isRouting(_ id: String, under held: HeldRoster) -> Bool {
-    GrantEvaluator(roster: held.head).holds(.nodeRoute, by: id, evidence: .none, at: now) == .allowed
+  /// Whether `id` holds the service's permission in `held` now: an active, unexpired node with a live binding to a
+  /// role that grants it.
+  private func holdsService(_ id: String, under held: HeldRoster) -> Bool {
+    GrantEvaluator(roster: held.head).holds(
+      responderChoice.service.permission, by: id, evidence: .none, at: now) == .allowed
   }
 
   private func initiator(to responder: String, under held: HeldRoster) throws(ClientFailure)
@@ -399,8 +443,8 @@ public actor SessionClient {
   {
     do {
       return try SessionInitiator(
-        identity: identity, responder: responder, roster: held.head, highestEpochSeen: held.highestEpochSeen,
-        clock: clock, signingClock: signingClock, monotonic: monotonic)
+        identity: identity, responder: responder, service: responderChoice.service, roster: held.head,
+        highestEpochSeen: held.highestEpochSeen, clock: clock, signingClock: signingClock, monotonic: monotonic)
     } catch {
       throw .handshake(error)
     }
@@ -506,7 +550,7 @@ public actor SessionClient {
       "session_closed",
       metadata: [
         "session_id": "\(session.session.sessionID)", "responder": "\(session.session.responder)",
-        "reason": "\(reason.rawValue)",
+        "service": "\(responderChoice.service.rawValue)", "reason": "\(reason.rawValue)",
       ])
     onSessionEnded?(reason)
   }
@@ -604,7 +648,8 @@ public actor SessionClient {
       "session_opened",
       metadata: [
         "session_id": "\(session.sessionID)", "responder": "\(session.responder)",
-        "roster_version": "\(held.head.rosterVersion)", "epoch": "\(held.head.document.epoch)",
+        "service": "\(responderChoice.service.rawValue)", "roster_version": "\(held.head.rosterVersion)",
+        "epoch": "\(held.head.document.epoch)",
         "clock_offset_seconds": "\(session.clockOffset)",
         "clock_offset_bound_seconds": "\(session.clockOffsetBound)",
       ])
@@ -620,13 +665,16 @@ private struct ProblemBody: Decodable {
 public struct OpenedSession: Equatable, Sendable {
   /// The responder's roster id, checked under the client's roster.
   public let responder: String
+  /// The service the session opened.
+  public let service: ResponderService
   /// The responder's clock less this one's, as the handshake showed it, in whole seconds.
   public let clockOffsetSeconds: Int64
   /// How far either way the offset may be from ``clockOffsetSeconds``, in whole seconds, rounded up.
   public let clockOffsetBoundSeconds: Int64
 
-  init(_ session: InitiatorSession) {
+  init(_ session: InitiatorSession, service: ResponderService) {
     responder = session.responder
+    self.service = service
     clockOffsetSeconds = session.clockOffset
     clockOffsetBoundSeconds = session.clockOffsetBound
   }

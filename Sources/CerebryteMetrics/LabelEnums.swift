@@ -505,6 +505,7 @@ public enum SessionEndLabel: String, MetricLabelEnum {
   case rosterEntryChanged = "roster_entry_changed"
   case epochChanged = "epoch_changed"
   case responderNotRouting = "responder_not_routing"
+  case responderNotServing = "responder_not_serving"
   case rosterStale = "client_roster_stale"
   case sessionAged = "client_session_aged"
   case expiring
