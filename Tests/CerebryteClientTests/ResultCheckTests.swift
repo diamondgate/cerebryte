@@ -176,6 +176,30 @@ func aSpecTheClientDidNotSignIsNoRecord() throws {
   #expect(results.verdict(result, of: jobID, spec: foreign) == .unverified("job_spec_not_submitters"))
 }
 
+/// The client reads its own spec's payload as canonical base64 (docs/spec/signed-object.md, "Conventions"): the same
+/// box spelled any other way, in a spec the client signed, is no record of whom the job was sealed to. An extra `=`
+/// spells a box of any length, and Foundation's `Data(base64Encoded:)` reads it as the box.
+@Test(.timeLimit(.minutes(1)))
+func aSpecWhosePayloadIsNotCanonicalBase64IsUnreadable() throws {
+  let results = try Results()
+  let body = try SignedObject(parsing: results.job.signed).body
+  let payload = try StrictJSONBody.decode(JobSpecBody.self, from: body).payload
+  let spelling = payload + "="
+  let text = String(decoding: body, as: UTF8.self)
+  let canonical = String(decoding: try JSONEncoder().encode(payload), as: UTF8.self)
+  #expect(text.contains(canonical))
+  let respelled = try results.fleet.sign(
+    .jobSpec,
+    body: Data(
+      text.replacingOccurrences(
+        of: canonical, with: String(decoding: try JSONEncoder().encode(spelling), as: UTF8.self)
+      ).utf8),
+    by: ClientFleet.client, lifetime: 3600, signingKey: results.scene.clientKey)
+  let jobID = try SignedObject(parsing: respelled).contentHash.lowercaseHex
+  let result = try results.result(job: jobID)
+  #expect(results.verdict(result, of: jobID, spec: respelled) == .unverified("job_spec_unreadable"))
+}
+
 /// Only a node the job was sealed to could have opened it, and only one whose grant covers the job could run it.
 @Test(.timeLimit(.minutes(1)))
 func aResultIsVerifiedOnlyFromARecipientWhoseGrantCoversTheJob() throws {

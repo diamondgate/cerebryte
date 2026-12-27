@@ -157,10 +157,11 @@ func invalidSchedulesAreRefused(json: String, reason: String) {
 }
 
 /// The payload is a byte member, so canonical base64 alone spells it (docs/spec/signed-object.md, "Conventions"):
-/// a spec refuses any other spelling of a box, and the payload's box is never read from one.
+/// a spec refuses any other spelling of a box, and the payload's box is never read from one. The bytes begin with
+/// the box version, so a lenient decoder would read them as a box, which the box's parser refuses.
 @Test(.timeLimit(.minutes(1)), arguments: NonCanonicalBase64.allCases)
 func aPayloadNotInCanonicalBase64IsRefused(form: NonCanonicalBase64) throws {
-  let spelling = try #require(form.spelling(of: Data([0xFB, 0xFF, 0x01, 0x02])))
+  let spelling = try #require(form.spelling(of: Data([0x00, 0x01, 0xFF, 0x03])))
   let text = try #require(String(data: JSONEncoder().encode(spelling), encoding: .utf8))
   let body = Data(#"{"schedule": \#(minimal), "payload": \#(text)}"#.utf8)
   let decoded = try StrictJSONBody.decode(JobSpecBody.self, from: body)
