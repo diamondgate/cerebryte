@@ -761,3 +761,113 @@ private func replacing(_ old: Data, with new: Data, in data: Data) throws -> Dat
   flipped[flipped.count - 1] ^= 1
   #expect(throws: SessionRejection.frame(.unsealFailed)) { try pending.finish(flipped) }
 }
+
+// MARK: Services
+
+/// A session with a model gateway: the hello and the finish are addressed to the gateway's roster id, and the
+/// initiator requires `node.model.serve` of the accept's signer. The coordinator's own sessions are as before.
+@Test(.timeLimit(.minutes(1))) func aModelSessionIsAddressedToItsGatewayAndOpens() throws {
+  let fleet = try SessionFleet(serving: true)
+  let initiator = try fleet.initiator(to: SessionFleet.gateway, for: .model)
+  #expect(initiator.service == .model)
+  let hello = try SignedObject(parsing: initiator.hello)
+  #expect(hello.header.audience == SessionFleet.gateway)
+  #expect(
+    try StrictJSONBody.decode(SessionHelloBody.self, from: hello.body).responder == SessionFleet.gateway)
+  let gateway = fleet.responder(as: SessionFleet.gateway, service: .model)
+  #expect(gateway.service == .model)
+  let pending = try gateway.accept(initiator.hello)
+  let (session, finish) = try initiator.accept(pending.accept)
+  let responder = try pending.finish(finish)
+  #expect(session.responder == SessionFleet.gateway)
+
+  let request = SessionRequest(method: "GET", path: "/models")
+  #expect(try responder.open(try session.seal(request)) == .request(request))
+  let response = SessionResponse(status: 204)
+  #expect(try session.open(try responder.seal(response)) == .response(response))
+}
+
+/// The service is the coordinator unless named, on both sides.
+@Test(.timeLimit(.minutes(1))) func theServiceIsTheCoordinatorUnlessNamed() throws {
+  let fleet = try SessionFleet(serving: true)
+  let initiator = try fleet.initiator()
+  #expect(initiator.service == .coordinator)
+  #expect(try SignedObject(parsing: initiator.hello).header.audience == SessionHandshake.audience)
+  #expect(fleet.responder().service == .coordinator)
+  #expect(ResponderService.coordinator.permission == .nodeRoute)
+  #expect(ResponderService.model.permission == .nodeModelServe)
+  #expect(SessionRejection.responderNotServing.reason == "responder_not_serving")
+}
+
+/// For the model service, a node that does not hold `node.model.serve` is refused even when it routes; for the
+/// coordinator, a gateway is refused, as it does not hold `node.route`.
+@Test(.timeLimit(.minutes(1))) func anAcceptByANodeWithoutTheServicesPermissionIsRefused() throws {
+  let fleet = try SessionFleet(serving: true)
+  for node in [SessionFleet.worker, SessionFleet.responder] {
+    let initiator = try fleet.initiator(to: node, for: .model)
+    let pending = try fleet.responder(as: node, service: .model).accept(initiator.hello)
+    #expect(throws: SessionRejection.responderNotServing) { try initiator.accept(pending.accept) }
+  }
+  let toGateway = try fleet.initiator(to: SessionFleet.gateway)
+  let pending = try fleet.responder(as: SessionFleet.gateway).accept(toGateway.hello)
+  #expect(throws: SessionRejection.responderNotRouting) { try toGateway.accept(pending.accept) }
+}
+
+/// Each responder answers the audience of its own service alone: a coordinator's hello is refused at a gateway, a
+/// gateway's at the coordinator and at another gateway.
+@Test(.timeLimit(.minutes(1))) func aResponderTakesOnlyItsServicesAudience() throws {
+  let fleet = try SessionFleet(serving: true)
+  let toCoordinator = try fleet.initiator(to: SessionFleet.gateway)
+  #expect(throws: SessionRejection.object(.wrongAudience)) {
+    try fleet.responder(as: SessionFleet.gateway, service: .model).accept(toCoordinator.hello)
+  }
+  let routedToResponder = try fleet.initiator(to: SessionFleet.responder, for: .model)
+  #expect(throws: SessionRejection.object(.wrongAudience)) {
+    try fleet.responder().accept(routedToResponder.hello)
+  }
+  let routedToWorker = try fleet.initiator(to: SessionFleet.worker, for: .model)
+  #expect(throws: SessionRejection.object(.wrongAudience)) {
+    try fleet.responder(as: SessionFleet.gateway, service: .model).accept(routedToWorker.hello)
+  }
+}
+
+/// A routed pending session takes only a finish addressed to its gateway, and the coordinator's only one addressed
+/// to `coordinator`.
+@Test(.timeLimit(.minutes(1))) func aFinishAddressedToAnotherServiceIsRefused() throws {
+  let fleet = try SessionFleet(serving: true)
+  let cases: [(ResponderService, responder: String, wrong: String)] = [
+    (.model, SessionFleet.gateway, SessionHandshake.audience),
+    (.coordinator, SessionFleet.responder, SessionFleet.gateway),
+  ]
+  for (service, responder, wrong) in cases {
+    let initiator = try fleet.initiator(to: responder, for: service)
+    let pending = try fleet.responder(as: responder, service: service).accept(initiator.hello)
+    let frame = try fleet.finishFrame(answering: pending.accept, to: initiator) { transcript in
+      try fleet.sign(
+        .sessionFinish, SessionFinishBody(transcriptHash: transcript), by: SessionFleet.initiator,
+        audience: wrong)
+    }
+    #expect(throws: SessionRejection.object(.wrongAudience)) { try pending.finish(frame) }
+  }
+}
+
+/// A routed service is refused with a responder whose roster id is `coordinator` before anything is signed, as the
+/// hello's audience would be the coordinator's own and a coordinator would take it as a hello to itself. Under
+/// development trust, where one node may hold both `node.route` and `node.model.serve`, such a node could otherwise
+/// pass the accept's checks.
+@Test(.timeLimit(.minutes(1))) func aRoutedServiceIsRefusedWithAResponderNamedCoordinator() throws {
+  let fleet = try SessionFleet(serving: true)
+  #expect(fleet.fleet.trust == .development)
+  for service in RoutedService.allCases.map(\.service) {
+    #expect(throws: SessionRejection.responderNotServing) {
+      try fleet.initiator(to: SessionHandshake.audience, for: service)
+    }
+  }
+  #expect(try fleet.initiator(to: SessionHandshake.audience).service == .coordinator)
+}
+
+/// Every service but the coordinator's is a routed one, named the same.
+@Test(.timeLimit(.minutes(1))) func everyServiceButTheCoordinatorsIsRouted() {
+  #expect(RoutedService.allCases.map(\.service) == ResponderService.allCases.filter { $0 != .coordinator })
+  #expect(RoutedService.allCases.map(\.rawValue) == RoutedService.allCases.map(\.service.rawValue))
+}

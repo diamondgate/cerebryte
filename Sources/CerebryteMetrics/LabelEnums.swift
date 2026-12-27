@@ -177,6 +177,7 @@ public enum Reason: String, MetricLabelEnum {
   case pendingEnded = "pending_ended"
   case responderMismatch = "responder_mismatch"
   case responderNotRouting = "responder_not_routing"
+  case responderNotServing = "responder_not_serving"
   case signingFailed = "signing_failed"
   case suiteMismatch = "suite_mismatch"
   case transcriptMismatch = "transcript_mismatch"
@@ -505,6 +506,7 @@ public enum SessionEndLabel: String, MetricLabelEnum {
   case rosterEntryChanged = "roster_entry_changed"
   case epochChanged = "epoch_changed"
   case responderNotRouting = "responder_not_routing"
+  case responderNotServing = "responder_not_serving"
   case rosterStale = "client_roster_stale"
   case sessionAged = "client_session_aged"
   case expiring
