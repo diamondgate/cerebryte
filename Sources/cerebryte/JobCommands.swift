@@ -73,27 +73,35 @@ struct Submit: Command {
     guard wait else { return }
     try await JobView.await(
       job.jobID, until: Self.waitDeadline(of: job.signed),
-      extendedBy: {
-        Self.settlementDeadline(of: $0, at: $1, maxRuntimeSeconds: Int64(maxRuntimeSeconds))
+      extendedBy: { polled, now in
+        // The session the poll left open shows how far the coordinator's clock is from this one.
+        guard let session = try? await invocation.session.openedSession() else { return nil }
+        return Self.settlementDeadline(
+          of: polled, at: now,
+          coordinatorAhead: session.clockOffsetSeconds - session.clockOffsetBoundSeconds,
+          maxRuntimeSeconds: Int64(maxRuntimeSeconds))
       }, retrying: pollRetries, invocation)
   }
 
   /// The last second the job of `spec` could still run, as pruning bounds it
-  /// (``SubmittedJobs/lastRunningSecond(of:runtimeGrace:)``). Where that is never, the last of the integers, which no
+  /// (``SubmittedJobs/lastRunningSecond(of:)``). Where that is never, the last of the integers, which no
   /// clock passes: the wait then ends only as the job does, or as it is stopped.
   static func waitDeadline(of spec: Data) -> Int64 {
     SubmittedJobs.lastRunningSecond(of: spec) ?? .max
   }
 
-  /// The latest `settles_by` still to come at `now` of `job`'s running attempts: the coordinator's runtime grace may
-  /// be above the default the wait's bound assumes. One further off than the largest grace, 86400 s, past a whole run
-  /// of `maxRuntimeSeconds` is ignored, so no answer can hold the wait open with it.
+  /// When to read `job` again, by this client's clock: the latest `settles_by` of its running attempts still to come
+  /// at `now`, since the coordinator's runtime grace may be above the default the wait's bound assumes. `settles_by` is
+  /// in the coordinator's time, at least `coordinatorAhead` seconds ahead of this client's (negative when behind). One
+  /// further off than the largest grace, 86400 s, past a whole run of `maxRuntimeSeconds` is ignored, so no answer can
+  /// hold the wait open with it.
   static func settlementDeadline(
-    of job: Components.Schemas.Job, at now: Int64, maxRuntimeSeconds: Int64
+    of job: Components.Schemas.Job, at now: Int64, coordinatorAhead: Int64, maxRuntimeSeconds: Int64
   ) -> Int64? {
-    let furthest = now + 86_400 + maxRuntimeSeconds
+    let coordinatorNow = now + coordinatorAhead
+    let furthest = coordinatorNow + 86_400 + maxRuntimeSeconds
     return job.attempts.filter { $0.state == .running }.compactMap(\.settles_by)
-      .filter { $0 > now && $0 <= furthest }.max()
+      .filter { $0 > coordinatorNow && $0 <= furthest }.max().map { $0 - coordinatorAhead }
   }
 
   private func report(_ job: SubmittedDiagnostic, _ invocation: Invocation) throws(Failure) {
@@ -257,7 +265,7 @@ enum JobView {
   /// A poll that failed is asked again, up to `retries` times in a row: a read changes nothing.
   static func await(
     _ jobID: String, until deadline: Int64,
-    extendedBy laterDeadline: (_ job: Components.Schemas.Job, _ now: Int64) -> Int64?,
+    extendedBy laterDeadline: (_ job: Components.Schemas.Job, _ now: Int64) async -> Int64?,
     retrying retries: Int, _ invocation: Invocation
   ) async throws(Failure) {
     var deadline = deadline
@@ -275,7 +283,7 @@ enum JobView {
       }
       if overdue, !isSettled(job.state) {
         // It answers only a time past `now`, so past the deadline held: each extension makes progress.
-        guard let later = laterDeadline(job, now) else {
+        guard let later = await laterDeadline(job, now) else {
           throw .waitEnded(jobID: jobID, deadline: deadline)
         }
         deadline = later

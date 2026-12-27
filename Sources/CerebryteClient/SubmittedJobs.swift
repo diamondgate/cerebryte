@@ -22,7 +22,7 @@ public struct SubmittedJobs: Sendable {
   static let latestStartPastExpiry: Int64 = 480
   /// The coordinator's default runtime grace (docs/spec/job-queue.md, "Runtime deadline"), as a margin: the worker
   /// itself stops a run at its maximum runtime.
-  public static let defaultRuntimeGrace: Int64 = 300
+  static let runtimeGrace: Int64 = 300
 
   private let database: Database
 
@@ -83,7 +83,7 @@ public struct SubmittedJobs: Sendable {
       """, [.integer(Int64(pruneBatch))]
     ) { (id: try $0.text(0), spec: try $0.optionalBlob(1)) }
     for record in unfilled {
-      if let lastRunning = record.spec.flatMap({ lastRunningSecond(of: $0) }) {
+      if let lastRunning = record.spec.flatMap(lastRunningSecond(of:)) {
         try connection.run(
           "UPDATE submitted_jobs SET runnable_until = ?2 WHERE job_id = ?1", .text(record.id),
           .integer(lastRunning))
@@ -93,11 +93,10 @@ public struct SubmittedJobs: Sendable {
   }
 
   /// The last second the job of `spec` could still run: no worker begins it later than ``latestStartPastExpiry``
-  /// past its expiry, nor runs it longer than its maximum runtime, plus `runtimeGrace`, how long past that the
-  /// coordinator settles it. Nil, for never, when the spec does not parse or the sum is past the end of the integers.
-  /// Pruning keeps a record until then by the ``defaultRuntimeGrace``: the spec has expired by then, so it cannot be
-  /// replayed. `submit --wait` waits until then, and longer while the coordinator expects to settle the job later.
-  public static func lastRunningSecond(of spec: Data, runtimeGrace: Int64 = defaultRuntimeGrace) -> Int64? {
+  /// past its expiry, nor runs it longer than its maximum runtime, plus the ``runtimeGrace``. Nil, for never, when
+  /// the spec does not parse or the sum is past the end of the integers. Pruning keeps a record until then, and
+  /// `submit --wait` waits until then, and longer while the coordinator expects to settle the job later.
+  public static func lastRunningSecond(of spec: Data) -> Int64? {
     guard let object = try? SignedObject(parsing: spec),
       let body = try? StrictJSONBody.decode(JobSpecBody.self, from: object.body)
     else { return nil }

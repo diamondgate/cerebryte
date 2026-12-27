@@ -1150,10 +1150,6 @@ func aWaitWhoseBoundOverflowsHasNoDeadline() throws {
   let longest = try fleet.unsealedJobSpec(expiringAt: Fleet.start, maxRuntimeSeconds: Int64.max - 100)
   #expect(Submit.waitDeadline(of: late) == Int64.max)
   #expect(Submit.waitDeadline(of: longest) == Int64.max)
-  // A sum only a larger grace takes past the end.
-  let near = try fleet.unsealedJobSpec(expiringAt: Int64.max - 2_000, maxRuntimeSeconds: 60)
-  #expect(SubmittedJobs.lastRunningSecond(of: near) == Int64.max - 1_160)
-  #expect(SubmittedJobs.lastRunningSecond(of: near, runtimeGrace: 86_400) == nil)
 }
 
 /// The bound of a job submitted now with a 60 s maximum runtime, under the default runtime grace.
@@ -1237,36 +1233,41 @@ private let stalledSubmission = [
 ]
 
 /// With the coordinator's grace above the default, --wait goes on past the default's bound, to the time the running
-/// attempt says it settles by, and past that one too when a grace raised meanwhile moves it.
-@Test(.timeLimit(.minutes(1)), arguments: [false, true])
-func submitWaitWaitsThroughTheSettlementOfAStalledJob(raised: Bool) async throws {
+/// attempt says it settles by, and past that one too when a grace raised meanwhile moves it. `settles_by` is in the
+/// coordinator's time: a client whose clock is `ahead` of it waits that much longer by its own.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [(false, 0), (true, 0), (false, 100)] as [(Bool, TimeInterval)])
+func submitWaitWaitsThroughTheSettlementOfAStalledJob(raised: Bool, ahead: TimeInterval) async throws {
   let scene = try await tunableScene()
   let first = try await tuneRuntimeGrace(scene, to: 900)
   let worker = StalledWorker(scene)
-  // The first second past the runtime and the grace, at which a sweep settles the job.
+  // The first second past the runtime and the grace, at which a sweep settles the job, by the coordinator's clock.
   let settled = StalledWorker.started + 60 + (raised ? 1_800 : 900) + 1
   let atTheFirstBound = StalledWorker.started + 60 + 900 + 1
   try await serving(scene) { coordinator in
-    var hooks: [Int: @Sendable () async throws -> Void] = [
-      1: {
-        try await worker.start()
-        try await worker.elapse(to: defaultWaitBound + 1)
-      },
-      2: { try await worker.elapse(to: settled) },
-    ]
-    if raised {
-      // Past the first `settles_by` too, so the wait has gone on to the one moved.
-      hooks[2] = {
-        try await tuneRuntimeGrace(scene, to: 1_800, replacing: first)
-        try await worker.elapse(to: atTheFirstBound + 10)
-      }
-      hooks[3] = { try await worker.elapse(to: settled) }
-    }
-    let waited = await scene.run(stalledSubmission, at: coordinator, sleeper: HookedSleeper(hooks))
+    let waited = await scene.run(
+      stalledSubmission, at: coordinator,
+      sleeper: HookedSleeper([
+        1: {
+          try await worker.start()
+          try await worker.elapse(to: defaultWaitBound + 1)
+        },
+        // Still running: past the first `settles_by` when the grace was raised, and short of it otherwise, though
+        // a clock 100 s ahead then reads past it.
+        2: {
+          if raised { try await tuneRuntimeGrace(scene, to: 1_800, replacing: first) }
+          try await worker.elapse(to: raised ? atTheFirstBound + 10 : settled - 50)
+        },
+        3: { try await worker.elapse(to: settled) },
+      ]),
+      clock: AheadClock(scene.clock, by: ahead))
     #expect(settled > defaultWaitBound + 1)
     #expect(waited.status == 0, "\(waited.error)")
     #expect(waited.output.contains("state: outcome_unknown (runtime_exceeded)"), "\(waited.output)")
-    #expect(waited.error.isEmpty)
+    // Nothing but the warning of the clock offset, if the clocks are apart.
+    #expect(waited.error.split(separator: "\n").allSatisfy { $0.hasPrefix("cerebryte: clock_offset: ") })
+    #expect(waited.error.isEmpty == (ahead == 0))
   }
 }
 

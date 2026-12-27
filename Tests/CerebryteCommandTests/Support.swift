@@ -46,6 +46,19 @@ final class TestTerminal: Terminal {
   }
 }
 
+/// A client's clock `seconds` ahead of `base`.
+struct AheadClock: VerifyingClock, SigningClock {
+  private let base: ManualClock
+  private let seconds: TimeInterval
+
+  init(_ base: ManualClock, by seconds: TimeInterval) {
+    self.base = base
+    self.seconds = seconds
+  }
+
+  func now() -> Date { base.now().addingTimeInterval(seconds) }
+}
+
 /// A command's run: its exit status and what it wrote.
 struct Ran {
   let status: Int32
@@ -229,10 +242,10 @@ final class CommandScene: @unchecked Sendable {
   func environment(
     _ terminal: TestTerminal, variables: [String: String] = [:],
     carrier: (@Sendable (CoordinatorAddress, Logger) -> any SessionCarrier & EnrollmentTransport)? = nil,
-    sleeper: any Clock<Duration> = ContinuousClock()
+    sleeper: any Clock<Duration> = ContinuousClock(), clock: (any VerifyingClock & SigningClock)? = nil
   ) -> cerebryte.Environment {
     var environment = cerebryte.Environment(
-      terminal: terminal, variables: variables, homeDirectory: home.path, wallClock: clock,
+      terminal: terminal, variables: variables, homeDirectory: home.path, wallClock: clock ?? self.clock,
       sleeper: sleeper, pollInterval: .milliseconds(20),
       connect: carrier ?? { address, logger in APICarrier(address: address, logger: logger) },
       // Every open in this process waits behind one waiting for a lock: the 5 s a command waits would hold up the
@@ -247,7 +260,7 @@ final class CommandScene: @unchecked Sendable {
   func run(
     _ arguments: [String], at coordinator: String?, input: [String] = [], variables: [String: String] = [:],
     carrier: (@Sendable (CoordinatorAddress, Logger) -> any SessionCarrier & EnrollmentTransport)? = nil,
-    sleeper: any Clock<Duration> = ContinuousClock()
+    sleeper: any Clock<Duration> = ContinuousClock(), clock: (any VerifyingClock & SigningClock)? = nil
   ) async -> Ran {
     var full = arguments
     if !arguments.contains("--state-directory"), variables[StateDirectory.variable] == nil {
@@ -256,7 +269,8 @@ final class CommandScene: @unchecked Sendable {
     if let coordinator, !arguments.contains("--coordinator") { full += ["--coordinator", coordinator] }
     let terminal = TestTerminal(input: input)
     let status = await Cerebryte.run(
-      full, in: environment(terminal, variables: variables, carrier: carrier, sleeper: sleeper))
+      full,
+      in: environment(terminal, variables: variables, carrier: carrier, sleeper: sleeper, clock: clock))
     return Ran(status: status, output: terminal.output, error: terminal.error)
   }
 
