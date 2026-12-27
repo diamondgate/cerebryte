@@ -21,14 +21,17 @@ enum AcknowledgmentCheck: Equatable, Sendable {
 
   /// The calls of the check, by the names they are logged with.
   enum Call: String, Sendable {
-    case socket, bind, listen, getsockname, connect, poll, send, getsockopt
+    case socket, setsockopt, bind, listen, getsockname, connect, poll, send, getsockopt
   }
 
   /// The bytes of the kernel's `struct tcp_info` through `tcpi_bytes_acked`, a `__u64` at byte 120
   /// (include/uapi/linux/tcp.h).
   static let tcpInfoBytesNeeded = 128
   /// The bytes the check sends, which its peer's kernel must acknowledge.
-  static let probeBytes = 64 << 10
+  static let probeBytes = 16 << 10
+  /// The receive buffer the check sets on its listener, before it listens, so that the connection pending on it has
+  /// one large enough to hold ``probeBytes`` unread whatever the kernel's default.
+  static let probeReceiveBufferBytes: CInt = 256 << 10
   /// How long the check may take, every wait of it together, so that a broken stack delays its listener's start by no
   /// more.
   static let probeBound = Duration.seconds(1)
@@ -70,29 +73,28 @@ enum AcknowledgmentCheck: Equatable, Sendable {
   extension AcknowledgmentCheck {
     /// Connects to a loopback listener of its own, sends ``probeBytes`` on the connection, and reads the sender's
     /// `tcpi_bytes_acked` until it counts them all or ``probeBound`` has passed. The listener never accepts: the
-    /// kernel completes the connection and acknowledges the bytes into its receive buffer, which holds them, so no
-    /// socket is made without `SOCK_CLOEXEC`, as `accept` would make one. It uses IPv4, or IPv6 where it cannot make
-    /// an IPv4 socket. Every socket is nonblocking, every wait is bounded by what is left of ``probeBound``, and every
-    /// socket is closed on every path. It blocks its caller for at most about ``probeBound``, so a listener runs it as it is made, before it
+    /// kernel completes the connection and acknowledges the bytes into its receive buffer, which holds them unread, so
+    /// no socket is made without `SOCK_CLOEXEC`, as `accept` would make one. The listener's receive buffer is set to
+    /// ``probeReceiveBufferBytes`` before it listens, so the pending connection takes it on, whatever the kernel's
+    /// default. It uses IPv4, or IPv6 where it cannot make, size or bind an IPv4 listener. Every socket is nonblocking,
+    /// every wait is bounded by what is left of ``probeBound``, and every socket is closed on every path. It blocks its caller for at most about ``probeBound``, so a listener runs it as it is made, before it
     /// listens, never on an event loop.
     static func probe(readingTCPInfo read: (CInt) -> TCPInfoReading = readTCPInfo) -> AcknowledgmentCheck {
       let deadline = ContinuousClock.now + probeBound
-      var family = AF_INET
-      var listener = openSocket(family)
-      if listener < 0 {
-        family = AF_INET6
-        listener = openSocket(family)
+      var bound = boundListener(AF_INET)
+      if case .failed = bound { bound = boundListener(AF_INET6) }
+      let listener: CInt
+      let family: CInt
+      switch bound {
+      case .bound(let descriptor, let boundFamily):
+        listener = descriptor
+        family = boundFamily
+      case .failed(let check): return check
       }
-      guard listener >= 0 else { return .failed(call: .socket, errno: errno) }
       defer { close(listener) }
-      var address = loopback(family)
-      var length = socklen_t(
-        family == AF_INET ? MemoryLayout<sockaddr_in>.size : MemoryLayout<sockaddr_in6>.size)
-      guard withSocketAddress(&address, { bind(listener, $0, length) }) == 0 else {
-        return .failed(call: .bind, errno: errno)
-      }
       guard Glibc.listen(listener, 1) == 0 else { return .failed(call: .listen, errno: errno) }
-      length = socklen_t(MemoryLayout<sockaddr_storage>.size)
+      var address = sockaddr_storage()
+      var length = socklen_t(MemoryLayout<sockaddr_storage>.size)
       guard withSocketAddress(&address, { getsockname(listener, $0, &length) }) == 0 else {
         return .failed(call: .getsockname, errno: errno)
       }
@@ -112,6 +114,37 @@ enum AcknowledgmentCheck: Equatable, Sendable {
         }
         usleep(1_000)
       }
+    }
+
+    /// A loopback listener of its own, made, sized and bound but not yet listening.
+    private enum Bound {
+      case bound(descriptor: CInt, family: CInt)
+      /// What the check finds of the call that failed; the socket, if made, is closed.
+      case failed(AcknowledgmentCheck)
+    }
+
+    /// A socket of `family` with a receive buffer of ``probeReceiveBufferBytes``, bound to the loopback address at a
+    /// port the kernel chooses.
+    private static func boundListener(_ family: CInt) -> Bound {
+      let descriptor = openSocket(family)
+      guard descriptor >= 0 else { return .failed(.failed(call: .socket, errno: errno)) }
+      var receiveBuffer = probeReceiveBufferBytes
+      let sized = setsockopt(
+        descriptor, SOL_SOCKET, SO_RCVBUF, &receiveBuffer, socklen_t(MemoryLayout<CInt>.size))
+      guard sized == 0 else { return closing(descriptor, .failed(call: .setsockopt, errno: errno)) }
+      var address = loopback(family)
+      let length = socklen_t(
+        family == AF_INET ? MemoryLayout<sockaddr_in>.size : MemoryLayout<sockaddr_in6>.size)
+      guard withSocketAddress(&address, { bind(descriptor, $0, length) }) == 0 else {
+        return closing(descriptor, .failed(call: .bind, errno: errno))
+      }
+      return .bound(descriptor: descriptor, family: family)
+    }
+
+    /// Closes `descriptor` once `failure`, and the errno in it, have been read.
+    private static func closing(_ descriptor: CInt, _ failure: AcknowledgmentCheck) -> Bound {
+      close(descriptor)
+      return .failed(failure)
     }
 
     /// The socket's `TCP_INFO`, read as far as `tcpi_bytes_acked`.

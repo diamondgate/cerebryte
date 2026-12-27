@@ -428,12 +428,16 @@ func aWaitWhoseAcknowledgmentsCannotBeReadCanCloseAPipeliningReader(looks: Looks
       ["reason": "call_failed", "call": "socket", "errno": "22"] as Logger.Metadata
     ),
     (
+      AcknowledgmentCheck.failed(call: .setsockopt, errno: 105),
+      ["reason": "call_failed", "call": "setsockopt", "errno": "105"] as Logger.Metadata
+    ),
+    (
       AcknowledgmentCheck.timedOut(call: .connect),
       ["reason": "timed_out", "call": "connect"] as Logger.Metadata
     ),
     (
-      AcknowledgmentCheck.acknowledgedShort(acknowledged: 0, sent: 65_536),
-      ["reason": "acknowledged_short", "acknowledged": "0", "sent": "65536"] as Logger.Metadata
+      AcknowledgmentCheck.acknowledgedShort(acknowledged: 0, sent: 16_384),
+      ["reason": "acknowledged_short", "acknowledged": "0", "sent": "16384"] as Logger.Metadata
     ),
   ])
 func aStartThatCannotReadTheKernelsAcknowledgmentsCountsTheBytesTaken(
@@ -485,17 +489,20 @@ func aStartThatCannotReadTheKernelsAcknowledgmentsCountsTheBytesTaken(
   #expect(!AcknowledgmentCheck.reachesBytesAcknowledged(tcpInfoLength: 0))
 }
 
-/// The start's check passes once the kernel counts every byte it sent, 64 KiB, as acknowledged, and not one fewer.
+/// The start's check passes once the kernel counts every byte it sent, 16 KiB, as acknowledged, and not one fewer.
+/// 16 KiB is well inside the window an unread receiver advertises at every kernel default, about half its receive
+/// buffer, and the check sets that buffer to 256 KiB on the listener whose pending connection receives them.
 @Test(.timeLimit(.minutes(1))) func theStartsCheckNeedsEveryByteItSentAcknowledged() {
-  #expect(AcknowledgmentCheck.probeBytes == 64 << 10)
+  #expect(AcknowledgmentCheck.probeBytes == 16 << 10)
+  #expect(AcknowledgmentCheck.probeReceiveBufferBytes == 256 << 10)
   #expect(AcknowledgmentCheck.probeBound == .seconds(1))
-  #expect(AcknowledgmentCheck(acknowledged: 65_536, sent: 65_536) == .available)
-  #expect(AcknowledgmentCheck(acknowledged: 65_537, sent: 65_536) == .available)
+  #expect(AcknowledgmentCheck(acknowledged: 16_384, sent: 16_384) == .available)
+  #expect(AcknowledgmentCheck(acknowledged: 16_385, sent: 16_384) == .available)
   #expect(
-    AcknowledgmentCheck(acknowledged: 65_535, sent: 65_536)
-      == .acknowledgedShort(acknowledged: 65_535, sent: 65_536))
+    AcknowledgmentCheck(acknowledged: 16_383, sent: 16_384)
+      == .acknowledgedShort(acknowledged: 16_383, sent: 16_384))
   #expect(
-    AcknowledgmentCheck(acknowledged: 0, sent: 65_536) == .acknowledgedShort(acknowledged: 0, sent: 65_536))
+    AcknowledgmentCheck(acknowledged: 0, sent: 16_384) == .acknowledgedShort(acknowledged: 0, sent: 16_384))
 }
 
 /// On macOS the bytes acknowledged are those the kernel took less those its send buffer still holds, `SO_NWRITE`:
