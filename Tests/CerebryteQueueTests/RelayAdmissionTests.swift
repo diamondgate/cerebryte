@@ -132,6 +132,26 @@ func aRecordOfTheCurrentRosterIsKeptExactly(trust: Fleet.Trust) async throws {
   #expect(kept(harness.queue) == 2)
 }
 
+/// An adoption replaces the roster off-queue readers see before it drops the record held under the roster before, so
+/// for that moment a publication reads the new roster beside the old record. The exact bytes of that record, read
+/// then, are checked against the new roster, not answered as a repeat of it.
+@Test(.timeLimit(.minutes(1))) func theBytesHeldUnderTheRosterBeforeAreCheckedAsItIsReplaced() async throws {
+  let (harness, relay) = try await relayHarness(trust: .production)
+  let record = try harness.fleet.relayAdmission(of: relay)
+  let held = try await harness.queue.publishRelayAdmission(record).held
+  _ = try await adoptingSuccessor(of: relay, in: harness)
+  // What a publication off the queue reads in that moment: the new roster, and the record held under the one before.
+  harness.queue.heldRelayAdmissionCopy.withLock { $0 = held }
+  let busy = BusyAdmission()
+  await expectRejection(.verificationBusy) {
+    try await harness.queue.publishRelayAdmission(record, outsideASession: busy)
+  }
+  #expect(busy.asked.withLock { $0 } == 1)
+  await expectRejection(.relayAdmission(.rosterNotCurrent)) {
+    try await harness.queue.publishRelayAdmission(record)
+  }
+}
+
 /// Bytes held that would no longer verify as a repeat, expired past the tolerance, are checked as any record is, and
 /// refused for it.
 @Test(.timeLimit(.minutes(1))) func anExactRepeatOfAnExpiredRecordIsChecked() async throws {

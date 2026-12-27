@@ -77,6 +77,8 @@ extension JobQueue {
     of held: HeldRelayAdmission, under trust: RosterHolder.Trust
   ) -> RelayAdmissionPublication? {
     let now = self.now
+    // The roster version matters in one moment only: an adoption replaces the roster read here before it drops the
+    // record held, so in between `held` can be the record of the roster before.
     guard let relay = trust.roster.document.relay, held.record.rosterVersion == trust.roster.rosterVersion,
       // Defence in depth, which cannot fail today: the highest epoch seen is the current roster's, loaded or adopted,
       // and the record held names that roster at its epoch.
