@@ -175,6 +175,7 @@ struct RosterVectorFile: VectorDocument {
     for index in copy.cases.indices {
       copy.cases[index].genesisAnchor?.vaultNodeKey = ""
       copy.cases[index].genesisAnchor?.consolePresenceKey = ""
+      if copy.cases[index].developmentKey != nil { copy.cases[index].developmentKey = "" }
     }
     return copy
   }
@@ -211,9 +212,17 @@ struct RosterVectorFile: VectorDocument {
       let anchor = GenesisAnchor(
         vaultNode: caseAnchor.vaultNode, vaultNodeKey: try publicKey(base64: caseAnchor.vaultNodeKey),
         console: caseAnchor.console, consolePresenceKey: try publicKey(base64: caseAnchor.consolePresenceKey))
+      let trust: RosterTrust
+      if vectorCase.trust == "development" {
+        guard let key = vectorCase.developmentKey else {
+          throw VectorError(description: "\(vectorCase.name) has no development key")
+        }
+        trust = .insecureDevelopment(developmentKey: try publicKey(base64: key))
+      } else {
+        trust = .production(genesisAnchor: anchor)
+      }
       let rosterVerifier = RosterVerifier(
-        fleetID: settings.fleetID, audiences: Set(settings.audiences),
-        trust: .production(genesisAnchor: anchor),
+        fleetID: settings.fleetID, audiences: Set(settings.audiences), trust: trust,
         consoleOnlyPermissions: Set(settings.consoleOnlyPermissions), clock: ManualClock(settings.now),
         replayStore: InMemoryReplayStore(),
         engineVersion: try #require(
@@ -323,6 +332,7 @@ struct RosterVectorGenerator {
       try RosterVectorGenerator().anchoredFile { try $0.relayCases($1) },
       try RosterVectorGenerator().anchoredFile { try $0.relayRecordCases($1) },
       try RosterVectorGenerator().anchoredFile { try $0.engineVersionCases($1) },
+      try RosterVectorGenerator().anchoredFile { try $0.modelGatewayCases($1) },
     ]
   }
 
@@ -352,7 +362,8 @@ struct RosterVectorGenerator {
         "its epoch. Each step names a base64 entry in objects and expects \"accepted\" or a rejection reason.",
         "A case with an engine_version is run by an engine of that version; a case without one assumes an",
         "engine at 0.1.1 or later. A step expecting engine_too_old has a detail with the versions its refusal",
-        "names.",
+        "names. A case with trust \"development\" is verified under its own development_public_key instead,",
+        "with the same fresh state.",
         "Keys are throwaway; only public keys are included.",
       ].joined(separator: " "),
       verifier: verifier, objects: objects.byName, cases: cases)
@@ -729,6 +740,257 @@ struct RosterVectorGenerator {
           "before the relay record and anything after the identities.",
         ].joined(separator: " ")
       ) { $0.identities.append(identity("worker-1", .node, fleet.vaultNode, relay: [.client])) },
+    ]
+  }
+
+  /// The model gateway's permissions, the route scope and role, the rules that keep a gateway an identity of its own,
+  /// and the `serve` relay use: a group of its own.
+  private func modelGatewayCases(_ objects: VectorObjects) throws -> [VectorCase] {
+    let record = RosterRelay(id: "2b7e4f1c9a0d4e8b6c3f5a1d7e9b0c42", origins: ["https://relay.example.com"])
+    func grant(_ permission: String, _ scope: GrantScope = GrantScope(), _ condition: GrantCondition = .none)
+      -> Grant
+    {
+      Grant(permission: permission, scope: scope, condition: condition)
+    }
+    let gatewayRole = RosterRole(
+      name: "model-gateway", builtin: true,
+      grants: [grant("node.model.serve"), grant("node.heartbeat"), grant("roster.read")])
+    let coordinatorRole = RosterRole(
+      name: "coordinator", builtin: true, grants: [grant("node.route"), grant("roster.read")])
+    func invoker(_ routes: [String]? = ["fleet-*", "local"]) -> RosterRole {
+      RosterRole(
+        name: "model-user", builtin: false, grants: [grant("model.invoke", GrantScope(modelRoutes: routes))])
+    }
+    func bound(
+      _ id: String, _ kind: IdentityKind, _ key: SoftwareCompositeSigningKey, _ roles: [String],
+      scope: GrantScope? = nil, relay: [RelayUse]? = nil
+    ) -> RosterIdentity {
+      var identity = identity(id, kind, key, relay: relay)
+      identity.bindings = roles.map { RoleBinding(role: $0, scope: scope, expires: nil) }
+      return identity
+    }
+    func single(
+      _ name: String, _ description: String, expect: String, _ change: (inout RosterDocument) -> Void
+    ) throws -> VectorCase {
+      VectorCase(
+        name: name, description: description,
+        steps: [try objects.step(name, try signed(genesis(change), rosterVersion: 0), expect)])
+    }
+    /// A node bound to `roles`, as gateway-1.
+    func node(_ roles: [String], relay: [RelayUse]? = nil) -> RosterIdentity {
+      bound("gateway-1", .node, fleet.worker, roles, relay: relay)
+    }
+    func sharedRouteAndServe(_ document: inout RosterDocument) {
+      document.roles = [coordinatorRole, gatewayRole]
+      document.identities.append(node(["coordinator", "model-gateway"]))
+    }
+    let shared = genesis(sharedRouteAndServe)
+    var development = VectorCase(
+      name: "model-route-and-serve-shared-development",
+      description: [
+        "The same node bound to coordinator and model-gateway, signed by a development key alone and verified",
+        "under it: development trust lets one identity both route and serve.",
+      ].joined(separator: " "),
+      steps: [
+        try objects.step(
+          "model-route-and-serve-shared-development",
+          try fleet.sign(
+            body: fleet.encode(shared), rosterVersion: 0, epoch: shared.epoch,
+            signers: [.identity(.developmentKey, fleet.developmentKey)]),
+          "accepted")
+      ])
+    development.trust = "development"
+    development.developmentKey = fleet.developmentKey.publicKey.rawRepresentation.base64EncodedString()
+    return try [
+      single(
+        "model-gateway-role", "The built-in model-gateway role bound to a node.", expect: "accepted"
+      ) {
+        $0.roles = [gatewayRole]
+        $0.identities.append(node(["model-gateway"]))
+      },
+      single(
+        "model-invoke-routes",
+        [
+          "model.invoke restricted to an exact route, local, and a prefix, fleet-*, bound to an operator-device",
+          "and a client-device, one binding narrowing the routes to local.",
+        ].joined(separator: " "), expect: "accepted"
+      ) {
+        $0.roles = [invoker()]
+        $0.identities += [
+          bound("laptop", .operatorDevice, fleet.operatorKey, ["model-user"]),
+          bound(
+            "phone", .clientDevice, fleet.operatorPresence, ["model-user"],
+            scope: GrantScope(modelRoutes: ["local"])),
+        ]
+      },
+      single(
+        "model-usage-read", "model.usage.read on one's own usage, bound to an agent: anyone may hold it.",
+        expect: "accepted"
+      ) {
+        $0.roles = [
+          RosterRole(
+            name: "usage", builtin: false, grants: [grant("model.usage.read", GrantScope(own: true))])
+        ]
+        $0.identities.append(bound("agent-1", .agent, fleet.operatorKey, ["usage"]))
+      },
+      single(
+        "model-unknown-permission-with-routes",
+        "A grant of model.invoke.batch, a permission this engine does not know, restricted to routes: it loads.",
+        expect: "accepted"
+      ) {
+        $0.roles = [
+          RosterRole(
+            name: "future", builtin: false,
+            grants: [grant("model.invoke.batch", GrantScope(modelRoutes: ["local"]))])
+        ]
+        $0.identities.append(node(["future"]))
+      },
+      single(
+        "model-invoke-on-node", "model.invoke bound to a node.",
+        expect: "device_only_permission_bound_to_non_device"
+      ) {
+        $0.roles = [invoker()]
+        $0.identities.append(node(["model-user"]))
+      },
+      single(
+        "model-invoke-on-console", "model.invoke bound to the console.",
+        expect: "device_only_permission_bound_to_non_device"
+      ) {
+        $0.roles = [invoker()]
+        $0.identities[1].bindings = [RoleBinding(role: "model-user", scope: nil, expires: nil)]
+      },
+      single(
+        "model-invoke-on-agent", "model.invoke bound to an agent.",
+        expect: "device_only_permission_bound_to_non_device"
+      ) {
+        $0.roles = [invoker()]
+        $0.identities.append(bound("agent-1", .agent, fleet.operatorKey, ["model-user"]))
+      },
+      single(
+        "model-serve-on-device",
+        "The model-gateway role, which holds node.model.serve, bound to an operator-device.",
+        expect: "node_only_permission_bound_to_non_node"
+      ) {
+        $0.roles = [gatewayRole]
+        $0.identities.append(bound("laptop", .operatorDevice, fleet.operatorKey, ["model-gateway"]))
+      },
+      single(
+        "model-serve-with-condition",
+        "node.model.serve granted with the device condition, which no node can meet.",
+        expect: "condition_not_allowed"
+      ) {
+        $0.roles = [
+          RosterRole(
+            name: "server", builtin: false, grants: [grant("node.model.serve", GrantScope(), .device)])
+        ]
+      },
+      single(
+        "model-route-and-serve-shared",
+        "A node bound to coordinator and model-gateway, under production trust: one identity may not route and serve.",
+        expect: "route_and_serve_shared", sharedRouteAndServe),
+      development,
+      single(
+        "model-vault-node-serves", "The vault node bound to model-gateway.", expect: "vault_node_serves"
+      ) {
+        $0.roles = [gatewayRole]
+        $0.identities[0].bindings = [RoleBinding(role: "model-gateway", scope: nil, expires: nil)]
+      },
+      single(
+        "model-vault-node-serves-and-routes",
+        [
+          "The vault node bound to coordinator and model-gateway, and marked serve beside a relay record: a vault",
+          "node serving is reported before the shared identity and the mark.",
+        ].joined(separator: " "), expect: "vault_node_serves"
+      ) {
+        $0.roles = [coordinatorRole, gatewayRole]
+        $0.identities[0].bindings = ["coordinator", "model-gateway"].map {
+          RoleBinding(role: $0, scope: nil, expires: nil)
+        }
+        $0.identities[0].relay = [.serve]
+        $0.relay = record
+      },
+      single(
+        "model-route-wildcard-inside", "A model_routes entry with * inside the name.",
+        expect: "invalid_pattern"
+      ) { $0.roles = [invoker(["fle*et"])] },
+      single("model-routes-empty", "An empty model_routes list.", expect: "empty_scope_list") {
+        $0.roles = [invoker([])]
+      },
+      single(
+        "model-routes-on-usage-read", "model.usage.read restricted to routes, a dimension it does not have.",
+        expect: "scope_not_allowed"
+      ) {
+        $0.roles = [
+          RosterRole(
+            name: "usage", builtin: false,
+            grants: [grant("model.usage.read", GrantScope(modelRoutes: ["local"]))])
+        ]
+      },
+      single(
+        "model-routes-binding-not-allowed",
+        "The model-gateway role bound to a node narrowed by model_routes, which none of its permissions has.",
+        expect: "scope_not_allowed"
+      ) {
+        $0.roles = [gatewayRole]
+        $0.identities.append(
+          bound(
+            "gateway-1", .node, fleet.worker, ["model-gateway"], scope: GrantScope(modelRoutes: ["local"])))
+      },
+      single(
+        "model-gateway-misspelled", "builtin set on model_gateway, which the engine does not define.",
+        expect: "invalid_builtin_role"
+      ) {
+        var misspelled = gatewayRole
+        misspelled.name = "model_gateway"
+        $0.roles = [misspelled]
+      },
+      single(
+        "serve-valid",
+        [
+          "A node marked route, push and serve and one marked serve alone, beside a relay record. Neither holds",
+          "node.model.serve: a mark does not need it.",
+        ].joined(separator: " "), expect: "accepted"
+      ) {
+        $0.identities += [
+          identity("worker-1", .node, fleet.worker, relay: [.route, .push, .serve]),
+          identity("gateway-1", .node, fleet.releaseKey, relay: [.serve]),
+        ]
+        $0.relay = record
+      },
+      single(
+        "serve-on-vault-node", "The vault node marked serve, beside a relay record.",
+        expect: "invalid_relay_use"
+      ) {
+        $0.identities[0].relay = [.serve]
+        $0.relay = record
+      },
+      single(
+        "serve-on-operator-device", "An operator-device marked serve, beside a relay record.",
+        expect: "invalid_relay_use"
+      ) {
+        $0.identities.append(identity("laptop", .operatorDevice, fleet.operatorKey, relay: [.serve]))
+        $0.relay = record
+      },
+      single(
+        "serve-on-client-device", "A client-device marked client and serve, beside a relay record.",
+        expect: "invalid_relay_use"
+      ) {
+        $0.identities.append(identity("phone", .clientDevice, fleet.operatorKey, relay: [.client, .serve]))
+        $0.relay = record
+      },
+      single(
+        "serve-on-console", "The console marked serve, beside a relay record.", expect: "invalid_relay_use"
+      ) {
+        $0.identities[1].relay = [.serve]
+        $0.relay = record
+      },
+      single(
+        "serve-out-of-order", "A node whose relay mark lists serve before push, beside a relay record.",
+        expect: "invalid_relay_use"
+      ) {
+        $0.identities.append(identity("worker-1", .node, fleet.worker, relay: [.serve, .push]))
+        $0.relay = record
+      },
     ]
   }
 
