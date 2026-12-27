@@ -8,7 +8,8 @@ public enum Link {
   public static let subprotocol = "cerebryte-link.v1"
   /// Seconds with no message from the other side after which a side sends a ping.
   public static let pingAfterSeconds: Int64 = 20
-  /// Seconds with no message from the other side after which a side closes the link.
+  /// Seconds with no message from the other side after which a side closes the link, with
+  /// ``LinkCloseCode/normal``: silence is not a protocol error.
   public static let silenceLimitSeconds: Int64 = 60
   /// Exchanges in flight on one link at most: a hello waiting for its accept, or a frame for its answer. A listener
   /// setting, with this default.
@@ -19,9 +20,9 @@ public enum Link {
 
 /// The WebSocket close codes a link closes with ([RFC 6455 §7.4.1](https://www.rfc-editor.org/rfc/rfc6455#section-7.4.1)).
 public enum LinkCloseCode: UInt16, CaseIterable, Sendable {
-  /// A normal close, as when a newer sign-in replaces the link.
+  /// A normal close: a link a newer sign-in replaces, or one silent for ``Link/silenceLimitSeconds``.
   case normal = 1000
-  /// A message that breaks the framing.
+  /// A message that breaks the framing, or a kind from the side that does not send it.
   case protocolError = 1002
   /// A text WebSocket message: every link message is binary.
   case textMessage = 1003
@@ -164,8 +165,8 @@ public enum LinkMessage: Equatable, Sendable {
   }
 
   /// Decodes one message `sender` sent. Only a kind 0 message reads by its sender: the dialer's is its sign-in, the
-  /// listener's the sign-in's answer. Which side may send which other kind, and when a sign-in may come, are the
-  /// link's rules, not the codec's.
+  /// listener's the sign-in's answer. Every other kind is read from either side: the link refuses a kind from the
+  /// side that does not send it as a protocol error, and enforces when a sign-in may come.
   ///
   /// The size is checked first, before any of the message is read, then the header, then the payload.
   public init(decoding data: Data, sentBy sender: LinkRole) throws(LinkMessageError) {
@@ -242,7 +243,8 @@ public enum LinkMessageError: Error, Equatable, Sendable {
   case invalidReason
   /// Bytes after an `ended`'s reason.
   case trailingBytes
-  /// A hello whose origin byte is neither 1 nor 2. It is refused in its accept, and the link stays open.
+  /// A hello whose origin byte is neither 1 nor 2. It is refused in its accept with 400 and a Problem whose reason
+  /// is `invalid_body`, and the link stays open.
   case unknownOrigin(requestID: UInt64)
 
   public var outcome: LinkMessageOutcome {
@@ -260,6 +262,7 @@ public enum LinkMessageError: Error, Equatable, Sendable {
 public enum LinkMessageOutcome: Equatable, Sendable {
   /// It closes the link with this code.
   case close(LinkCloseCode)
-  /// It answers the hello with an accept of this status, holding a Problem, and the link stays open.
+  /// It answers the hello with an accept of this status, holding a Problem whose reason is `invalid_body`, and the
+  /// link stays open.
   case refusedInAccept(requestID: UInt64, status: UInt16)
 }
