@@ -340,12 +340,13 @@ public struct Fleet: Sendable {
     _ settings: SchedulingSettings = SchedulingSettings(), previous: Data? = nil,
     by signer: String = Fleet.laptop,
     touched: Bool = true, presenceKey: SoftwareCompositeSigningKey? = nil, lifetime: Int64 = 300,
-    uniqueID: UUID = SignedObjectHeader.newUniqueID()
+    uniqueID: UUID = SignedObjectHeader.newUniqueID(), rosterVersion: UInt64 = 1
   ) throws -> Data {
     try sign(
       .schedulingTuning, body: encode(SchedulingTuningBody(previousHash: previous, settings: settings)),
       by: signer,
-      lifetime: lifetime, uniqueID: uniqueID, presenceKey: touched ? presenceKey ?? laptopPresenceKey : nil)
+      lifetime: lifetime, uniqueID: uniqueID, rosterVersion: rosterVersion,
+      presenceKey: touched ? presenceKey ?? laptopPresenceKey : nil)
   }
 
   /// `node`'s `prekey` with `key`, addressed to the fleet.

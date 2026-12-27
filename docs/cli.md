@@ -12,7 +12,7 @@ Build it with the rest of the engine ([Getting started](getting-started.md#clone
 |---|---|---|
 | `enroll --bundle <file or ->` | Makes the identity key, sends the enrollment request, prints the 12 words, waits for the answer and adopts it | enrollment operations, outside a session |
 | `whoami` | The device's id, kind, key protection, roster version and checkpoint age, and the clock offset from one handshake | the session handshake only |
-| `submit` | Reads the prekey directory, seals a diagnostic job's payload to the nodes that may run it, signs and submits it; `--wait` follows it to the end | `readDirectory`, `submitJob` |
+| `submit` | Reads the prekey directory, seals a diagnostic job's payload to the nodes that may run it, signs and submits it; `--wait` follows it to the end | `readDirectory`, `submitJob` (with `getJob` for `--wait`) |
 | `status <job id>` | One of the device's jobs, with its result verified or marked unverified | `getJob` |
 | `jobs` | The device's jobs, a page at a time, with `--state`, `--band`, `--limit` and `--cursor` | `listJobs` |
 | `cancel <job id>` | Signs a cancel and sends it | `cancelJob` |
@@ -149,7 +149,7 @@ The device has no presence key, so its grants are used without a touch. A reques
 | `--wait` | off | Poll the job every 2 s until it succeeds, fails, is canceled, expires or has an unknown outcome, then print it as `status` does |
 | `--poll-retries` | 3 | While waiting, how many times in a row a poll that got no answer, or did not reach the coordinator, is asked again, 2 s apart, 0 to 10. A read changes nothing, so asking again is safe; the job is never signed or sent again |
 
-`--wait` gives up once the job could no longer be running, the same bound [pruning](#job-specs-kept) keeps the spec's record to: past the spec's `expires_at` (an hour after it is signed) plus 480 s, plus its `max_runtime_seconds`, plus 300 s. It then ends with exit code 5 and ``wait_ended: job <id> was submitted, but had not ended by <time>, when it could no longer be running; see it with `cerebryte status <id>` ``. A wait stopped some other way ends with `wait_stopped`, naming the job too. Were that sum past the end of the integers, the wait would have no deadline, and would end only as the job does or as it is stopped.
+`--wait` gives up once the job could no longer be running, the same bound [pruning](#job-specs-kept) keeps the spec's record to: past the spec's `expires_at` (an hour after it is signed) plus 480 s, plus its `max_runtime_seconds`, plus 300 s, the coordinator's default runtime grace. A coordinator tuned to a longer grace settles a job no worker reported later than that, so at that time `--wait` reads the job once more, and while a running attempt's [`settles_by`](spec/job-queue.md#runtime-deadline) is still to come it waits until the latest one, then reads again. It ignores a `settles_by` more than 86 400 s plus the job's `max_runtime_seconds` ahead. With no such time, or if that read fails, it ends with exit code 5 and ``wait_ended: job <id> was submitted, but had not ended by <time>, when it could no longer be running; see it with `cerebryte status <id>` ``. A wait stopped some other way ends with `wait_stopped`, naming the job too. Were the first bound past the end of the integers, the wait would have no deadline, and would end only as the job does or as it is stopped.
 
 The job is sealed before it is signed, so that only the nodes that may run it can read its payload ([sealed-box.md](spec/sealed-box.md)):
 
