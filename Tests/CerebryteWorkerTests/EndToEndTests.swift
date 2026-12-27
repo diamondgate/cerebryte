@@ -304,6 +304,18 @@ private final class EndToEnd {
     }
   }
 
+  /// Moves the worker's clock on, a heartbeat interval at a time, until `condition` holds, each time once the worker
+  /// is idle, as `idle(running:)` says: the clock never runs ahead of what the worker has done with the step before,
+  /// however slowly it runs.
+  func untilIdle(running: Bool = false, _ condition: () async throws -> Bool) async throws {
+    try await eventually {
+      try await idle(running: running)
+      if try await condition() { return true }
+      workerClock.advance(by: .seconds(JobObjects.heartbeatInterval + 1))
+      return false
+    }
+  }
+
   /// Waits until the worker sleeps in each of its loops, and in the task it runs when `running`, so no request
   /// is in flight.
   func quiescent(running: Bool) async throws {
@@ -438,10 +450,10 @@ private final class EndToEnd {
   /// Publishes a successor that changes nothing of the worker's or the coordinator's, with no checkpoint, and waits
   /// until the worker adopts it from a heartbeat's reply: it then holds a roster no checkpoint names, past every
   /// staleness bound, with its session open.
-  func goStale() async throws {
+  func goStale(running: Bool = false) async throws {
     // The scenario waits only for the roster the directory delivers, which comes before the first handshake. Both
     // sessions open first: a handshake under the roster published here would catch up through the directory.
-    try await until {
+    try await untilIdle(running: running) {
       try counted("worker_sessions_opened_total", ["session": "control", "result": "opened"]) >= 1
         && counted("worker_sessions_opened_total", ["session": "claim", "result": "opened"]) >= 1
     }
@@ -450,7 +462,7 @@ private final class EndToEnd {
         document.identities[index].bindings = [RoleBinding(role: "agent", scope: nil, expires: nil)]
       }
     }
-    try await until { await engine?.heldRosterVersion == rosterVersion }
+    try await untilIdle(running: running) { await engine?.heldRosterVersion == rosterVersion }
     let adopted = workerLog.entries("roster_adopted").filter {
       $0.metadata["version"]?.description == "\(rosterVersion)"
     }
@@ -1358,7 +1370,7 @@ private let restartEnds: Set<String> = ["session_unknown", "unreachable"]
     let (answers, claimPath) = (try #require(pair.answers), try #require(pair.claimPath))
     let job = try await pair.submit(runSeconds: 60)
     try await pair.until { try await pair.isRunning(job) }
-    try await pair.goStale()
+    try await pair.goStale(running: true)
     let claims = claimPath.requestFrames
     let heartbeats = answers.answers(to: "heartbeat").count
     try await pair.until { try await pair.state(job) == .succeeded }
@@ -1428,8 +1440,8 @@ private let restartEnds: Set<String> = ["session_unknown", "unreachable"]
     try await pair.goStale()
     path.refuseDirectory()
     let before = answers.answers.count
-    try await pair.until { !pair.closedReasons().isEmpty }
-    try await pair.until { !pair.workerLog.entries("coordinator_unreachable").isEmpty }
+    try await pair.untilIdle { !pair.closedReasons().isEmpty }
+    try await pair.untilIdle { !pair.workerLog.entries("coordinator_unreachable").isEmpty }
     let closed = pair.closedReasons()
     #expect(closed == ["client_session_aged"])
     // A claim made just before the roster went stale is held back in its own session, which is kept for no age.
@@ -1518,10 +1530,10 @@ private func refusals(
     try await pair.round()
     #expect(pair.closedReasons().isEmpty)
     pair.workerClock.advance(by: .seconds(limits.staleRosterSessionMaximumAgeSeconds))
-    try await pair.until { !pair.closedReasons().isEmpty }
+    try await pair.untilIdle { !pair.closedReasons().isEmpty }
     let heartbeats = answers.answers(to: "heartbeat").count
     // Heartbeats held back are tried again on a growing back-off, so how many a round holds varies.
-    try await pair.until { answers.answers(to: "heartbeat").count >= heartbeats + 2 }
+    try await pair.untilIdle { answers.answers(to: "heartbeat").count >= heartbeats + 2 }
     try await pair.round()
     let closed = pair.closedReasons()
     #expect(closed == ["client_session_aged"])
@@ -1565,7 +1577,7 @@ private func refusals(
   let limits = try WorkerLimits(claimWaitMaximumSeconds: 55, sessionReopenMarginSeconds: 5)
   try await EndToEnd.scenario(through: path, limits: limits, sessionSettings: settings) { pair in
     let claimPath = try #require(pair.claimPath)
-    try await pair.until { claimPath.operations.contains("openSession") }
+    try await pair.untilIdle { claimPath.operations.contains("openSession") }
     try await pair.idle(running: false)
     // The steps at which each session was reopened as expiring.
     var reopenedAt: [WorkerSessionLabel: [Int]] = [:]
