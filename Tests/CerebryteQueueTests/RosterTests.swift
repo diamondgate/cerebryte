@@ -152,6 +152,42 @@ func theFirstRosterIsAcceptedAgainstTheFleetTrust(trust: Fleet.Trust) async thro
       == (trust == .development ? 1 : 0))
 }
 
+/// The development-key acceptance log names the development key as `development_key` and an identity by its id. No
+/// roster gives an identity that id, so no row of an identity's can be read as, or collide with, one of the
+/// development key's (issue #197).
+@Test(.timeLimit(.minutes(1))) func noIdentityCanTakeTheDevelopmentKeysAcceptanceSigner() async throws {
+  #expect(RosterIdentity.reservedIDs.contains(JobQueue.developmentKeySigner))
+  let harness = try Harness(published: false)
+  try await publish([harness.fleet.roster], to: harness)
+  var document = harness.fleet.roster.document
+  document.version = 2
+  document.previousHash = harness.fleet.roster.contentHash
+  var impostor = document.identities[0]
+  impostor.id = JobQueue.developmentKeySigner
+  impostor.identityKey.publicKey = try SoftwareCompositeSigningKey().publicKey.rawRepresentation
+  impostor.presenceKey = nil
+  document.identities.append(impostor)
+  let issued = harness.fleet.clock.unixSeconds
+  let header = SignedObjectHeader(
+    protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: .roster, fleetID: Fleet.fleetID,
+    uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: issued, expiresAt: issued + 600, epoch: 1,
+    rosterVersion: 1, signer: .developmentKey, audience: RosterVerifier.audience)
+  let encoded = try SignedObject.sign(
+    header: header, body: try harness.fleet.encode(document),
+    signers: [.identity(.developmentKey, harness.fleet.developmentKey)]
+  ).encoded
+  await expectRejection(.roster(.reservedName)) { try await harness.queue.publishRoster(encoded) }
+  #expect(
+    harness.alerts.all == [.rosterRefused(reason: "reserved_name", source: .publish, claimedVersion: 2)])
+  #expect(rosterRejections(harness.queue) == [rejected("roster", "reserved_name"): 1])
+  #expect(harness.roster.current?.roster.rosterVersion == 1)
+  #expect(
+    try harness.scalar(
+      "SELECT count(*) FROM development_key_acceptances WHERE signer = ?1",
+      [.text(JobQueue.developmentKeySigner)]) == 1)
+  #expect(try harness.scalar("SELECT count(*) FROM development_key_acceptances") == 1)
+}
+
 @Test(.timeLimit(.minutes(1))) func aSuccessorIsAdoptedAndTheSameBytesAreARepeat() async throws {
   let harness = try Harness(published: false)
   let rosters = try chain(harness, 2)

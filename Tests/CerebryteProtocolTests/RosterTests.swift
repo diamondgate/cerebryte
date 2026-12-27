@@ -819,6 +819,53 @@ func noReservedIDCanBeARelayID(id: String) throws {
   #expect(throws: RosterRejection.invalidRelay) { try verifyGenesis(genesis, fleet) }
 }
 
+/// `development_key`, `development-key` and `other` already mean something else, so no identity has them (issue #197).
+@Test(.timeLimit(.minutes(1)), arguments: ["development_key", "development-key", "other"])
+func aReservedIdentityIDIsRefused(id: String) throws {
+  #expect(RosterIdentity.reservedIDs.contains(id))
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.identities[2].id = id
+  #expect(throws: RosterRejection.reservedName) { try verifyGenesis(genesis, fleet) }
+  genesis.identities[2].id = id.uppercased()
+  _ = try verifyGenesis(genesis, fleet)
+}
+
+/// No identity id has `:`, which `<kind>:<id>` audiences such as `relay:<id>` keep for themselves.
+@Test(.timeLimit(.minutes(1)), arguments: ["relay:\(relayID)", "worker:1", ":", "worker-1:"])
+func anIdentityIDWithAColonIsRefused(id: String) throws {
+  #expect(!RosterIdentity.isValidID(id))
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.identities[2].id = id
+  #expect(throws: RosterRejection.invalidName) { try verifyGenesis(genesis, fleet) }
+}
+
+/// Only identity ids are narrowed: a reserved name or a `:` keeps its grammar everywhere else.
+@Test(.timeLimit(.minutes(1))) func reservedNamesAndColonsStayValidOutsideIdentityIDs() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.tiers.append(RosterTier(name: "other", ceremony: .auto))
+  genesis.roles[1].name = "development_key"
+  genesis.identities[2].bindings = [RoleBinding(role: "development_key", scope: nil, expires: nil)]
+  genesis.identities[2].owner = "development-key"
+  genesis.identities[2].deviceClass = "mac:studio"
+  genesis.identities[2].labels = ["other", "zone:a"]
+  genesis.releaseKeys[0].id = "release:1"
+  _ = try verifyGenesis(genesis, fleet)
+}
+
+/// The identity ids' grammar and repeats are checked before the reserved ids: a reserved id given twice is a repeat.
+/// No reserved id has a `:`, so none is refused for its grammar.
+@Test(.timeLimit(.minutes(1))) func aRepeatedReservedIDIsADuplicateName() throws {
+  #expect(RosterIdentity.reservedIDs.allSatisfy(RosterIdentity.isValidID))
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.identities[2].id = "other"
+  genesis.identities[3].id = "other"
+  #expect(throws: RosterRejection.duplicateName) { try verifyGenesis(genesis, fleet) }
+}
+
 /// An id names either the relay or an identity, the coordinator's included, never both.
 @Test(.timeLimit(.minutes(1))) func aRelayIDThatIsAnIdentitysIDIsRefused() throws {
   let fleet = try RosterFixture()
