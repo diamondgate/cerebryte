@@ -168,7 +168,8 @@ private final class LimitedListener: Sendable {
         configuration: .init(),
         closingUnserved: UnservedConnections(listener: .api, metrics: metrics, clock: clock, logger: logger),
         closingStalled: WriteStalls(
-          listener: .api, seconds: 30, metrics: metrics, clock: clock, logger: logger),
+          listener: .api, allowanceSeconds: 30, minimumBytesPerSecond: 16 << 10, maximumWaitSeconds: 300,
+          metrics: metrics, clock: clock, logger: logger),
         cappingPeers: PeerConnectionLimit(
           listener: .api, maximum: maximum, metrics: metrics, clock: clock, logger: logger,
           exempting: { _ in false })),

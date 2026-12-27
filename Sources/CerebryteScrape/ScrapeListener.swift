@@ -14,7 +14,8 @@ import Synchronization
 /// metrics as text, to a caller presenting the scrape token (docs/operations.md, "Scraping the metrics"). The
 /// coordinator runs it beside the control API's listener, never as a path on it; a worker beside its engine. It is
 /// never relayed, and absent unless it is configured. It holds `metrics_scrape_connections_max` connections at most
-/// (``ConnectionLimit``), closes one whose answers stall for `metrics_scrape_write_stall_seconds`
+/// (``ConnectionLimit``), closes one whose answers go out slower than `metrics_scrape_write_min_bytes_per_second`
+/// after `metrics_scrape_write_stall_seconds`, or wait longer than `metrics_scrape_write_wait_max_seconds`
 /// (``WriteStallBound``), and counts its errors accepting connections (``AcceptErrors``).
 public enum ScrapeListener {
   public struct Configuration: Sendable {
@@ -87,9 +88,8 @@ public enum ScrapeListener {
         configuration: .init(idleTimeout: .seconds(configuration.idleTimeoutSeconds)),
         closingUnserved: UnservedConnections(
           listener: .scrape, metrics: metrics, clock: clock, logger: logger),
-        closingStalled: WriteStalls(
-          listener: .scrape, seconds: configuration.settings.writeStallSeconds, metrics: metrics,
-          clock: clock, logger: logger)),
+        closingStalled: configuration.settings.writeStalls(
+          listener: .scrape, metrics: metrics, clock: clock, logger: logger)),
       configuration: .init(
         address: .hostname(address.host, port: address.port), availableConnectionsDelegate: limit),
       onServerRunning: { [acceptErrors] socket in

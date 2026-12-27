@@ -8,6 +8,7 @@ import Synchronization
 import Testing
 
 @testable import CerebryteCoordinator
+@testable import CerebryteScrape
 
 // The control API listener's bound on a connection's idle time, its deadline for reading a request whole, its bound on
 // answers that stall, and the connection closed when a request is answered before it has all arrived
@@ -39,14 +40,30 @@ private func servingAPI(
 private func settings(
   requestReadSeconds: Int64, idleSeconds: Int64 = ConnectionSettings().idleSeconds,
   writeStallSeconds: Int64 = ConnectionSettings().writeStallSeconds,
+  writeMinBytesPerSecond: Int64 = ConnectionSettings().writeMinBytesPerSecond,
   maximum: Int64 = ConnectionSettings().maximum
 ) -> ConnectionSettings {
   var settings = ConnectionSettings()
   settings.requestReadSeconds = requestReadSeconds
   settings.idleSeconds = idleSeconds
   settings.writeStallSeconds = writeStallSeconds
+  settings.writeMinBytesPerSecond = writeMinBytesPerSecond
   settings.maximum = maximum
   return settings
+}
+
+/// The API listener's bounds on delivering its answers are its settings', each to its own bound.
+@Test(.timeLimit(.minutes(1))) func theAPIListenersBoundsAreItsSettings() {
+  var settings = ConnectionSettings()
+  settings.writeStallSeconds = 7
+  settings.writeMinBytesPerSecond = 4_096
+  settings.writeWaitMaxSeconds = 600
+  let stalls = settings.writeStalls(
+    metrics: MetricRegistry(role: .coordinator, nodeID: nil, startedAt: 0), clock: ManualClock(0),
+    logger: Logger(label: "test"))
+  #expect(stalls.listener == .api)
+  #expect(
+    [stalls.allowanceSeconds, stalls.minimumBytesPerSecond, stalls.maximumWaitSeconds] == [7, 4_096, 600])
 }
 
 /// Whether `received` is the listener's 408, saying it closes the connection.
@@ -212,16 +229,19 @@ func aRefusedBodyStillBeingSentGetsItsWholeAnswerThenAnOrderlyClose() async thro
 }
 
 /// A client that sends requests back to back and reads none of the answers always has a request waiting for its
-/// answer, so neither the read deadline nor the idle bound closes its connection. Once its answers stop going out, the
-/// write stall bound does, though the client has read nothing. The closing is counted and logged.
-@Test(.timeLimit(.minutes(1))) func aClientThatPipelinesAndReadsNothingIsClosedOnceItsAnswersStall()
+/// answer, so neither the read deadline nor the idle bound closes its connection. Once its answers fall short of the
+/// rate past the allowance, the write bounds do, though the client has read nothing. The closing is counted and
+/// logged.
+@Test(.timeLimit(.minutes(1))) func aClientThatPipelinesAndReadsNothingIsClosedOnceItsAnswersFallShort()
   async throws
 {
   let coordinator = try Coordinator()
   let metrics = coordinator.queue.metrics
   let log = CapturedLog()
   try await servingAPI(
-    coordinator, settings(requestReadSeconds: 3, idleSeconds: 2, writeStallSeconds: 1), log: log
+    coordinator,
+    settings(requestReadSeconds: 3, idleSeconds: 2, writeStallSeconds: 1, writeMinBytesPerSecond: 1 << 20),
+    log: log
   ) { port in
     let connection = try RawConnection(port: port, receiveBufferBytes: 4 << 10)
     let requests = String(repeating: "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n", count: 100_000)
@@ -232,7 +252,12 @@ func aRefusedBodyStillBeingSentGetsItsWholeAnswerThenAnOrderlyClose() async thro
   #expect(metrics.value(MetricCatalog.listenerReadDeadlineClosedTotal, api) == nil)
   #expect(
     log.all.filter { $0.1 == "listener_write_stall" }.map { [$0.0.rawValue: $0.2] } == [
-      ["warning": ["listener": "api", "write_stall_seconds": "1", "suppressed": "0"]]
+      [
+        "warning": [
+          "listener": "api", "write_stall_seconds": "1", "write_min_bytes_per_second": "1048576",
+          "suppressed": "0",
+        ]
+      ]
     ])
 }
 

@@ -373,10 +373,15 @@ func aSessionSettingOutOfRangeIsRefused(setting: SessionSettings.Setting) {
   #expect(
     [
       defaults.maximum, defaults.perPeerMaximum, defaults.descriptorsReserved, defaults.requestReadSeconds,
-      defaults.idleSeconds, defaults.writeStallSeconds,
-    ] == [128, 16, 64, 10, 30, 30])
-  #expect(ScrapeSettings().connectionsMaximum == 8)
-  #expect(ScrapeSettings().writeStallSeconds == 30)
+      defaults.idleSeconds, defaults.writeStallSeconds, defaults.writeMinBytesPerSecond,
+      defaults.writeWaitMaxSeconds,
+    ] == [128, 16, 64, 10, 30, 30, 16_384, 300])
+  let scrape = ScrapeSettings()
+  #expect(scrape.connectionsMaximum == 8)
+  #expect(
+    [scrape.writeStallSeconds, scrape.writeMinBytesPerSecond, scrape.writeWaitMaxSeconds] == [
+      30, 16_384, 300,
+    ])
 }
 
 /// Each connection setting is an option of its name in dashes, taken at each end of its range.
@@ -409,12 +414,44 @@ func aConnectionSettingOutOfRangeIsRefused(setting: ConnectionSettings.Setting) 
   #expect(
     ConnectionSettings.settings.map(\.name) == [
       "connections_max", "connections_per_peer_max", "descriptors_reserved", "request_read_seconds",
-      "connection_idle_seconds", "write_stall_seconds",
+      "connection_idle_seconds", "write_stall_seconds", "write_min_bytes_per_second",
+      "write_wait_max_seconds",
     ])
   #expect(
-    ConnectionSettings.settings.map(\.range) == [16...4_096, 2...4_096, 32...1_024, 1...60, 1...60, 1...60])
+    ConnectionSettings.settings.map(\.range) == [
+      16...4_096, 2...4_096, 32...1_024, 1...60, 1...60, 1...60, 2_048...1_048_576, 30...3_600,
+    ])
   #expect(ScrapeSettings.connectionsLimit.name == "metrics_scrape_connections_max")
   #expect(ScrapeSettings.connectionsLimit.range == 2...64)
+  #expect(
+    ScrapeSettings.settings.suffix(3).map(\.name) == [
+      "metrics_scrape_write_stall_seconds", "metrics_scrape_write_min_bytes_per_second",
+      "metrics_scrape_write_wait_max_seconds",
+    ])
+  #expect(ScrapeSettings.settings.suffix(3).map(\.range) == [1...60, 2_048...1_048_576, 30...3_600])
+}
+
+/// `serve` holds the cap on how long answers may wait to a 4 MiB answer at the rate as configured, after the
+/// allowance: at the defaults, 256 s and 30 s, within the 300 s cap. The scrape listener's settings are held alike.
+@Test(.timeLimit(.minutes(1))) func theDefaultCapsHoldTheLargestAnswerAtTheRate() throws {
+  try ConnectionSettings().checkWaitCap()
+  try ScrapeSettings().checkWaitCap()
+  var settings = ConnectionSettings()
+  settings.writeStallSeconds = 45
+  let refusal = try #require(throws: WaitCapTooShort.self) { try settings.checkWaitCap() }
+  #expect(refusal.cap == .init(setting: "write_wait_max_seconds", value: 300))
+  #expect(refusal.rate == .init(setting: "write_min_bytes_per_second", value: 16_384))
+  #expect(refusal.allowance == .init(setting: "write_stall_seconds", value: 45))
+  #expect(refusal.needed == 301)
+  settings.writeWaitMaxSeconds = 301
+  try settings.checkWaitCap()
+  var scrape = ScrapeSettings()
+  scrape.writeMinBytesPerSecond = 2_048
+  let scrapeRefusal = try #require(throws: WaitCapTooShort.self) { try scrape.checkWaitCap() }
+  #expect(scrapeRefusal.cap.setting == "metrics_scrape_write_wait_max_seconds")
+  #expect(scrapeRefusal.rate.setting == "metrics_scrape_write_min_bytes_per_second")
+  #expect(scrapeRefusal.allowance.setting == "metrics_scrape_write_stall_seconds")
+  #expect(scrapeRefusal.needed == 30 + 2_048)
 }
 
 // MARK: - rate limits

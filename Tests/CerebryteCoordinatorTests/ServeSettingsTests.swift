@@ -125,7 +125,46 @@ import Testing
     try await expectServeHandsOver([
       ("connections-max", "129"), ("descriptors-reserved", "65"), ("request-read-seconds", "11"),
       ("connection-idle-seconds", "16"), ("write-stall-seconds", "31"),
+      ("write-min-bytes-per-second", "16385"),
+      ("write-wait-max-seconds", "301"),
     ])
+  }
+
+  /// `serve` with a cap on how long answers may wait that a 4 MiB answer at the rate as configured, after the
+  /// allowance, would outlast does not start, says why, and changes nothing in its state directory: the check comes
+  /// before anything there is made or opened, as the descriptor check does. The scrape listener's cap is checked
+  /// when it has one, against its own rate.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      (["--write-wait-max-seconds", "285"], "write_wait_max_seconds is 285"),
+      (
+        ["--metrics-listen", "127.0.0.1:1", "--metrics-scrape-write-min-bytes-per-second", "2048"],
+        "metrics_scrape_write_wait_max_seconds is 300"
+      ),
+    ])
+  func serveDoesNotStartWithACapTheLargestAnswerAtTheRateOutlasts(arguments: [String], refusal: String)
+    async throws
+  {
+    let serve = try serveStateDirectory()
+    let before = try contents(ofDirectory: serve.state)
+    let process = try launchServe(arguments, in: serve)
+    let ended = try await #require(throws: LaunchedExecutable.Ended.self) {
+      try await process.lines { _ in false }
+    }
+    #expect(ended.status != 0)
+    #expect(ended.output.contains(refusal), "\(ended.output)")
+    #expect(ended.output.contains("so a client reading at the rate would be closed"))
+    #expect(!ended.output.contains("coordinator_setting_changed"))
+    #expect(try contents(ofDirectory: serve.state) == before)
+  }
+
+  /// Without a scrape listener, its settings are not held to the check: there is nothing to close, and `serve`
+  /// starts.
+  @Test(.timeLimit(.minutes(1))) func serveWithoutAScrapeListenerDoesNotCheckItsCap() async throws {
+    let process = try launchServe(["--metrics-scrape-write-min-bytes-per-second", "2048"])
+    let lines = try await process.lines { $0.listeningAddresses.count == 1 }
+    #expect(lines.listeningAddresses.count == 1)
   }
 
   @Test(.timeLimit(.minutes(1))) func serveHandsItsRateLimitSettingsToTheLimits() async throws {
@@ -145,6 +184,8 @@ import Testing
     let (arguments, changed) = options([
       ("metrics-scrape-cache-seconds", "2"), ("metrics-scrape-refusal-log-window-seconds", "61"),
       ("metrics-scrape-connections-max", "9"), ("metrics-scrape-write-stall-seconds", "31"),
+      ("metrics-scrape-write-min-bytes-per-second", "16385"),
+      ("metrics-scrape-write-wait-max-seconds", "301"),
     ])
     let (process, _) = try await launchListening(on: "127.0.0.1") { port in
       try launchServe(["--metrics-listen", "127.0.0.1:\(port)"] + arguments)

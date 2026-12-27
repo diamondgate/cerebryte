@@ -101,8 +101,8 @@ public final class UnservedConnections: Sendable {
 extension HTTPServerBuilder {
   /// HTTP/1.1 as `http1(configuration:)` serves it, with each connection accepted but never handed over to be served
   /// closed and recorded in `unserved` (``ClosingUnservedConnections``), each from a peer past its limit in `peers`
-  /// closed unserved, when there is a limit (``LimitingPeerConnections``), and each whose answers stall closed and
-  /// recorded in `stalls` (``ClosingStalledConnections``).
+  /// closed unserved, when there is a limit (``LimitingPeerConnections``), and each whose answers are delivered too
+  /// slowly or wait too long closed and recorded in `stalls` (``ClosingStalledConnections``).
   public static func http1(
     configuration: HTTP1Channel.Configuration, closingUnserved unserved: UnservedConnections,
     closingStalled stalls: WriteStalls, cappingPeers peers: PeerConnectionLimit? = nil
