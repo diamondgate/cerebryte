@@ -313,7 +313,7 @@ public enum MetricCatalog {
     "Clock guard samples taken again, the monotonic clock having moved past the spread limit across one.")
   public static let clockReadExhaustedTotal = MetricFamily(
     "clock_read_exhausted_total", .counter,
-    "Clock guard readings whose every sample was past the spread limit: each used the tightest.")
+    "Clock guard readings whose every sample was past the spread limit: each judged nothing.")
   public static let clockWorkRefusedTotal = MetricFamily(
     "clock_work_refused_total", .counter,
     "Requests refused while the clock guard refuses new work, by operation.",

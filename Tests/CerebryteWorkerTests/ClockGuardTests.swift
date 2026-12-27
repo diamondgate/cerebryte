@@ -498,8 +498,8 @@ private func cancelRefusals(_ setup: EngineSetup) -> [String?] {
 }
 
 /// Readings whose every sample stalls past the spread limit are logged in one `clock_read_exhausted` at the worker's
-/// next watch, as on the coordinator, and each is counted; the stall each holds is judged as any reading is, here a
-/// step.
+/// next watch, as on the coordinator, and each is counted. They leave the worker `unconfirmed` until the watch's own
+/// reading, within the limit, which finds the stalls were time passing: no step is alerted.
 @Test(.timeLimit(.minutes(1))) func aWorkerLogsAndCountsAReadingThatRunsOutOfTriesAtItsNextWatch()
   async throws
 {
@@ -530,9 +530,11 @@ private func cancelRefusals(_ setup: EngineSetup) -> [String?] {
     exhausted.first?.metadata == [
       "readings": "2", "max_spread_milliseconds": "25000", "limit_milliseconds": "10", "tries": "4",
     ])
-  // The second reading's tightest sample put the system clock 12.5 s behind its midpoint; the watch's clean reading
-  // sees it ahead again.
-  #expect(setup.alerts.all.contains(.clockSteppedForward(stepSeconds: 12, settleSeconds: 120)))
+  #expect(
+    setup.log.entries("clock_state_changed").map { [$0.metadata["from"], $0.metadata["to"]] } == [
+      ["ok", "unconfirmed"], ["unconfirmed", "ok"],
+    ])
+  #expect(!setup.alerts.all.contains { if case .clockSteppedForward = $0 { true } else { false } })
   #expect(engine.metrics.value(MetricCatalog.clockReadRetriesTotal) == 6)
   #expect(engine.metrics.value(MetricCatalog.clockReadExhaustedTotal) == 2)
   await engine.watch()

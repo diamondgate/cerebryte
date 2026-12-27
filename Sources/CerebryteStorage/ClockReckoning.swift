@@ -12,7 +12,8 @@ public enum ClockState: String, Sendable, CaseIterable {
   /// The system clock is behind the mark by more than the backwards limit: work is refused.
   case behind
   /// The system clock stepped forward by the backwards limit or more and has not yet settled: the old timeline
-  /// goes on at the monotonic clock's pace, and no new work is taken.
+  /// goes on at the monotonic clock's pace, and no new work is taken. Also while the latest reading of the clocks
+  /// ran out of tries within the spread limit: guarded time stands where the last reading within it left it.
   case unconfirmed
   /// A reset lowered the mark, and the node has not yet completed its quarantine: no new work is taken.
   case quarantined
@@ -78,7 +79,8 @@ public struct ClockEvent: Equatable, Sendable {
     case started
     /// ``ClockEvent/seconds`` is how far the system clock is behind the mark.
     case stateChanged = "state_changed"
-    /// ``ClockEvent/seconds`` is the size of the step.
+    /// ``ClockEvent/seconds`` is the size of the step: the most it may have been, each reading's uncertainty
+    /// counted.
     case steppedForward = "stepped_forward"
     /// A start found the system clock ahead of the stored mark by the backwards limit or more, with no boot
     /// clock to tell time that passed from a step; ``ClockEvent/seconds`` is how far ahead.
@@ -142,18 +144,51 @@ struct ClockReckoning: Sendable {
     var since: Duration
     /// Whether the settle ended while the measure did not agree, until it agrees again or the clock steps again.
     var vetoed = false
+    /// How far either way the old timeline may be off on the monotonic clock: the uncertainty of the reading it
+    /// was taken from.
+    let uncertainty: TimeInterval
 
-    init(timeline: TimeInterval, floor: TimeInterval? = nil, at monotonic: Duration) {
+    init(
+      timeline: TimeInterval, floor: TimeInterval? = nil, at monotonic: Duration, uncertainty: TimeInterval
+    ) {
       timelineSystem = timeline
       timelineMonotonic = monotonic
       self.floor = floor ?? timeline
       since = monotonic
+      self.uncertainty = uncertainty
     }
   }
 
   struct Observation: Equatable {
     let system: TimeInterval
     let monotonic: Duration
+  }
+
+  /// One sample of the clocks (docs/spec/time.md, "One sample").
+  struct Reading: Equatable {
+    let system: TimeInterval
+    /// The monotonic clock at the sample's midpoint, taken as when the system clock was read.
+    let monotonic: Duration
+    /// How far either way the midpoint may be from when the system clock was read: half the sample's spread.
+    let uncertainty: TimeInterval
+    /// The boot clock, read after the system clock.
+    let boot: BootReading?
+    /// The boot clock read before the system clock, for a reading that judges a start; nil otherwise.
+    let startBoot: BootReading?
+    /// Whether every sample was further apart than the spread limit: this one, the tightest, judges nothing.
+    let exhausted: Bool
+
+    init(
+      system: TimeInterval, monotonic: Duration, spread: Duration, boot: BootReading?,
+      startBoot: BootReading? = nil, exhausted: Bool = false
+    ) {
+      self.system = system
+      self.monotonic = monotonic
+      uncertainty = ClockReckoning.seconds(spread) / 2
+      self.boot = boot
+      self.startBoot = startBoot
+      self.exhausted = exhausted
+    }
   }
 
   /// The clocks when the node fell `behind`, and the mark it fell behind of.
@@ -172,7 +207,13 @@ struct ClockReckoning: Sendable {
   private(set) var highWater: TimeInterval
   private(set) var quarantined: Bool
   private var condition: Condition
-  private var last: Observation
+  /// The latest reading within the spread limit: the baseline the next is judged against.
+  private(set) var latest: Reading
+  private var last: Observation { Observation(system: latest.system, monotonic: latest.monotonic) }
+  /// Whether the latest reading ran out of tries: the node is `unconfirmed` until one within the limit.
+  private var readingExhausted = false
+  /// The stored mark a start whose reading ran out of tries holds, until a reading within the limit judges it.
+  private var awaitingStart: AwaitingStart?
   /// Events not yet written, oldest first.
   var pending: [ClockEvent]
   /// The refusals that have ended, and guarded time when the one under way began; nil while taking work.
@@ -190,28 +231,64 @@ struct ClockReckoning: Sendable {
   /// A start whose system clock is the backwards limit or more ahead of the stored mark begins `unconfirmed`,
   /// unless the boot clock shows, within one boot, that the time passed while the node was stopped. The drift
   /// bucket goes on from its stored level: drained by the time the boot clock says passed, and not at all after a
-  /// reboot, when the time the start adopts counts into it instead.
-  init(
-    stored: StoredMark?, system: TimeInterval, boot: BootReading?, monotonic: Duration,
-    settings: ClockGuardSettings
-  ) {
+  /// reboot, when the time the start adopts counts into it instead. A start whose reading ran out of tries begins
+  /// `unconfirmed` at the stored mark, and its first reading within the limit is judged as the start would have
+  /// been.
+  init(stored: StoredMark?, reading: Reading, settings: ClockGuardSettings) {
     backwardsLimit = settings.backwardsLimitSeconds
     settle = .seconds(settings.stepSettleSeconds)
     drainRate = TimeInterval(settings.driftDrainPPM) / 1_000_000
     quarantined = stored?.quarantined ?? false
-    last = Observation(system: system, monotonic: monotonic)
+    latest = reading
     pending = []
-    guard let stored else {
-      highWater = system
-      drift = 0
-      condition = .ok
-      pending.append(event(.started, to: state))
-      beginRefusals()
-      return
+    highWater = stored.map { TimeInterval($0.highWater) } ?? reading.system
+    drift = stored.map { TimeInterval($0.writtenAt.driftMilliseconds) / 1000 } ?? 0
+    condition = .ok
+    let cause: ClockEvent?
+    if reading.exhausted {
+      readingExhausted = true
+      awaitingStart = AwaitingStart(stored: stored)
+      cause = nil
+    } else {
+      cause = judgeStart(against: stored, at: reading)
     }
-    let limit = TimeInterval(settings.backwardsLimitSeconds)
+    pending.append(
+      event(.started, to: state, seconds: stored.map { difference(whole(reading.system), $0.highWater) }))
+    if let cause { pending.append(cause) }
+    noteBehind()
+    beginRefusals()
+  }
+
+  /// What a start whose reading ran out of tries holds until a reading within the limit judges it.
+  private struct AwaitingStart: Equatable {
+    let stored: StoredMark?
+  }
+
+  /// Whether the guard still awaits a reading within the limit to judge its start, which reads the boot clock before
+  /// the system clock ([``judgeStart(against:at:)``]).
+  var awaitsStart: Bool { awaitingStart != nil }
+
+  /// While the guard awaits its start's judging, what a write stores beside the mark: the clocks written with the
+  /// stored mark, never those of a reading that ran out of tries.
+  var carriedReading: MarkReading? {
+    awaitingStart.map { $0.stored?.writtenAt ?? MarkReading(system: highWater, boot: nil, drift: 0) }
+  }
+
+  /// Judges a start against the stored mark at `reading`, within the spread limit, its boot clock read before the
+  /// system clock; returns the event that says why it is `unconfirmed`, if it is.
+  private mutating func judgeStart(against stored: StoredMark?, at reading: Reading) -> ClockEvent? {
+    latest = reading
+    let system = reading.system
+    let monotonic = reading.monotonic
+    guard let stored else {
+      highWater = max(highWater, system)
+      drift = 0
+      condition = Self.standing(of: system, against: highWater, limit: backwardsLimit)
+      return nil
+    }
+    let limit = TimeInterval(backwardsLimit)
     let mark = TimeInterval(stored.highWater)
-    let sinceWrite = Self.sinceWrite(of: stored, boot: boot)
+    let sinceWrite = Self.sinceWrite(of: stored, boot: reading.startBoot)
     let carried = TimeInterval(stored.writtenAt.driftMilliseconds) / 1000
     let rate = drainRate
     let kept = sinceWrite.map { Self.drained(carried, by: rate * $0.stopped) } ?? carried
@@ -219,13 +296,13 @@ struct ClockReckoning: Sendable {
     if system >= mark + limit, let sinceWrite, system >= sinceWrite.expected + limit {
       highWater = max(sinceWrite.expected, mark)
       drift = kept
-      condition = .unconfirmed(Settling(timeline: highWater, at: monotonic))
+      condition = .unconfirmed(Settling(timeline: highWater, at: monotonic, uncertainty: reading.uncertainty))
       cause = (.steppedForward, whole(system - sinceWrite.expected))
     } else if system >= mark + limit, sinceWrite == nil {
       // After a reboot, or with no boot clock, time that passed and a step look the same.
       highWater = mark
       drift = kept
-      condition = .unconfirmed(Settling(timeline: mark, at: monotonic))
+      condition = .unconfirmed(Settling(timeline: mark, at: monotonic, uncertainty: reading.uncertainty))
       cause = (.startUnconfirmed, whole(system - mark))
     } else {
       let adopted = max(mark, system)
@@ -233,18 +310,16 @@ struct ClockReckoning: Sendable {
       drift = level
       if level >= limit {
         highWater = mark
-        condition = .unconfirmed(Settling(timeline: system - level, at: monotonic))
+        condition = .unconfirmed(
+          Settling(timeline: system - level, at: monotonic, uncertainty: reading.uncertainty))
         cause = (.driftDetected, whole(level))
       } else {
         highWater = adopted
-        condition = Self.standing(of: system, against: adopted, limit: settings.backwardsLimitSeconds)
+        condition = Self.standing(of: system, against: adopted, limit: backwardsLimit)
       }
     }
-    pending.append(event(.started, to: state, seconds: difference(whole(system), stored.highWater)))
-    if let cause { pending.append(event(cause.kind, seconds: cause.seconds)) }
     behindSince = Self.fellBehind(of: stored, sinceWrite: sinceWrite, at: monotonic, limit: backwardsLimit)
-    noteBehind()
-    beginRefusals()
+    return cause.map { event($0.kind, seconds: $0.seconds) }
   }
 
   /// When a node that starts within the boot of its last write fell behind, if it had: a mark is written, for as
@@ -316,6 +391,7 @@ struct ClockReckoning: Sendable {
 
   var state: ClockState {
     if quarantined { return .quarantined }
+    if readingExhausted { return .unconfirmed }
     switch condition {
     case .ok: return .ok
     case .holding: return .holding
@@ -337,29 +413,53 @@ struct ClockReckoning: Sendable {
     ClockStatus(state: state, highWater: mark, behindSeconds: max(0, difference(mark, system)))
   }
 
-  /// Guarded time at a reading of the system clock `system` and the monotonic clock `monotonic`: the system clock,
-  /// never below an earlier reading, and kept on its old timeline while a forward step settles.
-  mutating func observe(system: TimeInterval, monotonic: Duration) -> TimeInterval {
+  /// Guarded time at `reading`: the system clock, never below an earlier reading, and kept on its old timeline while
+  /// a forward step settles. A reading that ran out of tries leaves guarded time and the baseline as they were, and
+  /// the node `unconfirmed` until a reading within the limit, which is judged against the baseline.
+  mutating func observe(_ reading: Reading) -> TimeInterval {
     defer { noteBehind() }
     let before = state
+    if reading.exhausted {
+      readingExhausted = true
+      noteChange(from: before)
+      return highWater
+    }
+    readingExhausted = false
+    if let awaiting = awaitingStart {
+      awaitingStart = nil
+      if let cause = judgeStart(against: awaiting.stored, at: reading) { pending.append(cause) }
+      noteChange(from: before)
+      return highWater
+    }
+    let system = reading.system
+    let monotonic = reading.monotonic
     let limit = TimeInterval(backwardsLimit)
     let elapsed = Self.seconds(monotonic - last.monotonic)
     let expected = last.system + elapsed
     let step = system - expected
+    // Each reading's midpoint may be off by its uncertainty from when its system clock was read, so the step may be
+    // as large as `step + uncertainty`, and is judged as that.
+    let baselineUncertainty = latest.uncertainty
+    let uncertainty = baselineUncertainty + reading.uncertainty
     // While the measure disputes the clock, the mark keeps the monotonic clock's pace, and the clock's own path can
     // run ahead of it, until a step or the drift bucket catches up with it: that path's steps are steps, but the
     // old timeline is the mark's.
     let timeline = min(expected, highWater + elapsed)
     let reached = agreement == .disputes ? min(system, highWater + elapsed) : system
-    last = Observation(system: system, monotonic: monotonic)
+    latest = reading
     if case .unconfirmed(var settling) = condition {
       let track = settling.timelineSystem + Self.seconds(monotonic - settling.timelineMonotonic)
-      // Back inside the limit of the old timeline, the step is undone; otherwise it is adopted once settled.
-      if system >= max(track, settling.floor) + limit {
-        if abs(step) >= limit {
+      // Back inside the limit of the old timeline, each reading's uncertainty counted, the step is undone; otherwise
+      // it is adopted once settled.
+      if system + settling.uncertainty + reading.uncertainty >= track + limit,
+        system >= settling.floor + limit
+      {
+        if step + uncertainty >= limit || step <= -limit {
           settling.since = monotonic
           settling.vetoed = false
-          if step >= limit { pending.append(event(.steppedForward, seconds: whole(step))) }
+          if step + uncertainty >= limit {
+            pending.append(event(.steppedForward, seconds: whole(step + uncertainty)))
+          }
         }
         let settled = monotonic - settling.since >= settle
         if settled, agreement.map({ $0 != .agrees }) ?? false, !settling.vetoed {
@@ -376,21 +476,25 @@ struct ClockReckoning: Sendable {
         // steps between a step and its undo still add up.
         drift = 0
       }
-    } else if step >= limit, system >= highWater + limit {
+    } else if step + uncertainty >= limit, system >= highWater + limit {
       highWater = max(highWater, timeline)
-      condition = .unconfirmed(Settling(timeline: timeline, floor: highWater, at: monotonic))
-      pending.append(event(.steppedForward, seconds: whole(step)))
+      condition = .unconfirmed(
+        Settling(timeline: timeline, floor: highWater, at: monotonic, uncertainty: baselineUncertainty))
+      pending.append(event(.steppedForward, seconds: whole(step + uncertainty)))
       noteChange(from: before)
       return highWater
     } else {
       // The mark's advance beyond the monotonic clock's fills the bucket, which drains at the slew a time service
-      // may apply; steps each under the limit that add up to it settle as one large step would.
+      // may apply; steps each under the limit that add up to it settle as one large step would. It takes each step
+      // as measured, which may be short by up to the readings' uncertainty: counting that would fill it with every
+      // reading that stalls.
       let level =
         Self.drained(drift, by: drainRate * elapsed) + max(0, max(highWater, reached) - highWater - elapsed)
       drift = level
       if level >= limit {
         highWater = max(highWater, timeline)
-        condition = .unconfirmed(Settling(timeline: system - level, at: monotonic))
+        condition = .unconfirmed(
+          Settling(timeline: system - level, at: monotonic, uncertainty: reading.uncertainty))
         pending.append(event(.driftDetected, seconds: whole(level)))
         noteChange(from: before)
         return highWater
