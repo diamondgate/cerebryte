@@ -373,6 +373,9 @@ struct ModelRequestVectorGenerator {
     }
     let laptop = "laptop"
     let ownSalt = try resigned(byLaptop, body: byLaptop.body, salt: salt, by: fleet.operatorKey)
+    let zeroSalt = Data(repeating: 0, count: 32)
+    let oneByteSalt = Data(repeating: 0, count: 31) + Data([1])
+    let ownZeroSalt = try resigned(byLaptop, body: byLaptop.body, salt: zeroSalt, by: fleet.operatorKey)
     let altered = try alteredMaxCost(byLaptop.encoded)
     func sized(_ size: Int) throws -> Data {
       try withBody { digest in
@@ -495,6 +498,26 @@ struct ModelRequestVectorGenerator {
         "salt-reused",
         "Bound to the provider request under the object's own body section salt, which the journal keeps.",
         startBody(object: ownSalt, salt: salt, body: Self.provider), "invalid_body"),
+      try single(
+        "salt-all-zero", "Bound to the provider request under a salt of 32 zero bytes, which anyone knows.",
+        start(try object(salt: zeroSalt), salt: zeroSalt), "invalid_body"),
+      try single(
+        "salt-all-zero-expired",
+        "Under a salt of 32 zero bytes, issued 241 seconds ago: the salt is checked before freshness.",
+        start(try object(salt: zeroSalt, issuedAt: now - 241), salt: zeroSalt), "invalid_body"),
+      try single(
+        "salt-all-zero-with-another-body",
+        "Under a salt of 32 zero bytes, with another provider request: the digest is first.",
+        start(try object(salt: zeroSalt), salt: zeroSalt, provider: Self.otherProvider),
+        "request_digest_mismatch"),
+      try single(
+        "salt-one-nonzero-byte", "Under a salt of 31 zero bytes and a last byte of 1.",
+        start(try object(salt: oneByteSalt), salt: oneByteSalt), "accepted"),
+      try single(
+        "object-salt-all-zero",
+        "The laptop's object signed again under an all-zero body section salt, with its start body's own salt: "
+          + "the all-zero rule is the start body's salt's.",
+        startBody(object: ownZeroSalt, salt: salt, body: Self.provider), "accepted"),
       try single(
         "route-with-star", "route example-*, which would read as a pattern.", try bound(route: "example-*"),
         "invalid_body"),
