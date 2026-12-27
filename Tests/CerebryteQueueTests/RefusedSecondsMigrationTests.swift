@@ -38,6 +38,11 @@ private func objects(of database: Database) throws -> [String] {
 /// A database of the release before, its migrations applied at `Fleet.start`, holding a job started on the Mac then.
 private func releaseBeforeDatabase(in directory: String, fleet: Fleet) async throws -> JobRecord {
   let database = try StateDatabase.open(releaseBefore, in: directory, at: Fleet.start)
+  // This engine's queue, which writes the fixture, reads queue 8's column as it answers with a running job, so the
+  // column is there only while the fixture is written.
+  try database.withConnection {
+    try $0.execute("ALTER TABLE attempts ADD COLUMN refused_seconds INTEGER NOT NULL DEFAULT 0")
+  }
   let queue = JobQueue(
     database: database, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock(),
     metrics: .forTests())
@@ -47,7 +52,10 @@ private func releaseBeforeDatabase(in directory: String, fleet: Fleet) async thr
   _ = try await queue.heartbeat(try fleet.heartbeat())
   await queue.completeClockExchange(of: Fleet.mac, agreeingWith: fleet.clock)
   guard case .offer = try await queue.claim(try fleet.claim()) else { throw HarnessError.noOffer }
-  return try await queue.start(try fleet.start(created.jobID, attempt: 1), jobID: created.jobID, attempt: 1)
+  let started = try await queue.start(
+    try fleet.start(created.jobID, attempt: 1), jobID: created.jobID, attempt: 1)
+  try database.withConnection { try $0.execute("ALTER TABLE attempts DROP COLUMN refused_seconds") }
+  return started
 }
 
 /// Queue 8 applies after a snapshot, with the clock's migration, adding nothing else; the running attempt's deadline
@@ -146,6 +154,10 @@ private func releaseBeforeDatabase(in directory: String, fleet: Fleet) async thr
   }
   let back = try StateDatabase.open(releaseBefore, in: copied.path, at: Fleet.start + 30)
   #expect(try !objects(of: back).contains("queue 8"))
+  // As while the fixture was written: this engine's queue reads it here.
+  try back.withConnection {
+    try $0.execute("ALTER TABLE attempts ADD COLUMN refused_seconds INTEGER NOT NULL DEFAULT 0")
+  }
   let queue = JobQueue(
     database: back, roster: fleet.rosterHolder(), clock: fleet.clock, sleeper: ManualSleepClock(),
     metrics: .forTests())

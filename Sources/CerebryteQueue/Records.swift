@@ -38,6 +38,8 @@ public struct AttemptRecord: Equatable, Sendable {
   public let startedAt: Int64?
   public let endedAt: Int64?
   public let endReason: TransitionReason?
+  /// While running, when the sweep is expected to have settled it under the policy in force at this read.
+  public let settlesBy: Int64?
 }
 
 /// One entry of a job's append-only decision log.

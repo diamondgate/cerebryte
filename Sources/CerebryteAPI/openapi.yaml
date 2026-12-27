@@ -1693,6 +1693,18 @@ components:
           format: int64
         end_reason:
           type: string
+        settles_by:
+          type: integer
+          format: int64
+          description: |
+            On a `running` attempt only, when the coordinator is expected to
+            have settled it should its worker report nothing: `started_at`, plus
+            the job's `max_runtime_seconds`, the seconds the coordinator refused
+            work while the attempt ran, the runtime grace and one sweep interval.
+            Computed when read, from the settings in force then, so a later
+            change to the grace or the sweep interval moves it, and a sweep under
+            load may settle the attempt a little after it. Expected by, not a
+            promise (docs/spec/job-queue.md, "Runtime deadline").
     JobEvent:
       type: object
       required: [sequence, at, to_state, reason]

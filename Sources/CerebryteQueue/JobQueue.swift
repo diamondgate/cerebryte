@@ -2287,6 +2287,11 @@ public actor JobQueue {
 
   private func record(_ job: JobRow, in connection: Connection) throws -> JobRecord {
     let attempts = try connection.attempts(of: job.id)
+    // Asked only of a job with a running attempt, as few are: no other answer has a `settles_by`.
+    let settlements =
+      attempts.contains { $0.state == .running }
+      ? try connection.settlementTimes(
+        of: job.id, grace: policy.runtimeGrace, sweepInterval: policy.sweepInterval) : [:]
     let schedule = job.schedule
     return JobRecord(
       jobID: job.id.lowercaseHex, state: job.state, stateReason: job.stateReason, submitter: job.submitter,
@@ -2299,7 +2304,7 @@ public actor JobQueue {
         AttemptRecord(
           number: $0.number, nodeID: $0.nodeID, state: $0.state, offeredAt: $0.offeredAt,
           offerExpiresAt: $0.offerExpiresAt, startedAt: $0.startedAt, endedAt: $0.endedAt,
-          endReason: $0.endReason)
+          endReason: $0.endReason, settlesBy: settlements[$0.number])
       },
       history: try connection.events(of: job.id),
       resultObject: attempts.last { $0.resultObject != nil }?.resultObject)
