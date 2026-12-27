@@ -1150,6 +1150,31 @@ func clockSettings(limit: Int64, settle: Int64, drain: Int64 = 500, spread: Int6
   #expect(second.elapsed >= first.elapsed)
 }
 
+/// The machine's boot clock reads the boot's id once, as it is made, and never with a reading: every sample of the
+/// clocks reads the boot clock, and a boot's id does not change while a process runs in it.
+@Test(.timeLimit(.minutes(1))) func theMachinesBootClockReadsItsBootIDOnceNotWithEachReading() throws {
+  var reads = 0
+  let clock = SystemBootClock(readingBootID: {
+    reads += 1
+    return "boot-a"
+  })
+  for _ in 0..<5 { #expect(clock.now()?.bootID == "boot-a") }
+  #expect(reads == 1)
+}
+
+/// A boot's id the machine did not give as the clock was made leaves it saying nothing for as long as it is used,
+/// as a machine with no boot clock does: the guard then takes a start as after a reboot, and fails closed.
+@Test(.timeLimit(.minutes(1))) func aBootIDThatCouldNotBeReadLeavesTheBootClockSayingNothing() throws {
+  var reads = 0
+  let clock = SystemBootClock(readingBootID: {
+    reads += 1
+    return nil
+  })
+  #expect(clock.now() == nil)
+  #expect(clock.now() == nil)
+  #expect(reads == 1)
+}
+
 /// A state refuses new work exactly when it gives a reason for it, and each reason names its state.
 @Test(.timeLimit(.minutes(1))) func aStateRefusesWorkExactlyWhenItGivesAReason() {
   for state in ClockState.allCases {
