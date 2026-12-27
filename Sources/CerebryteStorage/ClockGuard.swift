@@ -516,8 +516,9 @@ public final class ClockGuard: Sendable {
           drift: reckoning.drift + drained)
       }
     }
-    return MarkReading(
-      system: min(latest.system, reckoning.highWater), boot: latest.boot, drift: reckoning.drift)
+    // While a step settles, the old timeline less its uncertainty, which a start measures from exactly.
+    let trusted = reckoning.highWater - (reckoning.settlingUncertainty ?? 0)
+    return MarkReading(system: min(latest.system, trusted), boot: latest.boot, drift: reckoning.drift)
   }
 
   /// Takes one sample of the clocks and observes it; returns guarded time and the sample's monotonic time. A guard

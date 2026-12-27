@@ -401,6 +401,13 @@ struct ClockReckoning: Sendable {
     }
   }
 
+  /// How far ahead of the old timeline ``highWater`` may be while a step settles: the old timeline's uncertainty and
+  /// the latest reading's, which the track it follows carries. Nil while no step settles.
+  var settlingUncertainty: TimeInterval? {
+    guard case .unconfirmed(let settling) = condition else { return nil }
+    return settling.uncertainty + latest.uncertainty
+  }
+
   /// The mark: the whole second of ``highWater``.
   var mark: Int64 { whole(highWater) }
 

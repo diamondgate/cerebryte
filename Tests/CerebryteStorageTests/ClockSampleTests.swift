@@ -403,6 +403,33 @@ func aStepSeenWithTheBaselinesUncertaintyIsNotUndoneByTheNextReading(
   #expect(events.last?.to == .unconfirmed)
 }
 
+/// A restart within the boot while a step seen only with each reading's uncertainty settles sees the step again:
+/// the mark is written with the old timeline less its uncertainty, which the start then measures from exactly.
+@Test(.timeLimit(.minutes(1)), arguments: [1.0, 1.1])
+func aRestartWhileAStepSeenWithItsUncertaintySettlesSeesItAgain(step: TimeInterval) throws {
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  let boot = ManualBootClock()
+  do {
+    let node = try GuardedNode(
+      in: directory, system: system, boot: boot, settings: clockSettings(limit: 1, settle: 120, spread: 250))
+    node.pass(10)
+    node.reads.stall([.milliseconds(250)], .beforeReading)
+    _ = node.clockGuard.clock.now()
+    node.system.advance(by: step)
+    _ = node.clockGuard.clock.now()
+    node.pass(1)
+    #expect(node.state == .unconfirmed)
+    _ = try node.clockGuard.flush()
+  }
+  system.advance(by: 300)
+  boot.advance(by: .seconds(300))
+  let restarted = try GuardedNode(
+    in: directory, system: system, boot: boot, settings: clockSettings(limit: 1, settle: 120, spread: 250))
+  #expect(restarted.state == .unconfirmed)
+  #expect(try restarted.clockGuard.checkpoint().map(\.kind) == [.started, .steppedForward])
+}
+
 /// A reading that runs out of tries refuses work, though its stalls, after the system clock's read, would hide a
 /// real step of 8 s, past the 5 s limit, that came with it.
 @Test(.timeLimit(.minutes(1)))
