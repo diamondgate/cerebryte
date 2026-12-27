@@ -12,7 +12,7 @@ import Testing
 
 /// Every reason a gateway can reach from a vector has one. The replay store's own failures need a failing store, and
 /// a commit through another verifier is an API misuse; the structural signed-object reasons are the signed-object
-/// vectors'.
+/// vectors', except `body_digest_mismatch`, which an altered `max_cost` reaches.
 @Test(.timeLimit(.minutes(1))) func modelRequestVectorsCoverEveryReachableRejection() throws {
   let file = try ModelRequestVectorFile.load()
   let expected = Set(file.cases.flatMap(\.steps).map(\.expect))
@@ -20,7 +20,6 @@ import Testing
     .replayStoreUnavailable, .notRecorded, .checkedByAnotherVerifier, .unsupportedProtocolVersion,
     .protocolVersionBelowFloor, .signerListMismatch, .unknownSuite, .suiteBelowFloor,
     .unsupportedSignerReference,
-    .bodyDigestMismatch,
   ].map(ModelRequestRejection.object)
   for reason in everyModelRequestRejection where !elsewhere.contains(reason) {
     #expect(expected.contains(reason.reason), "no vector for \(reason.reason)")
@@ -36,7 +35,7 @@ import Testing
 let everyModelRequestRejection: [ModelRequestRejection] =
   SignedObjectRejection.allCases.map(ModelRequestRejection.object)
   + StrictJSONBodyError.allCases.map(ModelRequestRejection.body) + [
-    .startTooLarge, .malformedStart, .invalidBody, .requestDigestMismatch, .signerNotPeer,
+    .bodyTooLarge, .invalidBody, .requestDigestMismatch, .signerNotPeer,
     .maxCostExceeded(reservation: 1),
   ]
 
@@ -44,17 +43,16 @@ private func ordinal(_ rejection: ModelRequestRejection) -> Int {
   switch rejection {
   case .object: 0
   case .body: 1
-  case .startTooLarge: 2
-  case .malformedStart: 3
-  case .invalidBody: 4
-  case .requestDigestMismatch: 5
-  case .signerNotPeer: 6
-  case .maxCostExceeded: 7
+  case .bodyTooLarge: 2
+  case .invalidBody: 3
+  case .requestDigestMismatch: 4
+  case .signerNotPeer: 5
+  case .maxCostExceeded: 6
   }
 }
 
 @Test(.timeLimit(.minutes(1))) func everyModelRequestRejectionIsListed() {
-  #expect(Set(everyModelRequestRejection.map(ordinal)) == Set(0...7))
+  #expect(Set(everyModelRequestRejection.map(ordinal)) == Set(0...6))
   #expect(Set(everyModelRequestRejection.map(\.reason)).count == everyModelRequestRejection.count)
 }
 
@@ -205,6 +203,16 @@ private final class StartObjects {
 
 // MARK: - Generator
 
+/// `object` with its body's `"max_cost":50000` changed to `50001`, and nothing else: its signatures still cover its
+/// header and its unchanged body digest.
+private func alteredMaxCost(_ object: Data) throws -> Data {
+  let from = Data(#""max_cost":50000"#.utf8)
+  guard let range = object.range(of: from) else { throw VectorError(description: "max_cost 50000 not found") }
+  var altered = object
+  altered.replaceSubrange(range, with: Data(#""max_cost":50001"#.utf8))
+  return altered
+}
+
 /// Builds the model request vectors with throwaway keys; only public keys are written out.
 struct ModelRequestVectorGenerator {
   static let gateway = "gateway-1"
@@ -341,6 +349,25 @@ struct ModelRequestVectorGenerator {
       oversized = try bound(provider: Self.provider + Data(repeating: 0x20, count: padding))
     }
     let laptop = "laptop"
+    let ownSalt = try resigned(byLaptop, body: byLaptop.body, salt: salt, by: fleet.operatorKey)
+    let altered = try alteredMaxCost(byLaptop.encoded)
+    func sized(_ size: Int) throws -> Data {
+      try withBody { digest in
+        let text = #"{"route":"example-route","body_digest":"\#(digest)","max_cost":50000"#
+        return text + String(repeating: " ", count: size - text.utf8.count - 1) + "}"
+      }
+    }
+    func maxCostZero(_ name: String, _ text: String) throws -> VectorCase {
+      let zero = try bound(maxCost: text)
+      return VectorCase(
+        name: name,
+        description:
+          "max_cost \(text): a reservation of 1 is refused and records nothing, so one of 0 is then accepted.",
+        steps: [
+          try starts.step(name, zero, "max_cost_exceeded", reservation: 1),
+          try starts.step(name, zero, "accepted", reservation: 0),
+        ])
+    }
     let laptopWithPresence: [ObjectSigner] = [
       .identity(.rosterKey(laptop), fleet.operatorKey), .presence(.rosterKey(laptop), fleet.operatorPresence),
     ]
@@ -385,11 +412,11 @@ struct ModelRequestVectorGenerator {
         ]),
       try single(
         "short-salt", "The laptop's object followed by 31 bytes of salt.",
-        startBody(object: byLaptop.encoded, salt: salt.dropLast(), body: Data()), "malformed_start"),
+        startBody(object: byLaptop.encoded, salt: salt.dropLast(), body: Data()), "malformed_body"),
       try single(
         "length-past-end", "The object's length one byte more than the rest of the start body.",
         withUnsafeBytes(of: UInt32(valid.count - 4 + 1).bigEndian) { Data($0) } + valid.dropFirst(4),
-        "malformed_start"),
+        "malformed_body"),
       try single(
         "trailing-bytes", "A valid start body with one byte more: the byte joins the provider request.",
         valid + Data([0x20]), "request_digest_mismatch"),
@@ -425,6 +452,26 @@ struct ModelRequestVectorGenerator {
         try bound(maxCost: "9007199254740992"), "invalid_body"),
       try single(
         "max-cost-at-range", "max_cost 2^53 - 1.", try bound(maxCost: "9007199254740991"), "accepted"),
+      try single(
+        "max-cost-2-63", "max_cost 2^63, which no 64-bit integer holds.",
+        try bound(maxCost: "9223372036854775808"), "malformed_body"),
+      try maxCostZero("max-cost-zero", "0"),
+      try maxCostZero("max-cost-negative-zero", "-0"),
+      try single(
+        "max-cost-altered",
+        "The laptop's object with max_cost changed from 50000 to 50001 after signing: the signatures still verify, "
+          + "but the body no longer matches the object's own digest.",
+        startBody(object: altered, salt: salt, body: Self.provider), "body_digest_mismatch"),
+      try single(
+        "body-1-kib", "The object's body padded with spaces to exactly 1024 bytes.", try sized(1_024),
+        "accepted"),
+      try single(
+        "body-over-1-kib", "The object's body padded with spaces to 1025 bytes.", try sized(1_025),
+        "body_too_large"),
+      try single(
+        "salt-reused",
+        "Bound to the provider request under the object's own body section salt, which the journal keeps.",
+        startBody(object: ownSalt, salt: salt, body: Self.provider), "invalid_body"),
       try single(
         "route-with-star", "route example-*, which would read as a pattern.", try bound(route: "example-*"),
         "invalid_body"),

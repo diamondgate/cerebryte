@@ -8,6 +8,19 @@ func startBody(object: Data, salt: Data, body: Data) -> Data {
   withUnsafeBytes(of: UInt32(object.count).bigEndian) { Data($0) } + object + salt + body
 }
 
+/// `object` signed again over `body` under the body section salt `salt`, framed from docs/spec/signed-object.md: what
+/// ``SignedObject/sign(header:body:signers:)`` makes with a salt of its own choosing.
+func resigned(
+  _ object: SignedObject, body: Data, salt: Data, by key: SoftwareCompositeSigningKey
+) throws -> Data {
+  let digest = Data(SHA256.hash(data: salt + body))
+  let signature = try key.signature(
+    for: object.encodedHeader + digest, context: context(for: object.header.objectType.name))
+  func long(_ data: Data) -> Data { withUnsafeBytes(of: UInt32(data.count).bigEndian) { Data($0) } + data }
+  return long(object.encodedHeader) + digest + long(salt + body) + Data([1])
+    + label(object.header.signer, .identity) + long(signature)
+}
+
 /// `SHA-256(short(label) || salt || body)`, written from docs/spec/gateway.md independently of the library.
 func requestDigest(salt: Data, body: Data) -> Data {
   let label = Data("cerebryte/v1/model-request/body".utf8)
@@ -122,7 +135,7 @@ struct ModelRequestTests {
       Data([0, 0, 0, 5, 1, 2, 3, 4]),
       withUnsafeBytes(of: UInt32.max.bigEndian) { Data($0) } + salt,
     ] {
-      #expect(throws: ModelRequestRejection.malformedStart) { try ModelStart(parsing: bytes) }
+      #expect(throws: ModelRequestRejection.body(.malformedBody)) { try ModelStart(parsing: bytes) }
     }
   }
 
@@ -130,7 +143,7 @@ struct ModelRequestTests {
     let salt = Data(repeating: 7, count: 32)
     let filler = Data(repeating: 0x20, count: ModelRequestObject.maximumStartSize - 4 - 32)
     #expect(try ModelStart(parsing: startBody(object: Data(), salt: salt, body: filler)).body == filler)
-    #expect(throws: ModelRequestRejection.startTooLarge) {
+    #expect(throws: ModelRequestRejection.bodyTooLarge) {
       try ModelStart(parsing: startBody(object: Data(), salt: salt, body: filler + Data([0x20])))
     }
   }
@@ -289,6 +302,10 @@ struct ModelRequestTests {
     ] {
       #expect(try refusal(invalid) == .invalidBody, "\(invalid)")
     }
+    // Past 64 bits a value is no integer the decoder holds, as everywhere in the engine; within them, out of range.
+    #expect(try refusal(body(maxCost: "9223372036854775807")) == .invalidBody)
+    #expect(try refusal(body(maxCost: "9223372036854775808")) == .body(.malformedBody))
+    #expect(try refusal(body(maxCost: "-9223372036854775809")) == .body(.malformedBody))
     #expect(try refusal(body(maxCost: "1.5")) == .body(.nonIntegerNumber))
     #expect(try refusal(body(maxCost: "1e3")) == .body(.nonIntegerNumber))
     #expect(try refusal(body(maxCost: #""1""#)) == .body(.malformedBody))
@@ -301,6 +318,70 @@ struct ModelRequestTests {
     #expect(
       try refusal(#"{"route":"a","route":"b","body_digest":"\#(encoded)","max_cost":1}"#)
         == .body(.duplicateMemberName))
+  }
+
+  @Test(.timeLimit(.minutes(1))) func theObjectsBodyIsAtMostOneKibibyte() throws {
+    let requests = try Requests()
+    let salt = Data(repeating: 3, count: 32)
+    let digest = requestDigest(salt: salt, body: Requests.provider).base64EncodedString()
+    func refusal(size: Int) throws -> ModelRequestRejection? {
+      let text = #"{"route":"r","body_digest":"\#(digest)","max_cost":1"#
+      let body = Data((text + String(repeating: " ", count: size - text.utf8.count - 1) + "}").utf8)
+      #expect(body.count == size)
+      return requests.rejection(
+        startBody(
+          object: try requests.object(digest: Data(), body: body), salt: salt, body: Requests.provider))
+    }
+    #expect(try refusal(size: ModelRequestObject.maximumBodySize) == nil)
+    #expect(try refusal(size: ModelRequestObject.maximumBodySize + 1) == .bodyTooLarge)
+  }
+
+  /// The journal keeps the object, salt included, so a start body under the object's own salt is refused once its
+  /// digest matches.
+  @Test(.timeLimit(.minutes(1))) func aStartUnderTheObjectsOwnSaltIsRefused() throws {
+    let requests = try Requests()
+    let salt = Data(repeating: 9, count: 32)
+    let digest = requestDigest(salt: salt, body: Requests.provider)
+    let template = try SignedObject(parsing: try requests.object(digest: digest))
+    let own = try resigned(template, body: template.body, salt: salt, by: requests.fleet.operatorKey)
+    #expect(try SignedObject(parsing: own).salt == salt)
+    #expect(requests.rejection(startBody(object: own, salt: salt, body: Requests.provider)) == .invalidBody)
+    let other = Data(repeating: 8, count: 32)
+    #expect(
+      requests.rejection(startBody(object: own, salt: other, body: Requests.provider))
+        == .requestDigestMismatch)
+    #expect(
+      requests.rejection(startBody(object: template.encoded, salt: salt, body: Requests.provider)) == nil)
+  }
+
+  /// `-0` is the integer 0 to the engine's shared strict I-JSON decoding, as for every signed body.
+  @Test(.timeLimit(.minutes(1))) func maxCostZeroAdmitsOnlyAReservationOfZero() throws {
+    let requests = try Requests()
+    for text in ["0", "-0"] {
+      let salt = Data(repeating: 4, count: 32)
+      let digest = requestDigest(salt: salt, body: Requests.provider).base64EncodedString()
+      let body = Data(#"{"route":"r","body_digest":"\#(digest)","max_cost":\#(text)}"#.utf8)
+      let start = startBody(
+        object: try requests.object(digest: Data(), body: body), salt: salt, body: Requests.provider)
+      let checked = try requests.new(start)
+      #expect(checked.maxCost == 0)
+      #expect(throws: ModelRequestRejection.maxCostExceeded(reservation: 1)) {
+        try requests.verifier.commit(checked, reservation: 1)
+      }
+      _ = try requests.verifier.commit(checked, reservation: 0)
+    }
+  }
+
+  /// A clock that moves on every read: a request valid at the first read and expired at the second passes only when
+  /// the verifier reads it once, as the signed-object checks do.
+  @Test(.timeLimit(.minutes(1))) func theVerifierReadsTheClockOnce() throws {
+    let requests = try Requests()
+    let clock = SteppingClock(start: Fixture.now, step: 1_000)
+    let verifier = ModelRequestVerifier(
+      gatewayID: Requests.gateway, clock: clock, replayStore: InMemoryReplayStore())
+    let (start, _) = try requests.start()
+    _ = try verifier.check(start, peer: "laptop", current: requests.current, highestEpochSeen: 1)
+    #expect(clock.reads == 1)
   }
 
   /// A non-canonical encoding of the right digest is refused, whatever a platform's base64 decoder makes of it.
@@ -325,8 +406,7 @@ struct ModelRequestTests {
   }
 
   @Test(.timeLimit(.minutes(1))) func reasonsAreStable() {
-    #expect(ModelRequestRejection.startTooLarge.reason == "body_too_large")
-    #expect(ModelRequestRejection.malformedStart.reason == "malformed_start")
+    #expect(ModelRequestRejection.bodyTooLarge.reason == "body_too_large")
     #expect(ModelRequestRejection.requestDigestMismatch.reason == "request_digest_mismatch")
     #expect(ModelRequestRejection.signerNotPeer.reason == "signer_not_peer")
     #expect(ModelRequestRejection.maxCostExceeded(reservation: 7).reason == "max_cost_exceeded")

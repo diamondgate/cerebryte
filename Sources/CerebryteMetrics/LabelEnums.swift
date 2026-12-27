@@ -156,7 +156,6 @@ public enum Reason: String, MetricLabelEnum {
   case staleAdmission = "stale_admission"
   case storedColumnsDisagree = "stored_columns_disagree"
   // A model gateway's refusals of a start's model request (CerebryteProtocol's `ModelRequestRejection`).
-  case malformedStart = "malformed_start"
   case requestDigestMismatch = "request_digest_mismatch"
   case signerNotPeer = "signer_not_peer"
   case maxCostExceeded = "max_cost_exceeded"

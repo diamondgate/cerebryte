@@ -57,7 +57,7 @@ let everyEnrollmentRequestRejection: [EnrollmentRequestRejection] = [
 let everyPayloadSealRejection: [PayloadSealRejection] = [.notSealed, .box(.invalidSealedPayload)]
 
 let everyModelRequestRejection: [ModelRequestRejection] = [
-  .startTooLarge, .malformedStart, .object(.expired), .body(.malformedBody), .invalidBody,
+  .bodyTooLarge, .object(.expired), .body(.malformedBody), .invalidBody,
   .requestDigestMismatch,
   .signerNotPeer, .maxCostExceeded(reservation: 1),
 ]
@@ -297,8 +297,7 @@ func caseName(_ value: SessionRejection) -> String {
 
 func caseName(_ value: ModelRequestRejection) -> String {
   switch value {
-  case .startTooLarge: "startTooLarge"
-  case .malformedStart: "malformedStart"
+  case .bodyTooLarge: "bodyTooLarge"
   case .object: "object"
   case .body: "body"
   case .invalidBody: "invalidBody"

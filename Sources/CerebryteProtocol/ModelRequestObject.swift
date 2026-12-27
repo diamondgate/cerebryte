@@ -12,6 +12,8 @@ public enum ModelRequestObject {
   /// Bytes of a start body, at most: a session frame's largest padded plaintext (docs/spec/session.md, "Frames"),
   /// so no start body larger can have come in one frame.
   public static let maximumStartSize = 4 << 20
+  /// Bytes of the object's body, at most: room for a route of 255 bytes and every other member many times over.
+  public static let maximumBodySize = 1 << 10
   /// Bytes of `body_digest` once decoded, and of a start body's salt.
   static let digestCount = 32
   static let saltCount = 32
@@ -62,13 +64,13 @@ public struct ModelStart: Sendable {
   /// The provider's request, as received.
   public let body: Data
 
-  /// The size first, then the object's length, then the salt. Bytes past the salt are the body, so a byte added
-  /// after it changes the body, and the digest refuses it.
+  /// The size first (`body_too_large`), then the object's length and the salt (`malformed_body`). Bytes past the salt
+  /// are the body, so a byte added after it changes the body, and the digest refuses it.
   public init(parsing data: Data) throws(ModelRequestRejection) {
-    guard data.count <= ModelRequestObject.maximumStartSize else { throw .startTooLarge }
+    guard data.count <= ModelRequestObject.maximumStartSize else { throw .bodyTooLarge }
     var reader = ByteReader(data)
     guard let object = reader.readLong(), let salt = reader.read(count: ModelRequestObject.saltCount) else {
-      throw .malformedStart
+      throw .body(.malformedBody)
     }
     self.object = object
     self.salt = salt
@@ -78,16 +80,16 @@ public struct ModelStart: Sendable {
 
 /// Why a start's model request was refused. ``reason`` is a stable string suitable as a metric label.
 public enum ModelRequestRejection: Error, Equatable, Sendable {
-  /// The start body is over ``ModelRequestObject/maximumStartSize``.
-  case startTooLarge
-  /// The start body's framing: its object's length runs past its end, or fewer than 32 bytes of salt follow.
-  case malformedStart
+  /// The start body is over ``ModelRequestObject/maximumStartSize``, or the object's body over
+  /// ``ModelRequestObject/maximumBodySize``.
+  case bodyTooLarge
   /// The signed object itself failed verification.
   case object(SignedObjectRejection)
-  /// The body is not strict I-JSON for a model request.
+  /// The object's body is not strict I-JSON for a model request, or the start body's framing is broken: its object's
+  /// length runs past its end, or fewer than 32 bytes of salt follow (`malformed_body`).
   case body(StrictJSONBodyError)
-  /// The route is not a token or holds `*`, `max_cost` is out of range, or `body_digest` is not 32 bytes of canonical
-  /// standard base64.
+  /// The route is not a token or holds `*`, `max_cost` is out of range, `body_digest` is not 32 bytes of canonical
+  /// standard base64, or the start body's salt is the object's own.
   case invalidBody
   /// `body_digest` is not the digest of the salt and provider request the start carries.
   case requestDigestMismatch
@@ -98,8 +100,7 @@ public enum ModelRequestRejection: Error, Equatable, Sendable {
 
   public var reason: String {
     switch self {
-    case .startTooLarge: "body_too_large"
-    case .malformedStart: "malformed_start"
+    case .bodyTooLarge: "body_too_large"
     case .object(let rejection): rejection.rawValue
     case .body(let error): error.rawValue
     case .invalidBody: "invalid_body"
@@ -177,8 +178,10 @@ private final class ModelRequestVerifierInstance: Sendable {}
 
 /// Verifies the model request a start body carries, for the gateway whose roster id is ``gatewayID``
 /// (docs/spec/gateway.md, "Verification"), in this order: the start body's framing; the signed object's step 1,
-/// its signatures; the body; the digest; the signed object's steps 2 and 3, freshness, replay and the signer's
-/// standing; then the signer against the session's peer. A copy the replay store holds is checked again as a repeat.
+/// its signatures; the body; the digest, then the salt against the object's own; the signed object's steps 2 and 3,
+/// freshness, replay and the signer's standing; then the signer against the session's peer. Any roster identity's
+/// request passes: the device-only limit is `model.invoke`'s, held by the roster's binding class and the grant the
+/// gateway evaluates next. A copy the replay store holds is checked again as a repeat.
 public struct ModelRequestVerifier: Sendable {
   /// The audience every request must name.
   public let gatewayID: String
@@ -217,6 +220,8 @@ public struct ModelRequestVerifier: Sendable {
     guard ModelRequestObject.bodyDigest(salt: parsed.salt, body: parsed.body) == body.digest else {
       throw .requestDigestMismatch
     }
+    // A journal keeps the object, and so its own salt: under that salt the digest would confirm a guessed request.
+    guard parsed.salt != signed.object.salt else { throw .invalidBody }
     let checked: CheckedObject
     do {
       checked = try verifier.checkFreshness(signed, signers: current, highestEpochSeen: highestEpochSeen)
@@ -281,10 +286,11 @@ public struct ModelRequestVerifier: Sendable {
     return peer
   }
 
-  /// Strict I-JSON, then the route, `max_cost` and `body_digest`.
+  /// The size, then strict I-JSON, then the route, `max_cost` and `body_digest`.
   private static func decode(
     _ encoded: Data
   ) throws(ModelRequestRejection) -> (decoded: ModelRequestObject.Body, digest: Data) {
+    guard encoded.count <= ModelRequestObject.maximumBodySize else { throw .bodyTooLarge }
     let body: ModelRequestObject.Body
     do {
       body = try StrictJSONBody.decode(ModelRequestObject.Body.self, from: encoded)

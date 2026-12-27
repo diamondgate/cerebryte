@@ -10,9 +10,9 @@ A model gateway is a node of its own that holds a model provider's credential an
 |---|---|
 | Object type | `model-request` |
 | Audience | The gateway's roster id |
-| Signer | The device, with its identity key. A presence signature by the same identity may follow it, and counts as evidence for a grant's condition; one by another identity is `presence_signer_mismatch`. A roster never resolves the development key, so it is `development_signer_not_accepted` |
+| Signer | The device, with its identity key ([Verification](#verification) says which identities pass). A presence signature by the same identity may follow it, and counts as evidence for a grant's condition; one by another identity is `presence_signer_mismatch`. A roster never resolves the development key, so it is `development_signer_not_accepted` |
 | Lifetime | At most 120 seconds |
-| Body | Strict I-JSON `{"route", "body_digest", "max_cost"}` |
+| Body | Strict I-JSON `{"route", "body_digest", "max_cost"}`, at most 1 KiB (1024 bytes): `body_too_large` otherwise, before anything of it is read |
 
 | Member | Type | Rule |
 |---|---|---|
@@ -20,7 +20,7 @@ A model gateway is a node of its own that holds a model provider's credential an
 | `body_digest` | base64 | `SHA-256(short("cerebryte/v1/model-request/body") \|\| Salt \|\| Body)` over the salt and the provider request of the start body that carries it: 32 bytes, as standard base64 with padding (RFC 4648, section 4), 44 characters, in the canonical form that re-encodes to exactly the characters received |
 | `max_cost` | integer | The most the request may cost, in millionths of a USD: 0 to 2^53 − 1 (9007199254740991) |
 
-Every member is required. A member the body does not define is `unknown_field`; `null` in place of a member, a missing member, and a value of another type are `malformed_body`; a number with a fraction or an exponent is `non_integer_number`. A route that is not a token or holds `*`, a `max_cost` outside its range, and a `body_digest` that is not 32 bytes of canonical base64 are `invalid_body`.
+Every member is required. A member the body does not define is `unknown_field`; `null` in place of a member, a missing member, and a value of another type are `malformed_body`; a number with a fraction or an exponent is `non_integer_number`. A `max_cost` that no 64-bit signed integer holds, such as 2^63, is `malformed_body`, as the engine's strict I-JSON decoding makes it for every signed body; one that fits 64 bits but lies outside 0 to 2^53 − 1 is `invalid_body`. That decoding reads `-0` as 0. A route that is not a token or holds `*`, and a `body_digest` that is not 32 bytes of canonical base64, are `invalid_body` too.
 
 The digest's label is `short` encoded, as every engine label is: the byte `0x1F`, then the 31 ASCII bytes of `cerebryte/v1/model-request/body` ([signed-object.md](signed-object.md#conventions)).
 
@@ -38,23 +38,25 @@ ModelStart =
 ```
 
 - A start body is at most 4 194 304 bytes (4 MiB), a session frame's largest padded plaintext ([session.md](session.md#frames)), so one that came in a frame is never refused for its size. A larger one is `body_too_large`, before anything of it is read.
-- A `long` that runs past the end, or fewer than 32 bytes after the object, is `malformed_start`.
+- A `long` that runs past the end, or fewer than 32 bytes after the object, is `malformed_body`.
 - The body is the rest of the start body. A byte added after a start body joins the provider request, so the digest refuses it; a byte added inside the object's `long` makes the object `malformed`.
-- The sender draws the salt fresh for each request from a cryptographically secure generator, and never reuses the signed object's own salt. The gateway keeps the object in its usage journal but not the salt, so the journal cannot confirm a guessed provider request.
+- The sender draws the salt fresh for each request from a cryptographically secure generator. The gateway keeps the object in its usage journal but not the salt, so the journal cannot confirm a guessed provider request. The object's own body section holds a salt of its own, which the journal does keep, so the gateway refuses a start body whose salt is that one, as `invalid_body`.
 
 ## Verification
 
 The gateway verifies a start body received in a session in this order, and stops at the first failure:
 
-1. The start body: its size (`body_too_large`), then its framing (`malformed_start`).
+1. The start body: its size (`body_too_large`), then its framing (`malformed_body`).
 2. Step 1 of the signed-object checks ([signed-object.md](signed-object.md#verification)): structure, floors, the signers and every signature, then `body_digest_mismatch`. The expected object type is `model-request`.
-3. The body, as [The model request](#the-model-request) says.
-4. The digest: `body_digest` must equal the digest of the salt and the provider request the start body carries (`request_digest_mismatch`).
+3. The body, as [The model request](#the-model-request) says: its size, strict I-JSON, then its members' rules.
+4. The digest: `body_digest` must equal the digest of the salt and the provider request the start body carries (`request_digest_mismatch`). Then the salt must not be the object's own body section salt (`invalid_body`).
 5. Steps 2 and 3 of the signed-object checks: fleet, audience (the gateway's roster id), epoch, the lifetime of at most 120 seconds, `not_yet_valid`, `expired`, replay, then the signer's standing in the gateway's roster.
 6. The header signer is the roster id of the session's peer (`signer_not_peer`). A presence signer is the header signer already.
 7. When the gateway commits the request, its reservation against `max_cost` ([The reservation](#the-reservation)), then the replay record, as for any signed object.
 
 The digest follows the signatures, so the body is read only once it is signed. It comes before freshness, the audience among it, and before replay, so a copy of an object sent with another provider request is refused before anything else about the request, including whether it is a repeat, and is never served the first request's stream.
+
+The verifier accepts the request of any identity in the gateway's roster that passes these checks: it does not look at the signer's kind. Only devices make model requests because only they may hold `model.invoke`: the roster refuses that permission bound to anything but an `operator-device` or a `client-device` at load (`device_only_permission_bound_to_non_device`), and the gateway evaluates the signer's `model.invoke` grant for the route once the request has verified ([grants.md](grants.md#steps)). A request a node or a console signs passes this page and is denied there.
 
 The gateway is a verifier with a freshness window of 120 seconds, and applies the clock rules the time spec gives verifiers ([time.md](time.md#two-clocks)): a gateway whose clock it cannot trust refuses every start, and alerts.
 
@@ -71,14 +73,16 @@ A request whose signer and unique id the replay store holds is checked again wit
 
 Before it starts a request, the gateway reserves the most it can cost, in millionths of a USD, from the route's prices and the provider request. A reservation over `max_cost` is refused as `max_cost_exceeded`, with the reservation in the answer; one of exactly `max_cost` passes. The check is made as the request is committed, in the transaction that records it against replay and holds its reservation, so a refused start records nothing. How the reservation is computed is the gateway's own; this page fixes only the comparison.
 
+Since a start refused as `max_cost_exceeded` records nothing, the same start body sent again is checked as new, and may run if the gateway's reservation for it has fallen to `max_cost` meanwhile. It runs once at most, never twice: once it runs, it is recorded, and every later copy is a repeat. A client treats the 409 as the request's terminal outcome and does not send it again; to try again, it signs a new request, with a `max_cost` it accepts.
+
 ### Reasons
 
 | Reason | Status | Refused when |
 |---|---|---|
-| `body_too_large` | 413 | The start body is over 4 MiB |
-| `malformed_start` | 400 | The start body's framing |
-| `malformed_body`, `duplicate_member_name`, `non_ascii_member_name`, `non_integer_number`, `unknown_field` | 400 | The body is not strict I-JSON of the request's shape |
-| `invalid_body` | 400 | The route, `max_cost` or `body_digest` breaks its rule |
+| `body_too_large` | 413 | The start body is over 4 MiB, or the object's body over 1 KiB |
+| `malformed_body` | 400 | The start body's framing, or the object's body is not strict I-JSON of the request's shape |
+| `duplicate_member_name`, `non_ascii_member_name`, `non_integer_number`, `unknown_field` | 400 | The object's body is not strict I-JSON of the request's shape |
+| `invalid_body` | 400 | The route, `max_cost` or `body_digest` breaks its rule, or the start body's salt is the object's own |
 | `request_digest_mismatch` | 400 | `body_digest` is not the digest of the salt and provider request carried |
 | `signer_not_peer` | 403 | The header signer is not the session's peer |
 | `max_cost_exceeded` | 409 | The reservation is over `max_cost`; the answer names the reservation |
@@ -93,4 +97,4 @@ The signed-object reasons keep the statuses roster publication gives them ([job-
 - A request the replay store holds is `repeat` when the journal holds it with the same content hash, and `replayed` otherwise.
 - Anything else is the reason it is refused for.
 
-The cases cover the reasons above, the decided ones first: an accepted request, a wrong digest, a wrong audience, a signer that is not the session's peer, an expired copy, a repeat with another body, and a reservation over `max_cost`. Then come malformed and oversized start bodies, the body's members and bounds, the lifetime, a presence-signed copy, exact and mirrored repeats, a repeat from another peer, a reused unique id, the check order, and the signed-object reasons the gateway reaches. The oversized start body is 4 194 305 bytes, so the file is about 5.9 MB. Regenerate it with `CEREBRYTE_WRITE_VECTORS=1 swift test --filter write`, which leaves it as it is while its cases are unchanged and still verify.
+The cases cover the reasons above, the decided ones first: an accepted request, a wrong digest, a wrong audience, a signer that is not the session's peer, an expired copy, a repeat with another body, and a reservation over `max_cost`. Then come malformed and oversized start bodies, the body's size, members and bounds (`max_cost` of 0, `-0`, 2^53 − 1, 2^53 and 2^63 among them), a `max_cost` altered after signing, a reused salt, the lifetime, a presence-signed copy, exact and mirrored repeats, a repeat from another peer, a reused unique id, the check order, and the signed-object reasons the gateway reaches. The oversized start body is 4 194 305 bytes, so the file is about 5.9 MB. Regenerate it with `CEREBRYTE_WRITE_VECTORS=1 swift test --filter write`, which leaves it as it is while its cases are unchanged and still verify.
