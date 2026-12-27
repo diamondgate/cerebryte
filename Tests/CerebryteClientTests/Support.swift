@@ -112,8 +112,9 @@ struct ClientFleet {
     try fleet.successor(of: current, change)
   }
 
-  /// `current` with ``gateway`` added: a node bound to the built-in `model-gateway` role, which it writes out.
-  func servingGateway(of current: VerifiedRoster) throws -> VerifiedRoster {
+  /// `current` with ``gateway`` added: a node bound to the built-in `model-gateway` role, which it writes out, until
+  /// `expires` if given.
+  func servingGateway(of current: VerifiedRoster, expires: Int64? = nil) throws -> VerifiedRoster {
     let key = gatewayKey.publicKey.rawRepresentation
     return try fleet.successor(of: current) { document in
       document.roles.append(
@@ -128,7 +129,7 @@ struct ClientFleet {
           identityKey: RosterPublicKey(
             publicKey: key, protection: KeyProtection(mldsa: .hardware, ecdsa: .hardware)),
           presenceKey: nil, deviceClass: "mac", labels: [],
-          bindings: [RoleBinding(role: "model-gateway", scope: nil, expires: nil)], status: .active,
+          bindings: [RoleBinding(role: "model-gateway", scope: nil, expires: expires)], status: .active,
           expires: nil, capacityCaps: Fleet.defaultCaps))
     }
   }

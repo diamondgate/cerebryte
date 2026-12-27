@@ -1573,3 +1573,64 @@ private let toTheGateway = SessionResponderChoice.serving(.model, id: ClientFlee
     #expect(unconfirmed.first?.metadata["service"] == "model")
   }
 }
+
+/// A gateway suspended or revoked while its session is open: the client closes the session before its next call, as
+/// its entry changed, and opens none to it, as it no longer serves.
+@Test(.timeLimit(.minutes(1)), arguments: [IdentityStatus.suspended, .revoked])
+func theClientClosesTheSessionWhenTheGatewayIsSuspendedOrRevoked(status: IdentityStatus) async throws {
+  let scene = try ClientFleet()
+  let version3 = try scene.servingGateway(of: scene.roster)
+  let connected = try Connected(scene: scene, coordinatorRoster: version3, responder: toTheGateway)
+  #expect(try await connected.client.send(listing).status == 200)
+  let version4 = try scene.successor(of: version3) { document in
+    for index in document.identities.indices where document.identities[index].id == ClientFleet.gateway {
+      document.identities[index].status = status
+    }
+  }
+  connected.coordinator.adopt(version4, checkpoint: try scene.fleet.checkpoint(of: version4))
+  try connected.roster.receive(
+    DeliveredRosters(
+      rosters: [version4.encoded], rosterVersion: 4, checkpoint: try scene.fleet.checkpoint(of: version4)))
+  await #expect(throws: ClientFailure.responderNotServing(ClientFleet.gateway)) {
+    try await connected.client.send(listing)
+  }
+  #expect(connected.coordinator.closes == 1)
+  #expect(connected.coordinator.hellos.count == 1)
+  #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["roster_entry_changed"])
+}
+
+/// A gateway whose binding expires while its session is open stops holding `node.model.serve`, its entry and the
+/// epoch as they were: the client closes the session before its next call and opens none to it.
+@Test(.timeLimit(.minutes(1))) func theClientClosesTheSessionWhenTheGatewaysBindingExpires() async throws {
+  let scene = try ClientFleet()
+  let version3 = try scene.servingGateway(of: scene.roster, expires: Fleet.start + 100)
+  let connected = try Connected(scene: scene, coordinatorRoster: version3, responder: toTheGateway)
+  #expect(try await connected.client.send(listing).status == 200)
+  scene.clock.advance(by: 101)
+  await #expect(throws: ClientFailure.responderNotServing(ClientFleet.gateway)) {
+    try await connected.client.send(listing)
+  }
+  #expect(connected.coordinator.closes == 1)
+  #expect(connected.coordinator.hellos.count == 1)
+  #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["responder_not_serving"])
+}
+
+/// When the epoch moves, the client closes its session with the gateway before its next call, and opens a new one to
+/// the gateway under the new roster.
+@Test(.timeLimit(.minutes(1))) func theClientClosesTheSessionWithTheGatewayWhenTheEpochChanges() async throws
+{
+  let scene = try ClientFleet()
+  let version3 = try scene.servingGateway(of: scene.roster)
+  let connected = try Connected(scene: scene, coordinatorRoster: version3, responder: toTheGateway)
+  #expect(try await connected.client.send(listing).status == 200)
+  let version4 = try scene.successor(of: version3) { $0.epoch = 2 }
+  connected.coordinator.adopt(version4, checkpoint: try scene.fleet.checkpoint(of: version4))
+  try connected.roster.receive(
+    DeliveredRosters(
+      rosters: [version4.encoded], rosterVersion: 4, checkpoint: try scene.fleet.checkpoint(of: version4)))
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.closes == 1)
+  #expect(connected.coordinator.hellos.map(\.header.epoch) == [1, 2])
+  #expect(connected.coordinator.hellos.map(\.header.audience) == [ClientFleet.gateway, ClientFleet.gateway])
+  #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["epoch_changed"])
+}
