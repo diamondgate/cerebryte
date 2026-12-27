@@ -314,6 +314,10 @@ func serving(_ scene: CommandScene, _ body: @Sendable (String) async throws -> V
 /// A monotonic clock that moves on by `step` at each read after the first, so what it times from one read to the
 /// next takes `step`, however long it really took: a session handshake, read as it starts and as it checks the
 /// accept, takes `step`. A sleep moves it to the deadline.
+///
+/// That sleep returns at once, so the deadline a client holds a `close` before its next hello to
+/// (`SessionClient.closeDeadline`) passes as soon as the close is sent: a command's close can be logged
+/// `session_close_unconfirmed` though its answer comes, and no test here relies on a close being confirmed.
 final class SteppingClock: Clock, Sendable {
   struct Instant: InstantProtocol {
     var offset: Duration

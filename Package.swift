@@ -47,7 +47,8 @@ var targets: [Target] = [
   .target(
     name: "CerebryteStorage",
     dependencies: [
-      "CSQLite", "CerebryteMetrics", "CerebryteProtocol", .product(name: "Crypto", package: "swift-crypto"),
+      "CSQLite", "CerebryteCore", "CerebryteMetrics", "CerebryteProtocol",
+      .product(name: "Crypto", package: "swift-crypto"),
     ],
     swiftSettings: strict
   ),

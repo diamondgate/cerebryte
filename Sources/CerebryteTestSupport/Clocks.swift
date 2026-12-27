@@ -14,6 +14,49 @@ public final class ManualClock: VerifyingClock, SigningClock {
   public var unixSeconds: Int64 { Int64(seconds.withLock { $0 }.rounded(.down)) }
 
   public func advance(by delta: TimeInterval) { seconds.withLock { $0 += delta } }
+
+  public func advance(by duration: Duration) {
+    let (seconds, attoseconds) = duration.components
+    advance(by: TimeInterval(seconds) + TimeInterval(attoseconds) / 1e18)
+  }
+}
+
+/// A wall clock whose reads a test can stall, as a process descheduled while it reads its clocks is: an armed read
+/// lets its stall pass, by `passing`, on every clock the test moves, after it reads ``clock`` or before.
+public final class StallingClock: WallClock {
+  /// Where in a read its stall passes.
+  public enum Point: Sendable {
+    /// Before the read, so the time it returns is after the stall.
+    case beforeReading
+    /// After the read, so the time it returns is before the stall.
+    case afterReading
+  }
+
+  public let clock: ManualClock
+  private let passing: @Sendable (Duration) -> Void
+  private let armed = Mutex<[(stall: Duration, point: Point)]>([])
+
+  /// - Parameter passing: lets a stall pass on every clock the test moves, ``clock`` among them.
+  public init(_ clock: ManualClock, passing: @escaping @Sendable (Duration) -> Void) {
+    self.clock = clock
+    self.passing = passing
+  }
+
+  /// Arms the next reads, one stall each, in order.
+  public func stall(_ stalls: [Duration], _ point: Point) {
+    armed.withLock { $0.append(contentsOf: stalls.map { ($0, point) }) }
+  }
+
+  /// The reads armed and not yet made.
+  public var armedReads: Int { armed.withLock { $0.count } }
+
+  public func now() -> Date {
+    let next = armed.withLock { $0.isEmpty ? nil : $0.removeFirst() }
+    if let next, next.point == .beforeReading { passing(next.stall) }
+    let now = clock.now()
+    if let next, next.point == .afterReading { passing(next.stall) }
+    return now
+  }
 }
 
 /// A clock whose sleepers wake only when the test advances it, so waits take no real time.

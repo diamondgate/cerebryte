@@ -146,11 +146,14 @@ private struct WorkerPin: EnrollmentPin {
           "development": "\(roster.acceptedUnderDevelopmentKey)",
         ])
     }
+    // The bundle carries no relay mark: the roster adopted is where the worker learns its marks.
+    let relay = head.document.identities.first { $0.id == adopted.nodeID }?.relay ?? []
     logger.info(
       "enrollment_completed",
       metadata: [
         "node_id": "\(adopted.nodeID)", "request_id": "\(adopted.requestID.lowercased)",
         "roster_version": "\(rosters.last?.rosterVersion ?? 0)",
+        "relay": "\(relay.isEmpty ? "none" : relay.map(\.rawValue).joined(separator: ","))",
       ])
   }
 }

@@ -108,7 +108,7 @@ func aForwardStepIsAdoptedOnlyOnceTheMeasureAgreesAndItHasSettledSince(measure: 
   let vetoed = ClockEvent(
     kind: .stepVetoed, at: Fleet.start, highWater: Fleet.start, from: nil, to: nil, seconds: 8,
     replacedHighWater: nil)
-  let (lines, alerts) = report.report([vetoed])
+  let (lines, alerts) = report.report([vetoed], at: .zero)
   #expect(
     lines == [
       ClockReport.Line(

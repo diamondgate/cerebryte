@@ -212,6 +212,13 @@ final class SessionCoordinator: SessionCarrier {
     var refusesNextRequest: CoordinatorProblem?
     /// Answers the next request frame with a `close`, without carrying it out.
     var closesNextRequest = false
+    /// Loses this many of the next `close` frames on the way, before they reach the responder, as a connection that
+    /// fails does: each throws, and the session stays open.
+    var closesLost = 0
+    /// Takes this many of the next `close` frames, which end the session, then loses each answer: each throws.
+    var closeAnswersLost = 0
+    /// Refuses the next `close` frame with this problem, without opening it: the session stays open.
+    var refusesNextClose: CoordinatorProblem?
     /// Opens a copy of the next request frame before the frame itself, as when someone on the path delivers one
     /// first: its request is carried out and its response sealed, to whoever sent the copy.
     var opensACopyOfNextRequestFirst = false
@@ -322,6 +329,17 @@ final class SessionCoordinator: SessionCarrier {
           return .refused(CoordinatorProblem(status: 401, reason: rejection.reason))
         }
       }
+      // `u16 version || u8 type || ...`: type 4 is a close.
+      if frame.count > 2, frame[frame.startIndex + 2] == 4 {
+        if state.closesLost > 0 {
+          state.closesLost -= 1
+          throw Unreachable()
+        }
+        if let problem = state.refusesNextClose {
+          state.refusesNextClose = nil
+          return .refused(problem)
+        }
+      }
       guard let session = state.session else {
         return .refused(CoordinatorProblem(status: 401, reason: "session_unknown"))
       }
@@ -350,6 +368,10 @@ final class SessionCoordinator: SessionCarrier {
         case .closed:
           state.closes += 1
           state.session = nil
+          if state.closeAnswersLost > 0 {
+            state.closeAnswersLost -= 1
+            throw Unreachable()
+          }
           return .answer(nil)
         case .request(let request):
           let repeated = state.requests.contains(request) ? state.answersRepeats : nil

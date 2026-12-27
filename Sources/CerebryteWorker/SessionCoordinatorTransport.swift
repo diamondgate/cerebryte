@@ -90,6 +90,7 @@ public final class SessionCoordinatorTransport: CoordinatorTransport, Enrollment
       reopenMargin: .seconds(environment.limits.sessionReopenMarginSeconds),
       // A claim waits for work for up to its longest wait, so the claim session reopens early enough that one fits.
       reopenLead: label == .claim ? .seconds(environment.limits.claimWaitMaximumSeconds) : .zero,
+      closeRetries: environment.limits.sessionCloseRetries,
       onSessionOpened: { _ in
         metrics.increment(
           MetricCatalog.workerSessionsOpenedTotal,

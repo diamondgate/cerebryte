@@ -536,6 +536,74 @@ private struct RelayFleet {
 
 private struct WordsAsked: Error {}
 
+/// A request that supersedes a marked node is shown with the marks it will carry, and its approval's record lists the
+/// new identity with them in the old one's place. Superseding an unmarked identity carries none (issue #215).
+@Test(.timeLimit(.minutes(1))) func aReplacementShowsAndCarriesTheRelayMarks() throws {
+  let fleet = try RelayFleet()
+  let clock = ManualClock(Fleet.start + 10)
+  let grant = EnrollmentGrant(
+    kind: .node, id: "mac-f", owner: "operator", deviceClass: "mac", labels: ["macos"],
+    bindings: [RoleBinding(role: "worker", scope: nil, expires: nil)],
+    capacityCaps: CapacityCaps(memoryBytes: 32 << 30, cpuMillis: 8_000), supersedes: "mac-a")
+  let issued = try DevelopmentFleet.issueToken(
+    fleetDirectory: fleet.directory, grant: grant, addressHint: "http://127.0.0.1:23732", clock: clock)
+  let key = try SoftwareCompositeSigningKey()
+  let device = try deviceRequest(issued, id: "mac-f", key: key, fleetDirectory: fleet.directory, clock: clock)
+  let shown = try #require(
+    DevelopmentFleet.receiveRequests(
+      fleetDirectory: fleet.directory,
+      answer: try JSONSerialization.data(withJSONObject: [
+        "requests": [device.pending.envelope.encoded.base64EncodedString()]
+      ]), clock: clock
+    ).pending.first)
+  let head = try DevelopmentFleet.latestRoster(in: fleet.directory).document
+  #expect(EnrollmentCommand.Pending.describe(shown, under: head).contains("\n  Relay:        route, push\n"))
+  var unrelated = shown.grant
+  unrelated.supersedes = "mac-e"
+  #expect(unrelated.relayMarks(carriedIn: head) == nil)
+
+  let approved = try DevelopmentFleet.approve(
+    fleetDirectory: fleet.directory, requestID: device.pending.requestID,
+    typedWords: { device.pending.fingerprint.typedWords.joined(separator: " ") }, clock: clock)
+  #expect(approved.relay == [.route, .push])
+  #expect(EnrollmentCommand.Approve.describe(approved).contains("\nRelay:      route, push\n"))
+  let verified = try fleet.verify(try fleet.read(try #require(approved.relayAdmission)), at: Fleet.start + 10)
+  #expect(
+    verified.identities == [
+      try fleet.entry("mac-b", [.route]), try fleet.entry("mac-d", [.route]),
+      RelayAdmission.Entry(id: "mac-f", identityKey: key.publicKey.rawRepresentation, uses: [.route, .push]),
+    ])
+}
+
+/// A token whose grant cannot hold the relay marks of the identity it supersedes is refused as `invalid_grant`, and
+/// the refusal names the marks it cannot hold; nothing is issued (issue #215).
+@Test(.timeLimit(.minutes(1))) func aTokenThatWouldDropARelayMarkNamesTheMarks() throws {
+  let fleet = try RelayFleet()
+  let clock = ManualClock(Fleet.start + 10)
+  var grant = EnrollmentGrant(
+    kind: .node, id: "mac-f", owner: "operator", deviceClass: "mac", labels: ["macos"],
+    bindings: [RoleBinding(role: "worker", scope: nil, expires: nil)],
+    capacityCaps: CapacityCaps(memoryBytes: 32 << 30, cpuMillis: 8_000), vaultNode: true, supersedes: "mac-a")
+  let refusal = DevelopmentFleetError.relayMarksNotHeld(superseded: "mac-a", marks: ["route"])
+  #expect(throws: refusal) {
+    try DevelopmentFleet.issueToken(
+      fleetDirectory: fleet.directory, grant: grant, addressHint: "http://127.0.0.1:23732", clock: clock)
+  }
+  #expect(
+    refusal.description.hasPrefix(
+      "the authority refused it (invalid_grant): mac-a carries the relay marks route, which this grant"))
+  #expect(
+    try FileManager.default.contentsOfDirectory(atPath: fleet.directory).allSatisfy {
+      !$0.hasPrefix("enrollment-token-")
+    })
+  grant.supersedes = "mac-e"
+  grant.bindings = [RoleBinding(role: "no-such-role", scope: nil, expires: nil)]
+  #expect(throws: DevelopmentFleetError.authorityRefused("invalid_grant")) {
+    try DevelopmentFleet.issueToken(
+      fleetDirectory: fleet.directory, grant: grant, addressHint: "http://127.0.0.1:23732", clock: clock)
+  }
+}
+
 /// A node's request under a new token, taken in by the authority of `fleet` and pending: its id and the words that
 /// approve it.
 private func pendingDevice(

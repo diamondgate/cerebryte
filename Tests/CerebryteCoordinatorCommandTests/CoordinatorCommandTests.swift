@@ -507,7 +507,10 @@ func aRateLimitSettingIsTakenInItsRangeAndRefusedOutsideIt(setting: RateLimitSet
   #expect(try Serve.parse(stateDir).clockGuard.settings == .defaults)
   let defaults = ClockGuardSettings.defaults
   #expect(
-    [defaults.backwardsLimitSeconds, defaults.stepSettleSeconds, defaults.driftDrainPPM] == [5, 120, 500])
+    [
+      defaults.backwardsLimitSeconds, defaults.stepSettleSeconds, defaults.driftDrainPPM,
+      defaults.readSpreadMilliseconds,
+    ] == [5, 120, 500, 10])
 }
 
 @Test(.timeLimit(.minutes(1)), arguments: ClockGuardSettings.settings)
@@ -640,12 +643,13 @@ func aScrapeSettingOutOfRangeIsRefused(name: String) throws {
   let parsed = try Serve.parse(
     stateDir + [
       "--clock-backwards-limit-seconds", "10", "--clock-step-settle-seconds", "600",
-      "--clock-drift-drain-ppm", "250",
+      "--clock-drift-drain-ppm", "250", "--clock-read-spread-milliseconds", "20",
     ])
   var expected = ClockGuardSettings()
   expected.backwardsLimitSeconds = 10
   expected.stepSettleSeconds = 600
   expected.driftDrainPPM = 250
+  expected.readSpreadMilliseconds = 20
   let clockGuard = try parsed.clocks.clockGuard(on: try inMemoryCoordinatorDatabase())
   #expect(clockGuard.settings == expected)
   #expect(

@@ -67,7 +67,7 @@ private func expectRunHandsOver(_ settings: [(name: String, value: String)]) asy
 @Test(.timeLimit(.minutes(1))) func runHandsItsClockGuardSettingsToTheGuard() async throws {
   try await expectRunHandsOver([
     ("clock-backwards-limit-seconds", "7"), ("clock-step-settle-seconds", "31"),
-    ("clock-drift-drain-ppm", "501"),
+    ("clock-drift-drain-ppm", "501"), ("clock-read-spread-milliseconds", "11"),
   ])
 }
 
@@ -86,6 +86,7 @@ private func expectRunHandsOver(_ settings: [(name: String, value: String)]) asy
     ("clock-skew-backoff-floor-seconds", "61"), ("clock-skew-backoff-cap-seconds", "901"),
     ("unknown-prekey-replacement-interval-seconds", "901"), ("metrics-report-interval-seconds", "61"),
     ("stale-roster-session-maximum-age-seconds", "43199"), ("session-reopen-margin-seconds", "31"),
+    ("session-close-retries", "3"),
     ("clock-offset-window", "9"), ("clock-offset-restart-floor-milliseconds", "6"),
     ("clock-offset-restart-drift-ppm", "501"), ("clock-offset-refuse-milliseconds", "5001"),
   ])

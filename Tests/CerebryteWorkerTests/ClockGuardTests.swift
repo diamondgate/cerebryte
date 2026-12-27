@@ -1,8 +1,10 @@
 import CerebryteDeviceEnrollment
 import CerebryteJobs
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteTestSupport
 import Foundation
+import Logging
 import Testing
 
 @_spi(Testing) @testable import CerebryteStorage
@@ -494,6 +496,94 @@ private func cancelRefusals(_ setup: EngineSetup) -> [String?] {
   let line = setup.log.all.first { $0.message == "clock_stepped_forward" }
   #expect(line?.level == .warning)
   #expect(line?.metadata["cause"] == "step")
+}
+
+/// A worker whose readings run out of tries and recover again and again writes every state change, but logs each
+/// kind of change those readings cause once a minute, by its monotonic clock, with how many were left out.
+@Test(.timeLimit(.minutes(1))) func aWorkerFlappingOnExhaustedReadingsLogsItsStateChangesOncePerWindow()
+  async throws
+{
+  let fleet = try Fleet()
+  let monotonic = ManualSleepClock()
+  let reads = StallingClock(fleet.clock) { stall in
+    fleet.clock.advance(by: stall)
+    monotonic.advance(by: stall)
+  }
+  let clocks = NodeClocks(system: reads) { store in
+    try ClockGuard(
+      store: store, system: reads, monotonic: monotonic, boot: NoBootClock(),
+      markWriteInterval: ClockGuard.workerMarkWriteInterval)
+  }
+  let setup = try EngineSetup(fleet, clocks: clocks)
+  let engine = try setup.engine()
+  let clockGuard = await engine.environment.clockGuard
+  func flap(_ times: Int) {
+    for _ in 0..<times {
+      reads.stall(Array(repeating: .milliseconds(20), count: ClockGuard.readTries), .afterReading)
+      _ = clockGuard.clock.now()
+      _ = clockGuard.clock.now()
+    }
+  }
+  func changes() -> [[Logger.MetadataValue?]] {
+    setup.log.entries("clock_state_changed").map {
+      [$0.metadata["from"], $0.metadata["to"], $0.metadata["suppressed"]]
+    }
+  }
+  flap(3)
+  await engine.watch()
+  #expect(changes() == [["ok", "unconfirmed", "0"], ["unconfirmed", "ok", "0"]])
+  #expect(engine.metrics.value(MetricCatalog.clockEventsTotal, ["event": "state_changed"]) == 6)
+  monotonic.advance(by: .seconds(60))
+  fleet.clock.advance(by: 60)
+  flap(1)
+  await engine.watch()
+  #expect(changes().suffix(2) == [["ok", "unconfirmed", "2"], ["unconfirmed", "ok", "2"]])
+  #expect(engine.metrics.value(MetricCatalog.clockEventsTotal, ["event": "state_changed"]) == 8)
+}
+
+/// Readings whose every sample stalls past the spread limit are logged in one `clock_read_exhausted` at the worker's
+/// next watch, as on the coordinator, and each is counted. They leave the worker `unconfirmed` until the watch's own
+/// reading, within the limit, which finds the stalls were time passing: no step is alerted.
+@Test(.timeLimit(.minutes(1))) func aWorkerLogsAndCountsAReadingThatRunsOutOfTriesAtItsNextWatch()
+  async throws
+{
+  let fleet = try Fleet()
+  let monotonic = ManualSleepClock()
+  let reads = StallingClock(fleet.clock) { stall in
+    fleet.clock.advance(by: stall)
+    monotonic.advance(by: stall)
+  }
+  let clocks = NodeClocks(system: reads) { store in
+    try ClockGuard(
+      store: store, system: reads, monotonic: monotonic, boot: NoBootClock(),
+      markWriteInterval: ClockGuard.workerMarkWriteInterval)
+  }
+  let setup = try EngineSetup(fleet, clocks: clocks)
+  let engine = try setup.engine()
+  let clockGuard = await engine.environment.clockGuard
+  reads.stall([.seconds(40), .seconds(20), .seconds(30), .seconds(50)], .afterReading)
+  _ = clockGuard.clock.now()
+  // A second reading that runs out of tries before the write: its tightest sample is 25 s apart.
+  reads.stall([.seconds(25), .seconds(35), .seconds(45), .seconds(55)], .afterReading)
+  _ = clockGuard.clock.now()
+  #expect(setup.log.entries("clock_read_exhausted").isEmpty)
+  await engine.watch()
+  let exhausted = setup.log.entries("clock_read_exhausted")
+  #expect(exhausted.map(\.level) == [.warning])
+  #expect(
+    exhausted.first?.metadata == [
+      "readings": "2", "max_spread_milliseconds": "25000", "limit_milliseconds": "10", "tries": "4",
+    ])
+  #expect(
+    setup.log.entries("clock_state_changed").map { [$0.metadata["from"], $0.metadata["to"]] } == [
+      ["ok", "unconfirmed"], ["unconfirmed", "ok"],
+    ])
+  #expect(!setup.alerts.all.contains { if case .clockSteppedForward = $0 { true } else { false } })
+  #expect(engine.metrics.value(MetricCatalog.clockReadRetriesTotal) == 6)
+  #expect(engine.metrics.value(MetricCatalog.clockReadExhaustedTotal) == 2)
+  await engine.watch()
+  #expect(setup.log.entries("clock_read_exhausted").count == 1)
+  #expect(engine.metrics.value(MetricCatalog.clockReadExhaustedTotal) == 2)
 }
 
 /// A start logs how far its clock is ahead of the stored mark, and the state it starts in: within the backwards

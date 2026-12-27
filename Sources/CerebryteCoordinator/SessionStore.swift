@@ -195,6 +195,9 @@ final class SessionStore: Sendable {
     let started: ContinuousClock.Instant
     /// The monotonic clock before its accept was made.
     let accepting: Duration
+    /// Where it comes among the pending sessions the store has held: what orders them for eviction, which whole seconds
+    /// of the coordinator's clock cannot.
+    let admission: UInt64
     /// Whether a refusal of a copy of its hello has been logged.
     var refusalLogged = false
   }
@@ -221,13 +224,28 @@ final class SessionStore: Sendable {
   private struct State {
     var pending: [SessionID: Pending] = [:]
     var open: [SessionID: Open] = [:]
+    /// The pending sessions held so far, which numbers the next one's admission.
+    var admissions: UInt64 = 0
 
-    func held(by peer: String) -> [(id: SessionID, lastFrameAt: Int64, inFlight: Bool)] {
-      pending.filter { $0.value.peer.id == peer }.map { ($0.key, $0.value.acceptedAt, false) }
+    /// Each session `peer` holds, with where it comes in the order a hello at its limit ends them in.
+    func held(by peer: String) -> [(id: SessionID, rank: EvictionRank)] {
+      pending.filter { $0.value.peer.id == peer }.map { ($0.key, .pending(admission: $0.value.admission)) }
         + open.filter { $0.value.peer.id == peer }.map {
-          ($0.key, $0.value.lastFrameAt, $0.value.inFlight != nil)
+          let last = $0.value.lastFrameAt
+          return ($0.key, $0.value.inFlight == nil ? .open(lastFrameAt: last) : .answering(lastFrameAt: last))
         }
     }
+  }
+
+  /// Which of an identity's sessions a hello at its limit ends first: in the order of the cases, and within one, of
+  /// what it carries.
+  private enum EvictionRank: Comparable {
+    /// Pending, oldest admission first.
+    case pending(admission: UInt64)
+    /// Open, with no request in flight, oldest last frame first.
+    case open(lastFrameAt: Int64)
+    /// Open, with a request being answered, oldest last frame first.
+    case answering(lastFrameAt: Int64)
   }
 
   /// A session ended, for its `session_closed` line.
@@ -267,15 +285,15 @@ final class SessionStore: Sendable {
   // MARK: Handshake
 
   /// Checks `hello` as `identity` under the current roster and holds the session pending, answering the accept. At
-  /// the hello's signer's own limit, its longest-idle session with no request in flight, or its longest-idle one when
-  /// each has a request in flight, is ended to make room, but only for a hello that is then held: one refused at the
-  /// total or pending limit ends nothing. The hello is charged to its signer's handshake budget only once it verified,
-  /// was recorded against replay and is within the total and pending limits, so neither a copy nor a hello refused for
-  /// capacity is charged; over the budget it is refused, and nothing is held or ended for it. Its check takes one of
-  /// the coordinator's verifications; with none free it is refused unchecked, and nothing is recorded. The session is
-  /// held as `origin`'s, the listener the hello arrived on: a frame from any other finds no session. The signer's limit
-  /// counts its sessions of every origin. A hello through a relay is refused once charged unless its signer's roster
-  /// entry is marked `client`, and nothing is held or ended for it.
+  /// the hello's signer's own limit, its oldest pending session, or with none its longest-idle session with no request
+  /// in flight, or its longest-idle one when each has a request in flight, is ended to make room, but only for a hello
+  /// that is then held: one refused at the total or pending limit ends nothing. The hello is charged to its signer's
+  /// handshake budget only once it verified, was recorded against replay and is within the total and pending limits,
+  /// so neither a copy nor a hello refused for capacity is charged; over the budget it is refused, and nothing is held
+  /// or ended for it. Its check takes one of the coordinator's verifications; with none free it is refused unchecked,
+  /// and nothing is recorded. The session is held as `origin`'s, the listener the hello arrived on: a frame from any
+  /// other finds no session. The signer's limit counts its sessions of every origin. A hello through a relay is refused
+  /// once charged unless its signer's roster entry is marked `client`, and nothing is held or ended for it.
   func open(
     _ hello: Data, as identity: SessionIdentity, from origin: RequestOrigin
   ) throws(SessionRefusal) -> Data {
@@ -332,8 +350,10 @@ final class SessionStore: Sendable {
       if let refusal = rateLimits?.spend(.handshake, by: peer.id) { return (.overBudget(refusal), ended) }
       if origin == .relay, !(peer.entry?.relay ?? []).contains(.client) { return (.relayNotAllowed, ended) }
       ended += evict(evicting, from: &state)
+      state.admissions += 1
       state.pending[pending.sessionID] = Pending(
-        pending: pending, peer: peer, origin: origin, acceptedAt: now, started: started, accepting: accepting)
+        pending: pending, peer: peer, origin: origin, acceptedAt: now, started: started, accepting: accepting,
+        admission: state.admissions)
       return (.held, ended)
     }
     log(ended)
@@ -369,15 +389,15 @@ final class SessionStore: Sendable {
     case relayNotAllowed
   }
 
-  /// The longest-idle sessions of `peer` to end so that it holds fewer than its limit, oldest last frame first, those
-  /// with no request in flight before any with one: a session whose request is being answered, as a claim waiting for
-  /// work, is ended only once every other session of `peer` has one too, and then still ended, so `peer`'s own requests
-  /// never lock it out. The session id settles a tie, so the choice never depends on dictionary order.
+  /// The sessions of `peer` to end so that it holds fewer than its limit: its pending ones first, in the order they
+  /// were held, then its longest-idle open ones, oldest last frame first, those with no request in flight before any
+  /// with one. A pending session carries no request, so ending it costs its client at most a handshake made again
+  /// (docs/spec/session.md, "Roster changes"). A session whose request is being answered, as a claim waiting for work,
+  /// is ended only once every other session of `peer` has one too, and then still ended, so `peer`'s own requests
+  /// never lock it out. The session id settles a tie between open sessions, so the choice never depends on dictionary
+  /// order.
   private func evictions(in state: State, toHoldOneMoreOf peer: String) -> [SessionID] {
-    let held = state.held(by: peer).sorted {
-      ($0.inFlight ? 1 : 0, $0.lastFrameAt, $0.id.description)
-        < ($1.inFlight ? 1 : 0, $1.lastFrameAt, $1.id.description)
-    }
+    let held = state.held(by: peer).sorted { ($0.rank, $0.id.description) < ($1.rank, $1.id.description) }
     let excess = held.count - Int(settings.perIdentity) + 1
     return excess > 0 ? held.prefix(excess).map(\.id) : []
   }

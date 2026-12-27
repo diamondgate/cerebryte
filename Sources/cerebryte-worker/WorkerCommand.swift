@@ -280,6 +280,13 @@ struct ClockGuardOptions: ParsableArguments {
       """)
   var clockDriftDrainPpm = ClockGuardSettings.defaults.driftDrainPPM
 
+  @Option(
+    help: """
+      Milliseconds the monotonic clock may move across a read of the system clock before the read is taken \
+      again. From 1 to 250.
+      """)
+  var clockReadSpreadMilliseconds = ClockGuardSettings.defaults.readSpreadMilliseconds
+
   #if DEBUG
     /// **Development only**, hidden, and in debug builds alone: the system clock read this many seconds ahead of the
     /// machine's, or behind it, to inject a clock fault without changing the machine's clock.
@@ -311,6 +318,7 @@ struct ClockGuardOptions: ParsableArguments {
     settings.backwardsLimitSeconds = clockBackwardsLimitSeconds
     settings.stepSettleSeconds = clockStepSettleSeconds
     settings.driftDrainPPM = clockDriftDrainPpm
+    settings.readSpreadMilliseconds = clockReadSpreadMilliseconds
     return settings
   }
 
@@ -476,6 +484,12 @@ struct Run: AsyncParsableCommand {
 
   @Option(
     help: """
+      Send a session's close again this many times when no answer comes back, before opening the next. From 0 to 5.
+      """)
+  var sessionCloseRetries = WorkerLimits.standard.sessionCloseRetries
+
+  @Option(
+    help: """
       Estimate the clock's offset from the coordinator's from the narrowest of the latest this many heartbeat \
       exchanges. From 1 to 32.
       """)
@@ -592,7 +606,7 @@ struct Run: AsyncParsableCommand {
         unknownPrekeyReplacementIntervalSeconds: unknownPrekeyReplacementIntervalSeconds,
         metricsReportIntervalSeconds: metricsReportIntervalSeconds,
         staleRosterSessionMaximumAgeSeconds: staleRosterSessionMaximumAgeSeconds,
-        sessionReopenMarginSeconds: sessionReopenMarginSeconds,
+        sessionReopenMarginSeconds: sessionReopenMarginSeconds, sessionCloseRetries: sessionCloseRetries,
         clockOffsetWindow: clockOffsetWindow,
         clockOffsetRestartFloorMilliseconds: clockOffsetRestartFloorMilliseconds,
         clockOffsetRestartDriftPpm: clockOffsetRestartDriftPpm,
