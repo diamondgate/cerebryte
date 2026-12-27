@@ -195,7 +195,7 @@ private final class LimitedListener: Sendable {
   let port = try #require(listener.listening.withLock { $0 })
   let request = "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
   @Sendable func served(_ connection: RawConnection) async throws -> Bool {
-    #expect(try await connection.write(request))
+    guard try await connection.write(request) else { return false }
     let answer = try await connection.receive(within: testWaitLimit) {
       String(decoding: $0, as: UTF8.self).hasSuffix("served")
     }
@@ -212,8 +212,9 @@ private final class LimitedListener: Sendable {
   try await eventually { listener.connections == 2 }
   for connection in held { #expect(try await served(connection)) }
 
-  // A connection closes once let go.
+  // A connection closes once let go, and the peer's count falls some time after. Until it has, a new connection is
+  // refused, so one is tried until it is served.
   held.removeFirst()
-  try await eventually { listener.connections == 1 }
-  #expect(try await served(RawConnection(port: port)))
+  try await eventually { try await served(RawConnection(port: port)) }
+  for connection in held { #expect(try await served(connection)) }
 }
