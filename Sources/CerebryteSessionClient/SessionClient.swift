@@ -55,6 +55,9 @@ public actor SessionClient {
   public static let closeRetriesRange: ClosedRange<Int64> = 0...5
   /// How many times a client sends a `close` again before a new hello, unless given another number.
   public static let defaultCloseRetries: Int64 = 2
+  /// The longest a `close` before a new hello takes, its retries included, on the client's monotonic clock: the
+  /// library carrier's limit on one request, so retries never multiply it.
+  public static let closeDeadline: Duration = .seconds(60)
 
   private struct OpenSession {
     let session: InitiatorSession
@@ -132,8 +135,8 @@ public actor SessionClient {
   ///   - reopenLead: how much more must be left beside the margin, such as the longest a request may wait for its
   ///     answer, so that wait fits in the session. It is dropped when it is at least half the stated age, so a short
   ///     session is not reopened after almost every request.
-  ///   - closeRetries: how many times a `close` sent before a new hello is sent again when no answer comes back, each
-  ///     within the carrier's usual timeouts. A setting of it is held to ``closeRetriesRange``.
+  ///   - closeRetries: how many times a `close` sent before a new hello is sent again when no answer comes back, all
+  ///     within ``closeDeadline``. A setting of it is held to ``closeRetriesRange``.
   ///   - onSessionEnded: handed why each session ended, as it ends.
   public init(
     identity: SessionIdentity, roster: any SessionRoster, carrier: any SessionCarrier,
@@ -508,32 +511,55 @@ public actor SessionClient {
   }
 
   /// Sends `close` until the coordinator says the session ended, so it holds the session no longer as the next hello
-  /// comes: a session it still held would count toward the identity's limit, and the hello could end the identity's
-  /// other session to make room (docs/spec/session.md, "Roster changes"). Otherwise logs `session_close_unconfirmed`,
-  /// and the client goes on to its hello all the same.
+  /// comes: a session it still held would count toward the identity's limit, and the hello could end another session
+  /// of the identity to make room (docs/spec/session.md, "Roster changes"). Otherwise logs `session_close_unconfirmed`,
+  /// and the client goes on all the same; a close cut short as its caller is canceled is not logged.
   private func confirm(_ close: Data, of session: InitiatorSession) async {
-    guard await !isEnded(sending: close) else { return }
+    guard await !isEnded(sending: close), !Task.isCancelled else { return }
     logger.warning(
       "session_close_unconfirmed",
       metadata: ["session_id": "\(session.sessionID)", "responder": "\(session.responder)"])
   }
 
-  /// Whether the coordinator said the session ended once `close` was sent, the same bytes sent again when no answer
-  /// came back, up to ``closeRetries`` times. An answer with no frame, or with one, which only a session the
-  /// coordinator ended as the close arrived is answered with, says so; so does `session_unknown`, as a copy is
-  /// answered once the first ended the session. Any other refusal is an answer, so the close is not sent again, but
-  /// says nothing of the session.
+  /// Whether the coordinator said the session ended once `close` was sent, as ``isEnded(sending:through:retries:)``
+  /// says, within ``closeDeadline``: past it, the attempt in flight is canceled, and the close is unconfirmed.
   private func isEnded(sending close: Data) async -> Bool {
-    var retries: Int64 = 0
-    while true {
+    let (carrier, retries, monotonic) = (carrier, closeRetries, monotonic)
+    return await withTaskGroup(of: Bool.self) { group in
+      group.addTask { await Self.isEnded(sending: close, through: carrier, retries: retries) }
+      group.addTask {
+        try? await Self.sleep(on: monotonic, for: Self.closeDeadline)
+        return false
+      }
+      let ended = await group.next() ?? false
+      group.cancelAll()
+      return ended
+    }
+  }
+
+  /// Whether the coordinator said the session ended once `close` was sent through `carrier`, the same bytes sent again
+  /// at once when no answer came back, up to `retries` times, and never once the task is canceled. An answer with no
+  /// frame, or with one, which only a session the coordinator ended as the close arrived is answered with, says so;
+  /// so does `session_unknown`, as a copy is answered once the first ended the session. Any other refusal is an
+  /// answer, so the close is not sent again, but says nothing of the session.
+  private static func isEnded(
+    sending close: Data, through carrier: any SessionCarrier, retries: Int64
+  ) async -> Bool {
+    var retried: Int64 = 0
+    while !Task.isCancelled {
       switch try? await carrier.exchange(close) {
       case .answer?: return true
       case .refused(let problem)?: return problem.reason == ClientSessionEnd.sessionUnknown.rawValue
       case nil:
-        guard retries < closeRetries else { return false }
-        retries += 1
+        guard retried < retries else { return false }
+        retried += 1
       }
     }
+    return false
+  }
+
+  private static func sleep<C: Clock<Duration>>(on clock: C, for duration: Duration) async throws {
+    try await clock.sleep(for: duration)
   }
 
   // MARK: Turns

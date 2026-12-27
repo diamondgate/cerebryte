@@ -735,10 +735,11 @@ private let listing = SessionRequest(method: "GET", path: "/jobs")
 /// it before the hello: that request is sent by the caller.
 private func expiringSession(
   closeRetries: Int64 = SessionClient.defaultCloseRetries,
-  onSessionEnded: (@Sendable (ClientSessionEnd) -> Void)? = nil
+  onSessionEnded: (@Sendable (ClientSessionEnd) -> Void)? = nil,
+  carrier: ((SessionCoordinator) -> any SessionCarrier)? = nil
 ) async throws -> Connected {
   let connected = try Connected(
-    onSessionEnded: onSessionEnded, maximumAgeSeconds: 3_600, closeRetries: closeRetries)
+    onSessionEnded: onSessionEnded, maximumAgeSeconds: 3_600, closeRetries: closeRetries, carrier: carrier)
   #expect(try await connected.client.send(listing).status == 200)
   connected.monotonic.advance(by: .seconds(3_571))
   return connected
@@ -820,6 +821,110 @@ func aCloseUnansweredAfterEveryRetryIsLoggedAndTheClientOpensAnyway(retries: Int
   #expect(connected.coordinator.state.withLock { $0.closesLost } == 1)
   #expect(connected.log.entries("session_close_unconfirmed").isEmpty)
   #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["closed"])
+}
+
+/// A `close` lost as the coordinator's entry in the client's roster changes is sent again before the next hello, as one
+/// lost as the session expires is.
+@Test(.timeLimit(.minutes(1))) func aCloseLostAsTheCoordinatorsEntryChangesIsSentAgain() async throws {
+  let scene = try ClientFleet()
+  let connected = try Connected(scene: scene)
+  #expect(try await connected.client.send(listing).status == 200)
+  let version3 = try scene.changingCoordinator(of: scene.roster) { $0.labels = ["dispatch"] }
+  connected.coordinator.adopt(version3, checkpoint: try scene.fleet.checkpoint(of: version3))
+  try connected.roster.receive(
+    DeliveredRosters(
+      rosters: [version3.encoded], rosterVersion: 3, checkpoint: try scene.fleet.checkpoint(of: version3)))
+  connected.coordinator.state.withLock { $0.closesLost = 1 }
+  #expect(try await connected.client.send(listing).status == 200)
+  #expect(connected.coordinator.state.withLock { $0.closesLost } == 0)
+  #expect(connected.coordinator.closes == 1)
+  #expect(connected.coordinator.openAtHello == [false, false])
+  #expect(connected.log.entries("session_close_unconfirmed").isEmpty)
+  #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["roster_entry_changed"])
+}
+
+/// A `close` lost as the session ends for a roster past the bound is sent again too, though the client opens no
+/// session until its roster is fresh: the next hello comes later, and the session must be gone by then.
+@Test(.timeLimit(.minutes(1))) func aCloseLostAsTheRosterGoesStaleIsSentAgain() async throws {
+  let connected = try Connected()
+  #expect(try await connected.client.send(listing).status == 200)
+  connected.scene.clock.advance(by: TimeInterval(RosterStaleness.otherWorkBound + 1))
+  connected.coordinator.state.withLock { $0.closesLost = 1 }
+  await #expect(throws: ClientFailure.rosterStale) { try await connected.client.send(listing) }
+  #expect(connected.coordinator.state.withLock { $0.closesLost } == 0)
+  #expect(connected.coordinator.closes == 1)
+  #expect(connected.log.entries("session_close_unconfirmed").isEmpty)
+}
+
+/// Every attempt at a `close` before a hello, the retries included, fits in one deadline, the library carrier's limit
+/// on one request: a close whose answer never comes is given up on once that has passed on the client's monotonic
+/// clock, with no retry after, and the client opens the next session all the same.
+@Test(.timeLimit(.minutes(1))) func theCloseBeforeAHelloIsHeldToOneDeadline() async throws {
+  #expect(SessionClient.closeDeadline == .seconds(Int64(APICarrier<Client>.limits.resourceTimeout)))
+  let stalling = Mutex<StallingCloseCarrier?>(nil)
+  let connected = try await expiringSession(carrier: { coordinator in
+    let carrier = StallingCloseCarrier(coordinator)
+    stalling.withLock { $0 = carrier }
+    return carrier
+  })
+  let (carrier, client) = (try #require(stalling.withLock { $0 }), connected.client)
+  let sending = Task { try await client.send(listing) }
+  try await eventually { carrier.closes == 1 && connected.monotonic.sleeperCount == 1 }
+  connected.monotonic.advance(by: SessionClient.closeDeadline - .milliseconds(1))
+  #expect(connected.monotonic.sleeperCount == 1)
+  connected.monotonic.advance(by: .milliseconds(1))
+  #expect(try await sending.value.status == 200)
+  #expect(carrier.closes == 1)
+  #expect(connected.log.entries("session_close_unconfirmed").count == 1)
+  #expect(connected.coordinator.openAtHello == [false, true])
+}
+
+/// A `close` cut short as its caller is canceled is not sent again, and not logged as unconfirmed: nothing more is to
+/// be sent for it.
+@Test(.timeLimit(.minutes(1))) func aCloseCutShortByCancellationIsNotSentAgainOrLogged() async throws {
+  let stalling = Mutex<StallingCloseCarrier?>(nil)
+  let connected = try await expiringSession(carrier: { coordinator in
+    let carrier = StallingCloseCarrier(coordinator)
+    stalling.withLock { $0 = carrier }
+    return carrier
+  })
+  let (carrier, client) = (try #require(stalling.withLock { $0 }), connected.client)
+  let sending = Task { try await client.send(listing) }
+  try await eventually { carrier.closes == 1 }
+  sending.cancel()
+  _ = try? await sending.value
+  #expect(carrier.closes == 1)
+  #expect(connected.log.entries("session_close_unconfirmed").isEmpty)
+  #expect(connected.monotonic.sleeperCount == 0)
+}
+
+/// The coordinator behind a carrier on which every `close` frame stalls until its task is canceled, as on a path that
+/// takes it and never answers.
+private final class StallingCloseCarrier: SessionCarrier {
+  private let coordinator: SessionCoordinator
+  private let sent = Mutex(0)
+
+  init(_ coordinator: SessionCoordinator) { self.coordinator = coordinator }
+
+  /// The `close` frames sent so far.
+  var closes: Int { sent.withLock { $0 } }
+
+  func directory(_ request: Data) async throws -> CarrierAnswer<DeliveredRosters> {
+    try await coordinator.directory(request)
+  }
+
+  func responder() async throws -> CarrierAnswer<ResponderHint> { try await coordinator.responder() }
+
+  func open(_ hello: Data) async throws -> CarrierAnswer<Data> { try await coordinator.open(hello) }
+
+  func exchange(_ frame: Data) async throws -> CarrierAnswer<Data?> {
+    // The frame's type is its third byte; 4 is a close.
+    if frame.count > 2, frame[frame.startIndex + 2] == 4 {
+      sent.withLock { $0 += 1 }
+      try await Task.sleep(for: .seconds(600))
+    }
+    return try await coordinator.exchange(frame)
+  }
 }
 
 /// An accept that states no maximum age, as one of an older coordinator, leaves the session as before: however long
