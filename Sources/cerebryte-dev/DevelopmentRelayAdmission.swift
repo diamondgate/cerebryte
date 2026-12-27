@@ -19,7 +19,8 @@ extension DevelopmentFleet {
   /// ``relayAdmissionPath(fleetDirectory:rosterVersion:issuedAt:)``.
   /// The roster must verify under the fleet's development trust, as a node verifies it: as the successor of the
   /// roster before it in `fleetDirectory`, every one of them signed by the development key. Holds the enrollment lock,
-  /// as every command that reads the newest roster does. Never replaces a file.
+  /// as every command that reads the newest roster does. Never replaces a file, and refuses, whatever `output` says,
+  /// when the default file for this roster and second exists: a second record of them is `admission_conflict`.
   static func signRelayAdmissionFile(
     fleetDirectory: String, roster rosterPath: String?, output: String?, lifetime: Int64, at now: Int64
   ) throws -> SignedRelayAdmission {
@@ -27,9 +28,12 @@ extension DevelopmentFleet {
       let key = try loadKey(fleetDirectory: fleetDirectory)
       let roster = try developmentRoster(at: rosterPath, in: fleetDirectory, key: key).document
       let object = try signRelayAdmission(of: roster, key: key, lifetime: lifetime, at: now)
-      let path =
-        output
-        ?? relayAdmissionPath(fleetDirectory: fleetDirectory, rosterVersion: roster.version, issuedAt: now)
+      let ownPath = relayAdmissionPath(
+        fleetDirectory: fleetDirectory, rosterVersion: roster.version, issuedAt: now)
+      // A record of this roster signed this second already, wherever this one goes, makes this one
+      // admission_conflict.
+      guard try !exists(ownPath) else { throw DevelopmentFleetError.relayAdmissionSignedThisSecond(ownPath) }
+      let path = output ?? ownPath
       try writeNew(object, to: path)
       return SignedRelayAdmission(
         path: path, object: object, rosterVersion: roster.version,

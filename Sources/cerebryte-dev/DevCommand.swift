@@ -103,14 +103,14 @@ struct FleetCommand: ParsableCommand {
         """)
       if let record = change.relayAdmission { print("Relay admission: \(record)") }
       guard let coordinator = try sending.target() else { return }
-      try await Self.publish(change, to: coordinator)
+      try await Self.publish(change, fleetDirectory: fleet.dir, to: coordinator)
     }
 
     /// Publishes what `change` wrote, in order: the roster, its checkpoint, then its relay admission record, if
     /// any, each sent again as the same bytes while refused `verification_busy`. A refusal stops there; a record
     /// not published is said, with the command that sends it again.
     static func publish(
-      _ change: DevelopmentFleet.StatusChange, to coordinator: LoopbackCoordinator,
+      _ change: DevelopmentFleet.StatusChange, fleetDirectory: String, to coordinator: LoopbackCoordinator,
       sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) async throws {
       for (path, endpoint) in [(change.roster, "/roster"), (change.checkpoint, "/roster/checkpoint")] {
@@ -123,7 +123,9 @@ struct FleetCommand: ParsableCommand {
         }
       }
       guard let record = change.relayAdmission else { return }
-      try await coordinator.publishRelayAdmission(writtenAt: record, sleep: sleep)
+      try await coordinator.publishRelayAdmission(
+        try Data(contentsOf: URL(fileURLWithPath: record)), writtenAt: record, fleetDirectory: fleetDirectory,
+        sleep: sleep)
     }
   }
 

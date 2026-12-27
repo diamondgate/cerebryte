@@ -120,12 +120,16 @@ private struct RelayFleet {
       try fleet.entry("mac-a", [.route, .push]), try fleet.entry("mac-b", [.route]),
     ])
 
-  // Never a file replaced: a second record in the same second would be admission_conflict.
-  #expect(throws: (any Error).self) {
-    try DevelopmentFleet.signRelayAdmissionFile(
-      fleetDirectory: fleet.directory, roster: nil, output: nil, lifetime: 3600, at: Fleet.start + 100)
+  // Never a file replaced. A second record of the roster in the same second would be admission_conflict, so the
+  // default file there refuses one, wherever --output puts it.
+  for output in [nil, fleet.root.file("elsewhere.cbo")] {
+    #expect(throws: DevelopmentFleetError.relayAdmissionSignedThisSecond(signed.path)) {
+      try DevelopmentFleet.signRelayAdmissionFile(
+        fleetDirectory: fleet.directory, roster: nil, output: output, lifetime: 3600, at: Fleet.start + 100)
+    }
   }
   #expect(try fleet.read(signed.path) == signed.object)
+  #expect(!FileManager.default.fileExists(atPath: fleet.root.file("elsewhere.cbo")))
 }
 
 /// A roster that names no relay gives a record no audience: refused, `no_relay`, and nothing is written.
@@ -143,26 +147,34 @@ private struct RelayFleet {
 }
 
 /// The development key signs only for a roster of its own fleet that verifies under development trust: a production
-/// roster, and another development fleet's, are refused, and nothing is written.
+/// roster, another development fleet's, and one this fleet's own key signed for another fleet id, which is checked
+/// under the fleet's id and never its own header's, are refused, and nothing is written.
 @Test(.timeLimit(.minutes(1))) func aRosterNotUnderTheFleetsDevelopmentTrustIsRefused() throws {
   let fleet = try RelayFleet()
   let production = try Fleet(trust: .production)
   let other = try Fleet(trust: .development, keys: .fresh)
-  for (name, roster) in [
-    ("production-1.cbo", production.roster),
-    ("production-2.cbo", try production.relayRoster(after: production.roster)),
-    ("other-2.cbo", try other.relayRoster(after: other.roster)),
-  ] {
+  var foreign = try StrictJSONBody.decode(
+    RosterDocument.self, from: try fleet.read(fleet.file("roster-2.json")))
+  foreign.fleetID = Fleet.otherFleetID
+  let foreignRoster = try DevelopmentFleet.signRoster(
+    try DevelopmentFleet.encoded(foreign), previous: try fleet.read(fleet.file("roster-1.cbo")),
+    key: try DevelopmentFleet.loadKey(fleetDirectory: fleet.directory), at: Fleet.start)
+  for (name, roster, reason) in [
+    ("production-1.cbo", production.roster.encoded, nil),
+    ("production-2.cbo", try production.relayRoster(after: production.roster).encoded, nil),
+    ("other-2.cbo", try other.relayRoster(after: other.roster).encoded, nil),
+    ("foreign-2.cbo", foreignRoster, "wrong_fleet"),
+  ] as [(String, Data, String?)] {
     let path = fleet.root.file(name)
-    try roster.encoded.write(to: URL(fileURLWithPath: path))
+    try roster.write(to: URL(fileURLWithPath: path))
     #expect {
       try DevelopmentFleet.signRelayAdmissionFile(
         fleetDirectory: fleet.directory, roster: path, output: nil, lifetime: 3600, at: Fleet.start)
     } throws: { error in
-      guard case .notADevelopmentRoster(let refused, _) = error as? DevelopmentFleetError else {
+      guard case .notADevelopmentRoster(let refused, let refusal) = error as? DevelopmentFleetError else {
         return false
       }
-      return refused == path
+      return refused == path && reason.map { $0 == refusal } ?? true
     }
   }
   #expect(try fleet.records().isEmpty)
@@ -196,7 +208,9 @@ private struct RelayFleet {
   let coordinator = try ScriptedCoordinator.at(
     port: 9201, refusing: [LoopbackCoordinator.relayAdmissionEndpoint: [(503, "verification_busy")]])
   let slept = Mutex<[Duration]>([])
-  try await coordinator.publishRelayAdmission(signed.object) { wait in slept.withLock { $0.append(wait) } }
+  try await coordinator.publishRelayAdmission(
+    signed.object, writtenAt: signed.path, fleetDirectory: fleet.directory
+  ) { wait in slept.withLock { $0.append(wait) } }
   let seen = ScriptedCoordinator.seen(port: 9201)
   let written = try fleet.read(signed.path)
   #expect(seen.map(\.line) == Array(repeating: "PUT /relay/admission", count: 2))
@@ -221,7 +235,8 @@ private struct RelayFleet {
       try fleet.entry("mac-a", [.route, .push]), try fleet.entry("mac-d", [.route]),
     ])
 
-  try await FleetCommand.SetStatus.publish(change, to: try ScriptedCoordinator.at(port: 9202, refusing: [:]))
+  try await FleetCommand.SetStatus.publish(
+    change, fleetDirectory: fleet.directory, to: try ScriptedCoordinator.at(port: 9202, refusing: [:]))
   let seen = ScriptedCoordinator.seen(port: 9202)
   #expect(seen.map(\.line) == ["PUT /roster", "PUT /roster/checkpoint", "PUT /relay/admission"])
   #expect(
@@ -235,7 +250,7 @@ private struct RelayFleet {
   #expect(unrelayed.relayAdmission == nil)
   #expect(try plain.records().isEmpty)
   try await FleetCommand.SetStatus.publish(
-    unrelayed, to: try ScriptedCoordinator.at(port: 9203, refusing: [:]))
+    unrelayed, fleetDirectory: plain.directory, to: try ScriptedCoordinator.at(port: 9203, refusing: [:]))
   #expect(ScriptedCoordinator.seen(port: 9203).map(\.line) == ["PUT /roster", "PUT /roster/checkpoint"])
 }
 
@@ -249,7 +264,8 @@ private struct RelayFleet {
   let coordinator = try ScriptedCoordinator.at(
     port: 9206, refusing: ["/roster": busy, "/roster/checkpoint": busy])
   let slept = Mutex<[Duration]>([])
-  try await FleetCommand.SetStatus.publish(change, to: coordinator) { wait in
+  try await FleetCommand.SetStatus.publish(change, fleetDirectory: fleet.directory, to: coordinator) {
+    wait in
     slept.withLock { $0.append(wait) }
   }
   let seen = ScriptedCoordinator.seen(port: 9206)
@@ -274,13 +290,15 @@ private struct RelayFleet {
   let refusingRoster = try ScriptedCoordinator.at(
     port: 9204, refusing: ["/roster": [(409, "roster_conflict")]])
   await #expect(throws: (any Error).self) {
-    try await FleetCommand.SetStatus.publish(change, to: refusingRoster)
+    try await FleetCommand.SetStatus.publish(change, fleetDirectory: fleet.directory, to: refusingRoster)
   }
   #expect(ScriptedCoordinator.seen(port: 9204).map(\.line) == ["PUT /roster"])
 
   let refusing = try ScriptedCoordinator.at(
     port: 9205, refusing: [LoopbackCoordinator.relayAdmissionEndpoint: [(409, "roster_not_current")]])
-  await #expect(throws: (any Error).self) { try await FleetCommand.SetStatus.publish(change, to: refusing) }
+  await #expect(throws: (any Error).self) {
+    try await FleetCommand.SetStatus.publish(change, fleetDirectory: fleet.directory, to: refusing)
+  }
   #expect(
     ScriptedCoordinator.seen(port: 9205).map(\.line) == [
       "PUT /roster", "PUT /roster/checkpoint", "PUT /relay/admission",
@@ -293,6 +311,37 @@ private struct RelayFleet {
   #expect(
     refusing.resendCommand(forRelayAdmissionAt: "/fleet/it's.cbo").contains(
       #"--data-binary @'/fleet/it'\''s.cbo' "#))
+}
+
+/// A record not published is named with what to do: sent again as the same file after a refusal of the moment, a
+/// 5xx, or when no answer came, and signed anew after a refusal it would meet again, for which a resend cannot succeed.
+@Test(.timeLimit(.minutes(1))) func aRecordNotPublishedIsSentAgainOnlyWhenThatCanSucceed() throws {
+  let coordinator = try LoopbackCoordinator("http://127.0.0.1:9208")
+  let record = "/fleet/relay-admission-3-1800000000.cbo"
+  func note(_ refusal: (Int, String)?) -> String {
+    coordinator.notPublishedNote(
+      refusal: refusal.map { ($0.0, Data(#"{"reason":"\#($0.1)"}"#.utf8)) }, writtenAt: record,
+      fleetDirectory: "/fleet")
+  }
+  let resend = coordinator.resendCommand(forRelayAdmissionAt: record)
+  for refusal in [
+    nil, (503, "verification_busy"), (503, "store_unavailable"), (503, "roster_unavailable"),
+    (503, "roster_stale"),
+  ] as [(Int, String)?] {
+    #expect(
+      note(refusal)
+        == "The relay admission record \(record) is not published. Send the same record again:\n\(resend)")
+  }
+  for (status, reason) in [
+    (409, "roster_not_current"), (400, "expired"), (409, "admission_conflict"), (409, "stale_admission"),
+    (403, "wrong_audience"),
+  ] {
+    #expect(
+      note((status, reason))
+        == "The relay admission record \(record) is not published, and sending it again cannot succeed "
+        + "(\(reason)). Sign a new one of the newest roster and send it:\n"
+        + "cerebryte-dev relay admission sign --dir '/fleet' --send --coordinator http://127.0.0.1:9208")
+  }
 }
 
 /// `roster sign` writes a roster naming a relay with its record, issued as it is signed; a roster naming none has
@@ -341,7 +390,7 @@ private struct RelayFleet {
       try fleet.entry("mac-d", [.route]),
     ])
   try await EnrollmentCommand.Approve.publish(
-    approved, to: try ScriptedCoordinator.at(port: 9207, refusing: [:]))
+    approved, fleetDirectory: fleet.directory, to: try ScriptedCoordinator.at(port: 9207, refusing: [:]))
   let seen = ScriptedCoordinator.seen(port: 9207)
   #expect(
     seen.map(\.line) == [

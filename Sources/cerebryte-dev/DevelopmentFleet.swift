@@ -274,6 +274,7 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
   case noRelay(UInt64)
   case invalidRelayAdmissionLifetime(Int64)
   case notADevelopmentRoster(String, reason: String)
+  case relayAdmissionSignedThisSecond(String)
 
   var description: String {
     switch self {
@@ -324,6 +325,9 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
     case .notADevelopmentRoster(let path, let reason):
       "\(path) is not a roster of this development fleet (\(reason)): cerebryte-dev signs only under development "
         + "trust, for a roster its development key signed; nothing was written"
+    case .relayAdmissionSignedThisSecond(let path):
+      "\(path) holds a relay admission record of this roster signed this second, and another would be "
+        + "admission_conflict; sign again in a second; nothing was written"
     }
   }
 }

@@ -122,9 +122,13 @@ struct LoopbackCoordinator {
     let reason: String
   }
 
+  /// The `reason` of a problem answer, if it is one.
+  static func reason(of body: Data) -> String? {
+    (try? JSONDecoder().decode(Problem.self, from: body))?.reason
+  }
+
   private static func isBusy(_ answer: Answer) -> Bool {
-    answer.status == 503
-      && (try? JSONDecoder().decode(Problem.self, from: answer.body))?.reason == "verification_busy"
+    answer.status == 503 && reason(of: answer.body) == "verification_busy"
   }
 
   /// Sends `object` to `path` with `method`, POST or PUT, answering the status, the body, and the `Retry-After`

@@ -282,14 +282,14 @@ struct EnrollmentCommand: ParsableCommand {
         """)
       if let record = approved.relayAdmission { print("Relay admission: \(record)") }
       guard let coordinator = try sending.target() else { return }
-      try await Self.publish(approved, to: coordinator)
+      try await Self.publish(approved, fleetDirectory: fleet.dir, to: coordinator)
     }
 
     /// Publishes what `approved` wrote, in order: the roster, its checkpoint, the response, then the roster's relay
     /// admission record, if any, last, so that a record refused leaves the device's enrollment whole.
-    static func publish(_ approved: DevelopmentFleet.Approved, to coordinator: LoopbackCoordinator)
-      async throws
-    {
+    static func publish(
+      _ approved: DevelopmentFleet.Approved, fleetDirectory: String, to coordinator: LoopbackCoordinator
+    ) async throws {
       for (path, endpoint) in [
         (approved.roster, "/roster"), (approved.checkpoint, "/roster/checkpoint"),
         (approved.response, "/enrollment/requests/\(approved.requestID.uuidString.lowercased())/response"),
@@ -298,7 +298,8 @@ struct EnrollmentCommand: ParsableCommand {
           try Data(contentsOf: URL(fileURLWithPath: path)), to: endpoint, at: coordinator)
       }
       guard let record = approved.relayAdmission else { return }
-      try await coordinator.publishRelayAdmission(writtenAt: record)
+      try await coordinator.publishRelayAdmission(
+        try Data(contentsOf: URL(fileURLWithPath: record)), writtenAt: record, fleetDirectory: fleetDirectory)
     }
   }
 
