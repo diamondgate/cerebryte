@@ -5,7 +5,8 @@ import ServiceLifecycle
 
 /// Checks on an interval that an interface that is up still holds the address each listener is bound to: a listener
 /// whose address has gone stays open and receives nothing. It reports and changes nothing about serving
-/// (docs/operations.md, "A listener's address"). A wildcard is no one address, so it is not checked.
+/// (docs/operations.md, "A listener's address"). A wildcard is no one address, and a loopback address cannot be lost, so
+/// neither is checked: Linux binds any address of 127.0.0.0/8 while its interface lists only 127.0.0.1.
 struct ListenerAddressService<Sleeper: Clock<Duration>>: Service {
   struct Listener: Sendable {
     let label: ListenerLabel
@@ -34,10 +35,16 @@ struct ListenerAddressService<Sleeper: Clock<Duration>>: Service {
 
   func run() async {
     let checked = listeners.compactMap { listener -> Watched? in
-      guard let literal = AddressLiteral(listener.address), !literal.isUnspecified else { return nil }
+      guard let literal = AddressLiteral(listener.address), !literal.isUnspecified, !literal.isLoopback else {
+        return nil
+      }
       return Watched(listener: listener, literal: literal)
     }
-    guard !checked.isEmpty else { return }
+    guard !checked.isEmpty else {
+      // A service that returns stops the whole application, so with nothing to check it waits to be stopped.
+      try? await gracefulShutdown()
+      return
+    }
     for entry in checked { setHeld(true, entry.listener) }
     await cancelWhenGracefulShutdown {
       var watched = checked

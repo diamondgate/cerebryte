@@ -14,9 +14,9 @@ import Testing
 
 private let interval: Int64 = 10
 
-private let loopback = AddressLiteral.ipv4([127, 0, 0, 1])
-private let held = InterfaceAddresses(held: [.ipv4([192, 0, 2, 10]), loopback], broadcast: [])
-private let apiAddressGone = InterfaceAddresses(held: [loopback], broadcast: [])
+private let held = InterfaceAddresses(
+  held: [.ipv4([192, 0, 2, 10]), .ipv4([192, 0, 2, 11])], broadcast: [])
+private let apiAddressGone = InterfaceAddresses(held: [.ipv4([192, 0, 2, 11])], broadcast: [])
 
 /// The check as `serve` runs it, over interfaces the test sets, on a clock it advances.
 private final class RunningCheck: Sendable {
@@ -29,7 +29,7 @@ private final class RunningCheck: Sendable {
 
   init(
     _ listeners: [ListenerAddressService<ManualSleepClock>.Listener] = [
-      .init(label: .api, address: "192.0.2.10"), .init(label: .scrape, address: "127.0.0.1"),
+      .init(label: .api, address: "192.0.2.10"), .init(label: .scrape, address: "192.0.2.11"),
     ]
   ) {
     let logger = Logger(label: "test") { [log] _ in log }
@@ -58,13 +58,9 @@ private final class RunningCheck: Sendable {
   }
 
   func stop() async {
-    task.withLock { $0 }?.cancel()
-    await stopped()
-  }
-
-  /// Waits for the run to end.
-  func stopped() async {
-    await task.withLock { $0 }?.value
+    let running = task.withLock { $0 }
+    running?.cancel()
+    await running?.value
   }
 
   func lines(_ message: String) -> [(level: Logger.Level, metadata: [String: String])] {
@@ -169,15 +165,28 @@ func interfacesThatCannotBeReadChangeNothing(lostBefore: Bool) async throws {
 @Test(.timeLimit(.minutes(1)), arguments: ["0.0.0.0", "::"])
 func aWildcardBindIsNotChecked(address: String) async throws {
   let check = RunningCheck([.init(label: .api, address: address)])
-  // With nothing to check, the run ends of itself.
-  await check.stopped()
+  await check.stop()
   #expect(check.readCount == 0)
   #expect(check.metrics.series(MetricCatalog.listenerAddressHeld).isEmpty)
   #expect(check.log.all.isEmpty)
 }
 
-/// The application checks both of its listeners' addresses from its start.
-@Test(.timeLimit(.minutes(1))) func theApplicationChecksTheAddressesItListensOn() async throws {
+/// A loopback address cannot be lost, and Linux binds any in 127.0.0.0/8 while its interface lists only 127.0.0.1.
+@Test(.timeLimit(.minutes(1)), arguments: ["127.0.0.1", "127.0.0.2", "::1"])
+func aLoopbackBindIsNotChecked(address: String) async throws {
+  // The interfaces hold none of these.
+  let check = RunningCheck([.init(label: .api, address: address)])
+  await check.stop()
+  #expect(check.readCount == 0)
+  #expect(check.metrics.series(MetricCatalog.listenerAddressHeld).isEmpty)
+  #expect(check.log.all.isEmpty)
+}
+
+/// The application checks the address it listens on from its start, and not its scrape listener's loopback one.
+@Test(
+  .timeLimit(.minutes(1)),
+  .enabled(if: addressBeyondLoopback() != nil, "this host has no address beyond loopback to listen on"))
+func theApplicationChecksTheAddressItListensOn() async throws {
   let coordinator = try Coordinator()
   let directory = try TemporaryDirectory()
   let scrape = ScrapeListener.Configuration(
@@ -187,13 +196,12 @@ func aWildcardBindIsNotChecked(address: String) async throws {
   let port = Mutex<Int?>(nil)
   let application = try CoordinatorServer.makeApplication(
     queue: coordinator.queue, clockGuard: coordinator.clockGuard,
-    alerts: alertSink(logger, metrics: coordinator.queue.metrics), configuration: .init(port: 0),
+    alerts: alertSink(logger, metrics: coordinator.queue.metrics),
+    configuration: .init(host: try #require(addressBeyondLoopback()), port: 0),
     scrape: scrape, logger: logger, onServerRunning: { bound in port.withLock { $0 = bound } })
   try await serving(application, listening: port) { _ in
     try await eventually {
-      coordinator.queue.metrics.series(MetricCatalog.listenerAddressHeld) == [
-        ["listener": "api"]: 1, ["listener": "scrape"]: 1,
-      ]
+      coordinator.queue.metrics.series(MetricCatalog.listenerAddressHeld) == [["listener": "api"]: 1]
     }
   }
 }
