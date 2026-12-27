@@ -177,6 +177,7 @@ public enum Reason: String, MetricLabelEnum {
   case pendingEnded = "pending_ended"
   case responderMismatch = "responder_mismatch"
   case responderNotRouting = "responder_not_routing"
+  case responderNotServing = "responder_not_serving"
   case signingFailed = "signing_failed"
   case suiteMismatch = "suite_mismatch"
   case transcriptMismatch = "transcript_mismatch"

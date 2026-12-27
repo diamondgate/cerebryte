@@ -912,7 +912,8 @@ extension SessionRejection {
     case .signersNotAuthorized, .body, .responderMismatch, .invalidPublicKey, .initiatorMismatch,
       .transcriptMismatch, .keyGenerationFailed, .signingFailed, .sealingFailed:
       true
-    case .frame, .pendingEnded, .invalidEncapsulation, .suiteMismatch, .responderNotRouting: false
+    case .frame, .pendingEnded, .invalidEncapsulation, .suiteMismatch, .responderNotRouting, .responderNotServing:
+      false
     }
   }
 

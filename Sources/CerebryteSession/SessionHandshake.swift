@@ -4,8 +4,8 @@ import Foundation
 
 /// The signed three-message handshake that opens a session (docs/spec/session.md, "Handshake").
 public enum SessionHandshake {
-  /// The audience of `session-hello` and `session-finish`. A `session-accept` is addressed to the initiator's
-  /// roster id.
+  /// The audience of `session-hello` and `session-finish` in a session with the coordinator; a routed session's is
+  /// its responder's roster id (``ResponderService``). A `session-accept` is addressed to the initiator's roster id.
   public static let audience = "coordinator"
   /// The longest each handshake message may live, and the lifetime each is signed with: like every request
   /// answered at once.
@@ -14,6 +14,40 @@ public enum SessionHandshake {
   static let maximumLifetimes: [ObjectType: Int64] = [
     .sessionHello: lifetime, .sessionAccept: lifetime, .sessionFinish: lifetime,
   ]
+}
+
+/// The service a session is opened with (docs/spec/session.md, "Routed sessions"). Nothing on the wire names it: it
+/// chooses the audience of the hello and the finish, and the permission the initiator requires of the accept's
+/// signer.
+public enum ResponderService: String, Sendable, CaseIterable {
+  /// The coordinator's own sessions: audience `coordinator`, and a responder holding `node.route`.
+  case coordinator
+  /// A model gateway's: audience the responder's roster id, and a responder holding `node.model.serve`.
+  case model
+
+  /// What the initiator requires the responder to hold.
+  public var permission: Permission {
+    switch self {
+    case .coordinator: .nodeRoute
+    case .model: .nodeModelServe
+    }
+  }
+
+  /// The audience of a hello and a finish for `responder`.
+  func audience(for responder: String) -> String {
+    switch self {
+    case .coordinator: SessionHandshake.audience
+    case .model: responder
+    }
+  }
+
+  /// The refusal of an accept whose signer does not hold ``permission``.
+  var notHeld: SessionRejection {
+    switch self {
+    case .coordinator: .responderNotRouting
+    case .model: .responderNotServing
+    }
+  }
 }
 
 /// The body of a `session-hello`: the responder it is for and the initiator's fresh X-Wing public key, Ki.
@@ -98,8 +132,12 @@ public enum SessionRejection: Error, Equatable, Sendable {
   case body(StrictJSONBodyError)
   /// The hello names another responder, or the accept is signed by someone other than the responder named.
   case responderMismatch
-  /// The accept's signer is not an active `node` holding `node.route` in the initiator's roster.
+  /// The accept's signer is not an active `node` holding `node.route` in the initiator's roster, for a session with
+  /// the coordinator.
   case responderNotRouting
+  /// The accept's signer is not an active `node` holding the serving permission of the service the initiator opened,
+  /// `node.model.serve` for ``ResponderService/model``, in the initiator's roster.
+  case responderNotServing
   /// The finish is signed by someone other than the hello's signer.
   case initiatorMismatch
   /// The accept carries another suite than the hello.
@@ -125,6 +163,7 @@ public enum SessionRejection: Error, Equatable, Sendable {
     case .signersNotAuthorized: "signers_not_authorized"
     case .responderMismatch: "responder_mismatch"
     case .responderNotRouting: "responder_not_routing"
+    case .responderNotServing: "responder_not_serving"
     case .initiatorMismatch: "initiator_mismatch"
     case .suiteMismatch: "suite_mismatch"
     case .transcriptMismatch: "transcript_mismatch"

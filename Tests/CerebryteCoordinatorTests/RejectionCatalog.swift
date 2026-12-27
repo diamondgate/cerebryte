@@ -64,7 +64,7 @@ let everyModelRequestRejection: [ModelRequestRejection] = [
 
 let everySessionRejection: [SessionRejection] = [
   .object(.expired), .signersNotAuthorized, .body(.malformedBody), .responderMismatch, .responderNotRouting,
-  .initiatorMismatch, .suiteMismatch, .transcriptMismatch, .invalidPublicKey, .invalidEncapsulation,
+  .responderNotServing, .initiatorMismatch, .suiteMismatch, .transcriptMismatch, .invalidPublicKey, .invalidEncapsulation,
   .frame(.malformed), .pendingEnded, .keyGenerationFailed, .signingFailed, .sealingFailed,
 ]
 
@@ -283,6 +283,7 @@ func caseName(_ value: SessionRejection) -> String {
   case .body: "body"
   case .responderMismatch: "responderMismatch"
   case .responderNotRouting: "responderNotRouting"
+  case .responderNotServing: "responderNotServing"
   case .initiatorMismatch: "initiatorMismatch"
   case .suiteMismatch: "suiteMismatch"
   case .transcriptMismatch: "transcriptMismatch"
