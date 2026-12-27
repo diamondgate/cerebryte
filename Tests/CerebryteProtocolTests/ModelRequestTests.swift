@@ -96,7 +96,7 @@ private struct Requests {
 
 @Suite(.timeLimit(.minutes(1)))
 struct ModelRequestTests {
-  @Test func theDigestIsTheLabeledHashOfTheSaltAndBody() {
+  @Test(.timeLimit(.minutes(1))) func theDigestIsTheLabeledHashOfTheSaltAndBody() {
     let salt = Data(repeating: 0xA5, count: 32)
     #expect(
       ModelRequestObject.bodyDigest(salt: salt, body: Requests.provider)
@@ -106,7 +106,7 @@ struct ModelRequestTests {
         != ModelRequestObject.bodyDigest(salt: salt, body: Data([0])))
   }
 
-  @Test func aStartBodyIsTheObjectTheSaltAndTheRest() throws {
+  @Test(.timeLimit(.minutes(1))) func aStartBodyIsTheObjectTheSaltAndTheRest() throws {
     let salt = Data(repeating: 7, count: 32)
     let parsed = try ModelStart(parsing: startBody(object: Data([1, 2, 3]), salt: salt, body: Data([9, 9])))
     #expect(parsed.object == Data([1, 2, 3]))
@@ -115,7 +115,7 @@ struct ModelRequestTests {
     #expect(try ModelStart(parsing: startBody(object: Data(), salt: salt, body: Data())).body.isEmpty)
   }
 
-  @Test func aStartBodyWithAShortSaltOrALengthPastItsEndIsMalformed() {
+  @Test(.timeLimit(.minutes(1))) func aStartBodyWithAShortSaltOrALengthPastItsEndIsMalformed() {
     let salt = Data(repeating: 7, count: 32)
     for bytes in [
       Data(), Data([0, 0, 0]), startBody(object: Data([1]), salt: salt.dropLast(), body: Data()),
@@ -126,7 +126,7 @@ struct ModelRequestTests {
     }
   }
 
-  @Test func aStartBodyIsAtMostOneFrame() throws {
+  @Test(.timeLimit(.minutes(1))) func aStartBodyIsAtMostOneFrame() throws {
     let salt = Data(repeating: 7, count: 32)
     let filler = Data(repeating: 0x20, count: ModelRequestObject.maximumStartSize - 4 - 32)
     #expect(try ModelStart(parsing: startBody(object: Data(), salt: salt, body: filler)).body == filler)
@@ -135,7 +135,7 @@ struct ModelRequestTests {
     }
   }
 
-  @Test func aRequestBoundToItsBodyIsNewAndCommitsOnce() throws {
+  @Test(.timeLimit(.minutes(1))) func aRequestBoundToItsBodyIsNewAndCommitsOnce() throws {
     let requests = try Requests()
     let (start, object) = try requests.start()
     let checked = try requests.new(start)
@@ -149,7 +149,7 @@ struct ModelRequestTests {
     #expect(requests.store.count == 1)
   }
 
-  @Test func anExactResendIsARepeatAndNeverNew() throws {
+  @Test(.timeLimit(.minutes(1))) func anExactResendIsARepeatAndNeverNew() throws {
     let requests = try Requests()
     let (start, object) = try requests.start()
     let verified = try requests.verifier.commit(try requests.new(start), reservation: 0)
@@ -169,7 +169,7 @@ struct ModelRequestTests {
         == .requestDigestMismatch)
   }
 
-  @Test func aResendFromAnotherPeerIsRefusedNotAnswered() throws {
+  @Test(.timeLimit(.minutes(1))) func aResendFromAnotherPeerIsRefusedNotAnswered() throws {
     let requests = try Requests()
     let (start, _) = try requests.start()
     #expect(requests.rejection(start, peer: "worker-1") == .signerNotPeer)
@@ -177,7 +177,7 @@ struct ModelRequestTests {
     #expect(requests.rejection(start, peer: "worker-1") == .signerNotPeer)
   }
 
-  @Test func aReservationOverMaxCostIsRefusedAndRecordsNothing() throws {
+  @Test(.timeLimit(.minutes(1))) func aReservationOverMaxCostIsRefusedAndRecordsNothing() throws {
     let requests = try Requests()
     let (start, _) = try requests.start(maxCost: 1_000)
     let checked = try requests.new(start)
@@ -189,7 +189,7 @@ struct ModelRequestTests {
     _ = try requests.verifier.commit(try requests.new(start), reservation: 1_000)
   }
 
-  @Test func aCommitRacedByAnotherCopyIsReplayedAndThenARepeat() throws {
+  @Test(.timeLimit(.minutes(1))) func aCommitRacedByAnotherCopyIsReplayedAndThenARepeat() throws {
     let requests = try Requests()
     let (start, _) = try requests.start()
     let first = try requests.new(start)
@@ -201,7 +201,7 @@ struct ModelRequestTests {
     _ = try requests.repeated(start)
   }
 
-  @Test func onlyTheVerifierThatCheckedARequestCommitsIt() throws {
+  @Test(.timeLimit(.minutes(1))) func onlyTheVerifierThatCheckedARequestCommitsIt() throws {
     let requests = try Requests()
     let other = ModelRequestVerifier(
       gatewayID: Requests.gateway, clock: requests.fleet.clock, replayStore: requests.store)
@@ -211,7 +211,7 @@ struct ModelRequestTests {
     }
   }
 
-  @Test func aPresenceSignedRequestIsAccepted() throws {
+  @Test(.timeLimit(.minutes(1))) func aPresenceSignedRequestIsAccepted() throws {
     let requests = try Requests()
     let (start, _) = try requests.start(presence: true)
     let verified = try requests.verifier.commit(try requests.new(start), reservation: 0)
@@ -219,7 +219,7 @@ struct ModelRequestTests {
   }
 
   /// The digest is checked after the signatures and before freshness, the audience among it, and replay.
-  @Test func theDigestIsCheckedAfterTheSignaturesAndBeforeFreshness() throws {
+  @Test(.timeLimit(.minutes(1))) func theDigestIsCheckedAfterTheSignaturesAndBeforeFreshness() throws {
     let requests = try Requests()
     let salt = Data(repeating: 3, count: 32)
     let wrong = Data(repeating: 0, count: 32)
@@ -248,7 +248,7 @@ struct ModelRequestTests {
             issuedAt: Fixture.now - 600))) == .object(.expired))
   }
 
-  @Test func aRequestIsForTheGatewayForAtMost120Seconds() throws {
+  @Test(.timeLimit(.minutes(1))) func aRequestIsForTheGatewayForAtMost120Seconds() throws {
     let requests = try Requests()
     let salt = Data(repeating: 3, count: 32)
     let digest = requestDigest(salt: salt, body: Requests.provider)
@@ -262,7 +262,7 @@ struct ModelRequestTests {
         == .object(.wrongAudience))
   }
 
-  @Test func theBodyIsStrictAndItsValuesBounded() throws {
+  @Test(.timeLimit(.minutes(1))) func theBodyIsStrictAndItsValuesBounded() throws {
     let requests = try Requests()
     let salt = Data(repeating: 3, count: 32)
     let digest = requestDigest(salt: salt, body: Requests.provider)
@@ -304,7 +304,7 @@ struct ModelRequestTests {
   }
 
   /// A non-canonical encoding of the right digest is refused, whatever a platform's base64 decoder makes of it.
-  @Test func theDigestIsCanonicalBase64() throws {
+  @Test(.timeLimit(.minutes(1))) func theDigestIsCanonicalBase64() throws {
     let requests = try Requests()
     let salt = Data(repeating: 3, count: 32)
     let digest = requestDigest(salt: salt, body: Requests.provider)
@@ -324,7 +324,7 @@ struct ModelRequestTests {
         == .invalidBody)
   }
 
-  @Test func reasonsAreStable() {
+  @Test(.timeLimit(.minutes(1))) func reasonsAreStable() {
     #expect(ModelRequestRejection.startTooLarge.reason == "body_too_large")
     #expect(ModelRequestRejection.malformedStart.reason == "malformed_start")
     #expect(ModelRequestRejection.requestDigestMismatch.reason == "request_digest_mismatch")
