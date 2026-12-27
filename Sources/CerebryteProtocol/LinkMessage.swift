@@ -141,6 +141,7 @@ public enum LinkMessage: Equatable, Sendable {
   /// The message's bytes. Refuses a message its decoder would refuse.
   public func encoded() throws(LinkMessageError) -> Data {
     if kind != .signIn, requestID == 0 { throw .zeroRequestID }
+    if case .signInAnswer(let reply) = self, !Self.isAnswerLayout(reply) { throw .passedSignInWithBody }
     var writer = ByteWriter()
     writer.append(kind.rawValue)
     writer.append(requestID)
@@ -186,7 +187,10 @@ public enum LinkMessage: Equatable, Sendable {
     case .signIn:
       switch sender {
       case .dialer: self = .signIn(payload)
-      case .listener: self = .signInAnswer(try Self.reply(payload))
+      case .listener:
+        let reply = try Self.reply(payload)
+        guard Self.isAnswerLayout(reply) else { throw .passedSignInWithBody }
+        self = .signInAnswer(reply)
       }
     case .hello:
       guard let originByte = payload.first else { throw .payloadLength }
@@ -211,6 +215,9 @@ public enum LinkMessage: Equatable, Sendable {
       self = .ping(requestID: requestID, ping)
     }
   }
+
+  /// A sign-in that passes is answered 200 with no body.
+  private static func isAnswerLayout(_ reply: LinkReply) -> Bool { reply.status != 200 || reply.body.isEmpty }
 
   private static func reply(_ payload: Data) throws(LinkMessageError) -> LinkReply {
     var reader = ByteReader(payload)
@@ -243,6 +250,8 @@ public enum LinkMessageError: Error, Equatable, Sendable {
   case invalidReason
   /// Bytes after an `ended`'s reason.
   case trailingBytes
+  /// A sign-in's answer of 200 with a body: a sign-in that passes is answered with none.
+  case passedSignInWithBody
   /// A hello whose origin byte is neither 1 nor 2. It is refused in its accept with 400 and a Problem whose reason
   /// is `invalid_body`, and the link stays open.
   case unknownOrigin(requestID: UInt64)
@@ -254,7 +263,7 @@ public enum LinkMessageError: Error, Equatable, Sendable {
     case .unknownOrigin(let requestID):
       .refusedInAccept(requestID: requestID, status: 400, reason: "invalid_body")
     case .shortHeader, .unknownKind, .signInRequestID, .zeroRequestID, .payloadLength, .unknownPingFlag,
-      .truncatedReason, .invalidReason, .trailingBytes:
+      .truncatedReason, .invalidReason, .trailingBytes, .passedSignInWithBody:
       .close(.protocolError)
     }
   }

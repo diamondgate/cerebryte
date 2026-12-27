@@ -463,6 +463,14 @@
     },
     {
       "close_code" : 1002,
+      "description" : "A sign-in's answer of 200 with a body: one that passes is answered with none.",
+      "expect" : "closed",
+      "message" : "00000000000000000000c87b7d",
+      "name" : "sign-in-accepted-with-body",
+      "sent_by" : "listener"
+    },
+    {
+      "close_code" : 1002,
       "description" : "A hello with no origin byte.",
       "expect" : "closed",
       "message" : "010000000000000001",

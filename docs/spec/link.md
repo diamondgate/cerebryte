@@ -125,6 +125,7 @@ A receiver checks a message's size, then its header, then its payload, so a mess
 - a kind not in the table;
 - kind 0 with a request id other than 0, or request id 0 on any other kind;
 - a payload no message of its kind has: a hello with no origin byte, a `Reply` shorter than its status, an `ended` too short for its session id and reason length, or a ping of other than one byte;
+- a sign-in's answer of 200 with a body;
 - an `ended` whose reason runs past the payload, is not a token, or is followed by more bytes;
 - a ping whose flag is neither 0 nor 1;
 - a kind from the side that does not send it, which the link refuses.

@@ -32,7 +32,7 @@ import Testing
 @Test(.timeLimit(.minutes(1))) func linkFrameVectorsCoverEveryCheckAndValue() throws {
   let generated = LinkFrameVectorGenerator.cases()
   let errors = generated.compactMap(\.error)
-  #expect(Set(errors.map(ordinal)) == Set(0...10), "a decoder check has no vector")
+  #expect(Set(errors.map(ordinal)) == Set(0...11), "a decoder check has no vector")
   let names = Set(generated.map(\.vector.name))
   for kind in LinkMessageKind.allCases where kind != .signIn {
     #expect(names.contains("\(name(of: kind))-zero-id"), "no vector gives a \(kind) request id 0")
@@ -71,6 +71,7 @@ private func ordinal(_ error: LinkMessageError) -> Int {
   case .invalidReason: 8
   case .trailingBytes: 9
   case .unknownOrigin: 10
+  case .passedSignInWithBody: 11
   }
 }
 
@@ -544,6 +545,10 @@ enum LinkFrameVectorGenerator {
     refused(
       "sign-in-answer-short", "A sign-in's answer with one byte of its status.", .listener,
       header(0, 0) + Data([0]), .payloadLength)
+    refused(
+      "sign-in-accepted-with-body",
+      "A sign-in's answer of 200 with a body: one that passes is answered with none.", .listener,
+      header(0, 0) + Data([0, 200]) + Data("{}".utf8), .passedSignInWithBody)
     refused("hello-empty", "A hello with no origin byte.", .listener, header(1, 1), .payloadLength)
     refused("accept-empty", "An accept with no status.", .dialer, header(2, 1), .payloadLength)
     refused(

@@ -30,6 +30,9 @@ private let sessionID = Data(repeating: 0xA5, count: 16)
     try LinkMessage.frame(requestID: 1, Data(count: room + 1)).encoded()
   }
   #expect(throws: LinkMessageError.tooLarge) { try LinkMessage.signIn(Data(count: room + 1)).encoded() }
+  #expect(throws: LinkMessageError.passedSignInWithBody) {
+    try LinkMessage.signInAnswer(LinkReply(status: 200, body: Data("{}".utf8))).encoded()
+  }
 }
 
 @Test(.timeLimit(.minutes(1))) func linkMessageSizeIsTheHeaderAFrameAndItsMargin() throws {
@@ -42,7 +45,7 @@ private let sessionID = Data(repeating: 0xA5, count: 16)
   #expect(LinkMessageError.tooLarge.outcome == .close(.tooLarge))
   for error: LinkMessageError in [
     .shortHeader, .unknownKind, .signInRequestID, .zeroRequestID, .payloadLength, .unknownPingFlag,
-    .truncatedReason, .invalidReason, .trailingBytes,
+    .truncatedReason, .invalidReason, .trailingBytes, .passedSignInWithBody,
   ] {
     #expect(error.outcome == .close(.protocolError), "\(error)")
   }
