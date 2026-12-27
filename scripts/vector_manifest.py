@@ -28,7 +28,8 @@ What it does not cover:
   `request-retyped-as-close` can.
 - The bytes a drawn value holds: one replaced by other bytes of the same spelling reads the same, whether a key, an
   encapsulation or a hash, and whether valid or not. Characters outside both base64 alphabets are lumped together as
-  the alphabet `other`.
+  the alphabet `other`. The spellings are in the Swift tests' manifest too, which the generator must make, so a value
+  spelled otherwise fails there on every run, not only when this is run.
 - The content of an object that is neither a signed object nor a frame, of which it reads the length alone, or that
   is not base64.
 - The description: whether it changed is reported, not checked.

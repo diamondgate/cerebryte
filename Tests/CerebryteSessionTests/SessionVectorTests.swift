@@ -21,18 +21,23 @@ import Testing
   #expect(mismatches.isEmpty, "\(mismatches)")
 }
 
-/// The generator writes the file's manifest, each plaintext digest included. The writer leaves the file only when
-/// it does, and this pins every digest to the generator's whatever base the manifest check compares with.
+/// The generator writes the file's manifest, each plaintext digest and each drawn value's spelling included. The
+/// writer leaves the file only when it does, and this pins every digest and spelling to the generator's whatever
+/// base the manifest check compares with.
 @Test(.timeLimit(.minutes(1))) func theGeneratorMakesTheSessionVectorsManifest() throws {
   #expect(try SessionVectorFile.load(SessionVectorFile.name).hasManifest(of: SessionVectorGenerator().file()))
 }
 
-/// A frame given in place of another that the library refuses alike is caught by its plaintext's digest, as is a
-/// frame that opens given in place of one that does not, or one that does not in place of one that does. With the
-/// other frame's digest too, the second decoder passes it and the generator's manifest does not.
+/// An object given in place of another that the library refuses alike fails a check. The second decoder catches a
+/// frame by its plaintext's digest, as it does a frame that opens given in place of one that does not, or one that
+/// does not in place of one that does; given the other frame's digest too, it passes and the generator's manifest
+/// does not. The generator's manifest catches an accept by its key's spelling.
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
+    ("accept-key-url-safe", "accept-key-unpadded", false),
+    ("accept-key-line-break", "accept-key-unused-bits-set", false),
+    ("accept-key-unused-bits-set", "accept-key-url-safe", false),
     ("response-status-99", "response-status-600", false),
     ("request-method-lowercase", "request-path-with-space", false),
     ("request-truncated", "request-not-whole-buckets", false),
@@ -41,19 +46,35 @@ import Testing
     ("request-method-lowercase", "request-path-with-space", true),
     ("request-truncated", "request-not-whole-buckets", true),
   ] as [(String, String, Bool)])
-func aFrameInPlaceOfAnotherFailsItsPlaintextDigest(name: String, other: String, withDigest: Bool) throws {
+func anObjectInPlaceOfAnotherRefusedAlikeFailsACheck(name: String, other: String, withDigest: Bool) throws {
   var file = try SessionVectorFile.load(SessionVectorFile.name)
   file.objects[name] = file.objects[other]
+  // Each object is the first step's of its own case, named alike.
+  let index = try #require(file.cases.firstIndex { $0.name == name })
   if withDigest {
-    // Each object is the first step's of its own case, named alike.
-    let index = try #require(file.cases.firstIndex { $0.name == name })
     let digest = file.cases.first { $0.name == other }?.steps[0].plaintextSHA256
     file.cases[index].steps[0].plaintextSHA256 = digest
   }
+  let byDecoder = [.requests, .responses].contains(file.cases[index].side) && !withDigest
   #expect(try file.mismatches().isEmpty)
   let mismatches = try file.decodedIndependently()
-  #expect(mismatches == (withDigest ? [] : ["\(name) \(name): plaintext digest"]), "\(mismatches)")
-  #expect(try file.hasManifest(of: SessionVectorGenerator().file()) == !withDigest)
+  #expect(mismatches == (byDecoder ? ["\(name) \(name): plaintext digest"] : []), "\(mismatches)")
+  #expect(try file.hasManifest(of: SessionVectorGenerator().file()) == byDecoder)
+}
+
+/// The manifest reads a drawn value by its spelling alone, escapes resolved.
+@Test(.timeLimit(.minutes(1))) func theManifestReadsADrawnValueBySpelling() throws {
+  #expect(
+    SessionVectorFile.spelling(of: "AR==\n")
+      == "5 characters, standard, padding 2, whitespace [4:10], unused bits 1")
+  #expect(SessionVectorFile.spelling(of: "-_8").contains("url-safe"))
+  #expect(SessionVectorFile.spelling(of: "+_8=").contains("other"))
+  #expect(SessionVectorFile.spelling(of: "").hasSuffix("unused bits none"))
+  let file = try SessionVectorFile.load(SessionVectorFile.name)
+  let lineBreak = SessionVectorFile.drawnSpellings(of: try #require(file.objects["accept-key-line-break"]))
+  let key = "public_key: 1625 characters, standard, padding 2, whitespace [1620:10], unused bits 0"
+  #expect(lineBreak.contains(key), "\(lineBreak)")
+  #expect(SessionVectorFile.drawnSpellings(of: try #require(file.objects["request-1"])) == "")
 }
 
 /// A digest on a step of a hello, accept or finish case is refused: no frame there gives one.
@@ -174,8 +195,56 @@ struct SessionVectorFile: SessionVectorDocument {
       helloHash: "",
       acceptHash: "",
       transcriptHash: "", r2iInfo: "", i2rInfo: "")
-    copy.objects = copy.objects.mapValues { _ in "" }
+    copy.objects = copy.objects.mapValues(Self.drawnSpellings)
     return copy
+  }
+
+  /// The members of a signed object's body that each generation draws afresh: keys, encapsulations, and hashes over
+  /// drawn bytes.
+  private static let drawnMembers = [
+    "public_key", "encapsulation", "hello_hash", "transcript_hash", "previous_hash",
+  ]
+
+  /// How each drawn string member of `encoded`'s body is spelled, its bytes set aside, sorted, as the generator's
+  /// member order is drawn too; empty for an object that is no signed object. A member is found by its name as
+  /// written, so one whose name is escaped is passed over.
+  static func drawnSpellings(of encoded: String) -> String {
+    var cursor = Cursor(Data(base64Encoded: encoded) ?? Data())
+    guard cursor.field(lengthCount: 4) != nil, cursor.take(32) != nil,
+      let section = cursor.field(lengthCount: 4), section.count >= 32
+    else { return "" }
+    let body = String(decoding: section.dropFirst(32), as: UTF8.self)
+    let member = #/"([a-z_]+)"\s*:\s*"((?:[^"\\]|\\.)*)"/#
+    return body.matches(of: member).compactMap { match -> String? in
+      let name = String(match.output.1)
+      guard drawnMembers.contains(name) else { return nil }
+      let written = String(match.output.2)
+      let value = (try? JSONDecoder().decode(String.self, from: Data("\"\(written)\"".utf8))) ?? written
+      return "\(name): \(spelling(of: value))"
+    }.sorted().joined(separator: "; ")
+  }
+
+  /// How `value` is written as base64, its bytes set aside: its length, its alphabet (standard, url-safe or other,
+  /// which lumps every other character together), its `=` padding, each whitespace character and where it is, and
+  /// the unused low bits of its last character (docs/spec/signed-object.md, "Conventions").
+  static func spelling(of value: String) -> String {
+    let scalars = Array(value.unicodeScalars)
+    let whitespace = scalars.indices.filter { scalars[$0].properties.isWhitespace }.map {
+      "\($0):\(scalars[$0].value)"
+    }
+    var digits = scalars.filter { !$0.properties.isWhitespace }
+    let count = digits.count
+    while digits.last == "=" { digits.removeLast() }
+    let standard = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".unicodeScalars)
+    let marks = Set(digits).subtracting(standard.prefix(62))
+    let alphabet =
+      marks.isSubset(of: ["+", "/"]) ? "standard" : marks.isSubset(of: ["-", "_"]) ? "url-safe" : "other"
+    let urlSafe: [Unicode.Scalar: Int] = ["-": 62, "_": 63]
+    let last = digits.last.flatMap { standard.firstIndex(of: $0) ?? urlSafe[$0] }
+    let unusedBits = last.map { "\($0 & ((1 << (6 * digits.count % 8)) - 1))" } ?? "none"
+    return
+      "\(scalars.count) characters, \(alphabet), padding \(count - digits.count), whitespace "
+      + "[\(whitespace.joined(separator: ", "))], unused bits \(unusedBits)"
   }
 }
 
