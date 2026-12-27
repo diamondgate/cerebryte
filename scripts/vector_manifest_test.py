@@ -1,6 +1,8 @@
 import base64
 import copy
+import hashlib
 import json
+import os
 import struct
 import unittest
 
@@ -15,15 +17,90 @@ def key(byte, count=32):
     return base64.b64encode(bytes([byte]) * count).decode()
 
 
-def signed(body, header=b"header", salt=b"\x00" * 32):
-    """`body` as a signed object's body, base64, framed as docs/spec/signed-object.md lays it out; no signature."""
-    encoded = json.dumps(body).encode()
-    section = salt + encoded
-    framed = struct.pack(">I", len(header)) + header + b"\x11" * 32 + struct.pack(">I", len(section)) + section
-    return base64.b64encode(framed + b"\x00").decode()
+def short(data):
+    return bytes([len(data)]) + data
 
 
-def roster(public_key, previous_hash="00", role="worker"):
+def long(data):
+    return struct.pack(">I", len(data)) + data
+
+
+def label(signer):
+    return b"\x01" + short(signer.encode()) + b"\x01"
+
+
+def signed(object_type, audience, members, draw, signer="laptop", issued_at=1, roster_version=2):
+    """A signed object laid out as docs/spec/signed-object.md has it, its signature bytes made up. `draw` stands for
+    what each generation draws afresh: the unique id, the salt, the signature, and the order of the body's members."""
+    header = (
+        struct.pack(">HHH", 1, 0, 1) + short(object_type.encode()) + b"\x6f" * 16 + bytes([draw]) * 16
+        + struct.pack(">qqQQ", issued_at, issued_at + 120, 1, roster_version) + b"\x01" + label(signer)
+        + short(audience.encode()))
+    ordered = dict(members if draw % 2 else reversed(list(members.items())))
+    section = bytes([draw]) * 32 + json.dumps(ordered).encode()
+    return long(header) + hashlib.sha256(section).digest() + long(section) + b"\x01" + label(signer) + long(
+        bytes([draw]) * (70 + draw))
+
+
+def frame(frame_type, session, counter, draw, encapsulation=False):
+    sealed = long(bytes([draw]) * 1120) if encapsulation else b""
+    return struct.pack(">HB", 1, frame_type) + session + struct.pack(">I", counter) + sealed + long(
+        bytes([draw]) * 1040)
+
+
+def content_hash(data):
+    (length,) = struct.unpack(">I", data[:4])
+    return hashlib.sha256(data[4:4 + length + 32]).digest()
+
+
+def generated(draw):
+    """A file as the generator might write it: its keys, objects and derived values drawn with `draw`."""
+    kr = bytes([draw + 1]) * 1216
+    hello = signed("session-hello", "coordinator", {"responder": "mac-2", "public_key": key(draw)}, draw)
+    hello_hash = content_hash(hello)
+    accept = signed(
+        "session-accept", "laptop",
+        {"hello_hash": base64.b64encode(hello_hash).decode(), "public_key": base64.b64encode(kr).decode(),
+         "encapsulation": key(draw, 1120)},
+        draw, signer="mac-2")
+    accept_hash = content_hash(accept)
+    finish = frame(1, hello_hash[:16], 0, draw, encapsulation=True)
+    routed = signed("session-hello", "linux-1", {"responder": "linux-1", "public_key": key(draw)}, draw)
+    objects = {
+        "roster-1": signed("roster", "roster", roster(key(draw + 4), previous_hash=key(draw)), draw, signer="vault"),
+        "roster-2": signed(
+            "roster", "roster", roster(key(draw + 4), previous_hash=key(draw + 1), role="router"), draw,
+            signer="vault", roster_version=1),
+        "hello": hello, "hello-replayed": hello, "accept": accept, "finish": finish,
+        "request": frame(2, hello_hash[:16], 1, draw), "routed-hello": routed,
+    }
+    return {
+        "description": "Vectors.",
+        "fleet_id": "f",
+        "now": 1,
+        "development_public_key": key(draw, 97),
+        "rosters": ["roster-1", "roster-2"],
+        "initiator": "laptop",
+        "responder": "mac-2",
+        "ki_seed": key(draw),
+        "kr_seed": key(draw + 1),
+        "handshake": {
+            "hello": "hello", "accept": "accept", "finish": "finish",
+            "hello_hash": hello_hash.hex(), "accept_hash": accept_hash.hex(), "session_id": hello_hash[:16].hex(),
+            "r2i_info": (short(b"cerebryte/v1/session/r2i") + hello_hash + hashlib.sha256(kr).digest()).hex(),
+            "i2r_info": (short(b"cerebryte/v1/session/i2r") + hello_hash + accept_hash).hex(),
+            "transcript_hash": hashlib.sha256(
+                hello_hash + accept_hash + hashlib.sha256(bytes([draw]) * 1120).digest()).hexdigest(),
+        },
+        "objects": {name: base64.b64encode(data).decode() for name, data in objects.items()},
+        "cases": [
+            case("hello"), case("hello-replayed", "replayed"), case("accept", side="accept", hello="hello"),
+            case("request", "opened", side="requests"),
+        ],
+    }
+
+
+def roster(public_key, previous_hash, role="worker"):
     return {
         "previous_hash": previous_hash,
         "identities": [{"id": "linux-1", "identity_key": {"public_key": public_key}, "bindings": [{"role": role}]}],
@@ -31,43 +108,28 @@ def roster(public_key, previous_hash="00", role="worker"):
     }
 
 
-BASE = {
-    "description": "Vectors.",
-    "fleet_id": "f",
-    "now": 1,
-    "development_public_key": key(1, 97),
-    "rosters": ["roster-1"],
-    "initiator": "laptop",
-    "responder": "mac-2",
-    "ki_seed": key(2),
-    "kr_seed": key(3),
-    "handshake": {"hello": "hello", "accept": "accept", "finish": "finish", "hello_hash": "00"},
-    "objects": {"roster-1": signed(roster(key(4))), "hello": "AA==", "hello-replayed": "AA==", "accept": "AA=="},
-    "cases": [case("hello"), case("hello-replayed", "replayed"), case("accept", side="accept", hello="hello")],
-}
+BASE = generated(1)
 
 
 def regenerated():
-    """BASE as the generator writes it again: every key and object changed, nothing of the manifest."""
-    new = copy.deepcopy(BASE)
-    new["development_public_key"] = key(5, 97)
-    new["ki_seed"] = key(6)
-    new["kr_seed"] = key(7)
-    new["handshake"]["hello_hash"] = "11"
-    new["objects"] = {name: "BB==" for name in new["objects"]}
-    new["objects"]["roster-1"] = signed(roster(key(8), previous_hash="11"), salt=b"\x01" * 32)
-    return new
+    """BASE as the generator writes it again: every key, object and derived value drawn again, nothing else."""
+    return generated(2)
+
+
+def replaced(file, name, data):
+    file["objects"][name] = base64.b64encode(data).decode()
 
 
 class ManifestTests(unittest.TestCase):
     def test_a_regenerated_file_with_cases_appended_passes(self):
         new = regenerated()
-        new["objects"]["routed-hello"] = "CC=="
-        new["cases"].append(case("routed-hello", service="model", responder="linux-1"))
+        new["objects"]["roster-3"] = "CC=="
+        new["cases"].append(case("routed-hello", service="model", responder="linux-1", roster="roster-3"))
         passed, lines = vector_manifest.compare(BASE, new)
         self.assertTrue(passed, lines)
+        self.assertIn("info 1 objects added: roster-3", lines)
         self.assertIn("info 1 cases appended after the last base case:", lines)
-        self.assertIn("       routed-hello (hello service=model responder=linux-1): accepted", lines)
+        self.assertIn("       routed-hello (hello service=model responder=linux-1 roster=roster-3): accepted", lines)
 
     def test_a_changed_expectation_fails(self):
         new = regenerated()
@@ -158,35 +220,142 @@ class ManifestTests(unittest.TestCase):
         for member in ("ki_seed present, 32 bytes", "kr_seed present, 32 bytes", "development_public_key present"):
             self.assertIn(f"ok   {member}", lines)
 
-    def test_a_roster_whose_keys_and_hash_alone_were_drawn_again_is_unchanged(self):
+    def test_a_base_object_replaced_by_another_fails(self):
+        new = regenerated()
+        new["objects"]["hello"] = new["objects"]["routed-hello"]
+        passed, lines = vector_manifest.compare(BASE, new)
+        self.assertFalse(passed)
+        self.assertTrue(
+            any(line.startswith("FAIL object hello reads as at the base: audience changed; body.responder changed")
+                for line in lines), lines)
+
+    def test_a_roster_replaced_by_another_fails(self):
+        new = regenerated()
+        new["objects"]["roster-1"] = new["objects"]["roster-2"]
+        passed, lines = vector_manifest.compare(BASE, new)
+        self.assertFalse(passed)
+        self.assertTrue(
+            any(line.startswith("FAIL object roster-1 reads as at the base: body.identities.linux-1.bindings")
+                for line in lines), lines)
+
+    def test_an_altered_derived_handshake_value_fails(self):
+        for member in ("session_id", "hello_hash", "accept_hash", "r2i_info", "i2r_info", "transcript_hash"):
+            new = regenerated()
+            new["handshake"][member] = "00" + new["handshake"][member][2:]
+            passed, lines = vector_manifest.compare(BASE, new)
+            self.assertFalse(passed, member)
+            self.assertIn(f"FAIL handshake {member} is what its objects give", lines)
+
+    def test_a_finish_frame_of_another_session_fails(self):
+        new = regenerated()
+        finish = bytearray(base64.b64decode(new["objects"]["finish"]))
+        finish[3] ^= 1
+        replaced(new, "finish", bytes(finish))
+        passed, lines = vector_manifest.compare(BASE, new)
+        self.assertFalse(passed)
+        self.assertTrue(any(line.startswith("FAIL handshake objects read") for line in lines), lines)
+
+    def test_a_changed_header_field_or_body_member_fails(self):
+        new = regenerated()
+        replaced(new, "hello-replayed", signed(
+            "session-hello", "coordinator", {"responder": "mac-2", "public_key": "k"}, draw=2))
+        passed, lines = vector_manifest.compare(BASE, new)
+        self.assertTrue(passed, lines)
+        changes = {
+            "issued_at": dict(issued_at=2), "roster_version": dict(roster_version=3), "signer": dict(signer="agent-1"),
+            "type": dict(object_type="session-finish"), "member": dict(members={"responder": "mac-1"}),
+        }
+        for what, change in changes.items():
+            new = regenerated()
+            arguments = dict(
+                object_type="session-hello", audience="coordinator", members={"responder": "mac-2", "public_key": "k"})
+            arguments.update(change)
+            replaced(new, "hello-replayed", signed(draw=2, **arguments))
+            passed, lines = vector_manifest.compare(BASE, new)
+            self.assertFalse(passed, what)
+            self.assertTrue(any(line.startswith("FAIL object hello-replayed") for line in lines), (what, lines))
+
+    def test_a_changed_frame_header_or_length_fails(self):
+        session = bytes.fromhex(regenerated()["handshake"]["session_id"])
+        for what, data in {
+            "type": frame(3, session, 1, 2), "counter": frame(2, session, 2, 2),
+            "session": frame(2, bytes(16), 1, 2), "length": frame(2, session, 1, 2) + b"\x00",
+        }.items():
+            new = regenerated()
+            replaced(new, "request", data)
+            passed, lines = vector_manifest.compare(BASE, new)
+            self.assertFalse(passed, what)
+
+    def test_the_drawn_values_member_order_and_signatures_alone_changed_pass(self):
         passed, lines = vector_manifest.compare(BASE, regenerated())
         self.assertTrue(passed, lines)
-        self.assertIn("info roster roster-1 body, keys and hashes aside: unchanged", lines)
-
-    def test_a_roster_body_difference_is_reported_not_failed(self):
-        new = regenerated()
-        body = roster(key(8), previous_hash="11", role="model-gateway")
-        body["roles"].append({"name": "model-gateway", "grants": []})
-        new["objects"]["roster-1"] = signed(body)
-        passed, lines = vector_manifest.compare(BASE, new)
-        self.assertTrue(passed, lines)
         self.assertIn(
-            "info roster roster-1 body, keys and hashes aside: identities.linux-1.bindings[0].role changed; "
-            "roles.model-gateway added",
-            lines)
+            "ok   8 of 8 base objects read as at the base: each signed object's header and body and each frame's "
+            "header and length, the drawn values aside", lines)
 
-    def test_a_roster_that_does_not_read_is_reported_not_failed(self):
+    def test_an_allowed_change_is_reported_not_failed(self):
         new = regenerated()
-        new["objects"]["roster-1"] = "AA=="
-        passed, lines = vector_manifest.compare(BASE, new)
+        new["objects"]["roster-1"] = new["objects"]["roster-2"]
+        allowed = vector_manifest.ALLOWED_CHANGES
+        vector_manifest.ALLOWED_CHANGES = {"roster-1": "a test"}
+        try:
+            passed, lines = vector_manifest.compare(BASE, new)
+        finally:
+            vector_manifest.ALLOWED_CHANGES = allowed
         self.assertTrue(passed, lines)
-        self.assertIn("info roster roster-1: body not readable at the file", lines)
+        self.assertTrue(any(line.startswith("info object roster-1 changed, as allowed (a test): ") for line in lines))
 
-    def test_the_output_says_the_object_bytes_are_checked_by_the_swift_tests(self):
+    def test_no_change_is_allowed(self):
+        self.assertEqual(vector_manifest.ALLOWED_CHANGES, {})
+
+    def test_a_body_whose_member_names_are_spelled_otherwise_fails(self):
+        new = regenerated()
+        data = base64.b64decode(new["objects"]["hello-replayed"]).replace(b'"responder"', b'"respond\\u0065r"')
+        replaced(new, "hello-replayed", data)
+        passed, _ = vector_manifest.compare(BASE, new)
+        self.assertFalse(passed)
+
+    def test_the_output_says_what_the_swift_tests_check(self):
         _, lines = vector_manifest.compare(BASE, regenerated())
         self.assertIn(
-            "info object bytes (signatures, sealed frames) are checked by the Swift vector tests, not here", lines)
+            "info signatures, body digests, salts and what frames seal are checked by the Swift vector tests, not here",
+            lines)
 
+
+class FileProbeTests(unittest.TestCase):
+    """The probes above, on the session vectors in this tree."""
+
+    @classmethod
+    def setUpClass(cls):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "spec", "vectors", "session.json")
+        with open(path) as handle:
+            cls.file = json.load(handle)
+
+    def probe(self, change):
+        new = copy.deepcopy(self.file)
+        change(new)
+        return vector_manifest.compare(self.file, new)
+
+    def test_the_file_passes_against_itself(self):
+        passed, lines = self.probe(lambda new: None)
+        self.assertTrue(passed, lines)
+
+    def test_the_hello_swapped_for_the_routed_hello_fails(self):
+        passed, _ = self.probe(lambda new: new["objects"].update(hello=new["objects"]["routed-hello"]))
+        self.assertFalse(passed)
+
+    def test_roster_1_swapped_for_roster_2_fails(self):
+        passed, _ = self.probe(lambda new: new["objects"].update({"roster-1": new["objects"]["roster-2"]}))
+        self.assertFalse(passed)
+
+    def test_an_altered_session_id_fails(self):
+        def alter(new):
+            session_id = new["handshake"]["session_id"]
+            new["handshake"]["session_id"] = ("0" if session_id[0] != "0" else "1") + session_id[1:]
+
+        passed, lines = self.probe(alter)
+        self.assertFalse(passed)
+        self.assertIn("FAIL handshake session_id is what its objects give", lines)
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,15 +2,16 @@
 """Shows that a regenerated vector file only appends cases to the one at a base revision.
 
 The session vectors' generator draws fresh keys and signatures each time it writes, so adding cases rewrites every
-object. What a reviewer needs to see is the manifest: each case's name, its order, its side and the expectation of
-each step. This compares the file in the working tree with the one at `--base` and passes only when every case of
-the base is still there, at the same index, with the same name, side, steps (object names and expectations) and every
-other member unchanged, the file's settings that name no key are the same, its top-level members are the same and
-its seeds and development key are present, every object a base case names is still there, and the only other cases
-come after the last of them. It reports, without failing, how the rosters' bodies differ, their public keys and the
-hash of the roster before aside, as each generation draws them afresh.
+object. This compares the file in the working tree with the one at `--base` and passes only when every case of the
+base is still there, at the same index, with the same name, side, steps (object names and expectations) and every
+other member unchanged, and the only other cases come after the last of them; the file's settings that name no key
+and its top-level and handshake members are the same; its seeds and development key are present; the handshake's
+hashes, session id and `info` strings are what its objects give; and every object of the base is still there and
+reads the same once what each generation draws is set aside. For a signed object that is its header but the unique
+id, and its body with the values of the members in DRAWN replaced; for a frame, its header, whether it names the
+handshake's session, and its length. A base object in ALLOWED_CHANGES may read otherwise, which is reported.
 
-It reads no signature and opens no frame: the objects' bytes are checked by the Swift vector tests.
+It verifies no signature and opens no frame: the Swift vector tests check those.
 
 Usage:
   scripts/vector_manifest.py --base <revision> spec/vectors/session.json
@@ -21,8 +22,9 @@ Prints one line per check and exits non-zero when any fails.
 import argparse
 import base64
 import binascii
+import hashlib
 import json
-import struct
+import re
 import subprocess
 import sys
 
@@ -34,27 +36,122 @@ HANDSHAKE_NAMES = ("hello", "accept", "finish")
 KEYS = {"ki_seed": 32, "kr_seed": 32, "development_public_key": None}
 
 
-def roster_body(encoded):
-    """The JSON body of a signed roster, base64 (docs/spec/signed-object.md, "Layout"); None if it is not one."""
+# Body members whose values each generation draws afresh: keys, encapsulations, and hashes over drawn bytes.
+DRAWN = ("public_key", "encapsulation", "hello_hash", "transcript_hash", "previous_hash")
+DRAWN_VALUE = re.compile(rb'"(' + b"|".join(name.encode() for name in DRAWN) + rb')"(\s*:\s*)"[^"]*"')
+# Base objects whose decoded content may differ from the base's, each with why. Every entry hides a change from this
+# check, so keep it empty.
+ALLOWED_CHANGES = {}
+FRAME_TYPES = {1: "finish", 2: "request", 3: "response", 4: "close"}
+
+
+class Reader:
+    """Reads big-endian fields off `data` (docs/spec/signed-object.md, "Conventions")."""
+
+    def __init__(self, data):
+        self.data, self.at = data, 0
+
+    def take(self, count):
+        if self.at + count > len(self.data):
+            raise ValueError("short")
+        taken = self.data[self.at:self.at + count]
+        self.at += count
+        return taken
+
+    def int(self, count, signed=False):
+        return int.from_bytes(self.take(count), "big", signed=signed)
+
+    def short(self):
+        return self.take(self.int(1))
+
+    def long(self):
+        return self.take(self.int(4))
+
+    def label(self):
+        kind = self.int(1)
+        signer = {1: lambda: self.short().decode("latin-1"), 2: lambda: self.take(32).hex(), 3: lambda: None}
+        if kind not in signer:
+            raise ValueError("signer kind")
+        return [kind, signer[kind](), self.int(1)]
+
+
+MEMBER_NAME = re.compile(rb'"((?:[^"\\]|\\.)*)"\s*:')
+
+
+def pairs(members):
+    """A JSON object as a tuple of its members in order of name, duplicates kept, the values of the members in DRAWN
+    replaced; arrays stay lists."""
+    drawn = ((name, "<drawn>" if name in DRAWN else value) for name, value in members)
+    return tuple(sorted(drawn, key=lambda member: (member[0], repr(member[1]))))
+
+
+def masked(body):
+    """What of `body` stays the same each time the file is generated: the JSON as members by name, numbers as written,
+    with the names as spelled, since the generator's member order is drawn too; otherwise the text, with the values
+    of the members in DRAWN replaced."""
     try:
-        data = base64.b64decode(encoded, validate=True)
-        (header,) = struct.unpack(">I", data[:4])
-        start = 4 + header + 32
-        (section,) = struct.unpack(">I", data[start:start + 4])
-        if section < 32 or start + 4 + section > len(data):
+        parsed = json.loads(body, object_pairs_hook=pairs, parse_float=str, parse_int=str, parse_constant=str)
+    except ValueError:
+        return DRAWN_VALUE.sub(rb'"\1"\2"<drawn>"', body).decode("latin-1")
+    return {"json": parsed, "names": sorted(name.decode("latin-1") for name in MEMBER_NAME.findall(body))}
+
+
+def read_signed(data):
+    """A signed object's header and its body, the drawn members aside, leaving out its unique id, body digest, salt
+    and signatures (docs/spec/signed-object.md, "Layout"); None if `data` is not one."""
+    try:
+        outer = Reader(data)
+        header = Reader(outer.long())
+        read = {
+            "kind": "signed", "version": [header.int(2), header.int(2)], "suite": header.int(2),
+            "type": header.short().decode("latin-1"), "fleet_id": header.take(16).hex(),
+        }
+        header.take(16)
+        read.update(
+            issued_at=header.int(8, signed=True), expires_at=header.int(8, signed=True), epoch=header.int(8),
+            roster_version=header.int(8), signers=[header.label() for _ in range(header.int(1))],
+            audience=header.short().decode("latin-1"), header_left=len(header.data) - header.at)
+        outer.take(32)
+        section = outer.long()
+        if len(section) < 32:
             return None
-        return json.loads(data[start + 4 + 32:start + 4 + section])
-    except (binascii.Error, struct.error, ValueError):
+        read["body"] = masked(section[32:])
+        try:
+            labels = []
+            for _ in range(outer.int(1)):
+                labels.append(outer.label())
+                outer.long()
+            read["signatures"] = labels if outer.at == len(data) else "unreadable"
+        except ValueError:
+            read["signatures"] = "unreadable"
+        return read
+    except (ValueError, UnicodeDecodeError):
         return None
 
 
-# Roster body members that change each time the file is generated: the keys, and the hash of the roster before.
-DRAWN = ("public_key", "previous_hash")
+def read_frame(data, session_id):
+    """A frame's header, whether its session is the handshake's, and its length (docs/spec/session.md, "Frames")."""
+    if len(data) < 23:
+        return None
+    frame = Reader(data)
+    return {
+        "kind": "frame", "version": frame.int(2), "type": FRAME_TYPES.get(frame.int(1), "other"),
+        "session": "handshake" if frame.take(16).hex() == session_id else "other", "counter": frame.int(4),
+        "length": len(data),
+    }
+
+
+def read_object(encoded, session_id):
+    """What of an object, base64, stays the same each time the file is generated."""
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, TypeError):
+        return {"kind": "not base64"}
+    return read_signed(data) or read_frame(data, session_id) or {"kind": "bytes", "length": len(data)}
 
 
 def differences(old, new, path=""):
-    """Where `new` differs from `old`, the members in DRAWN aside: lists whose members all have an `id`, or all a
-    `name`, are compared by it."""
+    """Where `new` differs from `old`: lists whose members all have an `id`, or all a `name`, are compared by it."""
     if isinstance(old, dict) and isinstance(new, dict):
         found = []
         for key in sorted(set(old) | set(new)):
@@ -63,7 +160,7 @@ def differences(old, new, path=""):
                 found.append(f"{where} added")
             elif key not in new:
                 found.append(f"{where} removed")
-            elif key not in DRAWN:
+            else:
                 found += differences(old[key], new[key], where)
         return found
     if isinstance(old, list) and isinstance(new, list):
@@ -75,6 +172,59 @@ def differences(old, new, path=""):
             pairs = enumerate(zip(old, new))
             return [found for index, pair in pairs for found in differences(*pair, f"{path}[{index}]")]
     return [] if old == new else [f"{path} changed"]
+
+
+def readable(read):
+    """`read` with a JSON body as nested objects, so that differences name the members that changed."""
+    def objects(value):
+        if isinstance(value, tuple):
+            if len({name for name, _ in value}) == len(value):
+                return {name: objects(member) for name, member in value}
+            return [[name, objects(member)] for name, member in value]
+        return [objects(item) for item in value] if isinstance(value, list) else value
+
+    body = read.get("body")
+    return {**read, "body": objects(body["json"])} if isinstance(body, dict) else read
+
+
+def content_hash(data):
+    """SHA-256 over a signed object's protected header and body digest (docs/spec/signed-object.md)."""
+    reader = Reader(data)
+    header = reader.long()
+    return hashlib.sha256(header + reader.take(32)).digest()
+
+
+def derive(file):
+    """The handshake block's hashes and `info` strings, worked out from its objects (docs/spec/session.md,
+    "Contexts", "Transcript", "Frames")."""
+    handshake, objects = file["handshake"], file["objects"]
+    hello, accept, finish = (base64.b64decode(objects[handshake[key]], validate=True) for key in HANDSHAKE_NAMES)
+    hello_hash, accept_hash = content_hash(hello), content_hash(accept)
+    reader = Reader(accept)
+    reader.long()
+    reader.take(32)
+    responder_key = base64.b64decode(json.loads(reader.long()[32:])["public_key"], validate=True)
+    frame = Reader(finish)
+    frame.take(3)
+    finish_session = frame.take(16).hex()
+    frame.take(4)
+    encapsulation = frame.long()
+
+    def label(text):
+        return bytes([len(text)]) + text.encode()
+
+    derived = {
+        "hello_hash": hello_hash.hex(),
+        "accept_hash": accept_hash.hex(),
+        "session_id": hello_hash[:16].hex(),
+        "r2i_info": (label("cerebryte/v1/session/r2i") + hello_hash + hashlib.sha256(responder_key).digest()).hex(),
+        "i2r_info": (label("cerebryte/v1/session/i2r") + hello_hash + accept_hash).hex(),
+        "transcript_hash": hashlib.sha256(
+            hello_hash + accept_hash + hashlib.sha256(encapsulation).digest()).hexdigest(),
+    }
+    if finish_session != derived["session_id"]:
+        raise ValueError("the finish frame names another session")
+    return derived
 
 
 def manifest(case):
@@ -137,21 +287,45 @@ def compare(base, new):
             base.get("handshake", {}).get(key) == new.get("handshake", {}).get(key),
             f"handshake {key} still names {base.get('handshake', {}).get(key)!r}",
         )
-    named = {step.get("object") for case in base_cases for step in case.get("steps", [])}
-    named |= {case[key] for case in base_cases for key in ("hello", "accept") if key in case}
-    missing = sorted(name for name in named if name not in new.get("objects", {}))
-    check(not missing, "every object a base case names is present" + (f" (missing: {missing})" if missing else ""))
+    base_handshake, new_handshake = base.get("handshake", {}), new.get("handshake", {})
+    check(set(base_handshake) == set(new_handshake), "handshake members unchanged")
+    try:
+        derived = derive(new)
+    except (KeyError, ValueError, binascii.Error, TypeError) as error:
+        derived = {}
+        check(False, f"handshake objects read ({error!r})")
+    for key, value in derived.items():
+        check(new_handshake.get(key) == value, f"handshake {key} is what its objects give")
+
+    base_objects, new_objects = base.get("objects", {}), new.get("objects", {})
+    sessions = base_handshake.get("session_id"), new_handshake.get("session_id")
+    unchanged = 0
+    for name in sorted(base_objects):
+        if name not in new_objects:
+            check(False, f"object {name} present")
+            continue
+        old_read = read_object(base_objects[name], sessions[0])
+        new_read = read_object(new_objects[name], sessions[1])
+        if old_read == new_read:
+            unchanged += 1
+            continue
+        where = "; ".join(differences(readable(old_read), readable(new_read)))
+        if name in ALLOWED_CHANGES:
+            lines.append(f"info object {name} changed, as allowed ({ALLOWED_CHANGES[name]}): {where}")
+            unchanged += 1
+        else:
+            check(False, f"object {name} reads as at the base: {where}")
+    check(
+        unchanged == len(base_objects),
+        f"{unchanged} of {len(base_objects)} base objects read as at the base: each signed object's header and body "
+        "and each frame's header and length, the drawn values aside",
+    )
+    added = sorted(set(new_objects) - set(base_objects))
+    lines.append(f"info {len(added)} objects added: {', '.join(added) or 'none'}")
+    lines.append(
+        "info signatures, body digests, salts and what frames seal are checked by the Swift vector tests, not here")
     lines.append(
         "info description " + ("unchanged" if base.get("description") == new.get("description") else "changed"))
-    for name in new.get("rosters", []):
-        old_body = roster_body(base.get("objects", {}).get(name, ""))
-        new_body = roster_body(new.get("objects", {}).get(name, ""))
-        if old_body is None or new_body is None:
-            lines.append(f"info roster {name}: body not readable at the {'base' if old_body is None else 'file'}")
-            continue
-        changed = differences(old_body, new_body)
-        lines.append(f"info roster {name} body, keys and hashes aside: " + ("; ".join(changed) or "unchanged"))
-    lines.append("info object bytes (signatures, sealed frames) are checked by the Swift vector tests, not here")
 
     names = [case.get("name") for case in new_cases]
     duplicates = sorted({name for name in names if names.count(name) > 1})
@@ -160,7 +334,8 @@ def compare(base, new):
     lines.append(f"info {len(appended)} cases appended after the last base case:")
     for case in appended:
         steps = ", ".join(expect for _, expect in manifest(case)["steps"])
-        extra = "".join(f" {key}={case[key]}" for key in ("service", "responder", "hello", "accept") if key in case)
+        members = ("service", "responder", "roster", "hello", "accept")
+        extra = "".join(f" {key}={case[key]}" for key in members if key in case)
         lines.append(f"       {case.get('name')} ({case.get('side')}{extra}): {steps}")
     return passed, lines
 
