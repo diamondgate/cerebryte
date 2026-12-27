@@ -160,8 +160,9 @@ private func granted(_ arguments: [String]) throws -> EnrollmentGrant {
   #expect(received.pending.count == 1 && shown.requestID == device.pending.requestID)
   #expect(shown.fingerprint.words == Array(device.pending.fingerprint.words.prefix(6)))
   #expect(shown.ceilingApplies)
+  let head = try DevelopmentFleet.latestRoster(in: fleet.fleetDirectory).document
   #expect(
-    EnrollmentCommand.Pending.describe(shown).contains(
+    EnrollmentCommand.Pending.describe(shown, under: head).contains(
       shown.fingerprint.groups.map { $0.joined(separator: " ") }.joined(separator: "  ")))
 
   let wrong = device.pending.fingerprint.words.prefix(6).joined(separator: " ")
@@ -473,8 +474,13 @@ private final class RecordingReply: URLProtocol, @unchecked Sendable {
   let device = try fleet.device(issued, id: "mac-0b")
   let shown = try #require(fleet.receive([device.pending.envelope.encoded]).pending.first)
   #expect(shown.replacement == .oldKeyUnavailable)
-  #expect(EnrollmentCommand.Pending.describe(shown).contains("Replaces:     mac-0 (old_key_unavailable)"))
+  let described = EnrollmentCommand.Pending.describe(
+    shown, under: try DevelopmentFleet.latestRoster(in: fleet.fleetDirectory).document)
+  #expect(described.contains("Replaces:     mac-0 (old_key_unavailable)"))
+  #expect(described.contains("\n  Relay:        none\n"))
   let approved = try fleet.approve(device.pending)
+  #expect(approved.relay.isEmpty)
+  #expect(EnrollmentCommand.Approve.describe(approved).contains("\nRelay:      none"))
   let roster = try StrictJSONBody.decode(
     RosterDocument.self, from: SignedObject(parsing: fleet.read(approved.roster)).body)
   #expect(roster.identities.first { $0.id == "mac-0" }?.status == .revoked)

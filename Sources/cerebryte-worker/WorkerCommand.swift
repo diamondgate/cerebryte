@@ -484,6 +484,12 @@ struct Run: AsyncParsableCommand {
 
   @Option(
     help: """
+      Send a session's close again this many times when no answer comes back, before opening the next. From 0 to 5.
+      """)
+  var sessionCloseRetries = WorkerLimits.standard.sessionCloseRetries
+
+  @Option(
+    help: """
       Estimate the clock's offset from the coordinator's from the narrowest of the latest this many heartbeat \
       exchanges. From 1 to 32.
       """)
@@ -600,7 +606,7 @@ struct Run: AsyncParsableCommand {
         unknownPrekeyReplacementIntervalSeconds: unknownPrekeyReplacementIntervalSeconds,
         metricsReportIntervalSeconds: metricsReportIntervalSeconds,
         staleRosterSessionMaximumAgeSeconds: staleRosterSessionMaximumAgeSeconds,
-        sessionReopenMarginSeconds: sessionReopenMarginSeconds,
+        sessionReopenMarginSeconds: sessionReopenMarginSeconds, sessionCloseRetries: sessionCloseRetries,
         clockOffsetWindow: clockOffsetWindow,
         clockOffsetRestartFloorMilliseconds: clockOffsetRestartFloorMilliseconds,
         clockOffsetRestartDriftPpm: clockOffsetRestartDriftPpm,

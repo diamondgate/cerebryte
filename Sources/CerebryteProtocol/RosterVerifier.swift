@@ -825,8 +825,9 @@ private struct KeyRegistry {
 extension RelayUse {
   /// `client` on the devices people hold, `route` and `serve` on a node that is not a vault node, and `push` on any
   /// node: a vault node signs push requests but never connects to a relay. None on a console or an agent. A `serve`
-  /// holder need not hold `node.model.serve`: the coordinator checks that when it forwards.
-  fileprivate func isAllowed(on kind: IdentityKind, isVaultNode: Bool) -> Bool {
+  /// holder need not hold `node.model.serve`: the coordinator checks that when it forwards. The enrollment authority
+  /// applies the same rule to the marks a superseding grant carries.
+  package func isAllowed(on kind: IdentityKind, isVaultNode: Bool) -> Bool {
     switch self {
     case .client: kind == .operatorDevice || kind == .clientDevice
     case .route, .serve: kind == .node && !isVaultNode

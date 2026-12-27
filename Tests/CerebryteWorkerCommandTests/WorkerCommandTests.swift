@@ -95,6 +95,7 @@ func aCoordinatorBeyondThisHostReachesTheWorker(address: String) throws {
     (
       ["--session-reopen-margin-seconds", "4"], "session_reopen_margin_seconds is 4; it must be from 5 to 300"
     ),
+    (["--session-close-retries", "6"], "session_close_retries is 6; it must be from 0 to 5"),
     (
       ["--coordinator", "http://localhost:23732"],
       "the coordinator must be named by an IP address, such as 192.0.2.10 or [2001:db8::10]: localhost is not "

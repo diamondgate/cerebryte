@@ -4,6 +4,7 @@ import CerebryteSession
 import CerebryteStorage
 import Foundation
 import Logging
+import Synchronization
 
 /// Why a session the client held ended. Raw values are stable log and metric labels.
 public enum ClientSessionEnd: String, CaseIterable, Sendable {
@@ -44,12 +45,20 @@ public enum ClientSessionEnd: String, CaseIterable, Sendable {
 /// caller. Before each request it closes the session, then opens a new one, once less than its margin and lead is left
 /// of the maximum age the accept stated. It refreshes a roster past the bound, and closes the session if the
 /// coordinator's entry in its roster or the roster's epoch changed since the handshake, or the coordinator no longer
-/// holds `node.route`. ``close()`` sends `close`. Nothing of a session is written anywhere.
+/// holds `node.route`. A `close` sent before a new hello is sent again when no answer comes back, up to its close
+/// retries. ``close()`` sends `close`. Nothing of a session is written anywhere.
 public actor SessionClient {
   /// The range of a reopen margin, in seconds, that a setting of it is held to.
   public static let reopenMarginSecondsRange: ClosedRange<Int64> = 5...300
   /// The reopen margin a client takes unless given another, in seconds.
   public static let defaultReopenMarginSeconds: Int64 = 30
+  /// The range of the close retries, that a setting of them is held to.
+  public static let closeRetriesRange: ClosedRange<Int64> = 0...5
+  /// How many times a client sends a `close` again before a new hello, unless given another number.
+  public static let defaultCloseRetries: Int64 = 2
+  /// The longest a `close` before a new hello takes, its retries included, on the client's monotonic clock: the
+  /// library carrier's limit on one request, so retries never multiply it.
+  public static let closeDeadline: Duration = .seconds(60)
 
   private struct OpenSession {
     let session: InitiatorSession
@@ -84,6 +93,7 @@ public actor SessionClient {
   private let staleRosterSessionMaximumAge: Duration?
   private let reopenMargin: Duration
   private let reopenLead: Duration
+  private let closeRetries: Int64
   private let onSessionOpened: (@Sendable (OpenedSession) -> Void)?
   private let onSessionEnded: (@Sendable (ClientSessionEnd) -> Void)?
   private var current: OpenSession?
@@ -126,6 +136,8 @@ public actor SessionClient {
   ///   - reopenLead: how much more must be left beside the margin, such as the longest a request may wait for its
   ///     answer, so that wait fits in the session. It is dropped when it is at least half the stated age, so a short
   ///     session is not reopened after almost every request.
+  ///   - closeRetries: how many times a `close` sent before a new hello is sent again when no answer comes back, all
+  ///     within ``closeDeadline``. A setting of it is held to ``closeRetriesRange``.
   ///   - onSessionEnded: handed why each session ended, as it ends.
   public init(
     identity: SessionIdentity, roster: any SessionRoster, carrier: any SessionCarrier,
@@ -133,7 +145,7 @@ public actor SessionClient {
     monotonic: any Clock<Duration> = ContinuousClock(), resends: Bool = true,
     staleRosterSessionMaximumAge: Duration? = nil,
     reopenMargin: Duration = .seconds(defaultReopenMarginSeconds), reopenLead: Duration = .zero,
-    onSessionOpened: (@Sendable (OpenedSession) -> Void)? = nil,
+    closeRetries: Int64 = defaultCloseRetries, onSessionOpened: (@Sendable (OpenedSession) -> Void)? = nil,
     onSessionEnded: (@Sendable (ClientSessionEnd) -> Void)? = nil
   ) {
     self.identity = identity
@@ -147,6 +159,7 @@ public actor SessionClient {
     self.staleRosterSessionMaximumAge = staleRosterSessionMaximumAge
     self.reopenMargin = reopenMargin
     self.reopenLead = reopenLead
+    self.closeRetries = closeRetries
     self.onSessionOpened = onSessionOpened
     self.onSessionEnded = onSessionEnded
   }
@@ -177,7 +190,7 @@ public actor SessionClient {
       case .unsealed(let error):
         throw sent ? .outcomeUnknown(error) : error
       case .ended(let reason, let error, let reopens, let left):
-        await end(session, reason, sendingClose: false)
+        await end(session, reason, closing: .notSent)
         sent = sent || left
         guard resends, reopens, !reopened else { throw sent ? .outcomeUnknown(error) : error }
         reopened = true
@@ -212,7 +225,7 @@ public actor SessionClient {
     defer { passTurn() }
     guard !isClosed else { return }
     isClosed = true
-    if let current { await end(current, .closed, sendingClose: true) }
+    if let current { await end(current, .closed, closing: .sentOnce) }
   }
 
   // MARK: Opening
@@ -224,7 +237,7 @@ public actor SessionClient {
   private func openSession() async throws(ClientFailure) -> OpenSession {
     if let current, isExpiring(current) {
       // Closed before the next hello, so the identity's other session is never the one ended to make room for it.
-      await end(current, .expiring, sendingClose: true)
+      await end(current, .expiring, closing: .confirmed)
     }
     if let current {
       let held: HeldRoster
@@ -232,18 +245,18 @@ public actor SessionClient {
       case .success(let fresh): held = fresh
       case .failure(let error):
         guard let maximumAge = staleRosterSessionMaximumAge, let stale = await roster.heldRoster() else {
-          await end(current, .rosterStale, sendingClose: true)
+          await end(current, .rosterStale, closing: .confirmed)
           throw error
         }
         // The coordinator's own maximum age is not relied on: one a newer roster revoked need not keep it.
         guard current.age() <= maximumAge else {
-          await end(current, .sessionAged, sendingClose: true)
+          await end(current, .sessionAged, closing: .confirmed)
           throw error
         }
         held = stale
       }
       guard let change = change(under: held, of: current) else { return current }
-      await end(current, change, sendingClose: true)
+      await end(current, change, closing: .confirmed)
     }
     do {
       let opened = try await handshake()
@@ -469,11 +482,25 @@ public actor SessionClient {
 
   // MARK: Ending
 
-  /// Drops `session`, sending `close` first when asked; the answer to a close is not waited on for anything.
-  private func end(_ session: OpenSession, _ reason: ClientSessionEnd, sendingClose: Bool) async {
+  /// Whether, and how, a session's end sends `close`.
+  private enum Closing {
+    /// None is sent.
+    case notSent
+    /// Sent once, its answer not waited on for anything: at exit, when no hello follows.
+    case sentOnce
+    /// Sent before a new hello, and sent again when no answer comes back (``confirm(_:of:)``).
+    case confirmed
+  }
+
+  /// Drops `session`, sending `close` first as `closing` says.
+  private func end(_ session: OpenSession, _ reason: ClientSessionEnd, closing: Closing) async {
     current = nil
-    if sendingClose, let close = session.session.close() {
-      _ = try? await carrier.exchange(close)
+    if closing != .notSent, let close = session.session.close() {
+      if closing == .confirmed {
+        await confirm(close, of: session.session)
+      } else {
+        _ = try? await carrier.exchange(close)
+      }
     }
     logger.info(
       "session_closed",
@@ -482,6 +509,67 @@ public actor SessionClient {
         "reason": "\(reason.rawValue)",
       ])
     onSessionEnded?(reason)
+  }
+
+  /// Sends `close` until the coordinator says the session ended, so it holds the session no longer as the next hello
+  /// comes: a session it still held would count toward the identity's limit, and the hello could end another session
+  /// of the identity to make room (docs/spec/session.md, "Roster changes"). Otherwise logs `session_close_unconfirmed`,
+  /// and the client goes on all the same; a close cut short as its caller is canceled is not logged.
+  private func confirm(_ close: Data, of session: InitiatorSession) async {
+    guard await !isEnded(sending: close), !Task.isCancelled else { return }
+    logger.warning(
+      "session_close_unconfirmed",
+      metadata: ["session_id": "\(session.sessionID)", "responder": "\(session.responder)"])
+  }
+
+  /// Whether the coordinator said the session ended once `close` was sent, as ``isEnded(sending:through:retries:)``
+  /// says, within ``closeDeadline``: past it, or once this task is canceled, the close is unconfirmed. The attempts
+  /// are canceled then but not waited for, as a carrier may finish an exchange in flight only at its own limit
+  /// (docs/spec/worker.md); they hold nothing of the client's, so what they come to later changes nothing.
+  private func isEnded(sending close: Data) async -> Bool {
+    let (carrier, retries, monotonic) = (carrier, closeRetries, monotonic)
+    let outcome = CloseOutcome()
+    let attempts = Task {
+      outcome.settle(await Self.isEnded(sending: close, through: carrier, retries: retries))
+    }
+    let deadline = Task {
+      try? await Self.sleep(on: monotonic, for: Self.closeDeadline)
+      outcome.settle(false)
+    }
+    defer {
+      attempts.cancel()
+      deadline.cancel()
+    }
+    return await withTaskCancellationHandler {
+      await outcome.value
+    } onCancel: {
+      outcome.settle(false)
+    }
+  }
+
+  /// Whether the coordinator said the session ended once `close` was sent through `carrier`, the same bytes sent again
+  /// at once when no answer came back, up to `retries` times, and never once the task is canceled. An answer with no
+  /// frame, or with one, which only a session the coordinator ended as the close arrived is answered with, says so;
+  /// so does `session_unknown`, as a copy is answered once the first ended the session. Any other refusal is an
+  /// answer, so the close is not sent again, but says nothing of the session.
+  private static func isEnded(
+    sending close: Data, through carrier: any SessionCarrier, retries: Int64
+  ) async -> Bool {
+    var retried: Int64 = 0
+    while !Task.isCancelled {
+      switch try? await carrier.exchange(close) {
+      case .answer?: return true
+      case .refused(let problem)?: return problem.reason == ClientSessionEnd.sessionUnknown.rawValue
+      case nil:
+        guard retried < retries else { return false }
+        retried += 1
+      }
+    }
+    return false
+  }
+
+  private static func sleep<C: Clock<Duration>>(on clock: C, for duration: Duration) async throws {
+    try await clock.sleep(for: duration)
   }
 
   // MARK: Turns
@@ -550,6 +638,41 @@ extension InitiatorSession {
       return .success(try open(frame))
     } catch {
       return .failure(error)
+    }
+  }
+}
+
+/// The first word on a `close`, from its attempts or its deadline; any later word is dropped.
+private final class CloseOutcome: Sendable {
+  private enum State {
+    case waiting(CheckedContinuation<Bool, Never>?)
+    case settled(Bool)
+  }
+
+  private let state = Mutex(State.waiting(nil))
+
+  func settle(_ ended: Bool) {
+    let waiter = state.withLock { state -> CheckedContinuation<Bool, Never>? in
+      guard case .waiting(let waiter) = state else { return nil }
+      state = .settled(ended)
+      return waiter
+    }
+    waiter?.resume(returning: ended)
+  }
+
+  /// The first word, once it comes.
+  var value: Bool {
+    get async {
+      await withCheckedContinuation { continuation in
+        let settled: Bool? = state.withLock { state in
+          switch state {
+          case .settled(let ended): return ended
+          case .waiting: state = .waiting(continuation)
+          }
+          return nil
+        }
+        if let settled { continuation.resume(returning: settled) }
+      }
     }
   }
 }
