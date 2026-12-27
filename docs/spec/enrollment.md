@@ -458,7 +458,7 @@ Its cases cover:
 
 - the device's state: `now`, the bundle, the served key and `enrollment-prekey`, the claim it sent, and its reply key's seed, named by the request id;
 - `rosters`, every roster a case's chain names, by name;
-- responses, each with the chain the device caught up, by roster names: one accepted, with the id and each roster's content hash; and each adoption reason of the tables above except `response_too_large`. Of the signed-object, body, opening, roster and checkpoint reasons it passes on, each kind has at least one case.
+- responses, each with the chain the device caught up, by roster names: one accepted, with the id and each roster's content hash; and each adoption reason of the tables above except `response_too_large`. Of the signed-object, body, opening, roster and checkpoint reasons it passes on, each kind has at least one case. A roster needing engine 999.0.0 (`engine_too_old`) and one whose minimum is `v1.0` (`invalid_engine_version`) each have a member this engine does not know, so they pin that the minimum is read before the rest of the roster. The cases assume an engine at 0.1.1 or later, below 999.0.0.
 
 Its rosters list only the authority, its console and the device, to keep the file small. Responses refused before the box is opened hold an empty object in their box. The size bound has no vector, since one would be over 4 MiB.
 
