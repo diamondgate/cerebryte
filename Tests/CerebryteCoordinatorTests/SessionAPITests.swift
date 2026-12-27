@@ -57,10 +57,13 @@ struct ServedScene {
     }
   }
 
-  func initiator(as id: String = Fleet.laptop) throws -> SessionInitiator {
+  func initiator(
+    as id: String = Fleet.laptop, to responder: String = SessionScene.coordinatorID,
+    for service: ResponderService = .coordinator
+  ) throws -> SessionInitiator {
     let trust = try held
     return try SessionInitiator(
-      identity: SessionIdentity(id: id, key: fleet.key(id)), responder: SessionScene.coordinatorID,
+      identity: SessionIdentity(id: id, key: fleet.key(id)), responder: responder, service: service,
       roster: trust.roster, highestEpochSeen: trust.highestEpochSeen, clock: fleet.clock)
   }
 
@@ -427,6 +430,19 @@ private func decision(_ permission: String, _ result: String, _ reason: String) 
     let hello = try await client.post("/sessions", try scene.initiator().hello)
     #expect(hello.status == .forbidden)
     #expect(hello.problem?.reason == "signer_not_active")
+  }
+}
+
+/// The coordinator does not route sessions: a hello for the model service is addressed to the roster id it names,
+/// a gateway's or the coordinator's own, so the coordinator refuses it as `wrong_audience`.
+@Test(.timeLimit(.minutes(1))) func aRoutedHelloIsTheWrongAudienceAtTheCoordinator() async throws {
+  let scene = try await ServedScene()
+  try await scene.application().test(.router) { client in
+    for responder in [Fleet.linux, SessionScene.coordinatorID] {
+      let hello = try await client.post("/sessions", try scene.initiator(to: responder, for: .model).hello)
+      #expect(hello.status == .forbidden)
+      #expect(hello.problem?.reason == "wrong_audience")
+    }
   }
 }
 

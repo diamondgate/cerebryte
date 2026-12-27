@@ -49,6 +49,9 @@ public indirect enum ClientFailure: Error, Equatable, Sendable {
   /// The responder the coordinator names is not an active node holding `node.route` in the client's roster, even
   /// after asking the directory for a newer one. No hello was sent to it.
   case responderNotRouting(String)
+  /// The responder the caller named is not an active node holding the serving permission of the service it chose in
+  /// the client's roster, even after asking the directory for a newer one. No hello was sent to it.
+  case responderNotServing(String)
   /// The handshake was refused here: the accept failed a check (docs/spec/session.md, "The accept").
   case handshake(SessionRejection)
   /// A request could not be sealed in a frame, or a frame was refused and no new session could carry it.
@@ -73,6 +76,7 @@ public indirect enum ClientFailure: Error, Equatable, Sendable {
     switch self {
     case .rosterStale: "client_roster_stale"
     case .responderNotRouting: "responder_not_routing"
+    case .responderNotServing: "responder_not_serving"
     case .handshake(let rejection): rejection.reason
     case .frame(.rejected(let rejection)): rejection.rawValue
     case .frame(.ended(let end)): end.rawValue

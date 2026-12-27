@@ -45,12 +45,15 @@ final class CapturedLog: LogHandler, @unchecked Sendable {
 struct ClientFleet {
   static let client = "laptop-2"
   static let coordinator = "coordinator-1"
+  /// A model gateway, which ``servingGateway(of:)`` adds.
+  static let gateway = "gateway-1"
 
   let fleet: Fleet
   let directory: TemporaryDirectory
   let database: Database
   let clientKey: SoftwareCompositeSigningKey
   let coordinatorKey: SoftwareCompositeSigningKey
+  let gatewayKey: SoftwareCompositeSigningKey
   /// Version 2.
   let roster: VerifiedRoster
   var clock: ManualClock { fleet.clock }
@@ -60,6 +63,7 @@ struct ClientFleet {
     directory = try TemporaryDirectory()
     clientKey = try NodeKeyFile.create(at: NodeKeyFile.path(in: directory.path))
     coordinatorKey = try SoftwareCompositeSigningKey()
+    gatewayKey = try SoftwareCompositeSigningKey()
     let hardware = KeyProtection(mldsa: .hardware, ecdsa: .hardware)
     let clientKey = clientKey
     let coordinatorKey = coordinatorKey
@@ -106,6 +110,28 @@ struct ClientFleet {
     of current: VerifiedRoster, _ change: (inout RosterDocument) -> Void
   ) throws -> VerifiedRoster {
     try fleet.successor(of: current, change)
+  }
+
+  /// `current` with ``gateway`` added: a node bound to the built-in `model-gateway` role, which it writes out, until
+  /// `expires` if given.
+  func servingGateway(of current: VerifiedRoster, expires: Int64? = nil) throws -> VerifiedRoster {
+    let key = gatewayKey.publicKey.rawRepresentation
+    return try fleet.successor(of: current) { document in
+      document.roles.append(
+        RosterRole(
+          name: "model-gateway", builtin: true,
+          grants: ["node.model.serve", "node.heartbeat", "roster.read"].map {
+            Grant(permission: $0, scope: GrantScope(), condition: .none)
+          }))
+      document.identities.append(
+        RosterIdentity(
+          id: Self.gateway, kind: .node, owner: "operator",
+          identityKey: RosterPublicKey(
+            publicKey: key, protection: KeyProtection(mldsa: .hardware, ecdsa: .hardware)),
+          presenceKey: nil, deviceClass: "mac", labels: [],
+          bindings: [RoleBinding(role: "model-gateway", scope: nil, expires: expires)], status: .active,
+          expires: nil, capacityCaps: Fleet.defaultCaps))
+    }
   }
 
   /// `current` with the coordinator's entry changed by `change`.
@@ -183,7 +209,8 @@ struct AheadClock: VerifyingClock, SigningClock {
 
 /// A coordinator in memory with a session responder made from `CerebryteSession`, as the coordinator will serve
 /// sessions: it answers the responder hint, the hello and each frame, opens the requests inside them and answers
-/// each with ``answer(_:)``. The directory is ``DirectoryCoordinator``'s.
+/// each with ``answer(_:)``. The directory is ``DirectoryCoordinator``'s. For the model service it answers as the
+/// gateway does, as a coordinator that routes its sessions will carry them.
 final class SessionCoordinator: SessionCarrier {
   struct State {
     var hint = ClientFleet.coordinator
@@ -250,16 +277,23 @@ final class SessionCoordinator: SessionCarrier {
   /// The client's monotonic clock, moved on by `acceptTakes` at each hello accepted.
   private let monotonic: ManualSleepClock
   private let acceptTakes: Duration
+  private let service: ResponderService
   private let replayStore = InMemoryReplayStore()
 
+  /// - Parameter service: the service the responder answers: as the coordinator, or as ``ClientFleet/gateway``.
   init(
     scene: ClientFleet, roster: VerifiedRoster? = nil, directory: DirectoryCoordinator,
     clockAhead: TimeInterval = 0, monotonic: ManualSleepClock = ManualSleepClock(),
-    acceptTakes: Duration = .zero
+    acceptTakes: Duration = .zero, service: ResponderService = .coordinator
   ) {
     state = Mutex(State(roster: roster ?? scene.roster))
     self.directory = directory
-    identity = SessionIdentity(id: ClientFleet.coordinator, key: scene.coordinatorKey)
+    self.service = service
+    identity =
+      switch service {
+      case .coordinator: SessionIdentity(id: ClientFleet.coordinator, key: scene.coordinatorKey)
+      case .model: SessionIdentity(id: ClientFleet.gateway, key: scene.gatewayKey)
+      }
     clock = scene.clock
     responderClock = AheadClock(base: scene.clock, seconds: clockAhead)
     self.monotonic = monotonic
@@ -302,7 +336,8 @@ final class SessionCoordinator: SessionCarrier {
         return .refused(CoordinatorProblem(status: 401, reason: reason))
       }
       let responder = SessionResponder(
-        identity: identity, roster: state.roster, highestEpochSeen: state.roster.document.epoch,
+        identity: identity, service: service, roster: state.roster,
+        highestEpochSeen: state.roster.document.epoch,
         clock: responderClock, signingClock: responderClock, replayStore: replayStore,
         maximumAgeSeconds: state.maximumAgeSeconds)
       switch Result(catching: { () throws(SessionRejection) in try responder.accept(hello) }) {

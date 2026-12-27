@@ -7,15 +7,19 @@ import Foundation
 
 /// The test fleet at roster version 2, which adds a `router` role granting `node.route` and binds it to
 /// ``responder``, a node, and suspends ``suspended``. ``initiator`` is the operator's laptop. The
-/// responder also has a presence key, ``responderPresenceKey``, so that a presence signature by it verifies.
+/// responder also has a presence key, ``responderPresenceKey``, so that a presence signature by it verifies. A
+/// serving fleet is at roster version 3 instead, which also writes out the built-in `model-gateway` role and binds it
+/// alone to ``gateway``.
 struct SessionFleet {
   static let initiator = Fleet.laptop
   static let responder = Fleet.otherMac
-  /// A node without `node.route`.
+  /// A node without `node.route` or `node.model.serve`.
   static let worker = Fleet.mac
+  /// In a serving fleet, a node holding `node.model.serve`, a model gateway, without `node.route`.
+  static let gateway = Fleet.linux
   /// An identity whose roster entry is suspended, so what it signs is `signer_not_active`.
   static let suspended = Fleet.otherAgent
-  /// The maximum age ``responder(as:replayStore:clock:maximumAgeSeconds:)`` states unless told otherwise: the
+  /// The maximum age ``responder(as:service:replayStore:clock:maximumAgeSeconds:)`` states unless told otherwise: the
   /// coordinator's default.
   static let maximumAgeSeconds: Int64 = 43_200
 
@@ -48,20 +52,35 @@ struct SessionFleet {
     }
   }
 
-  init() throws {
+  private static let servingRoster = Result {
+    try Fleet().successor(of: routingRoster.get()) { document in
+      document.roles.append(
+        RosterRole(
+          name: "model-gateway", builtin: true,
+          grants: ["node.model.serve", "node.heartbeat", "roster.read"].map {
+            Grant(permission: $0, scope: GrantScope(), condition: .none)
+          }))
+      for index in document.identities.indices where document.identities[index].id == gateway {
+        document.identities[index].bindings = [RoleBinding(role: "model-gateway", scope: nil, expires: nil)]
+      }
+    }
+  }
+
+  /// - Parameter serving: whether the fleet is at roster version 3, with ``gateway`` serving.
+  init(serving: Bool = false) throws {
     fleet = try Fleet()
-    roster = try Self.routingRoster.get()
+    roster = try (serving ? Self.servingRoster : Self.routingRoster).get()
   }
 
   func identity(_ id: String) -> SessionIdentity { SessionIdentity(id: id, key: fleet.key(id)) }
 
   func initiator(
     as id: String = SessionFleet.initiator, to responder: String = SessionFleet.responder,
-    monotonic: any Clock<Duration> = ManualSleepClock()
+    for service: ResponderService = .coordinator, monotonic: any Clock<Duration> = ManualSleepClock()
   ) throws -> SessionInitiator {
     try SessionInitiator(
-      identity: identity(id), responder: responder, roster: roster, highestEpochSeen: 1, clock: clock,
-      monotonic: monotonic)
+      identity: identity(id), responder: responder, service: service, roster: roster, highestEpochSeen: 1,
+      clock: clock, monotonic: monotonic)
   }
 
   /// An initiator whose hello carries `uniqueID`, as a signer reusing another's unique id would sign it.
@@ -82,12 +101,14 @@ struct SessionFleet {
   ///   - maximumAgeSeconds: what its accepts state as the session's maximum age; nil for none, as a responder of an
   ///     older release.
   func responder(
-    as id: String = SessionFleet.responder, replayStore: any ReplayStore = InMemoryReplayStore(),
-    clock: ManualClock? = nil, maximumAgeSeconds: Int64? = SessionFleet.maximumAgeSeconds
+    as id: String = SessionFleet.responder, service: ResponderService = .coordinator,
+    replayStore: any ReplayStore = InMemoryReplayStore(), clock: ManualClock? = nil,
+    maximumAgeSeconds: Int64? = SessionFleet.maximumAgeSeconds
   ) -> SessionResponder {
     let clock = clock ?? self.clock
     return SessionResponder(
-      identity: identity(id), roster: roster, highestEpochSeen: 1, clock: clock, signingClock: clock,
+      identity: identity(id), service: service, roster: roster, highestEpochSeen: 1, clock: clock,
+      signingClock: clock,
       replayStore: replayStore, maximumAgeSeconds: maximumAgeSeconds)
   }
 
@@ -154,7 +175,8 @@ struct SessionFleet {
       state: PendingSession.State(
         ephemeral: kr, sender: sender, helloHash: helloHash,
         acceptHash: try SignedObject(parsing: accept).contentHash,
-        verifier: HandshakeVerifier(roster: roster, highestEpochSeen: 1, clock: clock)))
+        verifier: HandshakeVerifier(roster: roster, highestEpochSeen: 1, clock: clock),
+        audience: SessionHandshake.audience))
   }
 
   /// A `finish` frame for `accept` that carries `finish`, sealed as the initiator would seal one.
