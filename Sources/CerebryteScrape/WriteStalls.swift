@@ -24,7 +24,8 @@ struct ClosingStalledConnections<Base: ServerChildChannel>: ServerChildChannel {
 }
 
 /// Raised to a connection's handlers after its write bounds as bytes of its answers begin to wait to be sent, and
-/// as that wait ends (``WriteStallBound``). The control API listener's idle bound stands down between the two.
+/// as that wait ends, or the bounds are removed during it (``WriteStallBound``). The control API listener's idle bound
+/// stands down between the two.
 public enum AnswerWait: Sendable {
   case began, ended
 }
@@ -39,7 +40,8 @@ public enum AnswerWait: Sendable {
 ///   are sent within it: a kernel may take most of an answer at once, then take no more for longer than the
 ///   allowance while its client reads them. Bytes all sent and more written between two looks do not end it: the wait
 ///   goes on, and counts the bytes sent meanwhile. A wait that ends is forgotten: the next begins with a count of its
-///   own, from its own start, with the whole allowance. ``AnswerWait`` is raised as each begins and ends.
+///   own, from its own start, with the whole allowance. ``AnswerWait`` is raised as each begins and ends, and ends
+///   one under way as the handler is removed.
 /// - A wait is looked at every ``lookInterval`` from its start. A look that finds fewer bytes sent since the wait
 ///   began than ``WriteStalls/minimumBytesPerSecond`` × (seconds waited − ``WriteStalls/allowanceSeconds``) closes
 ///   the connection, counted in `listener_write_stall_closed_total` and logged as `listener_write_stall`. A wait still
@@ -88,6 +90,8 @@ final class WriteStallBound: ChannelOutboundHandler, RemovableChannelHandler {
     guard wait != nil else { return }
     wait = nil
     stalls.waitEnded()
+    // So no handler after it that stands down while answers wait, as the idle bound does, is left down.
+    context.fireUserInboundEventTriggered(AnswerWait.ended)
   }
 
   func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {

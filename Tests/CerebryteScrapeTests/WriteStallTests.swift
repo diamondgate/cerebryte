@@ -101,11 +101,12 @@ enum Looks: CaseIterable, Sendable {
 private struct Connection {
   let channel = EmbeddedChannel()
   let socket = Socket()
+  let bound: WriteStallBound
   let waits = Waits()
   let start: NIODeadline
 
   init(stalls: WriteStalls, looks: Looks = .listeners) throws {
-    let bound =
+    bound =
       looks == .listeners
       ? WriteStallBound(stalls: stalls) : WriteStallBound(stalls: stalls, lookInterval: looks.interval)
     try channel.pipeline.syncOperations.addHandlers([socket, bound, waits])
@@ -167,7 +168,8 @@ func aWaitFallingShortOfTheRateIsClosedAtTheFirstLookAfterItDoes(looks: Looks) t
   #expect(closings.tooSlow == 1)
   #expect(closings.tooLong == nil)
   #expect(closings.waiting == 0)
-  #expect(connection.waits.raised == [.began])
+  // The closed connection's handlers are removed, which ends the wait.
+  #expect(connection.waits.raised == [.began, .ended])
 }
 
 /// The bytes the flush that begins a wait hands the socket are sent within the wait: its count starts before that
@@ -264,6 +266,22 @@ func aWaitEndsOnceNothingWaitsAndTheNextBeginsAfresh(looks: Looks) throws {
   connection.at(closing)
   #expect(connection.socket.closes == [.all])
   #expect(closings.tooSlow == 1)
+}
+
+/// A bound removed during a wait ends it for the handlers after it, so none that stood down for it, as the idle
+/// bound does, is left down; and it is no longer counted waiting. One removed with nothing waiting raises nothing.
+@Test(.timeLimit(.minutes(1))) func aBoundRemovedDuringAWaitEndsIt() throws {
+  let closings = Closings()
+  let waiting = try Connection(stalls: closings.stalls)
+  waiting.answer(100)
+  #expect(waiting.waits.raised == [.began])
+  try waiting.channel.pipeline.syncOperations.removeHandler(waiting.bound).wait()
+  #expect(waiting.waits.raised == [.began, .ended])
+  #expect(closings.waiting == 0)
+
+  let idle = try Connection(stalls: closings.stalls)
+  try idle.channel.pipeline.syncOperations.removeHandler(idle.bound).wait()
+  #expect(idle.waits.raised.isEmpty)
 }
 
 /// Each closing is counted; one line of each bound is logged per window, with those not logged since the last.
