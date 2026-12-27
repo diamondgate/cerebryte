@@ -34,12 +34,7 @@ struct ListenerAddressService<Sleeper: Clock<Duration>>: Service {
   var interfaces: @Sendable () -> InterfaceAddresses? = InterfaceAddresses.read
 
   func run() async {
-    let checked = listeners.compactMap { listener -> Watched? in
-      guard let literal = AddressLiteral(listener.address), !literal.isUnspecified, !literal.isLoopback else {
-        return nil
-      }
-      return Watched(listener: listener, literal: literal)
-    }
+    let checked = listeners.compactMap(watched)
     guard !checked.isEmpty else {
       // A service that returns stops the whole application, so with nothing to check it waits to be stopped.
       try? await gracefulShutdown()
@@ -53,6 +48,24 @@ struct ListenerAddressService<Sleeper: Clock<Duration>>: Service {
         check(&watched, &failedReads)
       } while (try? await sleeper.sleep(for: .seconds(intervalSeconds))) != nil
     }
+  }
+
+  /// `listener` as one to check, or nil with why it is not logged: once, as this is asked only at the start.
+  private func watched(_ listener: Listener) -> Watched? {
+    let literal = AddressLiteral(listener.address)
+    let reason: String
+    switch literal {
+    case nil: reason = "not_an_address"
+    case let literal? where literal.isUnspecified: reason = "unspecified"
+    case let literal? where literal.isLoopback: reason = "loopback"
+    case let literal?: return Watched(listener: listener, literal: literal)
+    }
+    logger.info(
+      "listener_address_not_checked",
+      metadata: [
+        "listener": "\(listener.label.rawValue)", "address": "\(listener.address)", "reason": "\(reason)",
+      ])
+    return nil
   }
 
   /// One read of the interfaces. A failed one says nothing of any address, so each keeps what was last seen of it,
