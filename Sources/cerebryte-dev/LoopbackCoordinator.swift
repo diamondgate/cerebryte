@@ -10,7 +10,7 @@ import Synchronization
 /// through no proxy, never follows a redirect and reads no answer larger than any a coordinator sends, a piece at a
 /// time as it arrives.
 struct LoopbackCoordinator {
-  private static let signedObjectMediaType = "application/vnd.cerebryte.signed-object"
+  static let signedObjectMediaType = "application/vnd.cerebryte.signed-object"
   /// Above the largest answer: a directory reply carries up to about 2 MiB of rosters and at most 64 KiB of
   /// prekey per node, base64-encoded in JSON.
   static let answerLimit = 16 << 20

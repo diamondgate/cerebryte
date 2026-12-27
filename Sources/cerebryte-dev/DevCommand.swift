@@ -9,8 +9,9 @@ struct DevCommand: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "cerebryte-dev",
     abstract:
-      "Insecure development tooling: sign rosters, checkpoints and clock resets with the development key, set "
-      + "identities' status, and issue enrollment tokens and approve enrollments as the development authority.",
+      "Insecure development tooling: sign rosters, checkpoints, relay admission records and clock resets with the "
+      + "development key, set identities' status, and issue enrollment tokens and approve enrollments as the "
+      + "development authority.",
     discussion: """
       Everything this signs is accepted only by a node whose fleet-trust.json is in development mode. It \
       writes files; publish them with curl, or with --send where offered, to a coordinator on this Mac only. \
@@ -18,7 +19,7 @@ struct DevCommand: AsyncParsableCommand {
       """,
     version: CerebryteVersion.current,
     subcommands: [
-      FleetCommand.self, RosterCommand.self, CheckpointCommand.self, ClockCommand.self,
+      FleetCommand.self, RosterCommand.self, CheckpointCommand.self, RelayCommand.self, ClockCommand.self,
       EnrollmentCommand.self,
     ]
   )
@@ -72,9 +73,12 @@ struct FleetCommand: ParsableCommand {
       abstract: "Suspend, revoke or reactivate an identity in the next roster, signed and checkpointed.",
       discussion: """
         Writes roster-<version>.json, roster-<version>.cbo and checkpoint-<version>.cbo after the newest signed \
-        roster. Publish them in that order (PUT /roster, then PUT /roster/checkpoint), or use --send. Revocation \
-        is final: a revoked identity is never changed again, and a new key comes with a new id. Writes nothing if \
-        any file it would write exists.
+        roster, and, when the roster names a relay, its relay admission record, \
+        relay-admission-<version>-<issued at>.cbo. Publish them in that order (PUT /roster, PUT \
+        /roster/checkpoint, then PUT /relay/admission), or use --send, which stops at the first refusal; a record \
+        it could not publish is named with the command that sends it again. Revocation is final: a revoked \
+        identity is never changed again, and a new key comes with a new id. Writes nothing if any file it would \
+        write exists.
         """)
 
     @OptionGroup var fleet: FleetDirectoryOption
@@ -96,7 +100,17 @@ struct FleetCommand: ParsableCommand {
         Roster:          \(change.roster) (version \(change.rosterVersion), \(id) \(status.rawValue))
         Checkpoint:      \(change.checkpoint)
         """)
+      if let record = change.relayAdmission { print("Relay admission: \(record)") }
       guard let coordinator = try sending.target() else { return }
+      try await Self.publish(change, to: coordinator)
+    }
+
+    /// Publishes what `change` wrote, in order: the roster, its checkpoint, then its relay admission record, if
+    /// any. A refusal stops there; a record not published is said, with the command that sends it again.
+    static func publish(
+      _ change: DevelopmentFleet.StatusChange, to coordinator: LoopbackCoordinator,
+      sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) async throws {
       for (path, endpoint) in [(change.roster, "/roster"), (change.checkpoint, "/roster/checkpoint")] {
         let answer = try await coordinator.send(
           try Data(contentsOf: URL(fileURLWithPath: path)), to: endpoint, method: "PUT")
@@ -105,6 +119,16 @@ struct FleetCommand: ParsableCommand {
           print(String(decoding: answer.body, as: UTF8.self))
           throw ExitCode.failure
         }
+      }
+      guard let record = change.relayAdmission else { return }
+      do {
+        try await coordinator.publishRelayAdmission(
+          try Data(contentsOf: URL(fileURLWithPath: record)), sleep: sleep)
+      } catch {
+        printNote(
+          "The roster is published but its relay admission record is not. Send the same record again:")
+        printNote(coordinator.resendCommand(forRelayAdmissionAt: record))
+        throw error
       }
     }
   }

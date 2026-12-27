@@ -332,6 +332,6 @@ private func publish(
 }
 
 /// Writes `line` to standard error, keeping standard output for what a later command reads.
-private func printNote(_ line: String) {
+func printNote(_ line: String) {
   FileHandle.standardError.write(Data("\(line)\n".utf8))
 }

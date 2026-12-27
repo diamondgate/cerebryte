@@ -9,6 +9,8 @@ enum DevelopmentFleet {
   static let keyFileName = "development-signing-key"
   static let rosterLifetime: Int64 = 3600
   static let checkpointLifetime: Int64 = 600
+  /// What a relay admission record is valid for unless told otherwise; at most ``RelayAdmission/maximumLifetime``.
+  static let relayAdmissionLifetime: Int64 = 3600
 
   /// What `fleet init` wrote, by path.
   struct Initialized: Equatable {
@@ -127,6 +129,31 @@ enum DevelopmentFleet {
     }
   }
 
+  /// Signs a `relay-admission` of `roster` issued at `now`, valid for `lifetime` seconds: the roster's projection at
+  /// `now`, addressed to the relay its `relay` record names, under that roster's version and epoch. Refuses a
+  /// lifetime outside 1 to ``RelayAdmission/maximumLifetime`` seconds, and a roster that names no relay.
+  static func signRelayAdmission(
+    of roster: RosterDocument, key: SoftwareCompositeSigningKey, lifetime: Int64 = relayAdmissionLifetime,
+    at now: Int64
+  ) throws -> Data {
+    guard (1...RelayAdmission.maximumLifetime).contains(lifetime) else {
+      throw DevelopmentFleetError.invalidRelayAdmissionLifetime(lifetime)
+    }
+    guard let relay = roster.relay else { throw DevelopmentFleetError.noRelay(roster.version) }
+    let body = try JSONEncoder().encode(RelayAdmission.projection(of: roster, at: now))
+    return try sign(
+      .relayAdmission, body: body, fleetID: roster.fleetID, epoch: roster.epoch,
+      rosterVersion: roster.version, lifetime: lifetime, key: key, at: now,
+      audience: RelayAdmission.audience(relayID: relay.id))
+  }
+
+  /// Where a relay admission record of roster `rosterVersion` issued at `issuedAt` is written unless told otherwise.
+  /// Records of one roster differ by their issued-at, and a second record in the same second is refused for the file
+  /// the first left: the two would be `admission_conflict`.
+  static func relayAdmissionPath(fleetDirectory: String, rosterVersion: UInt64, issuedAt: Int64) -> String {
+    "\(fleetDirectory)/relay-admission-\(rosterVersion)-\(issuedAt).cbo"
+  }
+
   static func loadKey(fleetDirectory: String) throws -> SoftwareCompositeSigningKey {
     let path = "\(fleetDirectory)/\(keyFileName)"
     guard FileManager.default.fileExists(atPath: path) else { throw DevelopmentFleetError.noKey(path) }
@@ -147,12 +174,12 @@ enum DevelopmentFleet {
 
   private static func sign(
     _ type: ObjectType, body: Data, fleetID: UUID, epoch: UInt64, rosterVersion: UInt64, lifetime: Int64,
-    key: SoftwareCompositeSigningKey, at now: Int64
+    key: SoftwareCompositeSigningKey, at now: Int64, audience: String = RosterVerifier.audience
   ) throws -> Data {
     let header = SignedObjectHeader(
       protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: type, fleetID: fleetID,
       uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: now, expiresAt: now + lifetime, epoch: epoch,
-      rosterVersion: rosterVersion, signer: .developmentKey, audience: RosterVerifier.audience)
+      rosterVersion: rosterVersion, signer: .developmentKey, audience: audience)
     return try SignedObject.sign(header: header, body: body, signers: [.identity(.developmentKey, key)])
       .encoded
   }
@@ -219,6 +246,9 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
   case approvalUnfinished(String)
   case malformedApproval(String)
   case invalidClockReset
+  case noRelay(UInt64)
+  case invalidRelayAdmissionLifetime(Int64)
+  case notADevelopmentRoster(String, reason: String)
 
   var description: String {
     switch self {
@@ -260,6 +290,15 @@ enum DevelopmentFleetError: Error, Equatable, CustomStringConvertible {
     case .invalidClockReset:
       "a reset's node is a roster id, its mark 0 to 2^53 - 1, and its reason 1 to 256 printable ASCII characters; "
         + "nothing was written"
+    case .noRelay(let version):
+      "no_relay: roster \(version) names no relay, so no relay admission record has an audience; add a `relay` "
+        + "record to a later roster first; nothing was written"
+    case .invalidRelayAdmissionLifetime(let lifetime):
+      "a relay admission record is valid for 1 to \(RelayAdmission.maximumLifetime) s, not \(lifetime); nothing was "
+        + "written"
+    case .notADevelopmentRoster(let path, let reason):
+      "\(path) is not a roster of this development fleet (\(reason)): cerebryte-dev signs only under development "
+        + "trust, for a roster its development key signed; nothing was written"
     }
   }
 }
