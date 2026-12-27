@@ -405,6 +405,16 @@ struct GatewaySignInVectorGenerator {
       try single(
         "device-other-service", "By the laptop, with service vault: the body comes before the signer's kind.",
         try by("laptop", fleet.operatorKey, body: #"{"service":"vault"}"#), "invalid_body"),
+      try single(
+        "vault-node-other-service", "By vault-1, with service vault: the body comes before vault_nodes.",
+        try by("vault-1", fleet.vaultNode, body: #"{"service":"vault"}"#), "invalid_body"),
+      try single(
+        "node-not-serving-other-service",
+        "By worker-1, a node without node.model.serve, with service vault: the body comes before the permission.",
+        try by("worker-1", fleet.worker, body: #"{"service":"vault"}"#), "invalid_body"),
+      try single(
+        "body-over-1-kib-not-json", "A body of 1025 bytes that is not JSON: its size comes before parsing it.",
+        try withBody(String(repeating: "x", count: 1_025)), "body_too_large"),
     ]
     var named = objects.byName
     named["roster-1"] = rosterObject.base64EncodedString()
