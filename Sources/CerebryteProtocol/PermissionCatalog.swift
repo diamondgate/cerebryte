@@ -40,6 +40,21 @@ public enum FloorRequirement: Hashable, Sendable {
   case template
 }
 
+/// The identities a permission may be bound to (docs/spec/grants.md, "Catalog"), checked when the roster is loaded.
+public enum BindingClass: Hashable, Sendable {
+  case anyone
+  /// Only `node` identities, and only with the condition `none`: nodes act unattended.
+  case nodesOnly
+
+  /// Whether a role holding a permission of this class may be bound to an identity of `kind`.
+  public func allows(_ kind: IdentityKind) -> Bool {
+    switch self {
+    case .anyone: true
+    case .nodesOnly: kind == .node
+    }
+  }
+}
+
 /// A permission verifiers check, with what the catalog allows for it (docs/permissions.md). The set is closed:
 /// operations ask only for these, and a roster grant naming any other permission never matches.
 public struct Permission: Hashable, Sendable {
@@ -47,17 +62,16 @@ public struct Permission: Hashable, Sendable {
   /// The dimensions a grant of this permission may restrict.
   public let scopes: Set<ScopeDimension>
   public let floor: PermissionFloor
-  /// May be bound only to `node` identities.
-  public let nodeOnly: Bool
+  public let boundTo: BindingClass
 
   private init(
     _ name: String, scopes: Set<ScopeDimension> = [], floor: PermissionFloor = .condition(.none),
-    nodeOnly: Bool = false
+    boundTo: BindingClass = .anyone
   ) {
     self.name = name
     self.scopes = scopes
     self.floor = floor
-    self.nodeOnly = nodeOnly
+    self.boundTo = boundTo
   }
 
   /// A touch for a `touch` tier; `template` and `deploy` tiers only through a template.
@@ -68,12 +82,12 @@ public struct Permission: Hashable, Sendable {
   public static let jobsStatusRead = Permission("jobs.status.read", scopes: [.jobClasses, .own])
   public static let jobsCancel = Permission("jobs.cancel", scopes: [.jobClasses, .own])
   public static let nodeJobsRun = Permission(
-    "node.jobs.run", scopes: [.jobClasses, .nodeLabels], nodeOnly: true)
-  public static let nodeHeartbeat = Permission("node.heartbeat", nodeOnly: true)
-  public static let nodeResultsReport = Permission("node.results.report", nodeOnly: true)
+    "node.jobs.run", scopes: [.jobClasses, .nodeLabels], boundTo: .nodesOnly)
+  public static let nodeHeartbeat = Permission("node.heartbeat", boundTo: .nodesOnly)
+  public static let nodeResultsReport = Permission("node.results.report", boundTo: .nodesOnly)
   /// Carrying ciphertext between parties, which only the coordinator does. It satisfies no operation and no other
   /// permission: a session's handshake checks the responder holds it, by name.
-  public static let nodeRoute = Permission("node.route", nodeOnly: true)
+  public static let nodeRoute = Permission("node.route", boundTo: .nodesOnly)
   /// Tuning the queue within the roster's bounds: a touch on the signing device.
   public static let scheduleTuningWrite = Permission("schedule.tuning.write", floor: .condition(.device))
   public static let policyRead = Permission("policy.read")

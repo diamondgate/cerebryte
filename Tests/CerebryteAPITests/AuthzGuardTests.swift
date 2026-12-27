@@ -394,7 +394,7 @@ struct AuthzGuardTests {
     let cataloged = try #require(Permission.catalog.first { $0.name == "metrics.read" })
     #expect(cataloged.scopes.isEmpty)
     #expect(cataloged.floor == .condition(.none))
-    #expect(!cataloged.nodeOnly)
+    #expect(cataloged.boundTo == .anyone)
   }
 
   /// The handshake and the frames come before a session or are one, enrollment is never relayed, and the health

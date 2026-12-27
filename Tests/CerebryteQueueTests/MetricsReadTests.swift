@@ -34,7 +34,7 @@ private func decision(_ result: String, _ reason: String) -> [String: String] {
     _ = try await harness.queue.metricsSnapshot(for: Fleet.agent, collectedAt: 0)
   }
   // Every other permission, unrestricted, is not this one.
-  let others = Permission.catalog.filter { $0 != .metricsRead && !$0.nodeOnly }.map {
+  let others = Permission.catalog.filter { $0 != .metricsRead && $0.boundTo == .anyone }.map {
     Grant(permission: $0.name, scope: GrantScope(), condition: .none)
   }
   try harness.changeRoster { $0.bind(Fleet.laptop, toRoleWith: others) }

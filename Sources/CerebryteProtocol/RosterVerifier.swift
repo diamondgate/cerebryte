@@ -526,7 +526,9 @@ public struct RosterVerifier: Sendable {
         try check(grant.scope, tiers: tierNames)
         if let permission = Permission.named(grant.permission) {
           guard grant.scope.restricted.isSubset(of: permission.scopes) else { throw .scopeNotAllowed }
-          guard !permission.nodeOnly || grant.condition == .none else { throw .conditionNotAllowed }
+          guard permission.boundTo != .nodesOnly || grant.condition == .none else {
+            throw .conditionNotAllowed
+          }
         }
       }
       roles[role.name] = role
@@ -551,9 +553,8 @@ public struct RosterVerifier: Sendable {
         {
           throw .consoleOnlyPermissionBoundRemotely
         }
-        if identity.kind != .node,
-          role.grants.contains(where: { Permission.named($0.permission)?.nodeOnly == true })
-        {
+        let classes = Self.bindingClasses(of: role)
+        if classes.contains(.nodesOnly), !BindingClass.nodesOnly.allows(identity.kind) {
           throw .nodeOnlyPermissionBoundToNonNode
         }
       }
@@ -656,6 +657,11 @@ public struct RosterVerifier: Sendable {
       RelayGrammar.areDistinct(relay.origins)
     else { throw .invalidRelay }
     guard !listedIDs.contains(id) else { throw .invalidRelay }
+  }
+
+  /// The binding classes of `role`'s cataloged permissions. A permission outside the catalog has none.
+  private static func bindingClasses(of role: RosterRole) -> Set<BindingClass> {
+    Set(role.grants.compactMap { Permission.named($0.permission)?.boundTo })
   }
 
   /// The dimensions a binding of `role` may narrow: those of its cataloged permissions. A permission outside

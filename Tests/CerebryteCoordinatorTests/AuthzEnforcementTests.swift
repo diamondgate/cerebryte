@@ -173,7 +173,9 @@ private func grant(_ permission: Permission, _ scope: GrantScope = GrantScope())
 
 /// Every cataloged permission the subject of `operation` may be bound to, each unrestricted.
 private func everyGrant(for operation: String) -> [Grant] {
-  Permission.catalog.filter { !$0.nodeOnly || Scene.subject(of: operation) == Fleet.mac }.map { grant($0) }
+  Permission.catalog.filter { $0.boundTo == .anyone || Scene.subject(of: operation) == Fleet.mac }.map {
+    grant($0)
+  }
 }
 
 @Test(.timeLimit(.minutes(1))) func everyOperationEnforcingGrantsRefusesAnIdentityWithoutThePermission()

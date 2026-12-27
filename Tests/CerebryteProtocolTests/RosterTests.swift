@@ -1427,7 +1427,7 @@ func nodeRouteBoundToANonNodeIsRefused(identity index: Int) throws {
 @Test(.timeLimit(.minutes(1))) func nodeRouteIsNodeOnlyWithNoFloorAndNoScopes() throws {
   let route = try #require(Permission.catalog.first { $0.name == "node.route" })
   #expect(route == .nodeRoute)
-  #expect(route.nodeOnly)
+  #expect(route.boundTo == .nodesOnly)
   #expect(route.floor == .condition(.none))
   #expect(route.scopes.isEmpty)
 }
