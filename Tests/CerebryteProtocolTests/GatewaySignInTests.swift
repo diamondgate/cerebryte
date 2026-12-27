@@ -346,6 +346,8 @@ struct GatewaySignInTests {
     let signer = try SignIns(bindingExpires: Fixture.now + 600, signerExpires: Fixture.now + 300)
     let expiring = try signer.held()
     #expect(expiring.servesUntil == Fixture.now + 300)
+    #expect(
+      try GatewaySignInVerifier.recheck(expiring, against: signer.current, at: Fixture.now + 300) == expiring)
     #expect(throws: GatewaySignInRejection.object(.signerExpired)) {
       try GatewaySignInVerifier.recheck(expiring, against: signer.current, at: Fixture.now + 301)
     }

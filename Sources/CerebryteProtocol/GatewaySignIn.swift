@@ -166,6 +166,9 @@ public struct GatewaySignInVerifier: Sendable {
     }
     guard identity.status == .active else { throw .object(.signerNotActive) }
     if let expires = identity.expires, now > expires { throw .object(.signerExpired) }
+    // The held sign-in's suite is not compared with the roster's `minimum_suite`. That is harmless while
+    // suite 1 is the only one; once another suite exists, a held link must also be checked against a
+    // raised floor here.
     let serving = try serving(identity, in: roster, evidence: .none, at: now)
     return VerifiedGatewaySignIn(
       signer: held.signer, epoch: held.epoch, uniqueID: held.uniqueID, servesUntil: serving.until,
