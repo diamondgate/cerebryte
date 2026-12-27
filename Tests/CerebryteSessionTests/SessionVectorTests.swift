@@ -58,6 +58,29 @@ import Testing
   for reason in reasons { #expect(expected.contains(reason), "no vector for \(reason)") }
 }
 
+/// A case naming a service, a responder or an accept its side does not read is refused, not passed over.
+@Test(.timeLimit(.minutes(1))) func aVectorCaseNamingWhatItsSideDoesNotReadIsRefused() throws {
+  let refused: [SessionVectorCase] = [
+    SessionVectorCase("a", "", .requests, service: .model, []),
+    SessionVectorCase("b", "", .responses, service: .coordinator, []),
+    SessionVectorCase("c", "", .accept, responder: SessionFleet.gateway, []),
+    SessionVectorCase("d", "", .finish, responder: SessionFleet.gateway, []),
+    SessionVectorCase("e", "", .hello, accept: "routed-accept", []),
+    SessionVectorCase("f", "", .requests, accept: "routed-accept", []),
+  ]
+  for vectorCase in refused {
+    #expect(throws: VectorError.self, "\(vectorCase.name)") { try vectorCase.checkedService() }
+  }
+  #expect(try SessionVectorCase("g", "", .requests, []).checkedService() == .coordinator)
+  #expect(
+    try SessionVectorCase("h", "", .hello, responder: SessionFleet.gateway, service: .model, [])
+      .checkedService()
+      == .model)
+  #expect(
+    try SessionVectorCase("i", "", .finish, accept: "routed-accept", service: .model, []).checkedService()
+      == .model)
+}
+
 @Test(.timeLimit(.minutes(1)), .enabled(if: writesVectors)) func writeSessionVectors() throws {
   try SessionVectorGenerator().file().write(to: SessionVectorFile.name)
 }
@@ -177,8 +200,15 @@ struct SessionVectorCase: Codable {
     self.steps = steps
   }
 
-  /// The service the case names.
+  /// The service the case names. Only hello, accept and finish cases name one, a hello case alone a responder and a
+  /// finish case alone an accept: a case naming what its side does not read is refused, so it cannot seem to check
+  /// what it does not.
   func checkedService() throws -> ResponderService {
+    let unread = [
+      ("service", service != nil && [.requests, .responses].contains(side)),
+      ("responder", responder != nil && side != .hello), ("accept", accept != nil && side != .finish),
+    ].filter(\.1).map(\.0)
+    guard unread.isEmpty else { throw VectorError(description: "\(name): \(side) case names \(unread)") }
     guard let service else { return .coordinator }
     guard let named = ResponderService(rawValue: service) else {
       throw VectorError(description: "\(name): no service \(service)")
@@ -315,12 +345,13 @@ extension SessionVectorFile {
     of vectorCase: SessionVectorCase, under roster: VerifiedRoster
   ) throws -> [SessionVectorStep] {
     var results: [SessionVectorStep] = []
+    let service = try vectorCase.checkedService()
     switch vectorCase.side {
     case .hello:
       let checker = SessionResponder(
         identity: SessionIdentity(
           id: vectorCase.responder ?? responder, key: try SoftwareCompositeSigningKey()),
-        service: try vectorCase.checkedService(), roster: roster, highestEpochSeen: roster.document.epoch,
+        service: service, roster: roster, highestEpochSeen: roster.document.epoch,
         clock: clock, signingClock: clock, replayStore: InMemoryReplayStore(), maximumAgeSeconds: nil)
       for step in vectorCase.steps {
         let hello = try object(step.object)
@@ -333,7 +364,7 @@ extension SessionVectorFile {
       }
     case .accept:
       let sender = try initiator(
-        sending: vectorCase.hello ?? handshake.hello, for: try vectorCase.checkedService(), under: roster)
+        sending: vectorCase.hello ?? handshake.hello, for: service, under: roster)
       for step in vectorCase.steps {
         let accept = try object(step.object)
         do {
@@ -347,7 +378,7 @@ extension SessionVectorFile {
     case .finish:
       let pending = try pendingSession(
         hello: vectorCase.hello ?? handshake.hello, accept: vectorCase.accept ?? handshake.accept,
-        for: try vectorCase.checkedService(), under: roster)
+        for: service, under: roster)
       for step in vectorCase.steps {
         let frame = try object(step.object)
         do {
@@ -710,8 +741,9 @@ struct SessionVectorGenerator {
 
   func file() throws -> SessionVectorFile {
     var objects: [String: String] = [:]
+    var duplicates: [String] = []
     func add(_ name: String, _ data: Data) -> String {
-      objects[name] = data.base64EncodedString()
+      if objects.updateValue(data.base64EncodedString(), forKey: name) != nil { duplicates.append(name) }
       return name
     }
     for (index, roster) in [fleet.fleet.roster, fleet.roster].enumerated() {
@@ -1040,6 +1072,7 @@ struct SessionVectorGenerator {
         ]),
     ]
     cases += try routedCases(add, hello: helloName, initiator: initiator, pending: pending)
+    guard duplicates.isEmpty else { throw VectorError(description: "objects named twice: \(duplicates)") }
 
     return SessionVectorFile(
       description: [
@@ -1061,7 +1094,7 @@ struct SessionVectorGenerator {
         "the accept's signer instead of node.route. A hello case's responder, when given, is the roster id of the",
         "responder that checks its steps in place of the file's responder. A finish case's hello and accept, when",
         "given, are those of its pending session in place of the handshake's; its accept was made with the key",
-        "whose seed is kr_seed too.",
+        "whose seed is kr_seed too. Request and response cases name none of these.",
         "Signing and encapsulation are randomized, so check an implementation by",
         "verifying and opening these, never by comparing what it makes; the info strings, hashes and message",
         "encodings are deterministic and given in hex. Keys are throwaway; only the X-Wing seeds are included.",
@@ -1479,11 +1512,11 @@ struct SessionVectorGenerator {
         "routed-hello-replayed", "The routed hello twice.",
         [SessionVectorStep(routedHello, "accepted"), SessionVectorStep(routedHello, "replayed")]),
       helloCase(
-        "routed-hello-to-the-coordinator-audience",
+        "coordinator-hello-naming-the-gateway",
         "A hello naming linux-1, addressed to coordinator, given to linux-1 for the model service.",
         [SessionVectorStep(coordinatorHelloToGateway, "wrong_audience")]),
       helloCase(
-        "routed-hello-to-another-gateway", "A routed hello to mac-1, given to linux-1.",
+        "routed-hello-to-another-node", "A routed hello to mac-1, given to linux-1.",
         [SessionVectorStep(toMac1Hello, "wrong_audience")]),
       helloCase(
         "routed-hello-responder-not-audience", "A hello addressed to linux-1 that names mac-2.",
