@@ -166,23 +166,28 @@ func aReadingWhoseEverySampleStallsHoldsGuardedTimeUntilOneWithinTheSpread(point
 
 // MARK: - The boot clock
 
-/// A boot clock whose armed reads stall before they read, as a process descheduled there is: time passes on every
-/// clock the test moves.
+/// A boot clock whose armed reads stall before they read, or after, as a process descheduled there is: time passes
+/// on every clock the test moves.
 private final class StallingBootClock: BootClock {
   private let clock: ManualBootClock
   private let passing: @Sendable (Duration) -> Void
-  private let armed = Mutex<[Duration]>([])
+  private let armed = Mutex<[(stall: Duration, point: StallingClock.Point)]>([])
 
   init(_ clock: ManualBootClock, passing: @escaping @Sendable (Duration) -> Void) {
     self.clock = clock
     self.passing = passing
   }
 
-  func stall(_ stalls: [Duration]) { armed.withLock { $0.append(contentsOf: stalls) } }
+  func stall(_ stalls: [Duration], _ point: StallingClock.Point = .beforeReading) {
+    armed.withLock { $0.append(contentsOf: stalls.map { ($0, point) }) }
+  }
 
   func now() -> BootReading? {
-    if let stall = armed.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) { passing(stall) }
-    return clock.now()
+    let next = armed.withLock { $0.isEmpty ? nil : $0.removeFirst() }
+    if let next, next.point == .beforeReading { passing(next.stall) }
+    let now = clock.now()
+    if let next, next.point == .afterReading { passing(next.stall) }
+    return now
   }
 }
 
@@ -246,6 +251,47 @@ func aStepWhileStoppedIsSeenThoughTheStartsBootReadStalls(stallSeconds: Int64) t
   let node = try GuardedNode(in: directory, system: system, boot: boot)
   #expect(node.state == .ok)
   #expect(try node.clockGuard.checkpoint().map(\.kind) == [.started])
+}
+
+/// A restart within the boot while a step seen only with each reading's uncertainty settles sees the step again,
+/// though the settling mark write's own reading stalls after its read of the boot clock: that write's time is put
+/// back by its own reading's uncertainty as well as the step's baseline's, so the boot clock it stores is not read
+/// later than the system clock it is paired with by more than the write allows for.
+@Test(.timeLimit(.minutes(1))) func aRestartSeesASettlingStepThoughItsMarkWriteStallsAfterTheBootRead() throws
+{
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  let boot = ManualBootClock()
+  let settings = clockSettings(limit: 1, settle: 120, spread: 250)
+  do {
+    let monotonic = ManualSleepClock()
+    let pass: @Sendable (Duration) -> Void = { stall in
+      system.advance(by: stall)
+      boot.advance(by: stall)
+      monotonic.advance(by: stall)
+    }
+    let reads = StallingClock(system, passing: pass)
+    let stalling = StallingBootClock(boot, passing: pass)
+    let database = try StateDatabase.open(clockNodeKind, in: directory.path, at: system.unixSeconds)
+    let clockGuard = try ClockGuard(
+      store: ClockMarkStore(database: database), system: reads, monotonic: monotonic, boot: stalling,
+      settings: settings, markWriteInterval: ClockGuard.workerMarkWriteInterval)
+    pass(.seconds(10))
+    _ = clockGuard.clock.now()
+    reads.stall([.milliseconds(250)], .beforeReading)
+    _ = clockGuard.clock.now()
+    system.advance(by: 1)
+    _ = clockGuard.clock.now()
+    pass(.seconds(1))
+    #expect(clockGuard.status.state == .unconfirmed)
+    stalling.stall([.milliseconds(250)], .afterReading)
+    _ = try clockGuard.flush()
+  }
+  system.advance(by: 300)
+  boot.advance(by: .seconds(300))
+  let node = try GuardedNode(in: directory, system: system, boot: boot, settings: settings)
+  #expect(node.state == .unconfirmed)
+  #expect(try node.clockGuard.checkpoint().map(\.kind) == [.started, .steppedForward])
 }
 
 // MARK: - Quarantine
