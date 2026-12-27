@@ -30,10 +30,20 @@ private struct SignIns {
   let store = InMemoryReplayStore()
   let verifier: GatewaySignInVerifier
 
-  init(development: Bool = false, bindingExpires: Int64? = nil) throws {
+  /// - Parameter alsoServingUntil: when given, gateway-1 is also bound, until then, to a role of its own that grants
+  ///   `node.model.serve`.
+  init(development: Bool = false, bindingExpires: Int64? = nil, alsoServingUntil: Int64? = nil) throws {
     fleet = try RosterFixture()
     gatewayKey = try SoftwareCompositeSigningKey()
-    let document = withGateway(try fleet.genesis(), key: gatewayKey, bindingExpires: bindingExpires)
+    var document = withGateway(try fleet.genesis(), key: gatewayKey, bindingExpires: bindingExpires)
+    if let alsoServingUntil {
+      document.roles.append(
+        RosterRole(
+          name: "serving", builtin: false,
+          grants: [Grant(permission: "node.model.serve", scope: GrantScope(), condition: .none)]))
+      document.identities[document.identities.count - 1].bindings.append(
+        RoleBinding(role: "serving", scope: nil, expires: alsoServingUntil))
+    }
     current =
       development
       ? try fleet.developmentVerifier().verify(
@@ -43,19 +53,26 @@ private struct SignIns {
     verifier = GatewaySignInVerifier(clock: fleet.clock, replayStore: store)
   }
 
-  /// A sign-in by `signer`, with `key`, or gateway-1's when nil.
+  /// A sign-in by the roster identity `signer`, with `key`, or gateway-1's when nil.
   func signIn(
     by signer: String = "gateway-1", key: SoftwareCompositeSigningKey? = nil,
     body: String = #"{"service":"model"}"#, issuedAt: Int64 = Fixture.now, lifetime: Int64 = 120
   ) throws -> Data {
+    try signIn(
+      as: .rosterKey(signer), key: key ?? gatewayKey, body: body, issuedAt: issuedAt, lifetime: lifetime)
+  }
+
+  func signIn(
+    as reference: SignerReference, key: SoftwareCompositeSigningKey, body: String = #"{"service":"model"}"#,
+    issuedAt: Int64 = Fixture.now, lifetime: Int64 = 120
+  ) throws -> Data {
     let header = SignedObjectHeader(
       protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: .gatewaySignIn,
       fleetID: Fixture.fleet, uniqueID: SignedObjectHeader.newUniqueID(), issuedAt: issuedAt,
-      expiresAt: issuedAt + lifetime, epoch: 1, rosterVersion: 1, signer: .rosterKey(signer),
+      expiresAt: issuedAt + lifetime, epoch: 1, rosterVersion: 1, signer: reference,
       audience: GatewaySignIn.audience)
-    return try SignedObject.sign(
-      header: header, body: Data(body.utf8), signers: [.identity(.rosterKey(signer), key ?? gatewayKey)]
-    ).encoded
+    return try SignedObject.sign(header: header, body: Data(body.utf8), signers: [.identity(reference, key)])
+      .encoded
   }
 
   func check(_ encoded: Data) throws(GatewaySignInRejection) -> CheckedGatewaySignIn {
@@ -82,7 +99,44 @@ struct GatewaySignInTests {
     #expect(verified.signer == "gateway-1")
     #expect(verified.epoch == 1)
     #expect(verified.uniqueID == header.uniqueID)
+    #expect(verified.servesUntil == nil)
     #expect(!verified.acceptedUnderDevelopmentKey)
+  }
+
+  /// The latest of the serving bindings live at the check, and nil once one of them never expires.
+  @Test(.timeLimit(.minutes(1))) func aSignInSaysUntilWhenItsSignerServes() throws {
+    for (bindingExpires, alsoServingUntil, expected) in [
+      (Fixture.now + 10, nil, Fixture.now + 10), (Fixture.now + 10, Fixture.now + 20, Fixture.now + 20),
+      (Fixture.now - 1, Fixture.now + 20, Fixture.now + 20),
+    ] as [(Int64?, Int64?, Int64?)] {
+      let signIns = try SignIns(bindingExpires: bindingExpires, alsoServingUntil: alsoServingUntil)
+      #expect(try signIns.verifier.commit(try signIns.check(try signIns.signIn())).servesUntil == expected)
+    }
+    let unbounded = try SignIns(alsoServingUntil: Fixture.now + 20)
+    #expect(try unbounded.verifier.commit(try unbounded.check(try unbounded.signIn())).servesUntil == nil)
+  }
+
+  /// Time passes between check and commit: a sign-in whose serving binding expired meanwhile records nothing, so
+  /// another copy checked while the binding is live passes.
+  @Test(.timeLimit(.minutes(1))) func aSignInWhoseBindingExpiresBeforeItsCommitIsRefused() throws {
+    let signIns = try SignIns(bindingExpires: Fixture.now + 10)
+    let encoded = try signIns.signIn()
+    let late = try signIns.check(encoded)
+    let onTime = try signIns.check(encoded)
+    signIns.fleet.clock.set(TimeInterval(Fixture.now + 11))
+    #expect(throws: GatewaySignInRejection.permissionDenied(.bindingExpired)) {
+      try signIns.verifier.commit(late)
+    }
+    signIns.fleet.clock.set(TimeInterval(Fixture.now + 10))
+    #expect(try signIns.verifier.commit(onTime).servesUntil == Fixture.now + 10)
+  }
+
+  /// A roster never resolves the development key, development trust included: only a gateway's own key signs in.
+  @Test(.timeLimit(.minutes(1))) func theDevelopmentKeyNeverSignsIn() throws {
+    let signIns = try SignIns(development: true)
+    #expect(
+      signIns.rejection(try signIns.signIn(as: .developmentKey, key: signIns.fleet.developmentKey))
+        == .object(.developmentSignerNotAccepted))
   }
 
   @Test(.timeLimit(.minutes(1))) func aCheckRecordsNothingAndACommitRecordsTheSignIn() throws {

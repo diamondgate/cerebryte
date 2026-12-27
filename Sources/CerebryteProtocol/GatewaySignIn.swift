@@ -56,14 +56,20 @@ public enum GatewaySignInRejection: Error, Equatable, Sendable {
   }
 }
 
-/// A sign-in that passed verification and was recorded against replay: ``signer`` may hold the link.
+/// A sign-in that passed verification and was recorded against replay: ``signer`` may hold the link until
+/// ``servesUntil``. The caller drops the held link once that second has passed, as it does when a roster it adopts no
+/// longer lets the signer serve: nothing here watches the clock or the roster after the commit.
 public struct VerifiedGatewaySignIn: Equatable, Sendable {
   /// The gateway's roster id.
   public let signer: String
-  /// The epoch the sign-in was signed under.
+  /// The epoch in the sign-in's header: the signer's claim, at least the highest epoch the verifier was given, and
+  /// not the epoch of the roster it was checked against.
   public let epoch: UInt64
   /// With the signer, names the sign-in.
   public let uniqueID: UUID
+  /// Unix seconds: the last second through which a binding live at the check grants the signer
+  /// `node.model.serve`, the latest of them. Nil when one of those bindings has no expiry.
+  public let servesUntil: Int64?
   /// Callers log it on every acceptance.
   public let acceptedUnderDevelopmentKey: Bool
 }
@@ -85,6 +91,11 @@ private final class GatewaySignInVerifierInstance: Sendable {}
 /// every signed-object check, replay included; the identity key alone; the body; then the signer: a node, not a vault
 /// node, holding the service's permission now. A copy the replay store holds is refused as
 /// ``SignedObjectRejection/replayed``: a sign-in is never answered as a repeat.
+///
+/// For whoever wires it into a listener: a sign-in comes from a connection nothing has authenticated yet, so the
+/// listener takes one of its verification slots for unauthenticated objects before ``check(_:current:highestEpochSeen:)``,
+/// as it does for a hello. And the replay store must be the listener's persistent one, never one in memory: a
+/// listener that restarted with an empty store would take a captured sign-in again while it is fresh.
 public struct GatewaySignInVerifier: Sendable {
   private let clock: any VerifyingClock
   private let replayStore: any ReplayStore
@@ -124,29 +135,53 @@ public struct GatewaySignInVerifier: Sendable {
     }
     guard identity.kind == .node else { throw .wrongIdentityKind }
     guard !current.document.vaultNodes.contains(signer) else { throw .vaultNodeServes }
+    let now = wholeSeconds(clock.now())
     if case .denied(let denial) = GrantEvaluator(roster: current).holds(
-      .nodeModelServe, by: signer, evidence: AuthorizationEvidence(checked), at: wholeSeconds(clock.now()))
+      .nodeModelServe, by: signer, evidence: AuthorizationEvidence(checked), at: now)
     {
       throw .permissionDenied(denial)
     }
     return CheckedGatewaySignIn(
       pending: VerifiedGatewaySignIn(
         signer: signer, epoch: header.epoch, uniqueID: header.uniqueID,
+        servesUntil: Self.servesUntil(identity, in: current.document, at: now),
         acceptedUnderDevelopmentKey: checked.acceptedUnderDevelopmentKey),
       checked: checked, verifier: verifier, checkedBy: instance)
   }
 
-  /// Records a checked sign-in against replay in the verifier's replay store. A copy committed first refuses this one
-  /// as ``SignedObjectRejection/replayed``.
+  /// Records a checked sign-in against replay in the verifier's replay store. Time passes between check and commit,
+  /// so a sign-in whose serving bindings have all expired since is refused as `binding_expired`, recording nothing, as
+  /// one that has expired, or whose signer has, is. A copy committed first refuses this one as
+  /// ``SignedObjectRejection/replayed``.
   public func commit(_ checked: CheckedGatewaySignIn) throws(GatewaySignInRejection) -> VerifiedGatewaySignIn
   {
     guard checked.checkedBy === instance else { throw .object(.checkedByAnotherVerifier) }
+    if let servesUntil = checked.pending.servesUntil, wholeSeconds(clock.now()) > servesUntil {
+      throw .permissionDenied(.bindingExpired)
+    }
     do {
       _ = try checked.verifier.commit(checked.checked)
     } catch {
       throw .object(error)
     }
     return checked.pending
+  }
+
+  /// ``VerifiedGatewaySignIn/servesUntil`` for `identity`, which holds `node.model.serve` at `now`: as the grant
+  /// evaluator judges a binding, one is live through the second it expires.
+  private static func servesUntil(
+    _ identity: RosterIdentity, in document: RosterDocument, at now: Int64
+  ) -> Int64? {
+    var latest = now
+    for binding in identity.bindings where binding.expires.map({ now <= $0 }) ?? true {
+      guard
+        let role = document.roles.first(where: { $0.name == binding.role }),
+        role.grants.contains(where: { $0.permission == Permission.nodeModelServe.name })
+      else { continue }
+      guard let expires = binding.expires else { return nil }
+      latest = max(latest, expires)
+    }
+    return latest
   }
 
   /// The size, then strict I-JSON.
