@@ -277,8 +277,8 @@ extension DevelopmentFleet {
   }
 
   /// Takes in the requests in `answer`, the JSON `POST /enrollment/requests/pending` answers, other than those the
-  /// ledger holds or keeps a refusal of already, so that each is refused and recorded once; stores the ledger after
-  /// each, whether it was taken in or refused; and answers the refusals, the refusals dropped from the ledger past
+  /// ledger holds or keeps a refusal of already, so that each is refused and recorded once; records each, then stores
+  /// the ledger, whether it was taken in or refused; and answers the refusals, the refusals dropped from the ledger past
   /// `maximumRefusals`, recorded once if any, and every request pending.
   static func receiveRequests(
     fleetDirectory: String, answer: Data, maximumRefusals: Int = EnrollmentAuthority.defaultMaximumRefusals,
@@ -296,7 +296,8 @@ extension DevelopmentFleet {
         let result = Result { () throws(EnrollmentAuthorityError) in
           try restored.authority.receive(envelope, chain: restored.chain)
         }
-        try restored.storeLedger()
+        // The record line goes before the ledger that keeps its outcome: a run stopped between them leaves the
+        // request to be taken in or refused again by the next, which records it again, never a silent loss.
         switch result {
         case .success(let pending):
           try restored.record("request_received", received(pending))
@@ -308,6 +309,7 @@ extension DevelopmentFleet {
           try restored.record("request_refused", line)
           refused.append(RefusedRequest(requestID: requestID, reason: error.reason, tokenGrantID: grantID))
         }
+        try restored.storeLedger()
       }
       let dropped = restored.authority.refusalsDropped
       if dropped > 0 {
