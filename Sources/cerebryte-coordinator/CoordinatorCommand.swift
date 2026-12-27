@@ -348,8 +348,8 @@ struct Serve: AsyncParsableCommand {
     help: """
       Bytes a second the control API's listener holds a connection's waiting answers to, on average from when \
       they began to wait, past the allowance; a connection that falls short is closed. A client that reads its \
-      answers at this rate or above is not closed by it, whether or not it pipelines its requests. From 2048 to \
-      1048576.
+      answers at this rate or above is not closed by it; for one that pipelines its requests, keep this rate times \
+      --write-stall-seconds at least about 300 KB. From 2048 to 1048576.
       """)
   var writeMinBytesPerSecond = ConnectionSettings().writeMinBytesPerSecond
 
