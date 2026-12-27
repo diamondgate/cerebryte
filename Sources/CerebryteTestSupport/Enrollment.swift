@@ -40,12 +40,13 @@ public struct EnrollmentScene: Sendable {
       supersedes: nil)
   }
 
-  /// A token issued under the fleet's genesis roster, and its signed announcement.
-  public func issue(_ grant: EnrollmentGrant = nodeGrant()) throws -> (
+  /// A token issued under `chain`, by default the fleet's genesis roster alone, and its signed announcement.
+  public func issue(_ grant: EnrollmentGrant = nodeGrant(), chain: [VerifiedRoster]? = nil) throws -> (
     bundle: EnrollmentBundle, announcement: Data
   ) {
-    let bundle = try authority.issue(grant, addressHint: "127.0.0.1:23732", chain: [fleet.roster])
-    return (bundle, try authority.announce(bundle.token.id, current: fleet.roster))
+    let chain = chain ?? [fleet.roster]
+    let bundle = try authority.issue(grant, addressHint: "127.0.0.1:23732", chain: chain)
+    return (bundle, try authority.announce(bundle.token.id, current: chain[chain.count - 1]))
   }
 
   /// A device's request under `bundle`, with new throwaway keys, prepared after checking the authority's prekey.
@@ -64,14 +65,16 @@ public struct EnrollmentScene: Sendable {
     return (pending, replyKey)
   }
 
-  /// The authority's response to `pending`, approved as its token granted, with the roster that adds it.
+  /// The authority's response to `pending`, approved under `chain`, by default the fleet's genesis roster alone, as
+  /// its token granted, with the roster that adds it.
   public func approve(
-    _ pending: PendingEnrollment, grant: EnrollmentGrant = nodeGrant()
+    _ pending: PendingEnrollment, grant: EnrollmentGrant = nodeGrant(), chain: [VerifiedRoster]? = nil
   ) throws -> EnrollmentApproval {
-    _ = try authority.receive(pending.envelope.encoded, chain: [fleet.roster])
+    let chain = chain ?? [fleet.roster]
+    _ = try authority.receive(pending.envelope.encoded, chain: chain)
     return try authority.approve(
       pending.requestID, typedWords: pending.fingerprint.typedWords.joined(separator: " "), grant: grant,
-      chain: [fleet.roster])
+      chain: chain)
   }
 }
 

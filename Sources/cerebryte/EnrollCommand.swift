@@ -363,27 +363,34 @@ struct Enroll: Command {
   private func enrolled(
     directory: String, database: Database, in environment: Environment, logger: Logger
   ) throws(Failure) {
-    let (id, version) = try Self.adopted(
+    let (id, version, relay) = try Self.adopted(
       directory: directory, database: database, in: environment, logger: logger)
+    let uses = relay.map(\.rawValue)
     let text =
       global.json
-      ? "{\"identity_id\":\"\(id)\",\"roster_version\":\(version)}"
-      : "Enrolled as \(id), an operator device, at roster version \(version)."
+      ? "{\"identity_id\":\"\(id)\",\"relay\":[\(uses.map { "\"\($0)\"" }.joined(separator: ","))],"
+        + "\"roster_version\":\(version)}"
+      : "Enrolled as \(id), an operator device, at roster version \(version), with relay marks: "
+        + "\(uses.isEmpty ? "none" : uses.joined(separator: ", "))."
     environment.terminal.write(text + "\n", to: .output)
   }
 }
 
 extension Enroll {
-  /// The id the enrollment pinned and the version of the roster it adopted, as the client loads them.
+  /// The id the enrollment pinned, the version of the roster it adopted, and the relay marks that roster gives the
+  /// id, as the client loads them: the bundle carries no mark, so the roster is where the device learns them.
   fileprivate static func adopted(
     directory: String, database: Database, in environment: Environment, logger: Logger
-  ) throws(Failure) -> (id: String, version: UInt64) {
+  ) throws(Failure) -> (id: String, version: UInt64, relay: [RelayUse]) {
     do {
       let identity = try ClientIdentity.load(stateDirectory: directory, database: database)
       let roster = try ClientRoster(
         stateDirectory: directory, database: database, identity: identity, clock: environment.wallClock,
         logger: logger)
-      return (identity.id, roster.held.head.rosterVersion)
+      let head = roster.held.head
+      return (
+        identity.id, head.rosterVersion, head.document.identities.first { $0.id == identity.id }?.relay ?? []
+      )
     } catch {
       throw .local("enrolled, but the client cannot start: \(error)")
     }

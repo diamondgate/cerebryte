@@ -106,6 +106,10 @@ private final class Enrolling: @unchecked Sendable {
     "cerebryte: coordinator: sending to \(address), \(reason)\n"
   }
 
+  /// The line `enroll` ends with once enrolled, under a grant that supersedes no marked identity.
+  static let enrolled =
+    "Enrolled as laptop-5, an operator device, at roster version 2, with relay marks: none."
+
   /// What `enroll` says on standard error before it sends to the address a bundle names by default.
   static let sendingToTheBundlesAddress =
     "cerebryte: coordinator: sending to http://127.0.0.1:23732, the address the bundle names\n"
@@ -116,6 +120,8 @@ private final class Enrolling: @unchecked Sendable {
   let coordinator = EnrollmentCoordinator()
   let grant: EnrollmentGrant
   let bundle: EnrollmentBundle
+  /// The rosters the token is issued and approved under, which the coordinator serves.
+  let chain: [VerifiedRoster]
   /// The client's monotonic clock, which the read of the authority is timed on.
   let monotonic = ManualSleepClock()
   /// Each address a command connected to, with what it had written to standard error by then.
@@ -124,24 +130,33 @@ private final class Enrolling: @unchecked Sendable {
   /// - Parameters:
   ///   - scoped: whether the grant is held to the `routine` tier, below the ceiling.
   ///   - addressHint: the coordinator's address the bundle carries.
-  init(scoped: Bool = true, addressHint: String = "127.0.0.1:23732") throws {
+  ///   - superseding: the identity the grant supersedes, with the relay marks a second roster, naming a relay,
+  ///     gives it before the token is issued.
+  init(
+    scoped: Bool = true, addressHint: String = "127.0.0.1:23732",
+    superseding: (id: String, marks: [RelayUse])? = nil
+  ) throws {
     grant = EnrollmentGrant(
       kind: .operatorDevice, id: Enrolling.id, owner: "operator", deviceClass: "laptop",
       bindings: [
         RoleBinding(
           role: "operator-submit", scope: scoped ? GrantScope(tiers: ["routine"]) : nil, expires: nil)
-      ])
-    fleet = try Fleet(trust: .development)
+      ], supersedes: superseding?.id)
+    let fleet = try Fleet(trust: .development)
+    self.fleet = fleet
+    chain =
+      try [fleet.roster]
+      + (superseding.map { [try fleet.relayRoster(after: fleet.roster, marks: [$0.id: $0.marks])] } ?? [])
     scene = try EnrollmentScene(fleet: fleet)
     parent = try TemporaryDirectory()
-    bundle = try scene.authority.issue(grant, addressHint: addressHint, chain: [fleet.roster])
+    bundle = try scene.authority.issue(grant, addressHint: addressHint, chain: chain)
     let served = (key: scene.authorityKey.rawRepresentation, prekey: scene.prekeyObject)
-    let genesis = fleet.roster.encoded
+    let rosters = chain.map(\.encoded)
     let clock = fleet.clock
     let monotonic = monotonic
     coordinator.state.withLock {
       $0.authority = served
-      $0.rosters = [genesis]
+      $0.rosters = rosters
       $0.clock = clock
       $0.monotonic = monotonic
     }
@@ -228,12 +243,12 @@ private final class Enrolling: @unchecked Sendable {
   func approveWhenReceived() async throws -> [String] {
     while true {
       if let envelope = coordinator.state.withLock({ $0.envelopes.last }) {
-        let pending = try scene.authority.receive(envelope, chain: [fleet.roster])
+        let pending = try scene.authority.receive(envelope, chain: chain)
         let saved = try #require(try EnrollmentFiles(stateDirectory: state).request())
         let words = try PendingEnrollment(restoring: saved).fingerprint
         let approval = try scene.authority.approve(
           pending.requestID, typedWords: words.typedWords.joined(separator: " "), grant: grant,
-          chain: [fleet.roster])
+          chain: chain)
         let roster = approval.roster.encoded
         let response = approval.response
         coordinator.state.withLock {
@@ -270,7 +285,7 @@ func enrollPrintsTheWordsAndLeavesTheClientEnrolled() async throws {
     lines.first?.hasSuffix(" is waiting for approval. Compare these words with the authority's:") == true)
   #expect(lines.contains("  " + words.chunked3.joined(separator: "   ")))
   #expect(lines.contains("If the first six match, type the last six at the authority to approve."))
-  #expect(lines.last == "Enrolled as laptop-5, an operator device, at roster version 2.")
+  #expect(lines.last == Enrolling.enrolled)
   #expect(try enrolling.parent.mode(of: enrolling.state) == 0o700)
   #expect(try NodeKey.storage(in: enrolling.state) == .software)
 
@@ -305,6 +320,29 @@ func enrollPrintsJSONLines() async throws {
   let enrolled = try #require(try JSONSerialization.jsonObject(with: lines[1]) as? [String: Any])
   #expect(enrolled["identity_id"] as? String == Enrolling.id)
   #expect(enrolled["roster_version"] as? Int == 2)
+  #expect(enrolled["relay"] as? [String] == [])
+}
+
+/// The bundle carries no relay mark: `enroll` says the marks the roster it adopts gives the device, here those of
+/// the identity its grant supersedes, as text and as JSON (issue #215).
+@Test(.timeLimit(.minutes(1)))
+func enrollSaysTheRelayMarksTheAdoptedRosterGivesIt() async throws {
+  for json in [false, true] {
+    let enrolling = try Enrolling(superseding: (Fleet.laptop, [.client]))
+    let ran = try await enrolling.runApproving(
+      ["enroll", "--bundle", "-", "--id", Enrolling.id, "--software-key"] + (json ? ["--json"] : []),
+      input: [enrolling.bundle.line])
+    #expect(ran.status == 0)
+    let last = try #require(ran.output.split(separator: "\n").last.map(String.init))
+    if json {
+      let enrolled = try #require(try JSONSerialization.jsonObject(with: Data(last.utf8)) as? [String: Any])
+      #expect(enrolled["relay"] as? [String] == ["client"])
+      #expect(enrolled["roster_version"] as? Int == 3)
+    } else {
+      #expect(
+        last == "Enrolled as laptop-5, an operator device, at roster version 3, with relay marks: client.")
+    }
+  }
 }
 
 /// `enroll` says how far the coordinator's clock is from this Mac's, from its answer to the authority read, on
@@ -335,7 +373,7 @@ func enrollSaysTheClockOffsetAndStopsBeyondItsLimitHavingSentNothing() async thr
       == Enrolling.sendingToTheBundlesAddress
       + "cerebryte: clock_offset: the coordinator's clock is 6000 ms from this one (bound 1 ms, limit "
       + "7000 ms)\n")
-  #expect(ran.output.hasSuffix("Enrolled as laptop-5, an operator device, at roster version 2.\n"))
+  #expect(ran.output.hasSuffix(Enrolling.enrolled + "\n"))
 }
 
 /// `enroll` stops only when the offset is certainly further than its limit: a midpoint past it, from an answer slow
@@ -405,7 +443,7 @@ func enrollMakesTheKeyInTheSecureEnclaveByDefault() async throws {
     input: [enrolling.bundle.line])
   _ = try await approved
   #expect(ran.status == 0)
-  #expect(ran.output.hasSuffix("Enrolled as laptop-5, an operator device, at roster version 2.\n"))
+  #expect(ran.output.hasSuffix(Enrolling.enrolled + "\n"))
   #expect(try NodeKey.storage(in: enrolling.state) == .hardware)
 }
 
@@ -427,7 +465,7 @@ func theBundleComesFromStandardInputOrAnOwnerOnlyFile() async throws {
   let ran = await enrolling.run(["enroll", "--bundle", file, "--id", Enrolling.id, "--software-key"])
   _ = try await approved
   #expect(ran.status == 0)
-  #expect(ran.output.hasSuffix("Enrolled as laptop-5, an operator device, at roster version 2.\n"))
+  #expect(ran.output.hasSuffix(Enrolling.enrolled + "\n"))
   #expect(try enrolling.parent.mode(of: enrolling.state) == 0o700)
 }
 
@@ -581,7 +619,7 @@ func anExplicitCoordinatorWinsOverTheAddressKeptWithTheRequest(kept: String?) as
   let said = "cerebryte: coordinator: sending to http://127.0.0.1:4000, as --coordinator gives\n"
   #expect(resumed.error.hasPrefix(said))
   #expect(enrolling.connections.withLock { $0.map(\.address) } == ["http://127.0.0.1:4000"])
-  #expect(resumed.output.hasSuffix("Enrolled as laptop-5, an operator device, at roster version 2.\n"))
+  #expect(resumed.output.hasSuffix(Enrolling.enrolled + "\n"))
 }
 
 /// The address kept with the request is checked again as `--coordinator` is: one it would refuse stops the
@@ -847,7 +885,7 @@ func aResumedEnrollmentWithNoAddressKeptSendsToTheDefault() async throws {
   #expect(resumed.status == 0)
   #expect(resumed.error.hasPrefix("cerebryte: coordinator: sending to http://127.0.0.1:23732, the default\n"))
   #expect(enrolling.connections.withLock { $0.map(\.address) } == ["http://127.0.0.1:23732"])
-  #expect(resumed.output.hasSuffix("Enrolled as laptop-5, an operator device, at roster version 2.\n"))
+  #expect(resumed.output.hasSuffix(Enrolling.enrolled + "\n"))
 }
 
 extension [String] {

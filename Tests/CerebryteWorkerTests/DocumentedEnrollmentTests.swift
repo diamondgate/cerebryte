@@ -153,7 +153,8 @@ struct ServedFleet {
   try await approve(device, variables)
   #expect(try await client.exitStatus() == 0, "\(client.process.output)")
   #expect(
-    client.process.output.contains("Enrolled as \(device.id), an operator device, at roster version 3."))
+    client.process.output.contains(
+      "Enrolled as \(device.id), an operator device, at roster version 3, with relay marks: none."))
 
   #expect(node.id != device.id)
   for id in [node.id, device.id] {
@@ -229,7 +230,8 @@ struct ServedFleet {
   try await approve(device, variables)
   #expect(try await recovered.exitStatus() == 0, "\(recovered.process.output)")
   #expect(
-    recovered.process.output.contains("Enrolled as \(mistyped.id), an operator device, at roster version 2."))
+    recovered.process.output.contains(
+      "Enrolled as \(mistyped.id), an operator device, at roster version 2, with relay marks: none."))
   try await fleet.coordinator.stop()
 }
 
