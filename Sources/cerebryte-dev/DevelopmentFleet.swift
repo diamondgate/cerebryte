@@ -71,16 +71,41 @@ enum DevelopmentFleet {
   /// Signs `body`, a roster document, as the successor of the signed roster `previous` (none for version 1).
   /// The body is signed exactly as given, once it is strict I-JSON for a roster.
   /// Signs the roster document at `document` as the successor of the signed roster at `previous`, none for version
-  /// 1, into `output`, holding the enrollment lock: approval and status changes write the next roster too.
+  /// 1, into `output`, holding the enrollment lock: approval and status changes write the next roster too. When the
+  /// roster names a relay, also writes its relay admission record at `now`, by
+  /// ``relayAdmissionPath(fleetDirectory:rosterVersion:issuedAt:)``, and answers where; adopting the roster drops the
+  /// record a holder had. Refuses, before writing anything, if either file exists; takes the roster back if the
+  /// record cannot be written.
+  @discardableResult
   static func signRosterFile(
     fleetDirectory: String, document: String, previous: String?, output: String, at now: Int64
-  ) throws {
+  ) throws -> String? {
     try withEnrollmentLock(fleetDirectory: fleetDirectory) {
+      let body = try Data(contentsOf: URL(fileURLWithPath: document))
+      let key = try loadKey(fleetDirectory: fleetDirectory)
       let signed = try signRoster(
-        try Data(contentsOf: URL(fileURLWithPath: document)),
-        previous: try previous.map { try Data(contentsOf: URL(fileURLWithPath: $0)) },
-        key: try loadKey(fleetDirectory: fleetDirectory), at: now)
+        body, previous: try previous.map { try Data(contentsOf: URL(fileURLWithPath: $0)) }, key: key, at: now
+      )
+      let roster = try StrictJSONBody.decode(RosterDocument.self, from: body)
+      let admission = try roster.relay.map { _ in
+        (
+          path: relayAdmissionPath(
+            fleetDirectory: fleetDirectory, rosterVersion: roster.version, issuedAt: now),
+          object: try signRelayAdmission(of: roster, key: key, at: now)
+        )
+      }
+      for path in [output] + [admission?.path].compactMap({ $0 }) where try exists(path) {
+        throw DevelopmentFleetError.exists(path)
+      }
       try writeNew(signed, to: output)
+      guard let admission else { return nil }
+      do {
+        try writeNew(admission.object, to: admission.path)
+      } catch {
+        unlink(output)
+        throw error
+      }
+      return admission.path
     }
   }
 

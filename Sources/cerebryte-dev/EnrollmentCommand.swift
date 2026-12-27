@@ -247,8 +247,10 @@ struct EnrollmentCommand: ParsableCommand {
       discussion: """
         Reads the last six words the device shows from standard input, never from the command line. On a match, \
         writes the next roster, roster-<version>.cbo, its checkpoint, checkpoint-<version>.cbo, and the response, \
-        enrollment-response-<request id>.cbo. Publish them in that order (PUT /roster, PUT /roster/checkpoint, \
-        PUT /enrollment/requests/<request id>/response), or use --send. \
+        enrollment-response-<request id>.cbo, and, when the roster names a relay, its relay admission record, \
+        relay-admission-<version>-<issued at>.cbo. Publish them in that order (PUT /roster, PUT \
+        /roster/checkpoint, PUT /enrollment/requests/<request id>/response, then PUT /relay/admission), or use \
+        --send; a record it could not publish is named with the command that sends it again. \
         \(EnrollmentAuthority.fingerprintAttempts) wrong attempts refuse the request. If a run stops after the \
         approval was decided, run this again for the same request to finish it; it asks for no words then.
         """)
@@ -278,13 +280,25 @@ struct EnrollmentCommand: ParsableCommand {
         Checkpoint: \(approved.checkpoint)
         Response:   \(approved.response)
         """)
+      if let record = approved.relayAdmission { print("Relay admission: \(record)") }
       guard let coordinator = try sending.target() else { return }
+      try await Self.publish(approved, to: coordinator)
+    }
+
+    /// Publishes what `approved` wrote, in order: the roster, its checkpoint, the response, then the roster's relay
+    /// admission record, if any, last, so that a record refused leaves the device's enrollment whole.
+    static func publish(_ approved: DevelopmentFleet.Approved, to coordinator: LoopbackCoordinator)
+      async throws
+    {
       for (path, endpoint) in [
         (approved.roster, "/roster"), (approved.checkpoint, "/roster/checkpoint"),
-        (approved.response, "/enrollment/requests/\(requestID.uuidString.lowercased())/response"),
+        (approved.response, "/enrollment/requests/\(approved.requestID.uuidString.lowercased())/response"),
       ] {
-        try await publish(try Data(contentsOf: URL(fileURLWithPath: path)), to: endpoint, at: coordinator)
+        try await cerebryte_dev.publish(
+          try Data(contentsOf: URL(fileURLWithPath: path)), to: endpoint, at: coordinator)
       }
+      guard let record = approved.relayAdmission else { return }
+      try await coordinator.publishRelayAdmission(writtenAt: record)
     }
   }
 

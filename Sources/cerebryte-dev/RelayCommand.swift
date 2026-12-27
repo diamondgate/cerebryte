@@ -67,6 +67,20 @@ extension LoopbackCoordinator {
     guard (200..<300).contains(answer.status) else { throw ExitCode.failure }
   }
 
+  /// Publishes the record written at `path`, after the roster it is of, as ``publishRelayAdmission(_:sleep:)`` does.
+  /// A record not published is said on standard error, with the command that sends the same file again.
+  func publishRelayAdmission(
+    writtenAt path: String, sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+  ) async throws {
+    do {
+      try await publishRelayAdmission(try Data(contentsOf: URL(fileURLWithPath: path)), sleep: sleep)
+    } catch {
+      printNote("The roster is published but its relay admission record is not. Send the same record again:")
+      printNote(resendCommand(forRelayAdmissionAt: path))
+      throw error
+    }
+  }
+
   /// The command that publishes the record at `path` to this coordinator again, the same bytes, as the getting-started
   /// guide publishes a roster.
   func resendCommand(forRelayAdmissionAt path: String) -> String {

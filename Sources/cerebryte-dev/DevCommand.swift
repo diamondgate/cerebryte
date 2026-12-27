@@ -123,15 +123,7 @@ struct FleetCommand: ParsableCommand {
         }
       }
       guard let record = change.relayAdmission else { return }
-      do {
-        try await coordinator.publishRelayAdmission(
-          try Data(contentsOf: URL(fileURLWithPath: record)), sleep: sleep)
-      } catch {
-        printNote(
-          "The roster is published but its relay admission record is not. Send the same record again:")
-        printNote(coordinator.resendCommand(forRelayAdmissionAt: record))
-        throw error
-      }
+      try await coordinator.publishRelayAdmission(writtenAt: record, sleep: sleep)
     }
   }
 
@@ -178,7 +170,12 @@ struct RosterCommand: ParsableCommand {
 
   struct Sign: ParsableCommand {
     static let configuration = CommandConfiguration(
-      abstract: "Sign a roster document, exactly as written, as the successor of a signed roster.")
+      abstract: "Sign a roster document, exactly as written, as the successor of a signed roster.",
+      discussion: """
+        When the roster names a relay, also writes its relay admission record, \
+        relay-admission-<version>-<issued at>.cbo, in the fleet directory: publish it with PUT /relay/admission \
+        after the roster and its checkpoint. Writes nothing if either file exists.
+        """)
 
     @OptionGroup var fleet: FleetDirectoryOption
 
@@ -192,10 +189,11 @@ struct RosterCommand: ParsableCommand {
     var output: String
 
     func run() throws {
-      try DevelopmentFleet.signRosterFile(
+      let record = try DevelopmentFleet.signRosterFile(
         fleetDirectory: fleet.dir, document: document, previous: previous, output: output,
         at: wholeSeconds(SystemWallClock().now()))
       print("Signed roster: \(output)")
+      if let record { print("Relay admission: \(record)") }
     }
   }
 }

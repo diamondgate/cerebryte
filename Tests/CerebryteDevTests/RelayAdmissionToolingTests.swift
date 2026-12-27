@@ -1,3 +1,4 @@
+import CerebryteEnrollment
 import CerebryteProtocol
 import CerebryteTestSupport
 import Foundation
@@ -10,12 +11,15 @@ private let relayID = "5e4f3021120300ffeeddccbbaa998877"
 
 /// A development fleet from `fleet init` whose roster 2 adds worker nodes and names a relay, with these relay marks,
 /// unless told not to, when it has neither: `mac-b` and `mac-a`, active and marked, listed out of order; `mac-c`,
-/// marked but suspended; `mac-d`, marked and expiring 100 s after the start; and `mac-e`, active and unmarked.
+/// marked but suspended; `mac-d`, marked and expiring 100 s after the start; and `mac-e`, active and unmarked. Roster 2
+/// is signed at the start, with its relay admission record when it names a relay.
 private struct RelayFleet {
   let root: TemporaryDirectory
   let state: TemporaryDirectory
   let directory: String
   let keys: [String: SoftwareCompositeSigningKey]
+  /// The relay admission record `roster sign` wrote with roster 2.
+  let rosterRecord: String?
 
   init(namingARelay: Bool = true) throws {
     root = try TemporaryDirectory()
@@ -49,7 +53,7 @@ private struct RelayFleet {
     }
     self.keys = keys
     try DevelopmentFleet.encoded(next).write(to: URL(fileURLWithPath: "\(directory)/roster-2.json"))
-    try DevelopmentFleet.signRosterFile(
+    rosterRecord = try DevelopmentFleet.signRosterFile(
       fleetDirectory: directory, document: "\(directory)/roster-2.json",
       previous: "\(directory)/roster-1.cbo",
       output: "\(directory)/roster-2.cbo", at: Fleet.start)
@@ -64,9 +68,11 @@ private struct RelayFleet {
     RelayAdmission.Entry(id: id, identityKey: try #require(keys[id]).publicKey.rawRepresentation, uses: uses)
   }
 
-  /// The relay admission records in the fleet directory, by name.
+  /// The relay admission records in the fleet directory, by path, but the one written with roster 2.
   func records() throws -> [String] {
-    try FileManager.default.contentsOfDirectory(atPath: directory).filter { $0.hasPrefix("relay-admission-") }
+    try FileManager.default.contentsOfDirectory(atPath: directory).map(file).filter {
+      $0.hasPrefix(file("relay-admission-")) && $0 != rosterRecord
+    }
   }
 
   /// Verifies `record` as a holder of the newest roster in the fleet directory would, at `now`, and records it.
@@ -173,7 +179,7 @@ private struct RelayFleet {
     }
   }
   #expect(try fleet.records().isEmpty)
-  for (offset, lifetime) in [(0, 1), (1, 86_400)] as [(Int64, Int64)] {
+  for (offset, lifetime) in [(1, 1), (2, 86_400)] as [(Int64, Int64)] {
     let signed = try DevelopmentFleet.signRelayAdmissionFile(
       fleetDirectory: fleet.directory, roster: nil, output: nil, lifetime: lifetime, at: Fleet.start + offset)
     #expect(try SignedObject(parsing: signed.object).header.expiresAt == Fleet.start + offset + lifetime)
@@ -186,7 +192,7 @@ private struct RelayFleet {
 @Test(.timeLimit(.minutes(1))) func aRecordRefusedBusyIsSentAgainAsTheSameBytes() async throws {
   let fleet = try RelayFleet()
   let signed = try DevelopmentFleet.signRelayAdmissionFile(
-    fleetDirectory: fleet.directory, roster: nil, output: nil, lifetime: 3600, at: Fleet.start)
+    fleetDirectory: fleet.directory, roster: nil, output: nil, lifetime: 3600, at: Fleet.start + 1)
   let coordinator = try ScriptedCoordinator.at(
     port: 9201, refusing: [LoopbackCoordinator.relayAdmissionEndpoint: [(503, "verification_busy")]])
   let slept = Mutex<[Duration]>([])
@@ -287,6 +293,129 @@ private struct RelayFleet {
   #expect(
     refusing.resendCommand(forRelayAdmissionAt: "/fleet/it's.cbo").contains(
       #"--data-binary @'/fleet/it'\''s.cbo' "#))
+}
+
+/// `roster sign` writes a roster naming a relay with its record, issued as it is signed; a roster naming none has
+/// none. Either file there already writes nothing.
+@Test(.timeLimit(.minutes(1))) func aSignedRosterNamingARelayComesWithItsRecord() throws {
+  let fleet = try RelayFleet()
+  let record = try #require(fleet.rosterRecord)
+  #expect(record == fleet.file("relay-admission-2-\(Fleet.start).cbo"))
+  #expect(
+    try fleet.verify(try fleet.read(record), at: Fleet.start).identities == [
+      try fleet.entry("mac-a", [.route, .push]), try fleet.entry("mac-b", [.route]),
+      try fleet.entry("mac-d", [.route]),
+    ])
+  #expect(try RelayFleet(namingARelay: false).rosterRecord == nil)
+
+  let latest = try DevelopmentFleet.latestRoster(in: fleet.directory)
+  var next = latest.document
+  next.version = 3
+  next.previousHash = latest.contentHash
+  try DevelopmentFleet.encoded(next).write(to: URL(fileURLWithPath: fleet.file("roster-3.json")))
+  let taken = fleet.file("relay-admission-3-\(Fleet.start + 1).cbo")
+  try Data("taken".utf8).write(to: URL(fileURLWithPath: taken))
+  #expect(throws: DevelopmentFleetError.exists(taken)) {
+    try DevelopmentFleet.signRosterFile(
+      fleetDirectory: fleet.directory, document: fleet.file("roster-3.json"),
+      previous: fleet.file("roster-2.cbo"), output: fleet.file("roster-3.cbo"), at: Fleet.start + 1)
+  }
+  #expect(!FileManager.default.fileExists(atPath: fleet.file("roster-3.cbo")))
+  #expect(try fleet.read(taken) == Data("taken".utf8))
+}
+
+/// An approval into a roster naming a relay writes the roster's record with it, and `--send` publishes it last,
+/// after the roster, its checkpoint and the response, each the bytes written; a roster naming none has none.
+@Test(.timeLimit(.minutes(1))) func anApprovalIntoARelayRosterPublishesItsRecordLast() async throws {
+  let fleet = try RelayFleet()
+  let clock = ManualClock(Fleet.start + 10)
+  let approved = try enrollNode(
+    "mac-f", key: try SoftwareCompositeSigningKey(), fleetDirectory: fleet.directory, clock: clock)
+  let record = try #require(approved.relayAdmission)
+  #expect(record == fleet.file("relay-admission-3-\(Fleet.start + 10).cbo"))
+  let verified = try fleet.verify(try fleet.read(record), at: Fleet.start + 10)
+  #expect(verified.rosterVersion == 3)
+  #expect(
+    verified.identities == [
+      try fleet.entry("mac-a", [.route, .push]), try fleet.entry("mac-b", [.route]),
+      try fleet.entry("mac-d", [.route]),
+    ])
+  try await EnrollmentCommand.Approve.publish(
+    approved, to: try ScriptedCoordinator.at(port: 9207, refusing: [:]))
+  let seen = ScriptedCoordinator.seen(port: 9207)
+  #expect(
+    seen.map(\.line) == [
+      "PUT /roster", "PUT /roster/checkpoint",
+      "PUT /enrollment/requests/\(approved.requestID.uuidString.lowercased())/response",
+      "PUT /relay/admission",
+    ])
+  #expect(
+    seen.map(\.body) == [
+      try fleet.read(approved.roster), try fleet.read(approved.checkpoint), try fleet.read(approved.response),
+      try fleet.read(record),
+    ])
+
+  let plain = try RelayFleet(namingARelay: false)
+  let unrelayed = try enrollNode(
+    "mac-f", key: try SoftwareCompositeSigningKey(), fleetDirectory: plain.directory, clock: clock)
+  #expect(unrelayed.relayAdmission == nil)
+  #expect(try plain.records().isEmpty)
+}
+
+/// An approval keeps its record with the rest of what it decided: one stopped before the record is written writes it,
+/// as decided, when it is finished. A file in the record's place refuses the approval before anything is kept.
+@Test(.timeLimit(.minutes(1))) func anInterruptedApprovalWritesTheRecordItDecided() throws {
+  let fleet = try RelayFleet()
+  let clock = ManualClock(Fleet.start + 10)
+  let taken = fleet.file("relay-admission-3-\(Fleet.start + 10).cbo")
+  try Data("taken".utf8).write(to: URL(fileURLWithPath: taken))
+  let refused = try pendingDevice("mac-f", in: fleet, clock: clock)
+  #expect(throws: DevelopmentFleetError.exists(taken)) {
+    try DevelopmentFleet.withAuthority(fleetDirectory: fleet.directory, clock: clock) {
+      try DevelopmentFleet.recordApproval($0, requestID: refused.requestID, typedWords: refused.words)
+    }
+  }
+  #expect(!FileManager.default.fileExists(atPath: fleet.file(DevelopmentFleet.approvalFileName)))
+  #expect(!FileManager.default.fileExists(atPath: fleet.file("roster-3.cbo")))
+  try FileManager.default.removeItem(atPath: taken)
+
+  let decided = try DevelopmentFleet.withAuthority(fleetDirectory: fleet.directory, clock: clock) {
+    try DevelopmentFleet.recordApproval($0, requestID: refused.requestID, typedWords: refused.words)
+  }
+  let record = try #require(decided.relayAdmission)
+  #expect(record.issuedAt == Fleet.start + 10)
+  let steps = DevelopmentFleet.approvalSteps(decided, in: fleet.directory, resumed: false)
+  #expect(steps.count == 7)
+  for step in steps.prefix(2) { try step() }
+  let finished = try DevelopmentFleet.approve(
+    fleetDirectory: fleet.directory, requestID: refused.requestID, typedWords: { throw WordsAsked() },
+    clock: clock)
+  #expect(finished.resumed)
+  #expect(try fleet.read(try #require(finished.relayAdmission)) == record.object)
+  _ = try fleet.verify(record.object, at: Fleet.start + 10)
+}
+
+private struct WordsAsked: Error {}
+
+/// A node's request under a new token, taken in by the authority of `fleet` and pending: its id and the words that
+/// approve it.
+private func pendingDevice(
+  _ id: String, in fleet: RelayFleet, clock: ManualClock
+) throws -> (requestID: UUID, words: String) {
+  let grant = EnrollmentGrant(
+    kind: .node, id: id, owner: "operator", deviceClass: "mac", labels: ["macos"],
+    bindings: [RoleBinding(role: "worker", scope: nil, expires: nil)],
+    capacityCaps: CapacityCaps(memoryBytes: 32 << 30, cpuMillis: 8_000))
+  let issued = try DevelopmentFleet.issueToken(
+    fleetDirectory: fleet.directory, grant: grant, addressHint: "http://127.0.0.1:23732", clock: clock)
+  let device = try deviceRequest(
+    issued, id: id, key: try SoftwareCompositeSigningKey(), fleetDirectory: fleet.directory, clock: clock)
+  _ = try DevelopmentFleet.receiveRequests(
+    fleetDirectory: fleet.directory,
+    answer: try JSONSerialization.data(withJSONObject: [
+      "requests": [device.pending.envelope.encoded.base64EncodedString()]
+    ]), clock: clock)
+  return (device.pending.requestID, device.pending.fingerprint.typedWords.joined(separator: " "))
 }
 
 /// A coordinator stub for one test, told apart by the port in its address: it answers each path's scripted refusals
