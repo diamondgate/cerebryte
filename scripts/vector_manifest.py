@@ -4,16 +4,29 @@
 The session vectors' generator draws fresh keys and signatures each time it writes, so adding cases rewrites every
 object. This compares the file in the working tree with the one at `--base` and passes only when every case of the
 base is still there, at the same index, with the same name, side, steps (object names and expectations) and every
-other member unchanged, and the only other cases come after the last of them; the file's settings that name no key
-and its top-level and handshake members are the same; its seeds and development key are present; the handshake's
-hashes, session id and `info` strings are what its objects give; and every object of the base is still there and
-reads the same once what each generation draws is set aside. For a signed object that is its header but the unique
-id, and its body with each value of the members in DRAWN read by its spelling alone: for a string, its length, its
-alphabet, its `=` padding, where its whitespace is and the unused low bits of its last character. For a frame it is
-its header, whether it names the handshake's session, and its length. A base object in ALLOWED_CHANGES may read
-otherwise, which is reported.
+other member unchanged, but that a step may gain the `plaintext_sha256` it lacked, which is reported, and the only
+other cases come after the last of them; the file's settings that name no key and its top-level and handshake
+members are the same; its seeds and development key are present; the handshake's hashes, session id and `info`
+strings are what its objects give; and every object of the base is still there and reads the same once what each
+generation draws is set aside. For a signed object that is its header but the unique id, and its body with each
+value of the members in DRAWN read by its spelling alone: for a string, its length, its alphabet, its `=` padding,
+where its whitespace is and the unused low bits of its last character. For a frame it is its header, whether it
+names the handshake's session, and its length. A base object in ALLOWED_CHANGES may read otherwise, which is
+reported.
 
-It verifies no signature and opens no frame: the Swift vector tests check those.
+What it does not cover:
+- Signatures, body digests and salts: it verifies none. The Swift vector tests do.
+- What frames seal: it opens no frame. Each step of a `requests` or `responses` case whose frame opens there holds
+  the digest of the frame's plaintext, which the Swift vector tests check against the frame and this checks is
+  unchanged, so a frame given in place of another there fails one or the other. The frames of `finish` cases, whose
+  plaintexts hold signed objects drawn afresh, and frames that do not open where they are given have no digest: they
+  are read by their header, session and length alone, so two of them alike in those and expected alike can trade
+  places unnoticed by every check, as `close-forged` and `request-retyped-as-close` can.
+- The bytes a drawn value holds: one replaced by other bytes of the same spelling reads the same, whether a key, an
+  encapsulation or a hash, and whether valid or not.
+- The content of an object that is neither a signed object nor a frame, of which it reads the length alone, or that
+  is not base64.
+- The description: whether it changed is reported, not checked.
 
 Usage:
   scripts/vector_manifest.py --base <revision> spec/vectors/session.json
@@ -44,6 +57,8 @@ DRAWN = ("public_key", "encapsulation", "hello_hash", "transcript_hash", "previo
 DRAWN_VALUE = re.compile(rb'"(' + b"|".join(name.encode() for name in DRAWN) + rb')"(\s*:\s*)"([^"]*)"')
 BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 DIGITS = {character: value for value, character in enumerate(BASE64 + "+/")} | {"-": 62, "_": 63}
+# The step member holding the digest of a frame's plaintext, which the Swift vector tests check.
+DIGEST = "plaintext_sha256"
 # Base objects whose decoded content may differ from the base's, each with why. Every entry hides a change from this
 # check, so keep it empty.
 ALLOWED_CHANGES = {}
@@ -259,6 +274,22 @@ def derive(file):
     return derived
 
 
+def without_gained_digests(old, now):
+    """`now`, a case, without the plaintext digest of each step whose step at the same index of `old` has none, and
+    how many it dropped: a step may gain a digest, which the Swift vector tests check, but not lose or change one."""
+    if not isinstance(now, dict) or not isinstance(now.get("steps"), list):
+        return now, 0
+    base_steps = old.get("steps") if isinstance(old, dict) and isinstance(old.get("steps"), list) else []
+    steps, gained = [], 0
+    for index, step in enumerate(now["steps"]):
+        base = base_steps[index] if index < len(base_steps) and isinstance(base_steps[index], dict) else {}
+        if isinstance(step, dict) and DIGEST in step and DIGEST not in base:
+            step = {key: value for key, value in step.items() if key != DIGEST}
+            gained += 1
+        steps.append(step)
+    return {**now, "steps": steps}, gained
+
+
 def manifest(case):
     """A case's name, side and each step's object and expectation."""
     return {
@@ -282,8 +313,10 @@ def compare(base, new):
     check(len(new_cases) >= len(base_cases), f"cases: {len(base_cases)} at the base, {len(new_cases)} now")
     unchanged_manifests = 0
     identical = 0
+    digests_gained = 0
     for index, old in enumerate(base_cases):
-        now = new_cases[index] if index < len(new_cases) else None
+        now, gained = without_gained_digests(old, new_cases[index] if index < len(new_cases) else None)
+        digests_gained += gained
         if now is not None and manifest(now) == manifest(old):
             unchanged_manifests += 1
         else:
@@ -300,6 +333,8 @@ def compare(base, new):
         "object and expectation",
     )
     check(identical == len(base_cases), f"{identical} of {len(base_cases)} base cases are identical in every member")
+    lines.append(
+        f"info {digests_gained} steps of base cases gained {DIGEST}, which the Swift vector tests check")
 
     check(set(base) == set(new), "top-level members unchanged" + (
         "" if set(base) == set(new)

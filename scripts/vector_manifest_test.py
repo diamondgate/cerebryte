@@ -366,6 +366,24 @@ class ManifestTests(unittest.TestCase):
         self.assertNotEqual(read(b"AQ=="), read(b"AQ"))
         self.assertNotIn("AQ", read(b"AQ=="))
 
+    def test_a_base_step_gaining_a_plaintext_digest_passes(self):
+        new = regenerated()
+        new["cases"][3]["steps"][0]["plaintext_sha256"] = "ab" * 32
+        passed, lines = vector_manifest.compare(BASE, new)
+        self.assertTrue(passed, lines)
+        self.assertIn("info 1 steps of base cases gained plaintext_sha256, which the Swift vector tests check", lines)
+
+    def test_a_changed_or_dropped_plaintext_digest_fails(self):
+        base = generated(1)
+        base["cases"][3]["steps"][0]["plaintext_sha256"] = "ab" * 32
+        for value in ("cd" * 32, None):
+            new = regenerated()
+            if value:
+                new["cases"][3]["steps"][0]["plaintext_sha256"] = value
+            passed, lines = vector_manifest.compare(base, new)
+            self.assertFalse(passed, value)
+            self.assertIn("FAIL case 3 'request': members changed: steps", lines)
+
     def test_the_output_says_what_the_swift_tests_check(self):
         _, lines = vector_manifest.compare(BASE, regenerated())
         self.assertIn(
@@ -409,6 +427,19 @@ class FileProbeTests(unittest.TestCase):
             passed, lines = self.swapped(name, other)
             self.assertFalse(passed, name)
             self.assertTrue(any(line.startswith(f"FAIL object {name} reads as at the base: body.") for line in lines))
+
+    def test_a_frame_swapped_with_its_plaintext_digest_fails(self):
+        for name, other in (
+                ("response-status-99", "response-status-600"), ("request-method-lowercase", "request-path-with-space")):
+            def swap(new):
+                steps = {case["name"]: case["steps"] for case in new["cases"]}
+                new["objects"][name] = new["objects"][other]
+                steps[name][0]["plaintext_sha256"] = steps[other][0]["plaintext_sha256"]
+
+            passed, lines = self.probe(swap)
+            self.assertFalse(passed, name)
+            self.assertTrue(any(line.startswith("FAIL case ") and line.endswith(f"{name!r}: members changed: steps")
+                                for line in lines), lines)
 
     def test_an_altered_session_id_fails(self):
         def alter(new):

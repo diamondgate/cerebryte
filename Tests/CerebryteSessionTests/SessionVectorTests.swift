@@ -21,6 +21,23 @@ import Testing
   #expect(mismatches.isEmpty, "\(mismatches)")
 }
 
+/// A frame given in place of another that the library refuses alike is caught by its plaintext's digest, as is a
+/// frame that opens given in place of one that does not, or one that does not in place of one that does.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    ("response-status-99", "response-status-600"), ("request-method-lowercase", "request-path-with-space"),
+    ("request-truncated", "request-not-whole-buckets"), ("request-not-whole-buckets", "request-truncated"),
+  ])
+func aFrameInPlaceOfAnotherFailsItsPlaintextDigest(name: String, other: String) throws {
+  var file = try SessionVectorFile.load(SessionVectorFile.name)
+  file.objects[name] = file.objects[other]
+  #expect(try file.mismatches().isEmpty)
+  let mismatches = try file.decodedIndependently()
+  // Each object is its own case's, named alike.
+  #expect(mismatches == ["\(name) \(name): plaintext digest"], "\(mismatches)")
+}
+
 /// The contexts' `info` and the transcript hash are deterministic, so the library's are compared byte for byte.
 @Test(.timeLimit(.minutes(1))) func theLibraryBindsTheContextsAsTheVectorsDo() throws {
   let file = try SessionVectorFile.load(SessionVectorFile.name)
@@ -235,6 +252,9 @@ struct SessionVectorStep: Codable, Equatable {
   var response: VectorResponse?
   /// The maximum age an accepted accept states, as the initiator reads it; absent when it states none.
   var maximumAgeSeconds: Int64?
+  /// For a step of a `requests` or `responses` case whose frame opens in that side's context at the frame's counter,
+  /// whatever the step expects, the SHA-256 of the frame's plaintext, padding included, in hex; absent for any other.
+  var plaintextSHA256: String?
 
   init(
     _ object: String, _ expect: String, message: String? = nil, request: VectorRequest? = nil,
@@ -251,6 +271,7 @@ struct SessionVectorStep: Codable, Equatable {
   enum CodingKeys: String, CodingKey {
     case object, expect, message, request, response
     case maximumAgeSeconds = "max_age_seconds"
+    case plaintextSHA256 = "plaintext_sha256"
   }
 }
 
@@ -342,7 +363,11 @@ extension SessionVectorFile {
       let roster = try parties[vectorCase.roster] ?? roster(adding: vectorCase.roster)
       parties[vectorCase.roster] = roster
       let outcomes = try results(of: vectorCase, under: roster)
-      for (index, (step, result)) in zip(vectorCase.steps, outcomes).enumerated() where step != result {
+      for (index, (step, result)) in zip(vectorCase.steps, outcomes).enumerated() {
+        // The library gives no plaintext: the second decoder checks the digest.
+        var expected = step
+        expected.plaintextSHA256 = nil
+        guard expected != result else { continue }
         found.append("\(vectorCase.name) step \(index): expected \(step.expect), got \(result.expect)")
       }
     }
@@ -497,7 +522,8 @@ extension SessionFrameError {
 
 /// Reads the vectors from docs/spec/session.md alone: it parses frames, builds `info`, opens the contexts with
 /// HPKE and unpads and parses messages by itself, using none of the library's session code. Signed objects are
-/// checked with the signed-object verifier.
+/// checked with the signed-object verifier. It also opens the frame of every step of the `requests` and `responses`
+/// cases, whatever the step expects, and checks its plaintext's digest.
 extension SessionVectorFile {
   func decodedIndependently() throws -> [String] {
     let parties = try roster()
@@ -572,6 +598,8 @@ extension SessionVectorFile {
     var r2i = try HPKE.Recipient(
       privateKey: ki, ciphersuite: suite, info: r2iInfo,
       encapsulatedKey: base64Field(acceptBody, "encapsulation") ?? Data())
+    // Each context as it is before the frame of each counter in its direction.
+    var contexts: [Bool: [UInt32: HPKE.Recipient]] = [:]
     // The requests follow the finish in their direction; the responses are the first frames in theirs.
     for (name, byInitiator) in [("requests", true), ("responses", false)] {
       guard let vectorCase = cases.first(where: { $0.name == name }) else {
@@ -582,6 +610,7 @@ extension SessionVectorFile {
         guard let frame = RawFrame(try object(step.object)), frame.sessionID == sessionID,
           frame.counter == counter
         else { return found + ["\(name) \(step.object): header"] }
+        contexts[byInitiator, default: [:]][counter] = byInitiator ? i2r : r2i
         let opened: Data
         if byInitiator {
           opened = try i2r.open(frame.ciphertext, authenticating: frame.header)
@@ -602,6 +631,22 @@ extension SessionVectorFile {
           }
         default: found.append("\(name) \(step.object): unexpected \(step.expect)")
         }
+      }
+    }
+    // A frame that opens there gives its plaintext's digest and no other does, so a frame put in place of another
+    // shows even where both are refused alike.
+    for vectorCase in cases where [.requests, .responses].contains(vectorCase.side) {
+      let byInitiator = vectorCase.side == .requests
+      for step in vectorCase.steps {
+        let plaintext = RawFrame(try object(step.object)).flatMap { frame -> Data? in
+          guard frame.sessionID == sessionID, var context = contexts[byInitiator]?[frame.counter] else {
+            return nil
+          }
+          return try? context.open(frame.ciphertext, authenticating: frame.header)
+        }
+        expect(
+          plaintext.map { Data(SHA256.hash(data: $0)).hex } == step.plaintextSHA256,
+          "\(vectorCase.name) \(step.object): plaintext digest")
       }
     }
     return found
@@ -786,23 +831,27 @@ struct SessionVectorGenerator {
     guard let responderClose = responderChannel.close(), let initiatorClose = initiatorSession.close() else {
       throw VectorError(description: "close")
     }
+    /// The plaintext of each frame sealed in the handshake's session, by the side whose cases are given it.
+    var plaintexts: [SessionVectorCase.Side: [Data: Data]] = [:]
 
     /// A frame of `type` at the first request's counter whose plaintext is `plaintext` exactly.
     func crafted(_ plaintext: Data, type: FrameType = .request) throws -> Data {
-      try sealed(plaintext, type: type, counter: 1, from: beforeFirstRequest)
+      try sealed(plaintext, type: type, counter: 1, from: beforeFirstRequest, for: .requests)
     }
     /// A response frame at the first response's counter whose plaintext is `plaintext` exactly.
     func craftedResponse(_ plaintext: Data) throws -> Data {
-      try sealed(plaintext, type: .response, counter: 0, from: beforeFirstResponse)
+      try sealed(plaintext, type: .response, counter: 0, from: beforeFirstResponse, for: .responses)
     }
-    func sealed(_ plaintext: Data, type: FrameType, counter: UInt32, from start: SessionChannel) throws
-      -> Data
-    {
+    func sealed(
+      _ plaintext: Data, type: FrameType, counter: UInt32, from start: SessionChannel,
+      for side: SessionVectorCase.Side
+    ) throws -> Data {
       var channel = start
       let header = FrameHeader(type: type, sessionID: channel.sessionID, counter: counter)
       var writer = ByteWriter()
       writer.append(header.encoded)
       writer.appendLong(try channel.sender.seal(plaintext, authenticating: header.encoded))
+      plaintexts[side, default: [:]][writer.bytes] = plaintext
       return writer.bytes
     }
     func flippedLast(_ frame: Data) -> Data { with(frame, byte: frame.count - 1, frame[frame.count - 1] ^ 1) }
@@ -819,6 +868,19 @@ struct SessionVectorGenerator {
     let encodedRequests = try Self.requests.map { request in
       guard let encoded = request.encoded else { throw VectorError(description: "request") }
       return encoded
+    }
+    let encodedResponses = try Self.responses.map { response in
+      guard let encoded = response.encoded else { throw VectorError(description: "response") }
+      return encoded
+    }
+    for (side, frames, payloads) in [
+      (SessionVectorCase.Side.requests, requestFrames + [initiatorClose], encodedRequests + [Data()]),
+      (.responses, responseFrames + [responderClose], encodedResponses + [Data()]),
+    ] {
+      for (frame, payload) in zip(frames, payloads) {
+        guard let padded = SealedBox.padded(payload) else { throw VectorError(description: "padding") }
+        plaintexts[side, default: [:]][frame] = padded
+      }
     }
     guard let paddedFirst = SealedBox.padded(encodedRequests[0]),
       let paddedGarbage = SealedBox.padded(Data([0xFF])),
@@ -1086,6 +1148,16 @@ struct SessionVectorGenerator {
         ]),
     ]
     cases += try routedCases(add, hello: helloName, initiator: initiator, pending: pending)
+    // Each step of a requests or responses case whose frame was sealed for that side gives its plaintext's digest.
+    for (index, vectorCase) in cases.enumerated() {
+      guard let sealedForSide = plaintexts[vectorCase.side] else { continue }
+      for (stepIndex, step) in vectorCase.steps.enumerated() {
+        let frame = objects[step.object].flatMap { Data(base64Encoded: $0) }
+        cases[index].steps[stepIndex].plaintextSHA256 = frame.flatMap { sealedForSide[$0] }.map {
+          Data(SHA256.hash(data: $0)).hex
+        }
+      }
+    }
     guard duplicates.isEmpty else { throw VectorError(description: "objects named twice: \(duplicates)") }
 
     return SessionVectorFile(
@@ -1103,6 +1175,9 @@ struct SessionVectorGenerator {
         "Expect accepted, opened (with the message's encoding in hex), closed, ended when the session had already",
         "ended, or a refusal reason. An accepted accept step that has max_age_seconds is the maximum age the accept",
         "states, which the initiator reads; one without it states none.",
+        "A step of a request or response case whose frame opens in that side's context at the frame's counter,",
+        "whatever the step expects, has plaintext_sha256, the SHA-256 of the frame's plaintext, padding included, in",
+        "hex; no other step has it.",
         "A case's service, coordinator when absent, is the one its steps are checked for: model gives the hello and",
         "the finish the responder's roster id as their audience, and has the initiator require node.model.serve of",
         "the accept's signer instead of node.route. A hello case's responder, when given, is the roster id of the",

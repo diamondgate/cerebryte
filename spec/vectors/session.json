@@ -581,6 +581,7 @@
           "expect" : "opened",
           "message" : "034745540000001a2f6a6f62733f73746174653d717565756564266c696d69743d350000000000",
           "object" : "request-1",
+          "plaintext_sha256" : "40e155654a586d74ea48aa2091805b523b8ee82b334f2e41e4f13c582ee5310c",
           "request" : {
             "body" : "",
             "method" : "GET",
@@ -591,6 +592,7 @@
           "expect" : "opened",
           "message" : "04504f5354000000312f6a6f62732f30623565336331612d366632642d346338652d396134372d3164326233633464356536662f63616e63656c276170706c69636174696f6e2f766e642e6365726562727974652e7369676e65642d6f626a6563740000044ca5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
           "object" : "request-2",
+          "plaintext_sha256" : "1da14a57c489a6670133038d1f3f5c2ed2435d9886133d5f958085064ad7faa4",
           "request" : {
             "body" : "paWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaU=",
             "content_type" : "application/vnd.cerebryte.signed-object",
@@ -600,7 +602,8 @@
         },
         {
           "expect" : "closed",
-          "object" : "close-by-initiator"
+          "object" : "close-by-initiator",
+          "plaintext_sha256" : "5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef"
         }
       ]
     },
@@ -613,6 +616,7 @@
           "expect" : "opened",
           "message" : "034745540000001a2f6a6f62733f73746174653d717565756564266c696d69743d350000000000",
           "object" : "request-1",
+          "plaintext_sha256" : "40e155654a586d74ea48aa2091805b523b8ee82b334f2e41e4f13c582ee5310c",
           "request" : {
             "body" : "",
             "method" : "GET",
@@ -621,12 +625,14 @@
         },
         {
           "expect" : "counter_out_of_order",
-          "object" : "request-1"
+          "object" : "request-1",
+          "plaintext_sha256" : "40e155654a586d74ea48aa2091805b523b8ee82b334f2e41e4f13c582ee5310c"
         },
         {
           "expect" : "opened",
           "message" : "04504f5354000000312f6a6f62732f30623565336331612d366632642d346338652d396134372d3164326233633464356536662f63616e63656c276170706c69636174696f6e2f766e642e6365726562727974652e7369676e65642d6f626a6563740000044ca5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
           "object" : "request-2",
+          "plaintext_sha256" : "1da14a57c489a6670133038d1f3f5c2ed2435d9886133d5f958085064ad7faa4",
           "request" : {
             "body" : "paWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaU=",
             "content_type" : "application/vnd.cerebryte.signed-object",
@@ -643,12 +649,14 @@
       "steps" : [
         {
           "expect" : "counter_out_of_order",
-          "object" : "request-2"
+          "object" : "request-2",
+          "plaintext_sha256" : "1da14a57c489a6670133038d1f3f5c2ed2435d9886133d5f958085064ad7faa4"
         },
         {
           "expect" : "opened",
           "message" : "034745540000001a2f6a6f62733f73746174653d717565756564266c696d69743d350000000000",
           "object" : "request-1",
+          "plaintext_sha256" : "40e155654a586d74ea48aa2091805b523b8ee82b334f2e41e4f13c582ee5310c",
           "request" : {
             "body" : "",
             "method" : "GET",
@@ -659,6 +667,7 @@
           "expect" : "opened",
           "message" : "04504f5354000000312f6a6f62732f30623565336331612d366632642d346338652d396134372d3164326233633464356536662f63616e63656c276170706c69636174696f6e2f766e642e6365726562727974652e7369676e65642d6f626a6563740000044ca5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
           "object" : "request-2",
+          "plaintext_sha256" : "1da14a57c489a6670133038d1f3f5c2ed2435d9886133d5f958085064ad7faa4",
           "request" : {
             "body" : "paWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaU=",
             "content_type" : "application/vnd.cerebryte.signed-object",
@@ -681,6 +690,7 @@
           "expect" : "opened",
           "message" : "034745540000001a2f6a6f62733f73746174653d717565756564266c696d69743d350000000000",
           "object" : "request-1",
+          "plaintext_sha256" : "40e155654a586d74ea48aa2091805b523b8ee82b334f2e41e4f13c582ee5310c",
           "request" : {
             "body" : "",
             "method" : "GET",
@@ -702,6 +712,7 @@
           "expect" : "opened",
           "message" : "034745540000001a2f6a6f62733f73746174653d717565756564266c696d69743d350000000000",
           "object" : "request-1",
+          "plaintext_sha256" : "40e155654a586d74ea48aa2091805b523b8ee82b334f2e41e4f13c582ee5310c",
           "request" : {
             "body" : "",
             "method" : "GET",
@@ -723,6 +734,7 @@
           "expect" : "opened",
           "message" : "034745540000001a2f6a6f62733f73746174653d717565756564266c696d69743d350000000000",
           "object" : "request-1",
+          "plaintext_sha256" : "40e155654a586d74ea48aa2091805b523b8ee82b334f2e41e4f13c582ee5310c",
           "request" : {
             "body" : "",
             "method" : "GET",
@@ -744,6 +756,7 @@
           "expect" : "opened",
           "message" : "034745540000001a2f6a6f62733f73746174653d717565756564266c696d69743d350000000000",
           "object" : "request-1",
+          "plaintext_sha256" : "40e155654a586d74ea48aa2091805b523b8ee82b334f2e41e4f13c582ee5310c",
           "request" : {
             "body" : "",
             "method" : "GET",
@@ -765,6 +778,7 @@
           "expect" : "opened",
           "message" : "034745540000001a2f6a6f62733f73746174653d717565756564266c696d69743d350000000000",
           "object" : "request-1",
+          "plaintext_sha256" : "40e155654a586d74ea48aa2091805b523b8ee82b334f2e41e4f13c582ee5310c",
           "request" : {
             "body" : "",
             "method" : "GET",
@@ -786,6 +800,7 @@
           "expect" : "opened",
           "message" : "034745540000001a2f6a6f62733f73746174653d717565756564266c696d69743d350000000000",
           "object" : "request-1",
+          "plaintext_sha256" : "40e155654a586d74ea48aa2091805b523b8ee82b334f2e41e4f13c582ee5310c",
           "request" : {
             "body" : "",
             "method" : "GET",
@@ -801,12 +816,14 @@
       "steps" : [
         {
           "expect" : "malformed_frame",
-          "object" : "request-not-whole-buckets"
+          "object" : "request-not-whole-buckets",
+          "plaintext_sha256" : "5724796860baa23469b3118eff2567c96a0b64b7dadaf99eafb7ba3c65b9aa56"
         },
         {
           "expect" : "opened",
           "message" : "034745540000001a2f6a6f62733f73746174653d717565756564266c696d69743d350000000000",
           "object" : "request-1",
+          "plaintext_sha256" : "40e155654a586d74ea48aa2091805b523b8ee82b334f2e41e4f13c582ee5310c",
           "request" : {
             "body" : "",
             "method" : "GET",
@@ -822,12 +839,14 @@
       "steps" : [
         {
           "expect" : "malformed_frame",
-          "object" : "request-between-buckets"
+          "object" : "request-between-buckets",
+          "plaintext_sha256" : "48c58cb7e4833bdaaf08e6ff3b78343eab33a3098b01e27aa6396d9a82cb4442"
         },
         {
           "expect" : "opened",
           "message" : "034745540000001a2f6a6f62733f73746174653d717565756564266c696d69743d350000000000",
           "object" : "request-1",
+          "plaintext_sha256" : "40e155654a586d74ea48aa2091805b523b8ee82b334f2e41e4f13c582ee5310c",
           "request" : {
             "body" : "",
             "method" : "GET",
@@ -843,11 +862,13 @@
       "steps" : [
         {
           "expect" : "invalid_padding",
-          "object" : "request-padding-not-zero"
+          "object" : "request-padding-not-zero",
+          "plaintext_sha256" : "4fd34e9ab6e6e64f0893b6af8e13198dcd3bef67df19de344cda2e513dea70bf"
         },
         {
           "expect" : "ended",
-          "object" : "request-1"
+          "object" : "request-1",
+          "plaintext_sha256" : "40e155654a586d74ea48aa2091805b523b8ee82b334f2e41e4f13c582ee5310c"
         }
       ]
     },
@@ -858,11 +879,13 @@
       "steps" : [
         {
           "expect" : "invalid_message",
-          "object" : "request-not-a-request"
+          "object" : "request-not-a-request",
+          "plaintext_sha256" : "36fb7c3d67b9d561e8c0df9b250109c255a5b2ac95b0c52e7a494ad63cbc0d2b"
         },
         {
           "expect" : "ended",
-          "object" : "request-1"
+          "object" : "request-1",
+          "plaintext_sha256" : "40e155654a586d74ea48aa2091805b523b8ee82b334f2e41e4f13c582ee5310c"
         }
       ]
     },
@@ -873,11 +896,13 @@
       "steps" : [
         {
           "expect" : "invalid_message",
-          "object" : "close-not-empty"
+          "object" : "close-not-empty",
+          "plaintext_sha256" : "40e155654a586d74ea48aa2091805b523b8ee82b334f2e41e4f13c582ee5310c"
         },
         {
           "expect" : "ended",
-          "object" : "request-1"
+          "object" : "request-1",
+          "plaintext_sha256" : "40e155654a586d74ea48aa2091805b523b8ee82b334f2e41e4f13c582ee5310c"
         }
       ]
     },
@@ -894,6 +919,7 @@
           "expect" : "opened",
           "message" : "034745540000001a2f6a6f62733f73746174653d717565756564266c696d69743d350000000000",
           "object" : "request-1",
+          "plaintext_sha256" : "40e155654a586d74ea48aa2091805b523b8ee82b334f2e41e4f13c582ee5310c",
           "request" : {
             "body" : "",
             "method" : "GET",
@@ -911,6 +937,7 @@
           "expect" : "opened",
           "message" : "00c8106170706c69636174696f6e2f6a736f6e0000000b7b226a6f6273223a5b5d7d",
           "object" : "response-1",
+          "plaintext_sha256" : "a6bf8c5e92015c6a5b077fa996b70deed0824d7337390bc88d74159efe737cf8",
           "response" : {
             "body" : "eyJqb2JzIjpbXX0=",
             "content_type" : "application/json",
@@ -921,6 +948,7 @@
           "expect" : "opened",
           "message" : "00ca0000000000",
           "object" : "response-2",
+          "plaintext_sha256" : "947b603317128b44ad66ae5e9298b899a3caaa43e07ab45ba6c4c724ff089e14",
           "response" : {
             "body" : "",
             "status" : 202
@@ -928,7 +956,8 @@
         },
         {
           "expect" : "closed",
-          "object" : "close-by-responder"
+          "object" : "close-by-responder",
+          "plaintext_sha256" : "5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef"
         }
       ]
     },
@@ -941,6 +970,7 @@
           "expect" : "opened",
           "message" : "00c8106170706c69636174696f6e2f6a736f6e0000000b7b226a6f6273223a5b5d7d",
           "object" : "response-1",
+          "plaintext_sha256" : "a6bf8c5e92015c6a5b077fa996b70deed0824d7337390bc88d74159efe737cf8",
           "response" : {
             "body" : "eyJqb2JzIjpbXX0=",
             "content_type" : "application/json",
@@ -949,12 +979,14 @@
         },
         {
           "expect" : "counter_out_of_order",
-          "object" : "response-1"
+          "object" : "response-1",
+          "plaintext_sha256" : "a6bf8c5e92015c6a5b077fa996b70deed0824d7337390bc88d74159efe737cf8"
         },
         {
           "expect" : "opened",
           "message" : "00ca0000000000",
           "object" : "response-2",
+          "plaintext_sha256" : "947b603317128b44ad66ae5e9298b899a3caaa43e07ab45ba6c4c724ff089e14",
           "response" : {
             "body" : "",
             "status" : 202
@@ -969,12 +1001,14 @@
       "steps" : [
         {
           "expect" : "counter_out_of_order",
-          "object" : "response-2"
+          "object" : "response-2",
+          "plaintext_sha256" : "947b603317128b44ad66ae5e9298b899a3caaa43e07ab45ba6c4c724ff089e14"
         },
         {
           "expect" : "opened",
           "message" : "00c8106170706c69636174696f6e2f6a736f6e0000000b7b226a6f6273223a5b5d7d",
           "object" : "response-1",
+          "plaintext_sha256" : "a6bf8c5e92015c6a5b077fa996b70deed0824d7337390bc88d74159efe737cf8",
           "response" : {
             "body" : "eyJqb2JzIjpbXX0=",
             "content_type" : "application/json",
@@ -996,6 +1030,7 @@
           "expect" : "opened",
           "message" : "00c8106170706c69636174696f6e2f6a736f6e0000000b7b226a6f6273223a5b5d7d",
           "object" : "response-1",
+          "plaintext_sha256" : "a6bf8c5e92015c6a5b077fa996b70deed0824d7337390bc88d74159efe737cf8",
           "response" : {
             "body" : "eyJqb2JzIjpbXX0=",
             "content_type" : "application/json",
@@ -1017,6 +1052,7 @@
           "expect" : "opened",
           "message" : "00c8106170706c69636174696f6e2f6a736f6e0000000b7b226a6f6273223a5b5d7d",
           "object" : "response-1",
+          "plaintext_sha256" : "a6bf8c5e92015c6a5b077fa996b70deed0824d7337390bc88d74159efe737cf8",
           "response" : {
             "body" : "eyJqb2JzIjpbXX0=",
             "content_type" : "application/json",
@@ -1160,11 +1196,13 @@
       "steps" : [
         {
           "expect" : "invalid_padding",
-          "object" : "response-padding-not-zero"
+          "object" : "response-padding-not-zero",
+          "plaintext_sha256" : "5b8aa7ebd7debb3ac3f864f63301c6a6b6e8aa4b0b6710feb68cc9226bdfb3bf"
         },
         {
           "expect" : "ended",
-          "object" : "response-1"
+          "object" : "response-1",
+          "plaintext_sha256" : "a6bf8c5e92015c6a5b077fa996b70deed0824d7337390bc88d74159efe737cf8"
         }
       ]
     },
@@ -1175,11 +1213,13 @@
       "steps" : [
         {
           "expect" : "invalid_message",
-          "object" : "response-not-a-response"
+          "object" : "response-not-a-response",
+          "plaintext_sha256" : "36fb7c3d67b9d561e8c0df9b250109c255a5b2ac95b0c52e7a494ad63cbc0d2b"
         },
         {
           "expect" : "ended",
-          "object" : "response-1"
+          "object" : "response-1",
+          "plaintext_sha256" : "a6bf8c5e92015c6a5b077fa996b70deed0824d7337390bc88d74159efe737cf8"
         }
       ]
     },
@@ -1196,6 +1236,7 @@
           "expect" : "opened",
           "message" : "00c8106170706c69636174696f6e2f6a736f6e0000000b7b226a6f6273223a5b5d7d",
           "object" : "response-1",
+          "plaintext_sha256" : "a6bf8c5e92015c6a5b077fa996b70deed0824d7337390bc88d74159efe737cf8",
           "response" : {
             "body" : "eyJqb2JzIjpbXX0=",
             "content_type" : "application/json",
@@ -1217,6 +1258,7 @@
           "expect" : "opened",
           "message" : "00c8106170706c69636174696f6e2f6a736f6e0000000b7b226a6f6273223a5b5d7d",
           "object" : "response-1",
+          "plaintext_sha256" : "a6bf8c5e92015c6a5b077fa996b70deed0824d7337390bc88d74159efe737cf8",
           "response" : {
             "body" : "eyJqb2JzIjpbXX0=",
             "content_type" : "application/json",
@@ -1232,11 +1274,13 @@
       "steps" : [
         {
           "expect" : "invalid_message",
-          "object" : "response-status-99"
+          "object" : "response-status-99",
+          "plaintext_sha256" : "fc4450ac07b27b1c346882ce69b47632453d271a5ce747ffc17965a400f42eb3"
         },
         {
           "expect" : "ended",
-          "object" : "response-1"
+          "object" : "response-1",
+          "plaintext_sha256" : "a6bf8c5e92015c6a5b077fa996b70deed0824d7337390bc88d74159efe737cf8"
         }
       ]
     },
@@ -1247,11 +1291,13 @@
       "steps" : [
         {
           "expect" : "invalid_message",
-          "object" : "response-status-600"
+          "object" : "response-status-600",
+          "plaintext_sha256" : "5b654ca9e2032df4d7f9d7a05cde125e7e9537e3a226778eb41cfd86e939d25a"
         },
         {
           "expect" : "ended",
-          "object" : "response-1"
+          "object" : "response-1",
+          "plaintext_sha256" : "a6bf8c5e92015c6a5b077fa996b70deed0824d7337390bc88d74159efe737cf8"
         }
       ]
     },
@@ -1262,11 +1308,13 @@
       "steps" : [
         {
           "expect" : "invalid_message",
-          "object" : "response-body-without-content-type"
+          "object" : "response-body-without-content-type",
+          "plaintext_sha256" : "e38aa3cf77a6c2a7ebbc068be517c9e7f5ff932283fdfa53a044535290e2d24b"
         },
         {
           "expect" : "ended",
-          "object" : "response-1"
+          "object" : "response-1",
+          "plaintext_sha256" : "a6bf8c5e92015c6a5b077fa996b70deed0824d7337390bc88d74159efe737cf8"
         }
       ]
     },
@@ -1277,11 +1325,13 @@
       "steps" : [
         {
           "expect" : "invalid_message",
-          "object" : "request-method-lowercase"
+          "object" : "request-method-lowercase",
+          "plaintext_sha256" : "4148a65885f8756dbcac1c1f73f0fd466cbe5f052b55414a98008d1544e0afc6"
         },
         {
           "expect" : "ended",
-          "object" : "request-1"
+          "object" : "request-1",
+          "plaintext_sha256" : "40e155654a586d74ea48aa2091805b523b8ee82b334f2e41e4f13c582ee5310c"
         }
       ]
     },
@@ -1292,11 +1342,13 @@
       "steps" : [
         {
           "expect" : "invalid_message",
-          "object" : "request-path-with-space"
+          "object" : "request-path-with-space",
+          "plaintext_sha256" : "6331fafd0366123afd9b0fe07646702d8ba666fb53208a01eabc603310f9df32"
         },
         {
           "expect" : "ended",
-          "object" : "request-1"
+          "object" : "request-1",
+          "plaintext_sha256" : "40e155654a586d74ea48aa2091805b523b8ee82b334f2e41e4f13c582ee5310c"
         }
       ]
     },
@@ -1516,7 +1568,7 @@
       ]
     }
   ],
-  "description" : "Session vectors (docs/spec/session.md). Accept the rosters in order under development trust with the development key; the last is both parties' roster. Check every step at now. A hello case's steps go to the responder, with a replay store of its own for the case. An accept case's steps go to the initiator that sent the case's hello (the handshake's unless named) with the X-Wing key whose seed is ki_seed. Finish cases give frames to the responder's pending session for the handshake's hello and accept, holding the key whose seed is kr_seed. Request cases give frames to the responder's session once the handshake's finish has opened it, answering each request opened; response cases give frames to the initiator's session once it has checked the handshake's accept, with a request in flight. A frame refused before it opens changes nothing, so a later step's frame opens as if it had not come; one that opens and then breaks the rules ends the session. Expect accepted, opened (with the message's encoding in hex), closed, ended when the session had already ended, or a refusal reason. An accepted accept step that has max_age_seconds is the maximum age the accept states, which the initiator reads; one without it states none. A case's service, coordinator when absent, is the one its steps are checked for: model gives the hello and the finish the responder's roster id as their audience, and has the initiator require node.model.serve of the accept's signer instead of node.route. A hello case's responder, when given, is the roster id of the responder that checks its steps in place of the file's responder. A finish case's hello and accept, when given, are those of its pending session in place of the handshake's; its accept was made with the key whose seed is kr_seed too. A case's roster, when given, is accepted after the file's rosters and is then both parties' roster for the case. Request and response cases name none of these. Signing and encapsulation are randomized, so check an implementation by verifying and opening these, never by comparing what it makes; the info strings, hashes and message encodings are deterministic and given in hex. Keys are throwaway; only the X-Wing seeds are included.",
+  "description" : "Session vectors (docs/spec/session.md). Accept the rosters in order under development trust with the development key; the last is both parties' roster. Check every step at now. A hello case's steps go to the responder, with a replay store of its own for the case. An accept case's steps go to the initiator that sent the case's hello (the handshake's unless named) with the X-Wing key whose seed is ki_seed. Finish cases give frames to the responder's pending session for the handshake's hello and accept, holding the key whose seed is kr_seed. Request cases give frames to the responder's session once the handshake's finish has opened it, answering each request opened; response cases give frames to the initiator's session once it has checked the handshake's accept, with a request in flight. A frame refused before it opens changes nothing, so a later step's frame opens as if it had not come; one that opens and then breaks the rules ends the session. Expect accepted, opened (with the message's encoding in hex), closed, ended when the session had already ended, or a refusal reason. An accepted accept step that has max_age_seconds is the maximum age the accept states, which the initiator reads; one without it states none. A step of a request or response case whose frame opens in that side's context at the frame's counter, whatever the step expects, has plaintext_sha256, the SHA-256 of the frame's plaintext, padding included, in hex; no other step has it. A case's service, coordinator when absent, is the one its steps are checked for: model gives the hello and the finish the responder's roster id as their audience, and has the initiator require node.model.serve of the accept's signer instead of node.route. A hello case's responder, when given, is the roster id of the responder that checks its steps in place of the file's responder. A finish case's hello and accept, when given, are those of its pending session in place of the handshake's; its accept was made with the key whose seed is kr_seed too. A case's roster, when given, is accepted after the file's rosters and is then both parties' roster for the case. Request and response cases name none of these. Signing and encapsulation are randomized, so check an implementation by verifying and opening these, never by comparing what it makes; the info strings, hashes and message encodings are deterministic and given in hex. Keys are throwaway; only the X-Wing seeds are included.",
   "development_public_key" : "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",
   "fleet_id" : "6F1D3C1E-9A4B-4C55-8E2A-3B7D9F0A1C24",
   "handshake" : {
