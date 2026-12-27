@@ -1,0 +1,199 @@
+import CerebryteCore
+import CerebryteMetrics
+import CerebryteTestSupport
+import Hummingbird
+import Logging
+import Synchronization
+import Testing
+
+@testable import CerebryteCoordinator
+@testable import CerebryteScrape
+
+// A listener bound to one address whose interface stops holding it receives nothing, so the coordinator checks and
+// reports it (docs/operations.md, "A listener's address").
+
+private let interval: Int64 = 10
+
+private let loopback = AddressLiteral.ipv4([127, 0, 0, 1])
+private let held = InterfaceAddresses(held: [.ipv4([192, 0, 2, 10]), loopback], broadcast: [])
+private let apiAddressGone = InterfaceAddresses(held: [loopback], broadcast: [])
+
+/// The check as `serve` runs it, over interfaces the test sets, on a clock it advances.
+private final class RunningCheck: Sendable {
+  let log = CapturedLog()
+  let metrics = MetricRegistry.forTests()
+  private let clock = ManualSleepClock()
+  private let interfaces = Mutex<InterfaceAddresses?>(held)
+  private let reads = Mutex(0)
+  private let task = Mutex<Task<Void, Never>?>(nil)
+
+  init(
+    _ listeners: [ListenerAddressService<ManualSleepClock>.Listener] = [
+      .init(label: .api, address: "192.0.2.10"), .init(label: .scrape, address: "127.0.0.1"),
+    ]
+  ) {
+    let logger = Logger(label: "test") { [log] _ in log }
+    let service = ListenerAddressService(
+      listeners: listeners, intervalSeconds: interval, sleeper: clock, metrics: metrics,
+      alerts: alertSink(logger, metrics: metrics), logger: logger,
+      interfaces: { [self] in
+        reads.withLock { $0 += 1 }
+        return interfaces.withLock { $0 }
+      })
+    task.withLock { $0 = Task { await service.run() } }
+  }
+
+  var readCount: Int { reads.withLock { $0 } }
+
+  /// Waits for the check made at the start.
+  func started() async throws {
+    try await eventually { self.clock.sleeperCount == 1 }
+  }
+
+  /// One interval on, `addresses` being what the interfaces give, waited for until the check is made.
+  func check(_ addresses: InterfaceAddresses?) async throws {
+    interfaces.withLock { $0 = addresses }
+    clock.advance(by: .seconds(interval))
+    try await started()
+  }
+
+  func stop() async {
+    task.withLock { $0 }?.cancel()
+    await stopped()
+  }
+
+  /// Waits for the run to end.
+  func stopped() async {
+    await task.withLock { $0 }?.value
+  }
+
+  func lines(_ message: String) -> [(level: Logger.Level, metadata: [String: String])] {
+    log.all.filter { $0.1 == message }.map { ($0.0, $0.2.mapValues { "\($0)" }) }
+  }
+
+  func heldGauge(_ listener: ListenerLabel) -> Double? {
+    metrics.value(MetricCatalog.listenerAddressHeld, ["listener": listener.rawValue])
+  }
+
+  func lost(_ listener: ListenerLabel) -> Double? {
+    metrics.value(MetricCatalog.listenerAddressLostTotal, ["listener": listener.rawValue])
+  }
+}
+
+@Test(.timeLimit(.minutes(1)))
+func anAddressTheInterfacesDropIsAlertedAndCountedUntilItReturns() async throws {
+  let check = RunningCheck()
+  try await check.started()
+  #expect(check.heldGauge(.api) == 1)
+  #expect(check.heldGauge(.scrape) == 1)
+  #expect(check.log.all.isEmpty)
+
+  try await check.check(apiAddressGone)
+  #expect(check.heldGauge(.api) == 0)
+  #expect(check.heldGauge(.scrape) == 1)
+  #expect(check.lost(.api) == 1)
+  #expect(check.lost(.scrape) == nil)
+  let alert = check.lines("listener_address_lost")
+  #expect(alert.map(\.level) == [.warning])
+  #expect(alert.first?.metadata == ["alert": "true", "listener": "api", "address": "192.0.2.10"])
+  #expect(check.metrics.value(MetricCatalog.alertsTotal, ["alert": "listener_address_lost"]) == 1)
+
+  try await check.check(apiAddressGone)
+  try await check.check(apiAddressGone)
+  #expect(check.lines("listener_address_lost").count == 1)
+  #expect(check.lost(.api) == 1)
+
+  try await check.check(held)
+  #expect(check.heldGauge(.api) == 1)
+  let returned = check.lines("listener_address_returned")
+  #expect(returned.map(\.level) == [.info])
+  #expect(
+    returned.first?.metadata == ["listener": "api", "address": "192.0.2.10", "lost_seconds": "30"])
+
+  try await check.check(apiAddressGone)
+  #expect(check.lines("listener_address_lost").count == 2)
+  #expect(check.lost(.api) == 2)
+  await check.stop()
+}
+
+/// Interfaces that cannot be read say nothing of any address: what was last seen stands, held or not, and the failure
+/// is counted each time and logged once until a read succeeds.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func interfacesThatCannotBeReadChangeNothing(lostBefore: Bool) async throws {
+  let check = RunningCheck()
+  try await check.started()
+  if lostBefore { try await check.check(apiAddressGone) }
+  let gauge: Double = lostBefore ? 0 : 1
+  let alerts = lostBefore ? 1 : 0
+
+  for failures in 1...3 {
+    try await check.check(nil)
+    #expect(check.metrics.value(MetricCatalog.listenerAddressCheckFailuresTotal) == Double(failures))
+    #expect(check.heldGauge(.api) == gauge)
+    #expect(check.heldGauge(.scrape) == 1)
+  }
+  #expect(check.lines("listener_address_lost").count == alerts)
+  #expect(check.lines("listener_address_returned").isEmpty)
+  #expect(check.lines("listener_address_check_failed").map(\.level) == [.warning])
+  #expect(check.lines("listener_address_check_recovered").isEmpty)
+
+  try await check.check(lostBefore ? apiAddressGone : held)
+  let recovered = check.lines("listener_address_check_recovered")
+  #expect(recovered.map(\.level) == [.info])
+  #expect(recovered.first?.metadata == ["failed_checks": "3", "failed_seconds": "30"])
+  #expect(check.lines("listener_address_lost").count == alerts)
+
+  try await check.check(nil)
+  #expect(check.lines("listener_address_check_failed").count == 2)
+  #expect(check.metrics.value(MetricCatalog.listenerAddressCheckFailuresTotal) == 4)
+  await check.stop()
+}
+
+/// A read that fails at the start leaves the address as the bind showed it, held.
+@Test(.timeLimit(.minutes(1))) func anAddressBoundIsHeldUntilAReadSaysOtherwise() async throws {
+  let log = CapturedLog()
+  let metrics = MetricRegistry.forTests()
+  let clock = ManualSleepClock()
+  let logger = Logger(label: "test") { _ in log }
+  let service = ListenerAddressService(
+    listeners: [.init(label: .api, address: "192.0.2.10")], intervalSeconds: interval, sleeper: clock,
+    metrics: metrics, alerts: alertSink(logger, metrics: metrics), logger: logger, interfaces: { nil })
+  let running = Task { await service.run() }
+  try await eventually { clock.sleeperCount == 1 }
+  #expect(metrics.value(MetricCatalog.listenerAddressHeld, ["listener": "api"]) == 1)
+  running.cancel()
+  await running.value
+}
+
+/// A wildcard is on every interface, so no one address is its own to lose.
+@Test(.timeLimit(.minutes(1)), arguments: ["0.0.0.0", "::"])
+func aWildcardBindIsNotChecked(address: String) async throws {
+  let check = RunningCheck([.init(label: .api, address: address)])
+  // With nothing to check, the run ends of itself.
+  await check.stopped()
+  #expect(check.readCount == 0)
+  #expect(check.metrics.series(MetricCatalog.listenerAddressHeld).isEmpty)
+  #expect(check.log.all.isEmpty)
+}
+
+/// The application checks both of its listeners' addresses from its start.
+@Test(.timeLimit(.minutes(1))) func theApplicationChecksTheAddressesItListensOn() async throws {
+  let coordinator = try Coordinator()
+  let directory = try TemporaryDirectory()
+  let scrape = ScrapeListener.Configuration(
+    address: try ScrapeAddress(host: "127.0.0.1", port: 0),
+    token: try ScrapeToken.loadOrCreate(inStateDirectory: directory.path))
+  let logger = Logger(label: "test")
+  let port = Mutex<Int?>(nil)
+  let application = try CoordinatorServer.makeApplication(
+    queue: coordinator.queue, clockGuard: coordinator.clockGuard,
+    alerts: alertSink(logger, metrics: coordinator.queue.metrics), configuration: .init(port: 0),
+    scrape: scrape, logger: logger, onServerRunning: { bound in port.withLock { $0 = bound } })
+  try await serving(application, listening: port) { _ in
+    try await eventually {
+      coordinator.queue.metrics.series(MetricCatalog.listenerAddressHeld) == [
+        ["listener": "api"]: 1, ["listener": "scrape"]: 1,
+      ]
+    }
+  }
+}

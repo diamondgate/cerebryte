@@ -545,6 +545,7 @@ public enum AlertLabel: String, MetricLabelEnum {
   case clockOffsetRefusedShare = "clock_offset_refused_share"
   case clockUnmeasuredNodes = "clock_unmeasured_nodes"
   case nodeLivenessCredited = "node_liveness_credited"
+  case listenerAddressLost = "listener_address_lost"
   case tuiAuditWriteFailed = "tui_audit_write_failed"
 }
 
