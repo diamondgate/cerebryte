@@ -365,6 +365,27 @@ func aSessionSettingOutOfRangeIsRefused(setting: SessionSettings.Setting) {
   }
 }
 
+// MARK: - listener addresses
+
+@Test(.timeLimit(.minutes(1))) func theListenerAddressCheckIntervalIsTenSecondsUnlessGiven() throws {
+  #expect(try Serve.parse(stateDir).listenerAddressCheckIntervalSeconds == 10)
+  #expect(Serve.helpMessage(columns: 400).contains("--listener-address-check-interval-seconds"))
+  for value: Int64 in [1, 300] {
+    let serve = try Serve.parse(stateDir + ["--listener-address-check-interval-seconds", "\(value)"])
+    #expect(serve.listenerAddressCheckIntervalSeconds == value)
+  }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [0, 301] as [Int64])
+func aListenerAddressCheckIntervalOutOfRangeIsRefused(value: Int64) {
+  #expect {
+    try Serve.parse(stateDir + ["--listener-address-check-interval-seconds=\(value)"])
+  } throws: { error in
+    Serve.message(for: error)
+      == "listener_address_check_interval_seconds is \(value); it must be from 1 to 300"
+  }
+}
+
 // MARK: - connections
 
 @Test(.timeLimit(.minutes(1))) func withoutTheOptionsTheConnectionSettingsAreTheDefaults() throws {

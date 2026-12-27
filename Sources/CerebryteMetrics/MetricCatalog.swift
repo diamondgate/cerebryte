@@ -67,6 +67,17 @@ public enum MetricCatalog {
     "Connections a listener closed unserved because their peer address already held its limit.",
     labels: [.enumeration("listener", ListenerLabel.self)])
 
+  public static let listenerAddressHeld = MetricFamily(
+    "listener_address_held", .gauge,
+    "1 while an interface that is up holds the one address a listener is bound to, 0 while none does.",
+    labels: [.enumeration("listener", ListenerLabel.self)])
+  public static let listenerAddressLostTotal = MetricFamily(
+    "listener_address_lost_total", .counter, "Times a listener's address stopped being held.",
+    labels: [.enumeration("listener", ListenerLabel.self)])
+  public static let listenerAddressCheckFailuresTotal = MetricFamily(
+    "listener_address_check_failures_total", .counter,
+    "Checks of the listeners' addresses that could not read the interfaces.")
+
   // MARK: Queue
 
   public static let queueJobs = MetricFamily(
@@ -438,7 +449,8 @@ public enum MetricCatalog {
     metricsScrapesTotal, listenerConnections, listenerAcceptPausedTotal, listenerReadDeadlineClosedTotal,
     listenerWriteStallClosedTotal, listenerWriteWaitClosedTotal, listenerConnectionsWaiting,
     listenerConnectionsUnservedTotal, listenerAcceptErrorsTotal, listenerIdleClosedTotal,
-    listenerPeerLimitRefusedTotal,
+    listenerPeerLimitRefusedTotal, listenerAddressHeld, listenerAddressLostTotal,
+    listenerAddressCheckFailuresTotal,
     queueJobs, queueTransitionsTotal, queueRejectionsTotal, queueOldestWaitSeconds, queueJobsWithoutRecipient,
     queueRosterChangedTotal,
     nodes, nodeHeartbeatAgeSeconds, nodeOffersLapsedTotal, nodeOverCapacityTotal, nodeClockRefusalsTotal,

@@ -78,7 +78,9 @@ struct AdoptionFixture {
     issuedAt: Int64? = nil
   ) throws -> Data {
     let object = try SignedObject(parsing: roster)
-    let document = try StrictJSONBody.decode(RosterDocument.self, from: object.body)
+    // Read as Codable reads it, a member the model does not define ignored, so that a checkpoint can name a roster
+    // for a newer engine.
+    let document = try JSONDecoder().decode(RosterDocument.self, from: object.body)
     let signer = signer ?? AuthorityHarness.signer(fleet).reference
     let issued = issuedAt ?? fleet.clock.unixSeconds
     let header = SignedObjectHeader(
@@ -192,6 +194,28 @@ struct AdoptionFixture {
     _ document: RosterDocument, replacing version: UInt64, by console: String,
     key consoleKey: any CompositeSigningKey
   ) throws -> Data {
+    try signed(body: JSONEncoder().encode(document), replacing: version, by: console, key: consoleKey)
+  }
+
+  /// The default chain's head as a newer engine might write it: needing engine `minimum`, with a member this engine
+  /// does not know, signed as the fleet signs.
+  func headForANewerEngine(minimum: String) throws -> Data {
+    var head = genesis.document
+    head.version = 2
+    head.previousHash = genesis.contentHash
+    head.minimumEngineVersion = minimum
+    head.identities.append(listing)
+    var json = try #require(
+      try JSONSerialization.jsonObject(with: JSONEncoder().encode(head)) as? [String: Any])
+    json["future_rule"] = true
+    return try signed(
+      body: JSONSerialization.data(withJSONObject: json), replacing: 1, by: Fleet.console,
+      key: fleet.consolePresenceKey)
+  }
+
+  private func signed(
+    body: Data, replacing version: UInt64, by console: String, key consoleKey: any CompositeSigningKey
+  ) throws -> Data {
     let issued = fleet.clock.unixSeconds
     let header = SignedObjectHeader(
       protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: .roster,
@@ -200,7 +224,7 @@ struct AdoptionFixture {
       rosterVersion: version, signer: .rosterKey(Fleet.vault), presenceSigner: .rosterKey(console),
       audience: RosterVerifier.audience)
     return try SignedObject.sign(
-      header: header, body: JSONEncoder().encode(document),
+      header: header, body: body,
       signers: [
         .identity(.rosterKey(Fleet.vault), fleet.key(Fleet.vault)),
         .presence(.rosterKey(console), consoleKey),
@@ -256,6 +280,44 @@ struct AdoptionFixture {
   #expect(
     try fixture.refusal(answering: [fixture.genesis.encoded, newer])
       == .roster(.engineTooOld(minimum: "999.0.0", engine: SemanticVersion.engine.description)))
+}
+
+/// A device too old for the response's roster is told so, even when that roster has a member this engine does not
+/// know: its minimum is read before the rest of it, as a node reads a roster.
+@Test(.timeLimit(.minutes(1))) func aResponseRosterForANewerEngineIsRefusedAsTooOld() throws {
+  let fixture = try AdoptionFixture()
+  let head = try fixture.headForANewerEngine(minimum: "999.0.0")
+  #expect(
+    fixture.refusal(of: try fixture.response(rosters: [head]), chain: [fixture.genesis.encoded, head])
+      == .roster(.engineTooOld(minimum: "999.0.0", engine: SemanticVersion.engine.description)))
+}
+
+/// The roster's minimum is read only once the response's signature verified: an answer the pinned authority did not
+/// sign is refused as such, whatever engine its roster needs.
+@Test(.timeLimit(.minutes(1))) func aResponseRosterIsReadForItsMinimumOnlyOnceTheResponseVerifies() throws {
+  let fixture = try AdoptionFixture()
+  let head = try fixture.headForANewerEngine(minimum: "999.0.0")
+  let forged = try fixture.response(rosters: [head], key: try AuthorityFixture.otherKey.get())
+  #expect(fixture.refusal(of: forged, chain: [fixture.genesis.encoded, head]) == .signerMismatch)
+}
+
+/// A response roster whose minimum this engine meets is decoded whole, as before: a member it does not know is
+/// refused.
+@Test(.timeLimit(.minutes(1))) func aResponseRosterThisEngineMeetsIsStillDecodedStrictly() throws {
+  let fixture = try AdoptionFixture()
+  let head = try fixture.headForANewerEngine(minimum: SemanticVersion.engine.description)
+  #expect(
+    fixture.refusal(of: try fixture.response(rosters: [head]), chain: [fixture.genesis.encoded, head])
+      == .invalidResponse)
+}
+
+/// A response roster whose minimum is not a version is refused as a node refuses it, before the rest is decoded.
+@Test(.timeLimit(.minutes(1))) func aResponseRosterWithAMalformedMinimumIsRefusedAsANodeRefusesIt() throws {
+  let fixture = try AdoptionFixture()
+  let head = try fixture.headForANewerEngine(minimum: "0.1")
+  #expect(
+    fixture.refusal(of: try fixture.response(rosters: [head]), chain: [fixture.genesis.encoded, head])
+      == .roster(.invalidEngineVersion))
 }
 
 /// The response carries one roster and its checkpoint, however long the fleet's history: its size does not grow with

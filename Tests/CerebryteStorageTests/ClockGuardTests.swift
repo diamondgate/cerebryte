@@ -1124,9 +1124,13 @@ func clockSettings(limit: Int64, settle: Int64, drain: Int64 = 500, spread: Int6
 @Test(.timeLimit(.minutes(1))) func aGuardOnTheMachinesClocksReadsTheSystemClock() throws {
   let directory = try TemporaryDirectory()
   let database = try StateDatabase.open(clockNodeKind, in: directory.path, at: wholeSeconds(Date()))
+  // The mark is seeded as the database opens, so a stalled runner can leave it further behind than the default
+  // limit before the guard is made, which then starts unconfirmed. This test is of the reading, not the limit.
+  var settings = ClockGuardSettings()
+  settings.backwardsLimitSeconds = ClockGuardSettings.backwardsLimitRange.upperBound
   let clockGuard = try ClockGuard(
     store: ClockMarkStore(database: database), system: SystemWallClock(), monotonic: ContinuousClock(),
-    markWriteInterval: ClockGuard.coordinatorMarkWriteInterval)
+    settings: settings, markWriteInterval: ClockGuard.coordinatorMarkWriteInterval)
   let before = Date()
   let guarded = clockGuard.clock.now()
   let after = Date()

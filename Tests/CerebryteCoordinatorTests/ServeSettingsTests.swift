@@ -178,6 +178,10 @@ import Testing
     try await expectServeHandsOver([("clock-reset-refusal-log-window-seconds", "61")])
   }
 
+  @Test(.timeLimit(.minutes(1))) func serveHandsItsListenerAddressCheckIntervalToTheCheck() async throws {
+    try await expectServeHandsOver([("listener-address-check-interval-seconds", "11")])
+  }
+
   @Test(.timeLimit(.minutes(1))) func serveHandsItsMetricsListenerAndItsSettingsToTheScrapeListener()
     async throws
   {

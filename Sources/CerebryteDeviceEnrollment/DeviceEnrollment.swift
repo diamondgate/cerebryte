@@ -362,7 +362,7 @@ package struct DeviceEnrollment {
       do {
         catchUp = (try pending.open(response, replyKey: replyKey, clock: wallClock), [])
       } catch {
-        throw .refused(reason: error.reason, responseRefused: true)
+        throw Self.refusal(error)
       }
       return try await catchUpChain(pending: pending)
     case .waiting:
@@ -399,8 +399,8 @@ package struct DeviceEnrollment {
   {
     while let held = catchUp {
       // Read unverified, only to choose what to ask for next: the chain is verified whole before anything is kept.
-      let documents = held.rosters.compactMap(Self.document)
-      let newest = documents.last?.version ?? 0
+      let places = held.rosters.compactMap(Self.place)
+      let newest = places.last?.version ?? 0
       if newest < held.response.rosterVersion {
         let signer = RosterKeySigner(
           id: pending.claim.id, key: try enrollingKey(), fleetID: pending.claim.fleetID, clock: signingClock)
@@ -408,7 +408,7 @@ package struct DeviceEnrollment {
         do {
           request = try signer.sign(
             .directoryRequest, body: DirectoryRequestBody(), rosterVersion: newest,
-            epoch: documents.map(\.epoch).max() ?? 0, lifetime: Self.directoryRequestLifetime,
+            epoch: places.map(\.epoch).max() ?? 0, lifetime: Self.directoryRequestLifetime,
             audience: JobObjects.audience(for: .directoryRequest))
         } catch {
           throw .refused(reason: "signing_failed")
@@ -421,7 +421,7 @@ package struct DeviceEnrollment {
         case .refused(let problem): delivered = problem.rosters
         default: delivered = nil
         }
-        let newer = (delivered?.rosters ?? []).filter { (Self.document($0)?.version ?? 0) > newest }
+        let newer = (delivered?.rosters ?? []).filter { (Self.place($0)?.version ?? 0) > newest }
         if !newer.isEmpty {
           let rosters = held.rosters + newer
           guard rosters.reduce(0, { $0 + $1.count }) <= catchUpLimit else {
@@ -444,11 +444,7 @@ package struct DeviceEnrollment {
     do {
       adoption = try held.response.adopt(chain: held.rosters, clock: wallClock)
     } catch {
-      // A chain that needs a newer engine means an outdated binary, not an altered answer: no alert.
-      if case .roster(let rejection) = error, case .engineTooOld = rejection {
-        throw .refused(reason: error.reason, detail: rejection.detail)
-      }
-      throw .refused(reason: error.reason, responseRefused: true)
+      throw Self.refusal(error)
     }
     let trust: Data
     do {
@@ -474,10 +470,25 @@ package struct DeviceEnrollment {
     }
   }
 
-  /// The roster document `encoded` carries, unverified.
-  private static func document(_ encoded: Data) -> RosterDocument? {
+  /// A response or chain that needs a newer engine means an outdated binary, not an altered answer: no alert.
+  private static func refusal(_ error: EnrollmentResponseRejection) -> EnrollmentStop {
+    if case .roster(let rejection) = error, case .engineTooOld = rejection {
+      return .refused(reason: error.reason, detail: rejection.detail)
+    }
+    return .refused(reason: error.reason, responseRefused: true)
+  }
+
+  /// Where the roster `encoded` carries puts itself in the chain, unverified. A roster whose minimum engine version
+  /// this engine refuses is placed by those members alone, since a newer engine may write the rest in ways this one
+  /// cannot decode: the chain's checks then report it, after its signatures, rather than catch-up dropping it.
+  private static func place(_ encoded: Data) -> (version: UInt64, epoch: UInt64)? {
     guard let object = try? SignedObject(parsing: encoded) else { return nil }
-    return try? StrictJSONBody.decode(RosterDocument.self, from: object.body)
+    do {
+      try RosterVerifier.checkMinimumEngineVersion(of: object.body, engine: .engine)
+    } catch {
+      return ClaimedPlace(body: object.body).map { ($0.version, $0.epoch) }
+    }
+    return (try? StrictJSONBody.decode(RosterDocument.self, from: object.body)).map { ($0.version, $0.epoch) }
   }
 
   /// The key the request was made with: the Secure Enclave's when its file is there.

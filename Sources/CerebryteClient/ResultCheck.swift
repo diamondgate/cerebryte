@@ -58,7 +58,9 @@ public enum ResultCheck {
     guard case .rosterKey(submitter) = object.header.signer else { throw .reason("job_spec_not_submitters") }
     let checked = try checked(spec, as: .jobSpec, at: object.header.issuedAt, under: held)
     let body = try specBody(checked.object.body)
-    guard let payload = Data(base64Encoded: body.payload) else { throw .reason("job_spec_unreadable") }
+    guard let payload = StrictJSONBody.bytes(base64: body.payload) else {
+      throw .reason("job_spec_unreadable")
+    }
     return AskedJob(schedule: body.schedule, recipients: Set(try box(payload).recipients.map(\.id)))
   }
 

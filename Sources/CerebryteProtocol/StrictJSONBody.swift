@@ -11,9 +11,9 @@ public enum StrictJSONBodyError: String, Error, Equatable, Sendable, CaseIterabl
 }
 
 /// Decodes a signed body under the rules the roster set for signed JSON (docs/spec/roster.md): I-JSON checked
-/// on the exact bytes first, integer numbers only, ASCII member names, and, for every signed body but the session
-/// accept, no member the model does not know, since an engine that ignored a newer sender's field could apply
-/// looser rules than intended. Value ranges are the model's own checks.
+/// on the exact bytes first, integer numbers only, ASCII member names, byte members in canonical base64, and, for
+/// every signed body but the session accept, no member the model does not know, since an engine that ignored a
+/// newer sender's field could apply looser rules than intended. Value ranges are the model's own checks.
 public enum StrictJSONBody {
   /// What ``decode(_:from:unknownMembers:)`` does with a member the model does not define.
   package enum UnknownMembers: Sendable {
@@ -48,7 +48,7 @@ public enum StrictJSONBody {
     }
     let value: T
     do {
-      value = try JSONDecoder().decode(T.self, from: body)
+      value = try decoder().decode(T.self, from: body)
     } catch {
       throw .malformedBody
     }
@@ -59,6 +59,29 @@ public enum StrictJSONBody {
       keys(of: original, areWithin: known)
     else { throw .unknownField }
     return value
+  }
+
+  /// The bytes `text` spells as a byte member of a signed JSON body: canonical base64 (docs/spec/signed-object.md,
+  /// "Conventions"), the standard alphabet, padded, with zero unused bits and no whitespace. Nil for any other
+  /// spelling. `Data(base64Encoded:)` alone also takes one whose unused bits are not zero, such as `AR==` for the
+  /// byte 1, so the bytes must re-encode to `text` exactly.
+  package static func bytes(base64 text: String) -> Data? {
+    guard let bytes = Data(base64Encoded: text), bytes.base64EncodedString() == text else { return nil }
+    return bytes
+  }
+
+  /// A decoder whose `Data` members are read by ``bytes(base64:)``, so a member in any other spelling does not
+  /// decode.
+  static func decoder() -> JSONDecoder {
+    let decoder = JSONDecoder()
+    decoder.dataDecodingStrategy = .custom { decoder in
+      let container = try decoder.singleValueContainer()
+      guard let bytes = bytes(base64: try container.decode(String.self)) else {
+        throw DecodingError.dataCorruptedError(in: container, debugDescription: "not canonical base64")
+      }
+      return bytes
+    }
+    return decoder
   }
 
   /// What is compared with the model: `body`, or under ``UnknownMembers/ignored(knownMembers:)`` an object of

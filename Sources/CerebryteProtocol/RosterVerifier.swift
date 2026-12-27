@@ -471,11 +471,11 @@ public struct RosterVerifier: Sendable {
     // Before the model is applied: a roster that needs a newer engine usually has members or values this one
     // does not know, and the version is what to report then.
     if let minimum = Self.minimumEngineVersion(among: members, of: body) {
-      try checkEngineVersion(minimum)
+      try Self.checkEngineVersion(minimum, engine: engineVersion)
     }
     let document: RosterDocument
     do {
-      document = try JSONDecoder().decode(RosterDocument.self, from: body)
+      document = try StrictJSONBody.decoder().decode(RosterDocument.self, from: body)
     } catch {
       throw .malformedBody
     }
@@ -497,6 +497,16 @@ public struct RosterVerifier: Sendable {
     let present = integers.compactMap { $0 }
     guard present.allSatisfy({ (0...Self.maximumInteger).contains($0) }) else { throw .integerOutOfRange }
     return document
+  }
+
+  /// Refuses a roster body whose `minimum_engine_version` is not a version or is above `engine`, read by itself as
+  /// ``verify(_:current:highestEpochSeen:)`` reads it before the rest of the body: for enrollment, which reads a
+  /// roster before it verifies the chain. A body with no minimum to read passes, for its decoding to refuse.
+  package static func checkMinimumEngineVersion(
+    of body: Data, engine: SemanticVersion
+  ) throws(RosterRejection) {
+    guard let minimum = minimumEngineVersion(among: try? StrictJSON.validate(body), of: body) else { return }
+    try checkEngineVersion(minimum, engine: engine)
   }
 
   /// The body's `minimum_engine_version`, read by itself; nil when it is missing or no string, which decoding the
@@ -613,10 +623,10 @@ public struct RosterVerifier: Sendable {
     guard isDevelopment || !held.contains(Permission.nodeRoute.name) else { throw .routeAndServeShared }
   }
 
-  private func checkEngineVersion(_ text: String) throws(RosterRejection) {
+  private static func checkEngineVersion(_ text: String, engine: SemanticVersion) throws(RosterRejection) {
     guard Token.isValid(text), let minimum = SemanticVersion(text) else { throw .invalidEngineVersion }
-    guard minimum <= engineVersion else {
-      throw .engineTooOld(minimum: text, engine: engineVersion.description)
+    guard minimum <= engine else {
+      throw .engineTooOld(minimum: text, engine: engine.description)
     }
   }
 

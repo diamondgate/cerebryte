@@ -148,6 +148,8 @@ final class SessionStore: Sendable {
     var afterFinishOpened: @Sendable () -> Void = {}
     /// After a frame of an open session opened as a request, before the store holds the request as in flight.
     var beforeRequestHeld: @Sendable () -> Void = {}
+    /// After a response was sealed, before the store records it as sent.
+    var afterResponseSealed: @Sendable () -> Void = {}
   }
 
   init(
@@ -589,15 +591,20 @@ final class SessionStore: Sendable {
       log(ended.map { [$0] } ?? [])
       throw .unknown
     }
+    interleaving.afterResponseSealed()
     let now = self.now
     // The session may have ended while its request was answered, by that very request when it carried a roster that
     // changes its peer's entry: nothing more is sent in a session that has ended.
     let held = state.withLock { state -> Bool in
-      guard state.open[exchange.sessionID] != nil else { return false }
+      guard let previous = state.open[exchange.sessionID]?.lastFrameElapsed else { return false }
+      // A peer that sealed its next request without opening this response can have it taken once this response was
+      // sealed, before this lock: its opening stays the frame time, which never moves backward, and its mark stays.
       state.open[exchange.sessionID]?.lastFrameAt = now
-      state.open[exchange.sessionID]?.lastFrameElapsed = sealing
+      state.open[exchange.sessionID]?.lastFrameElapsed = max(previous, sealing)
       state.open[exchange.sessionID]?.framesOut += 1
-      state.open[exchange.sessionID]?.inFlight = nil
+      if state.open[exchange.sessionID]?.inFlight === exchange.withdrawal {
+        state.open[exchange.sessionID]?.inFlight = nil
+      }
       return true
     }
     guard held else {

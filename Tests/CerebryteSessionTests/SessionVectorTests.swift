@@ -46,9 +46,9 @@ import Testing
   let handshake: [SessionRejection] = [
     .object(.replayed), .object(.expired), .object(.notYetValid), .object(.lifetimeTooLong),
     .object(.wrongAudience), .object(.unexpectedObjectType), .object(.unknownSigner), .object(.unknownSuite),
-    .object(.invalidSignature), .body(.unknownField), .body(.duplicateMemberName), .body(.malformedBody),
-    .body(.nonIntegerNumber), .body(.nonASCIIMemberName),
-    .signersNotAuthorized, .responderMismatch,
+    .object(.invalidSignature), .object(.signerNotActive), .body(.unknownField), .body(.duplicateMemberName),
+    .body(.malformedBody), .body(.nonIntegerNumber), .body(.nonASCIIMemberName),
+    .signersNotAuthorized, .responderMismatch, .suiteMismatch,
     .responderNotRouting,
     .initiatorMismatch, .transcriptMismatch, .invalidPublicKey, .invalidEncapsulation, .pendingEnded,
   ]
@@ -693,6 +693,7 @@ struct SessionVectorGenerator {
 
     // The main exchange: two requests and their responses, then a close each way.
     let beforeFirstRequest = initiatorSession.channel.withLock { $0 }
+    let beforeFirstResponse = responderSession.channel.withLock { $0 }
     var requestFrames: [Data] = []
     var responseFrames: [Data] = []
     for (request, response) in zip(Self.requests, Self.responses) {
@@ -708,8 +709,17 @@ struct SessionVectorGenerator {
 
     /// A frame of `type` at the first request's counter whose plaintext is `plaintext` exactly.
     func crafted(_ plaintext: Data, type: FrameType = .request) throws -> Data {
-      var channel = beforeFirstRequest
-      let header = FrameHeader(type: type, sessionID: channel.sessionID, counter: 1)
+      try sealed(plaintext, type: type, counter: 1, from: beforeFirstRequest)
+    }
+    /// A response frame at the first response's counter whose plaintext is `plaintext` exactly.
+    func craftedResponse(_ plaintext: Data) throws -> Data {
+      try sealed(plaintext, type: .response, counter: 0, from: beforeFirstResponse)
+    }
+    func sealed(_ plaintext: Data, type: FrameType, counter: UInt32, from start: SessionChannel) throws
+      -> Data
+    {
+      var channel = start
+      let header = FrameHeader(type: type, sessionID: channel.sessionID, counter: counter)
       var writer = ByteWriter()
       writer.append(header.encoded)
       writer.appendLong(try channel.sender.seal(plaintext, authenticating: header.encoded))
@@ -724,15 +734,42 @@ struct SessionVectorGenerator {
     let otherResponder = try otherPending.finish(otherFinish)
     let otherRequest = try otherSession.seal(Self.requests[0])
     _ = try otherResponder.open(otherRequest)
+    let otherResponse = try otherResponder.seal(Self.responses[0])
 
     let encodedRequests = try Self.requests.map { request in
       guard let encoded = request.encoded else { throw VectorError(description: "request") }
       return encoded
     }
     guard let paddedFirst = SealedBox.padded(encodedRequests[0]),
-      let paddedGarbage = SealedBox.padded(Data([0xFF]))
+      let paddedGarbage = SealedBox.padded(Data([0xFF])),
+      let encodedFirstResponse = Self.responses[0].encoded,
+      let paddedFirstResponse = SealedBox.padded(encodedFirstResponse)
     else { throw VectorError(description: "padding") }
     let nonzeroPadding = with(paddedFirst, byte: paddedFirst.count - 1, 1)
+    /// What `message` makes of a request or response message's fields, padded: as no encoder would write it.
+    func paddedMessage(_ message: (inout ByteWriter) -> Void) throws -> Data {
+      var writer = ByteWriter()
+      message(&writer)
+      guard let padded = SealedBox.padded(writer.bytes) else { throw VectorError(description: "padding") }
+      return padded
+    }
+    /// A request message with no content type or body.
+    func requestMessage(method: String, path: String) throws -> Data {
+      try paddedMessage {
+        $0.appendShort(Data(method.utf8))
+        $0.appendLong(Data(path.utf8))
+        $0.appendShort(Data())
+        $0.appendLong(Data())
+      }
+    }
+    /// A response message with no content type.
+    func responseMessage(status: UInt16, body: Data = Data()) throws -> Data {
+      try paddedMessage {
+        $0.append(status)
+        $0.appendShort(Data())
+        $0.appendLong(body)
+      }
+    }
 
     let helloName = add("hello", initiator.hello)
     let acceptName = add("accept", pending.accept)
@@ -876,6 +913,98 @@ struct SessionVectorGenerator {
         ]
       ),
     ]
+    cases += try laterAcceptCases(add, initiator: initiator, accept: acceptName)
+    cases += [
+      SessionVectorCase(
+        "response-padding-not-zero",
+        "The first response with its last padding byte 1: it opens, so it ends the session, and the first response is not opened.",
+        .responses,
+        [
+          step(
+            add(
+              "response-padding-not-zero",
+              try craftedResponse(with(paddedFirstResponse, byte: paddedFirstResponse.count - 1, 1))),
+            "invalid_padding"),
+          step(response1, "ended"),
+        ]),
+      SessionVectorCase(
+        "response-not-a-response",
+        "A response frame holding the one byte 0xFF: it opens, so it ends the session, and the first response is not opened.",
+        .responses,
+        [
+          step(add("response-not-a-response", try craftedResponse(paddedGarbage)), "invalid_message"),
+          step(response1, "ended"),
+        ]),
+      SessionVectorCase(
+        "response-of-another-session",
+        "The first response of another session of the same parties, then this session's first response.",
+        .responses,
+        [
+          step(add("response-of-another-session", otherResponse), "wrong_session"),
+          try response(response1, 0),
+        ]),
+      SessionVectorCase(
+        "response-truncated", "The first response without its last byte, then the first response.",
+        .responses,
+        [
+          step(add("response-truncated", responseFrames[0].dropLast()), "malformed_frame"),
+          try response(response1, 0),
+        ]),
+      SessionVectorCase(
+        "response-status-99",
+        "A response frame whose message has the status 99, under 100: it opens, so it ends the session, and the first response is not opened.",
+        .responses,
+        [
+          step(
+            add("response-status-99", try craftedResponse(responseMessage(status: 99))), "invalid_message"),
+          step(response1, "ended"),
+        ]),
+      SessionVectorCase(
+        "response-status-600",
+        "A response frame whose message has the status 600, over 599: it opens, so it ends the session, and the first response is not opened.",
+        .responses,
+        [
+          step(
+            add("response-status-600", try craftedResponse(responseMessage(status: 600))), "invalid_message"),
+          step(response1, "ended"),
+        ]),
+      SessionVectorCase(
+        "response-body-without-content-type",
+        "A response frame whose message has an empty content type and the body {}: it opens, so it ends the session, and the first response is not opened.",
+        .responses,
+        [
+          step(
+            add(
+              "response-body-without-content-type",
+              try craftedResponse(responseMessage(status: 200, body: Data("{}".utf8)))),
+            "invalid_message"),
+          step(response1, "ended"),
+        ]),
+      SessionVectorCase(
+        "request-method-lowercase",
+        "A request frame whose message has the method get, not uppercase: it opens, so it ends the session, and the first request is not opened.",
+        .requests,
+        [
+          step(
+            add(
+              "request-method-lowercase",
+              try crafted(requestMessage(method: "get", path: "/jobs?state=queued&limit=5"))),
+            "invalid_message"),
+          step(request1, "ended"),
+        ]),
+      SessionVectorCase(
+        "request-path-with-space",
+        "A request frame whose message has the path /jobs?state=queued limit=5, which holds a space: it opens, so it ends the session, and the first request is not opened.",
+        .requests,
+        [
+          step(
+            add(
+              "request-path-with-space",
+              try crafted(requestMessage(method: "GET", path: "/jobs?state=queued limit=5"))),
+            "invalid_message"),
+          step(request1, "ended"),
+        ]),
+    ]
 
     return SessionVectorFile(
       description: [
@@ -1016,20 +1145,8 @@ struct SessionVectorGenerator {
     }
     let otherHello = try hello(to: SessionFleet.responder)
     let toWorker = try hello(to: SessionFleet.worker)
-    // An accept that opens with Ki, written as JSON text, so its members can be other than the responder writes.
-    let opening = SessionAcceptBody(
-      helloHash: initiator.helloObject.contentHash, publicKey: key.publicKey.rawRepresentation,
-      encapsulation: try HPKE.Sender(
-        recipientKey: ki.publicKey, ciphersuite: SealedBox.ciphersuite,
-        info: Transcript.r2iInfo(
-          helloHash: initiator.helloObject.contentHash, responderKey: key.publicKey.rawRepresentation)
-      ).encapsulatedKey)
-    func written(_ name: String, _ body: Data) throws -> String {
-      add(
-        name,
-        try fleet.sign(
-          .sessionAccept, encoded: body, by: SessionFleet.responder, audience: SessionFleet.initiator))
-    }
+    let opening = try openingAccept(for: initiator, kr: key)
+    func written(_ name: String, _ body: Data) throws -> String { add(name, try writtenAccept(body)) }
     return [
       SessionVectorCase(
         "accept", "The handshake's accept, which states the session's maximum age.", .accept,
@@ -1145,6 +1262,122 @@ struct SessionVectorGenerator {
             "accepted")
         ]),
     ]
+  }
+
+  /// An accept body for `initiator`'s hello that opens with Ki under `kr`, to be written as JSON text, so its members
+  /// can be other than the responder writes.
+  private func openingAccept(
+    for initiator: SessionInitiator, kr: XWingMLKEM768X25519.PrivateKey
+  ) throws -> SessionAcceptBody {
+    SessionAcceptBody(
+      helloHash: initiator.helloObject.contentHash, publicKey: kr.publicKey.rawRepresentation,
+      encapsulation: try HPKE.Sender(
+        recipientKey: ki.publicKey, ciphersuite: SealedBox.ciphersuite,
+        info: Transcript.r2iInfo(
+          helloHash: initiator.helloObject.contentHash, responderKey: kr.publicKey.rawRepresentation)
+      ).encapsulatedKey)
+  }
+
+  /// The responder's accept whose body is `body` exactly.
+  private func writtenAccept(_ body: Data) throws -> Data {
+    try fleet.sign(
+      .sessionAccept, encoded: body, by: SessionFleet.responder, audience: SessionFleet.initiator)
+  }
+
+  /// Accept cases after the frame cases, so that the file's earlier cases stay as they were.
+  private func laterAcceptCases(
+    _ add: (String, Data) -> String, initiator: SessionInitiator, accept: String
+  ) throws -> [SessionVectorCase] {
+    let opening = try openingAccept(for: initiator, kr: try XWingMLKEM768X25519.PrivateKey.generate())
+    func written(_ name: String, _ body: Data) throws -> String { add(name, try writtenAccept(body)) }
+    func refused(
+      _ name: String, _ description: String, hello: String? = nil, _ object: String, _ expect: String
+    ) -> SessionVectorCase {
+      SessionVectorCase(name, description, .accept, hello: hello, [SessionVectorStep(object, expect)])
+    }
+    let canonicalKey = opening.publicKey.base64EncodedString()
+    let toSuspended = try hello(to: SessionFleet.suspended)
+    var cases = [
+      refused(
+        "accept-suite-mismatch",
+        "The handshake's accept, under suite 1, for a hello the initiator signed under suite 2.",
+        hello: "hello-suite-2", accept, "suite_mismatch"),
+      SessionVectorCase(
+        "accept-after-an-accept",
+        "The handshake's accept, then another accept for the same hello: the initiator takes the first that passes.",
+        .accept,
+        [
+          SessionVectorStep(accept, "accepted", maximumAgeSeconds: SessionFleet.maximumAgeSeconds),
+          SessionVectorStep("accept-with-max-age", "pending_ended"),
+        ]),
+      SessionVectorCase(
+        "accept-escaped-member-name",
+        "The body has hello_hash under the name hello\\u005fhash, which is hello_hash with its escape resolved.",
+        .accept,
+        [
+          SessionVectorStep(
+            try written(
+              "accept-escaped-member-name",
+              Data(
+                String(decoding: acceptJSON(opening), as: UTF8.self)
+                  .replacingOccurrences(of: #""hello_hash""#, with: #""hello\u005fhash""#).utf8)),
+            "accepted")
+        ]),
+      refused(
+        "accept-max-age-null-escaped",
+        "The body has max_age_seconds as null under the name max\\u005fage\\u005fseconds, which is no member to ignore.",
+        try written(
+          "accept-max-age-null-escaped", acceptJSON(opening, extra: [#""max\u005fage\u005fseconds":null"#])),
+        "unknown_field"),
+      refused(
+        "accept-hello-hash-null", "The body has hello_hash as null.",
+        try written(
+          "accept-hello-hash-null",
+          acceptJSON(opening, dropping: ["hello_hash"], extra: [#""hello_hash":null"#])),
+        "malformed_body"),
+      refused(
+        "accept-key-a-number", "The body has public_key as the number 1216.",
+        try written(
+          "accept-key-a-number", acceptJSON(opening, dropping: ["public_key"], extra: [#""public_key":1216"#])
+        ),
+        "malformed_body"),
+      refused(
+        "accept-by-a-suspended-responder",
+        "The hello names agent-2, whose roster entry is suspended, which accepts.",
+        hello: add("hello-to-agent-2", toSuspended.helloObject.encoded),
+        add(
+          "accept-by-agent-2",
+          try fleet.sign(
+            .sessionAccept,
+            SessionAcceptBody(
+              helloHash: toSuspended.helloObject.contentHash, publicKey: opening.publicKey,
+              encapsulation: opening.encapsulation),
+            by: SessionFleet.suspended, audience: SessionFleet.initiator)),
+        "signer_not_active"),
+    ]
+    // Byte members are canonical base64: the same Kr in any other spelling is refused.
+    for form in NonCanonicalBase64.allCases {
+      guard let spelling = form.spelling(of: opening.publicKey) else {
+        throw VectorError(description: "no \(form.rawValue) spelling of Kr")
+      }
+      let body = String(decoding: acceptJSON(opening), as: UTF8.self).replacingOccurrences(
+        of: canonicalKey, with: spelling.replacingOccurrences(of: "\n", with: #"\n"#))
+      cases.append(
+        refused(
+          "accept-key-\(form.rawValue)", "The body has Kr in base64 \(Self.describe(form)).",
+          try written("accept-key-\(form.rawValue)", Data(body.utf8)), "malformed_body"))
+    }
+    return cases
+  }
+
+  /// How the vectors describe a spelling that is not canonical base64.
+  private static func describe(_ form: NonCanonicalBase64) -> String {
+    switch form {
+    case .unusedBitsSet: "with an unused bit of its last character set, which only a lenient decoder reads"
+    case .unpadded: "without its padding"
+    case .lineBreak: "with a line break before its last four characters"
+    case .urlSafe: "in the URL-safe alphabet"
+    }
   }
 
   private func finishCases(
