@@ -430,6 +430,8 @@ From the release that requires canonical base64 in signed bodies ([signed-object
 - A `fleet-trust.json` written by hand. The coordinator refuses to start, naming the file. Write it again with the same keys in canonical base64: the trust is the same, so the stored chain still verifies.
 - A job spec written by hand with such a payload and queued before the upgrade. An upgraded worker refuses it as `invalid_body`.
 
+From the release that reserves identity ids ([roster.md](spec/roster.md#reserved-ids)), no roster identity may have the id `development_key`, `development-key` or `other`, or an id with a `:`. Earlier releases took any token. No migration runs. An engine of this release refuses a stored chain holding such an identity, as any chain that fails re-verification: a coordinator or a worker logs `roster_load_failed` with `reserved_name`, or `invalid_name` for an id with a `:`, and does not start, and a client stops every command with exit code 4. An older coordinator still accepts such a roster and serves it, and workers of this release refuse it when it is delivered (`roster_refused`). A stored roster is never replaced, so create the development fleet again (`cerebryte-dev fleet init`) and enroll its nodes and devices again, as for a roster refused for its base64 (above). The enrollment authority of this release issues no token for such an id, and a coordinator of this release refuses such a roster when it is published.
+
 ## Worker state
 
 A worker keeps everything in the directory given to `cerebryte-worker` with `--state-dir`, under the same rules as the coordinator's state directory (above): an existing absolute path with no symbolic links in it, owned by the worker's user with mode 0700, and one worker per directory. It holds:
