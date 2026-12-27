@@ -55,55 +55,33 @@ public struct EnrollmentLedger: Codable, Equatable, Sendable {
     }
   }
 
-  /// What a refused request is known by: its request id, or the SHA-256 of an envelope that does not parse.
-  enum RefusalKey: Equatable, Sendable {
-    case request(UUID)
-    case envelope(Data)
-  }
-
-  /// A request refused, kept so that a router offering it again does not have it refused and recorded again.
+  /// An envelope refused, kept so that a router offering it again does not have it refused and recorded again. It is
+  /// known by the SHA-256 of its exact bytes, never by the request id it names: another envelope under that id, such
+  /// as junk sent first by someone who learned it, must not hide the device's own request.
   struct Refusal: Codable, Equatable, Sendable {
-    let key: RefusalKey
+    let envelopeHash: Data
     /// Unix seconds: the last second it is kept, its token's expiry, or a token's lifetime after the refusal when the
     /// ledger held no token it names.
     let expiresAt: Int64
 
-    init(key: RefusalKey, expiresAt: Int64) {
-      self.key = key
+    init(envelopeHash: Data, expiresAt: Int64) {
+      self.envelopeHash = envelopeHash
       self.expiresAt = expiresAt
     }
 
     enum CodingKeys: String, CodingKey {
-      case requestID = "request_id"
       case envelopeHash = "envelope_hash"
       case expiresAt = "expires_at"
     }
 
     init(from decoder: any Decoder) throws {
       let container = try decoder.container(keyedBy: CodingKeys.self)
-      let requestID = try container.decodeIfPresent(UUID.self, forKey: .requestID)
-      let envelopeHash = try container.decodeIfPresent(Data.self, forKey: .envelopeHash)
-      switch (requestID, envelopeHash) {
-      case (let requestID?, nil):
-        key = .request(requestID)
-      case (nil, let envelopeHash?) where envelopeHash.count == SHA256.byteCount:
-        key = .envelope(envelopeHash)
-      default:
-        throw DecodingError.dataCorrupted(
-          DecodingError.Context(
-            codingPath: decoder.codingPath,
-            debugDescription: "a refusal names one request id or the SHA-256 of one envelope"))
+      envelopeHash = try container.decode(Data.self, forKey: .envelopeHash)
+      guard envelopeHash.count == SHA256.byteCount else {
+        throw DecodingError.dataCorruptedError(
+          forKey: .envelopeHash, in: container, debugDescription: "not the SHA-256 of an envelope")
       }
       expiresAt = try container.decode(Int64.self, forKey: .expiresAt)
-    }
-
-    func encode(to encoder: any Encoder) throws {
-      var container = encoder.container(keyedBy: CodingKeys.self)
-      switch key {
-      case .request(let requestID): try container.encode(requestID, forKey: .requestID)
-      case .envelope(let envelopeHash): try container.encode(envelopeHash, forKey: .envelopeHash)
-      }
-      try container.encode(expiresAt, forKey: .expiresAt)
     }
   }
 

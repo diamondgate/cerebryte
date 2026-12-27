@@ -247,25 +247,22 @@ extension AuthorityHarness {
   #expect(storedAgain["version"] as? Int == 2 && (storedAgain["refusals"] as? [Any])?.isEmpty == true)
 }
 
-/// A stored refusal names exactly one of a request id and the SHA-256 of an envelope, and the last second it is kept.
-@Test(.timeLimit(.minutes(1))) func aStoredRefusalNamesOneRequest() throws {
-  let requestID = UUID().uuidString
+/// A stored refusal names the SHA-256 of one envelope and the last second it is kept.
+@Test(.timeLimit(.minutes(1))) func aStoredRefusalNamesAnEnvelope() throws {
   let hash = Data(repeating: 7, count: 32).base64EncodedString()
   func ledger(_ refusal: [String: Any]) throws -> Data {
     try JSONSerialization.data(withJSONObject: [
       "version": 2, "tokens": [Any](), "requests": [Any](), "refusals": [refusal],
     ])
   }
-  let valid: [[String: Any]] = [
-    ["request_id": requestID, "expires_at": 5], ["envelope_hash": hash, "expires_at": 5],
-  ]
-  for refusal in valid {
-    #expect(try JSONDecoder().decode(EnrollmentLedger.self, from: ledger(refusal)).refusals.count == 1)
-  }
+  let stored = try JSONDecoder().decode(
+    EnrollmentLedger.self, from: ledger(["envelope_hash": hash, "expires_at": 5]))
+  #expect(stored.refusals == [.init(envelopeHash: Data(repeating: 7, count: 32), expiresAt: 5)])
   let invalid: [[String: Any]] = [
-    ["request_id": requestID, "envelope_hash": hash, "expires_at": 5], ["expires_at": 5],
-    ["request_id": requestID], ["envelope_hash": Data(count: 31).base64EncodedString(), "expires_at": 5],
-    ["request_id": "not a uuid", "expires_at": 5],
+    ["expires_at": 5], ["envelope_hash": hash],
+    ["envelope_hash": Data(count: 31).base64EncodedString(), "expires_at": 5],
+    ["envelope_hash": Data(count: 33).base64EncodedString(), "expires_at": 5],
+    ["request_id": UUID().uuidString, "expires_at": 5],
   ]
   for refusal in invalid {
     let data = try ledger(refusal)
@@ -275,26 +272,62 @@ extension AuthorityHarness {
 
 // MARK: - Refusals
 
-/// A refused request is kept by its request id until its token would have expired, and is known as refused when it
-/// is offered again, however often it is refused again; a request never refused is not.
-@Test(.timeLimit(.minutes(1))) func aRefusedRequestIsKeptByItsRequestID() throws {
+/// A refused envelope is kept by its SHA-256 until its token would have expired, and is known as refused when it is
+/// offered again, however often it is refused again; an envelope never refused is not.
+@Test(.timeLimit(.minutes(1))) func aRefusedEnvelopeIsKeptByItsHash() throws {
   var harness = try AuthorityHarness()
   let bundle = try harness.issue()
   let tokenExpiry = try #require(harness.authority.ledger.tokens.first?.expiresAt)
   let mistyped = try harness.device(bundle, id: "mac-10", replyKey: PrekeyPrivateKey())
-  #expect(!harness.authority.hasRefused(mistyped.envelope.encoded))
+  let envelope = mistyped.envelope.encoded
+  #expect(!harness.authority.hasRefused(envelope))
   for _ in 0..<2 {
     #expect(harness.receiving(mistyped).refusal == .request(.box(.unsealFailed)))
   }
   #expect(
-    harness.authority.ledger.refusals == [.init(key: .request(mistyped.requestID), expiresAt: tokenExpiry)])
-  #expect(harness.authority.hasRefused(mistyped.envelope.encoded))
+    harness.authority.ledger.refusals == [
+      .init(envelopeHash: Data(SHA256.hash(data: envelope)), expiresAt: tokenExpiry)
+    ])
+  #expect(harness.authority.hasRefused(envelope))
   let corrected = try harness.device(bundle, replyKey: PrekeyPrivateKey())
   #expect(!harness.authority.hasRefused(corrected.envelope.encoded))
 }
 
-/// An envelope that does not parse is kept by its SHA-256, and a request under a token the ledger does not hold by
-/// its request id, each for the longest lifetime a token has.
+/// Only the envelope refused is skipped: junk sent first under a request's id hides neither that request nor its
+/// token, and the request is opened.
+@Test(.timeLimit(.minutes(1))) func junkUnderARequestIDDoesNotHideTheRequest() throws {
+  var harness = try AuthorityHarness()
+  let pending = try harness.device(harness.issue(), replyKey: PrekeyPrivateKey())
+  let junk = EnrollmentEnvelope(
+    tokenID: pending.envelope.tokenID, requestID: pending.requestID, box: Data("junk".utf8)
+  ).encoded
+  #expect(harness.receiving(junk).refusal != nil)
+  #expect(harness.authority.hasRefused(junk) && !harness.authority.hasRefused(pending.envelope.encoded))
+  harness.authority = try harness.reloaded(harness.authority.ledger)
+  try harness.authority.restorePrekey(harness.prekey, published: harness.prekeyObject)
+  #expect(!harness.authority.hasRefused(pending.envelope.encoded))
+  #expect(try harness.receive(pending).requestID == pending.requestID)
+}
+
+/// A refusal for the authority's own state says nothing about the request, and is not kept: one refused for a
+/// prekey not restored is opened by a later authority given the prekey, and one refused for a chain not whole is
+/// opened once the chain is.
+@Test(.timeLimit(.minutes(1))) func aRefusalForTheAuthoritysStateIsNotKept() throws {
+  var harness = try AuthorityHarness()
+  let pending = try harness.device(harness.issue(), replyKey: PrekeyPrivateKey())
+  let envelope = pending.envelope.encoded
+  harness.authority = try harness.reloaded(harness.authority.ledger)
+  #expect(harness.receiving(pending).refusal == .request(.box(.prekeyNotHeld)))
+  #expect(harness.receiving(envelope, chain: []).refusal == .chainNotHeld)
+  #expect(harness.authority.ledger.refusals.isEmpty && !harness.authority.hasRefused(envelope))
+
+  harness.authority = try harness.reloaded(harness.authority.ledger)
+  try harness.authority.restorePrekey(harness.prekey, published: harness.prekeyObject)
+  #expect(try harness.receive(pending).requestID == pending.requestID)
+}
+
+/// An envelope that does not parse, and one under a token the ledger does not hold, are kept for the longest
+/// lifetime a token has.
 @Test(.timeLimit(.minutes(1))) func aRefusalWithNoTokenIsKeptForATokensLifetime() throws {
   var harness = try AuthorityHarness()
   let unknown = try harness.device(harness.issue(), replyKey: PrekeyPrivateKey())
@@ -305,8 +338,8 @@ extension AuthorityHarness {
   let keptUntil = harness.fleet.clock.unixSeconds + EnrollmentToken.lifetime
   #expect(
     harness.authority.ledger.refusals == [
-      .init(key: .envelope(Data(SHA256.hash(data: garbage))), expiresAt: keptUntil),
-      .init(key: .request(unknown.requestID), expiresAt: keptUntil),
+      .init(envelopeHash: Data(SHA256.hash(data: garbage)), expiresAt: keptUntil),
+      .init(envelopeHash: Data(SHA256.hash(data: unknown.envelope.encoded)), expiresAt: keptUntil),
     ])
   #expect(harness.authority.hasRefused(garbage) && harness.authority.hasRefused(unknown.envelope.encoded))
   #expect(!harness.authority.hasRefused(Data("garbagf".utf8)))

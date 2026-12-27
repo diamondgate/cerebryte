@@ -337,17 +337,28 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
   // MARK: Requests
 
   /// Checks a request against its token, under `chain`, every roster from the first. Any refusal after the request
-  /// proved it holds the token spends the token, as does acceptance. Every refusal is kept in the ledger
-  /// (``hasRefused(_:)``) until the request's token expires, or for a token's lifetime when the ledger holds no token
-  /// it names, so that one offered again is skipped rather than refused again.
+  /// proved it holds the token spends the token, as does acceptance. Every refusal about the request is kept in the
+  /// ledger (``hasRefused(_:)``) until the request's token expires, or for a token's lifetime when the ledger holds no
+  /// token it names, so that the same envelope offered again is skipped rather than refused again. A refusal for the
+  /// authority's own state (``refusesTheAuthority(_:)``) is not kept.
   public func receive(
     _ encoded: Data, chain: [VerifiedRoster]
   ) throws(EnrollmentAuthorityError) -> PendingApproval {
     do {
       return try check(encoded, chain: chain)
     } catch {
-      keepRefusal(of: encoded)
+      if !Self.refusesTheAuthority(error) { keepRefusal(of: encoded) }
       throw error
+    }
+  }
+
+  /// Whether `refusal` comes from the authority's own state, not the request: its chain is not whole, its signer does
+  /// not fit the head's minimum suite, or it holds no prekey the request was sealed to. Such a refusal says nothing
+  /// about the request, and a later authority with that state restored opens it.
+  private static func refusesTheAuthority(_ refusal: EnrollmentAuthorityError) -> Bool {
+    switch refusal {
+    case .chainNotHeld, .signerNotAuthority, .request(.box(.prekeyNotHeld)): true
+    default: false
     }
   }
 
@@ -437,30 +448,24 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
     state.withLock { state in state.ledger.requests.contains { $0.id == requestID } }
   }
 
-  /// Whether the ledger keeps a refusal of `encoded`: of its request id, or of its SHA-256 when it does not parse. A
-  /// router offers a refused request until its slot closes, since the refusal is never answered, so a later run
+  /// Whether the ledger keeps a refusal of `encoded`, by the SHA-256 of these exact bytes. A router offers a refused
+  /// request until its slot closes, the same bytes each time, since the refusal is never answered, so a later run
   /// sees it again; checking it again would refuse it again.
   public func hasRefused(_ encoded: Data) -> Bool {
-    let key = Self.refusalKey(of: encoded).key
-    return state.withLock { state in state.ledger.refusals.contains { $0.key == key } }
+    let envelopeHash = Data(SHA256.hash(data: encoded))
+    return state.withLock { state in state.ledger.refusals.contains { $0.envelopeHash == envelopeHash } }
   }
 
   /// Refusals dropped from the ledger at the maximum since this authority started.
   public var refusalsDropped: Int { state.withLock { $0.refusalsDropped } }
 
-  private static func refusalKey(of encoded: Data) -> (key: EnrollmentLedger.RefusalKey, tokenID: UUID?) {
-    guard let envelope = try? EnrollmentEnvelope(parsing: encoded) else {
-      return (.envelope(Data(SHA256.hash(data: encoded))), nil)
-    }
-    return (.request(envelope.requestID), envelope.tokenID)
-  }
-
   /// Keeps a refusal of `encoded`, unless one is kept already, dropping the oldest kept past the maximum.
   private func keepRefusal(of encoded: Data) {
-    let (key, tokenID) = Self.refusalKey(of: encoded)
+    let envelopeHash = Data(SHA256.hash(data: encoded))
+    let tokenID = (try? EnrollmentEnvelope(parsing: encoded))?.tokenID
     let now = now
     state.withLock { state in
-      guard !state.ledger.refusals.contains(where: { $0.key == key }) else { return }
+      guard !state.ledger.refusals.contains(where: { $0.envelopeHash == envelopeHash }) else { return }
       // A router holds a request only under a slot this authority opened, which closes by the token's expiry: one
       // naming no token the ledger holds is kept for as long as any slot stays open.
       let expiresAt =
@@ -470,7 +475,7 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
         state.ledger.refusals.removeFirst(excess)
         state.refusalsDropped += excess
       }
-      state.ledger.refusals.append(EnrollmentLedger.Refusal(key: key, expiresAt: expiresAt))
+      state.ledger.refusals.append(EnrollmentLedger.Refusal(envelopeHash: envelopeHash, expiresAt: expiresAt))
     }
   }
 

@@ -250,6 +250,36 @@ private func granted(_ arguments: [String]) throws -> EnrollmentGrant {
   #expect(try fleet.storedRefusals() == 0)
 }
 
+/// Only the envelope refused is skipped: another envelope under the same request id, such as junk sent first by
+/// someone who learned it, hides nothing, and the device's own request is taken in at the next run.
+@Test(.timeLimit(.minutes(1))) func junkUnderARequestIDDoesNotHideTheRequest() throws {
+  let fleet = try Authority()
+  let device = try fleet.device(try fleet.issue())
+  var junk = device.pending.envelope.encoded
+  junk[junk.count - 1] ^= 1
+  #expect(try fleet.receive([junk]).refused.map(\.requestID) == [device.pending.requestID])
+  let next = try fleet.receive([junk, device.pending.envelope.encoded])
+  #expect(next.refused.isEmpty && next.pending.map(\.requestID) == [device.pending.requestID])
+  #expect(try fleet.recordLines().filter { $0["event"] == "request_refused" }.count == 1)
+}
+
+/// A request refused because the authority's prekey was missing keeps no refusal: once the prekey is back, a later
+/// run takes the request in.
+@Test(.timeLimit(.minutes(1))) func aRequestRefusedForAMissingPrekeyIsTakenInOnceItIsBack() throws {
+  let fleet = try Authority()
+  let device = try fleet.device(try fleet.issue())
+  let prekeys = fleet.file(DevelopmentFleet.prekeyDirectoryName)
+  let aside = fleet.root.file("prekeys-aside")
+  try FileManager.default.moveItem(atPath: prekeys, toPath: aside)
+  let refused = try fleet.receive([device.pending.envelope.encoded])
+  #expect(refused.refused.map(\.reason) == ["prekey_not_held"])
+  #expect(try fleet.storedRefusals() == 0)
+  try FileManager.default.removeItem(atPath: prekeys)
+  try FileManager.default.moveItem(atPath: aside, toPath: prekeys)
+  let received = try fleet.receive([device.pending.envelope.encoded])
+  #expect(received.refused.isEmpty && received.pending.map(\.requestID) == [device.pending.requestID])
+}
+
 /// Past the maximum, the oldest refusals are dropped from the ledger, and the record says how many, once a run.
 @Test(.timeLimit(.minutes(1))) func refusalsPastTheMaximumAreDroppedAndRecorded() throws {
   let fleet = try Authority()
