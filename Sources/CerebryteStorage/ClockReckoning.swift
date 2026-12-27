@@ -469,7 +469,9 @@ struct ClockReckoning: Sendable {
     if case .unconfirmed(var settling) = condition {
       let track = settling.timelineSystem + Self.seconds(monotonic - settling.timelineMonotonic)
       // Back inside the limit of the old timeline, each reading's uncertainty counted, the step is undone; otherwise
-      // it is adopted once settled.
+      // it is adopted once settled. The rounding allowance leans this check to keeping the step, as it leans the
+      // step's own check to seeing one; no case is known where it changes the result here, as a step is seen only
+      // past the exact floor too.
       if system + settling.uncertainty + reading.uncertainty + Self.roundingAllowance >= track + limit,
         system >= settling.floor + limit
       {
