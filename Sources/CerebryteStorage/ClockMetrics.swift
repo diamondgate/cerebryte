@@ -23,9 +23,7 @@ extension MetricRegistry {
   /// Counts what the guard's readings met: samples taken again, and readings that ran out of tries.
   public func countClockReads(_ reads: ClockReads) {
     if reads.retries > 0 { increment(MetricCatalog.clockReadRetriesTotal, by: UInt64(reads.retries)) }
-    if !reads.exhausted.isEmpty {
-      increment(MetricCatalog.clockReadExhaustedTotal, by: UInt64(reads.exhausted.count))
-    }
+    if reads.exhausted > 0 { increment(MetricCatalog.clockReadExhaustedTotal, by: UInt64(reads.exhausted)) }
   }
 }
 

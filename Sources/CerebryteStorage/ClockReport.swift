@@ -30,11 +30,11 @@ public struct ClockReport: Sendable {
   /// samples they used. The node logs it as it writes its mark, so a starved process logs once a write, not once a
   /// reading.
   public func report(_ reads: ClockReads) -> Line? {
-    guard let widest = reads.exhausted.max() else { return nil }
+    guard reads.exhausted > 0, let widest = reads.widestExhaustedSpread else { return nil }
     return Line(
       token: "clock_read_exhausted", isWarning: true,
       metadata: [
-        "readings": "\(reads.exhausted.count)", "max_spread_milliseconds": "\(roundedUpMilliseconds(widest))",
+        "readings": "\(reads.exhausted)", "max_spread_milliseconds": "\(roundedUpMilliseconds(widest))",
         "limit_milliseconds": "\(readSpreadMilliseconds)", "tries": "\(ClockGuard.readTries)",
       ])
   }

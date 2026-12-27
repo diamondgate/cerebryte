@@ -136,7 +136,7 @@ func aReadingWhoseEverySampleStallsIsJudgedAsItIs(
   #expect(node.state == next)
   #expect(try node.clockGuard.checkpoint().map(\.kind) == events)
   let reads = node.clockGuard.takeReads()
-  #expect(reads == ClockReads(retries: 3, exhausted: [.seconds(20)]))
+  #expect(reads == ClockReads(retries: 3, exhausted: 1, widestExhaustedSpread: .seconds(20)))
   #expect(node.clockGuard.takeReads() == ClockReads())
 
   let metrics = MetricRegistry.forTests()
@@ -156,8 +156,13 @@ func aReadingWhoseEverySampleStallsIsJudgedAsItIs(
 /// samples they used, rounded up, so a spread just past the limit never reads as within it. With none, no line.
 @Test(.timeLimit(.minutes(1))) func exhaustedReadingsAreReportedAsOneLine() {
   let report = ClockReport(settings: .defaults)
-  let line = report.report(ClockReads(retries: 6, exhausted: [.microseconds(10_001), .milliseconds(9)]))
+  var reads = ClockReads(retries: 6)
+  reads.noteExhausted(spread: .microseconds(10_001))
+  reads.noteExhausted(spread: .milliseconds(9))
+  #expect(reads == ClockReads(retries: 6, exhausted: 2, widestExhaustedSpread: .microseconds(10_001)))
+  let line = report.report(reads)
   #expect(line?.metadata["readings"] == "2")
   #expect(line?.metadata["max_spread_milliseconds"] == "11")
   #expect(report.report(ClockReads(retries: 2)) == nil)
 }
+

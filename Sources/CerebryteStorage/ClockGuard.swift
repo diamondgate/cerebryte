@@ -126,13 +126,21 @@ public struct RawClock: SigningClock {
 public struct ClockReads: Equatable, Sendable {
   /// Samples taken again because the monotonic clock moved further than the spread limit across the one before.
   public var retries: Int
-  /// The spread of the tightest sample of each reading whose every sample was further apart than the limit: the
-  /// sample it used. Oldest first.
-  public var exhausted: [Duration]
+  /// Readings whose every sample was further apart than the limit, each of which used its tightest.
+  public var exhausted: Int
+  /// The widest spread of the samples those readings used; nil when there were none.
+  public var widestExhaustedSpread: Duration?
 
-  public init(retries: Int = 0, exhausted: [Duration] = []) {
+  public init(retries: Int = 0, exhausted: Int = 0, widestExhaustedSpread: Duration? = nil) {
     self.retries = retries
     self.exhausted = exhausted
+    self.widestExhaustedSpread = widestExhaustedSpread
+  }
+
+  /// Notes a reading that ran out of tries and used a sample `spread` apart.
+  mutating func noteExhausted(spread: Duration) {
+    exhausted += 1
+    widestExhaustedSpread = max(widestExhaustedSpread ?? spread, spread)
   }
 }
 
@@ -535,7 +543,7 @@ public final class ClockGuard: Sendable {
       let next = take()
       if next.spread < tightest.spread { tightest = next }
     }
-    if tightest.spread > spreadLimit { reads.exhausted.append(tightest.spread) }
+    if tightest.spread > spreadLimit { reads.noteExhausted(spread: tightest.spread) }
     return tightest
   }
 
