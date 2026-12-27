@@ -81,6 +81,14 @@ struct GuardedNode {
   var state: ClockState { clockGuard.status.state }
 
   /// The mark as stored: its high water and whether a quarantine is pending.
+  /// The drift bucket as stored, in milliseconds, after the pending events and the mark are written.
+  func storedBucketMilliseconds() throws -> Int64 {
+    _ = try clockGuard.flush()
+    return try database.withConnection { connection in
+      try connection.row("SELECT drift_ms FROM clock_mark WHERE slot = 1") { try $0.integer(0) } ?? 0
+    }
+  }
+
   func storedMark() throws -> StoredMarkRow? {
     try database.withConnection { connection in
       try connection.row("SELECT high_water, quarantined FROM clock_mark WHERE slot = 1") {
@@ -580,6 +588,7 @@ func cyclesOfAStepUndoneInPartAreCaughtAsCreepingSteps(
     furthestAhead = max(furthestAhead, guardedSeconds(node) - 10)
     #expect(node.state == (cycle < caughtAt ? .ok : .unconfirmed), "cycle \(cycle)")
     let detected = try node.clockGuard.checkpoint().contains { $0.kind == .driftDetected }
+    #expect(try node.storedBucketMilliseconds() < settings.backwardsLimitSeconds * 1000, "cycle \(cycle)")
     #expect(detected == (cycle == caughtAt), "cycle \(cycle)")
   }
   #expect(furthestAhead < limit)
@@ -657,8 +666,9 @@ func anUndoBelowTheMarkCreditsTheBucketNothing(pause: Int64) throws {
 
 /// An undo is charged its advance past the mark when the mark is ahead of the old timeline. A step taken while
 /// `holding`, 4 s behind the mark, and undone to 4.5 s past it charges 4.5 s, not the 8.5 s it is past the system
-/// clock's old path. After a creep is caught, an undo to 1 s past the timeline without the creep, 2 s short of the
-/// mark, charges nothing: the bucket stays at the 6 s that caught it.
+/// clock's old path. After a creep is caught, the bucket holds the creep the mark adopted, 3 s, and an undo to
+/// 1.5 s past the mark is charged 1.5 s, not the 4.5 s it is past the timeline without the creep: the bucket is
+/// 4.5 s and the node `ok`.
 @Test(.timeLimit(.minutes(1))) func anUndoIsChargedPastTheLaterOfTheOldTimelineAndTheMark() throws {
   do {
     let directory = try TemporaryDirectory()
@@ -679,8 +689,11 @@ func anUndoBelowTheMarkCreditsTheBucketNothing(pause: Int64) throws {
   node.step(3)
   node.step(3)
   #expect(try node.clockGuard.checkpoint().filter { $0.kind == .driftDetected }.map(\.seconds) == [6])
-  node.step(-5)
-  #expect(try node.clockGuard.checkpoint().filter { $0.kind == .driftDetected }.map(\.seconds) == [6])
+  node.step(seconds: -1.5)
+  #expect(node.state == .ok)
+  #expect(try node.clockGuard.checkpoint().allSatisfy { $0.kind != .driftDetected })
+  #expect(try node.storedBucketMilliseconds() == 4_500)
+  #expect(guardedSeconds(node) == 14.5)
 }
 
 /// The bucket drains while a step settles, as it would have with the node `ok` all that time: an undo is charged
@@ -746,6 +759,93 @@ func aStepUndoneInFullChargesTheBucketNoMoreThanItsReadingsMismeasure(
   node.step(seconds: creep)
   #expect(node.state == .ok)
   #expect(try node.clockGuard.flush().allSatisfy { $0.kind != .driftDetected })
+}
+
+/// A creep caught and then turned back to true time is not caught again: the bucket keeps only the creep the mark
+/// adopted, under the limit, not the one it caught, so the reading back at true time is an undo, charged nothing.
+/// Guarded time never falls behind true time by more than a spread, and leads by no more than the creep adopted,
+/// until true time reaches the mark, within one mark write interval.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (ClockGuardSettings.defaults, 3.0), (clockSettings(limit: 1, settle: 120, spread: 250), 0.6),
+  ] as [(ClockGuardSettings, TimeInterval)])
+func aCaughtCreepTurnedBackIsNotCaughtAgain(settings: ClockGuardSettings, creep: TimeInterval) throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start), settings: settings)
+  node.pass(10)
+  node.step(seconds: creep)
+  node.step(seconds: creep)
+  #expect(try node.clockGuard.checkpoint().filter { $0.kind == .driftDetected }.count == 1)
+  node.step(seconds: -2 * creep)
+  let spread = TimeInterval(settings.readSpreadMilliseconds) / 1000
+  let interval = ClockGuard.workerMarkWriteInterval.components.seconds
+  var detected = 0
+  var okAfter: Int64?
+  var furthestBehind: TimeInterval = 0
+  var furthestAhead: TimeInterval = 0
+  for second in 0...(2 * settings.stepSettleSeconds) {
+    if second > 0 { node.pass(1) }
+    let lead = guardedSeconds(node) - TimeInterval(10 + second)
+    furthestBehind = max(furthestBehind, -lead)
+    furthestAhead = max(furthestAhead, lead)
+    detected += try node.clockGuard.checkpoint().filter { $0.kind == .driftDetected }.count
+    if okAfter == nil, node.state == .ok { okAfter = second }
+  }
+  #expect(detected == 0)
+  #expect(try #require(okAfter) <= interval)
+  #expect(furthestBehind <= spread)
+  #expect(furthestAhead <= creep + 0.001)
+  #expect(furthestAhead < TimeInterval(settings.backwardsLimitSeconds))
+}
+
+/// A start that catches a creep made while the node was stopped keeps only the creep adopted before it in the
+/// bucket, drained by the time stopped, not the creep it caught: 3 s less 5 ms, not the 5.995 s that caught it.
+@Test(.timeLimit(.minutes(1))) func aStartThatCatchesACreepKeepsOnlyTheAdoptedCreepInTheBucket() throws {
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  let boot = ManualBootClock()
+  do {
+    let node = try GuardedNode(in: directory, system: system, boot: boot)
+    node.pass(10)
+    node.step(3)
+    #expect(try node.storedBucketMilliseconds() == 3_000)
+  }
+  system.advance(by: 13)
+  boot.advance(by: .seconds(10))
+  let node = try GuardedNode(in: directory, system: system, boot: boot)
+  #expect(node.state == .unconfirmed)
+  #expect(try node.clockGuard.checkpoint().filter { $0.kind == .driftDetected }.map(\.seconds) == [5])
+  #expect(try node.storedBucketMilliseconds() == 2_995)
+}
+
+/// The bucket is under the limit after every reading, whatever the clock does: what fills it to the limit is caught,
+/// not adopted, and so not kept. Creeps, a creep caught and turned back, steps undone in part and in full, and a
+/// restart within the boot, at the defaults and at the least limit.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [ClockGuardSettings.defaults, clockSettings(limit: 1, settle: 120, spread: 250)])
+func theBucketIsUnderTheLimitAfterEveryReading(settings: ClockGuardSettings) throws {
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  let boot = ManualBootClock()
+  let limit = TimeInterval(settings.backwardsLimitSeconds)
+  let moves: [TimeInterval] = [
+    0.6, 0.6, -1.2, 0.9, 0.3, 2, -1.7, 0.9, 0.9, 0.9, -2.5, 2, -1.2, 2, -2, 0.5, 0.95, -0.4,
+  ].map { $0 * limit }
+  for restart in [false, true] {
+    let node = try GuardedNode(in: directory, system: system, boot: boot, settings: settings)
+    for move in moves {
+      node.step(seconds: move)
+      #expect(
+        try node.storedBucketMilliseconds() < settings.backwardsLimitSeconds * 1000, "\(restart) \(move)")
+      node.pass(1)
+      #expect(
+        try node.storedBucketMilliseconds() < settings.backwardsLimitSeconds * 1000, "\(restart) \(move)")
+    }
+    system.advance(by: 10 + 0.9 * limit)
+    boot.advance(by: .seconds(10))
+  }
 }
 
 /// Steps of exactly the limit, back to back, are caught at the first: 720 of them, an hour, never move the mark.

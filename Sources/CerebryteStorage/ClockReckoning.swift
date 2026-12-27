@@ -321,7 +321,8 @@ struct ClockReckoning: Sendable {
     } else {
       let adopted = max(mark, system)
       let level = kept + max(0, adopted - max(mark, sinceWrite?.expected ?? mark))
-      drift = level
+      // What fills the bucket to the limit is caught, not adopted, so the bucket keeps only what was.
+      drift = level >= limit ? kept : level
       if level >= limit {
         highWater = mark
         condition = .unconfirmed(
@@ -521,9 +522,11 @@ struct ClockReckoning: Sendable {
       // whole settle, so the bucket drains over the whole settle too, from the reading that began it, as it would
       // have with the node `ok` all that time; that reading drained nothing past itself.
       let draining = settlingStep.map { Self.seconds(monotonic - $0.timelineMonotonic) } ?? elapsed
-      let level =
-        Self.drained(drift, by: drainRate * draining) + max(0, max(highWater, reached) - highWater - elapsed)
-      drift = level
+      let kept = Self.drained(drift, by: drainRate * draining)
+      let level = kept + max(0, max(highWater, reached) - highWater - elapsed)
+      // The reading that fills the bucket to the limit is not adopted, so the bucket keeps only what the mark has:
+      // a clock turned back to the old timeline after it is then an undo charged nothing, not caught again.
+      drift = level >= limit ? kept : level
       if level >= limit {
         highWater = max(highWater, timeline)
         condition = .unconfirmed(
