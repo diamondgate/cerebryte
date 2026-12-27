@@ -906,7 +906,8 @@ func aCloseUnansweredAfterEveryRetryIsLoggedAndTheClientOpensAnyway(retries: Int
   let sending = Task { try await client.send(listing) }
   try await eventually { carrier.closes == 1 }
   sending.cancel()
-  _ = try? await sending.value
+  // However the canceled send ends, it must end: one still waiting on its close fails here, at the wait's bound.
+  do { _ = try await value(of: sending) } catch { #expect(!(error is TaskDidNotFinish)) }
   #expect(carrier.closes == 1)
   #expect(connected.log.entries("session_close_unconfirmed").isEmpty)
   #expect(connected.monotonic.sleeperCount == 0)
