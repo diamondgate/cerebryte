@@ -104,6 +104,13 @@ jobs:
         run: swift --version | python3 scripts/ci_toolchains.py warn-swift-drift .github/workflows/swift.yml || echo "::warning::the Swift drift check could not run"
       - name: Lint
         run: swift format lint --strict --recursive Sources Tests Package.swift Plugins
+      # SwiftPM evaluates every Package.swift again in each shard (the fresh checkout makes it plan again, despite
+      # --skip-build), and on a new runner the first one also builds Foundation's module cache while the others
+      # wait (#243). Building that cache inside .build ships it to the shards with the products; they run on the same
+      # image and at the same workspace path, and clang rebuilds any module that does not match, so it costs only time.
+      - &macos-module-cache
+        name: Keep the manifests' module cache with the products
+        run: echo "SWIFTPM_MODULECACHE_OVERRIDE=$GITHUB_WORKSPACE/.build/manifest-module-cache" >> "$GITHUB_ENV"
       # The cache holds the dependencies and the test products. The key changes weekly, so main saves a newer build at
       # most once a week and unused entries expire after 7 days. Only main saves, so pull requests do not fill the
       # repository's cache limit with entries of their own: they restore main's, and a change to Package.resolved
@@ -184,6 +191,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: swift --version
+      - *macos-module-cache
       - name: Partitioner tests
         if: matrix.shard == strategy.job-total
         run: python3 -m unittest discover -s scripts -p '*_test.py'
