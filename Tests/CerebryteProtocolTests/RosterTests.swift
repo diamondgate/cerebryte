@@ -819,6 +819,53 @@ func noReservedIDCanBeARelayID(id: String) throws {
   #expect(throws: RosterRejection.invalidRelay) { try verifyGenesis(genesis, fleet) }
 }
 
+/// `development_key`, `development-key` and `other` already mean something else, so no identity has them (issue #197).
+@Test(.timeLimit(.minutes(1)), arguments: ["development_key", "development-key", "other"])
+func aReservedIdentityIDIsRefused(id: String) throws {
+  #expect(RosterIdentity.reservedIDs.contains(id))
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.identities[2].id = id
+  #expect(throws: RosterRejection.reservedName) { try verifyGenesis(genesis, fleet) }
+  genesis.identities[2].id = id.uppercased()
+  _ = try verifyGenesis(genesis, fleet)
+}
+
+/// No identity id has `:`, which `<kind>:<id>` audiences such as `relay:<id>` keep for themselves.
+@Test(.timeLimit(.minutes(1)), arguments: ["relay:\(relayID)", "worker:1", ":", "worker-1:"])
+func anIdentityIDWithAColonIsRefused(id: String) throws {
+  #expect(!RosterIdentity.isValidID(id))
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.identities[2].id = id
+  #expect(throws: RosterRejection.invalidName) { try verifyGenesis(genesis, fleet) }
+}
+
+/// Only identity ids are narrowed: a reserved name or a `:` keeps its grammar everywhere else.
+@Test(.timeLimit(.minutes(1))) func reservedNamesAndColonsStayValidOutsideIdentityIDs() throws {
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.tiers.append(RosterTier(name: "other", ceremony: .auto))
+  genesis.roles[1].name = "development_key"
+  genesis.identities[2].bindings = [RoleBinding(role: "development_key", scope: nil, expires: nil)]
+  genesis.identities[2].owner = "development-key"
+  genesis.identities[2].deviceClass = "mac:studio"
+  genesis.identities[2].labels = ["other", "zone:a"]
+  genesis.releaseKeys[0].id = "release:1"
+  _ = try verifyGenesis(genesis, fleet)
+}
+
+/// The identity ids' grammar and repeats are checked before the reserved ids: a reserved id given twice is a repeat.
+/// No reserved id has a `:`, so none is refused for its grammar.
+@Test(.timeLimit(.minutes(1))) func aRepeatedReservedIDIsADuplicateName() throws {
+  #expect(RosterIdentity.reservedIDs.allSatisfy(RosterIdentity.isValidID))
+  let fleet = try RosterFixture()
+  var genesis = try fleet.genesis()
+  genesis.identities[2].id = "other"
+  genesis.identities[3].id = "other"
+  #expect(throws: RosterRejection.duplicateName) { try verifyGenesis(genesis, fleet) }
+}
+
 /// An id names either the relay or an identity, the coordinator's included, never both.
 @Test(.timeLimit(.minutes(1))) func aRelayIDThatIsAnIdentitysIDIsRefused() throws {
   let fleet = try RosterFixture()
@@ -1765,6 +1812,29 @@ func duplicateMemberNamesAreRefused(original: String, duplicated: String) throws
       try fleet.developmentVerifier().verify(
         try fleet.signedByDevelopmentKey(body: Data(body.utf8)), current: nil, highestEpochSeen: 0)
     }
+  }
+}
+
+/// A key is a byte member, so canonical base64 alone spells it (docs/spec/signed-object.md, "Conventions"): the same
+/// key with an unused bit of its base64 set, which `Data(base64Encoded:)` alone reads as the same bytes, is refused.
+@Test(.timeLimit(.minutes(1))) func aKeyNotInCanonicalBase64IsRefused() throws {
+  let fleet = try RosterFixture()
+  // Unescaped, `\/` is `/`, so each key reads as the base64 it decodes from.
+  let encoded = String(decoding: try fleet.encode(fleet.genesis()), as: UTF8.self)
+    .replacingOccurrences(of: #"\/"#, with: "/")
+  let member = try #require(encoded.firstRange(of: #/"public_key":"[A-Za-z0-9+/]+==/#))
+  // A key's 2017 bytes leave the last character before the padding 4 unused bits, zero in canonical base64.
+  let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+  let canonical = String(encoded[member].dropFirst(#""public_key":""#.count))
+  var characters = Array(canonical)
+  let last = characters.count - 3
+  characters[last] = alphabet[try #require(alphabet.firstIndex(of: characters[last])) | 1]
+  let spelled = String(characters)
+  #expect(Data(base64Encoded: spelled) == Data(base64Encoded: canonical))
+  let body = encoded.replacingOccurrences(of: canonical, with: spelled)
+  #expect(throws: RosterRejection.malformedBody) {
+    try fleet.developmentVerifier().verify(
+      try fleet.signedByDevelopmentKey(body: Data(body.utf8)), current: nil, highestEpochSeen: 0)
   }
 }
 

@@ -48,6 +48,8 @@ public enum RosterRejection: Error, Equatable, Sendable {
   case engineTooOld(minimum: String, engine: String)
   case invalidName
   case duplicateName
+  /// An identity has one of ``RosterIdentity/reservedIDs``, which already name something else.
+  case reservedName
   case unknownRole
   case unknownTier
   case invalidPattern
@@ -123,6 +125,7 @@ public enum RosterRejection: Error, Equatable, Sendable {
     case .engineTooOld: "engine_too_old"
     case .invalidName: "invalid_name"
     case .duplicateName: "duplicate_name"
+    case .reservedName: "reserved_name"
     case .unknownRole: "unknown_role"
     case .unknownTier: "unknown_tier"
     case .invalidPattern: "invalid_pattern"
@@ -471,11 +474,11 @@ public struct RosterVerifier: Sendable {
     // Before the model is applied: a roster that needs a newer engine usually has members or values this one
     // does not know, and the version is what to report then.
     if let minimum = Self.minimumEngineVersion(among: members, of: body) {
-      try checkEngineVersion(minimum)
+      try Self.checkEngineVersion(minimum, engine: engineVersion)
     }
     let document: RosterDocument
     do {
-      document = try JSONDecoder().decode(RosterDocument.self, from: body)
+      document = try StrictJSONBody.decoder().decode(RosterDocument.self, from: body)
     } catch {
       throw .malformedBody
     }
@@ -497,6 +500,16 @@ public struct RosterVerifier: Sendable {
     let present = integers.compactMap { $0 }
     guard present.allSatisfy({ (0...Self.maximumInteger).contains($0) }) else { throw .integerOutOfRange }
     return document
+  }
+
+  /// Refuses a roster body whose `minimum_engine_version` is not a version or is above `engine`, read by itself as
+  /// ``verify(_:current:highestEpochSeen:)`` reads it before the rest of the body: for enrollment, which reads a
+  /// roster before it verifies the chain. A body with no minimum to read passes, for its decoding to refuse.
+  package static func checkMinimumEngineVersion(
+    of body: Data, engine: SemanticVersion
+  ) throws(RosterRejection) {
+    guard let minimum = minimumEngineVersion(among: try? StrictJSON.validate(body), of: body) else { return }
+    try checkEngineVersion(minimum, engine: engine)
   }
 
   /// The body's `minimum_engine_version`, read by itself; nil when it is missing or no string, which decoding the
@@ -521,7 +534,7 @@ public struct RosterVerifier: Sendable {
     }
     try checkNames(document.tiers.map(\.name), matchable: true)
     try checkNames(document.roles.map(\.name), matchable: true)
-    try checkNames(document.identities.map(\.id))
+    try checkIdentityIDs(document.identities.map(\.id))
     try checkNames(document.releaseKeys.map(\.id))
     try checkNames(document.vaultNodes)
     let nodes = Set(document.identities.filter { $0.kind == .node }.map(\.id))
@@ -613,10 +626,10 @@ public struct RosterVerifier: Sendable {
     guard isDevelopment || !held.contains(Permission.nodeRoute.name) else { throw .routeAndServeShared }
   }
 
-  private func checkEngineVersion(_ text: String) throws(RosterRejection) {
+  private static func checkEngineVersion(_ text: String, engine: SemanticVersion) throws(RosterRejection) {
     guard Token.isValid(text), let minimum = SemanticVersion(text) else { throw .invalidEngineVersion }
-    guard minimum <= engineVersion else {
-      throw .engineTooOld(minimum: text, engine: engineVersion.description)
+    guard minimum <= engine else {
+      throw .engineTooOld(minimum: text, engine: engine.description)
     }
   }
 
@@ -634,6 +647,12 @@ public struct RosterVerifier: Sendable {
   private func checkNames(_ names: [String], matchable: Bool = false) throws(RosterRejection) {
     guard names.allSatisfy(matchable ? isMatchable : Token.isValid) else { throw .invalidName }
     guard Set(names).count == names.count else { throw .duplicateName }
+  }
+
+  private func checkIdentityIDs(_ ids: [String]) throws(RosterRejection) {
+    guard ids.allSatisfy(RosterIdentity.isValidID) else { throw .invalidName }
+    try checkNames(ids)
+    guard RosterIdentity.reservedIDs.isDisjoint(with: ids) else { throw .reservedName }
   }
 
   private func isMatchable(_ name: String) -> Bool { Token.isValid(name) && !name.contains("*") }

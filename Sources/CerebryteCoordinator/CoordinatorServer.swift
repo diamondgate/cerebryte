@@ -54,6 +54,8 @@ public enum CoordinatorServer {
   ///   - scrape: the scrape listener, run as a service of its own over the queue's metrics and the nodes' reports
   ///     it exports, never on this application's listener; none unless given. Each of its settings not at its default is logged as
   ///     `coordinator_setting_changed`. `onScrapeListening` is called with its port once it listens.
+  ///   - listenerAddressCheckInterval: seconds between two checks that each listener's address is still held
+  ///     (``ListenerAddressService``), logged as the session settings are.
   public static func makeApplication(
     queue: JobQueue, clockGuard: ClockGuard, alerts: AlertSink,
     configuration: Configuration = Configuration(),
@@ -63,6 +65,7 @@ public enum CoordinatorServer {
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil,
     scrape: ScrapeListener.Configuration? = nil,
     clockResetRefusalLogWindow: Int64 = CoordinatorServer.defaultClockResetRefusalLogWindow,
+    listenerAddressCheckInterval: Int64 = CoordinatorServer.defaultListenerAddressCheckInterval,
     logger: Logger = Logger(label: "cerebryte-coordinator"),
     services: [any Service] = [], onServerRunning: @escaping @Sendable (Int?) async -> Void = { _ in },
     onScrapeListening: @escaping @Sendable (Int?) async -> Void = { _ in }
@@ -78,6 +81,7 @@ public enum CoordinatorServer {
         logger: logger),
       responderKey: responderKey, scrape: scrape,
       clockResetRefusalLogWindow: clockResetRefusalLogWindow,
+      listenerAddressCheckInterval: listenerAddressCheckInterval,
       logger: logger, services: services, onServerRunning: { await onServerRunning($0.localAddress?.port) },
       onScrapeListening: onScrapeListening, exemptingPeers: PeerConnectionLimit.isLoopback)
   }
@@ -93,7 +97,8 @@ public enum CoordinatorServer {
     rateLimitSettings: RateLimitSettings,
     limits: SignedRequestLimits,
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)?,
-    scrape: ScrapeListener.Configuration?, clockResetRefusalLogWindow: Int64, logger: Logger,
+    scrape: ScrapeListener.Configuration?, clockResetRefusalLogWindow: Int64,
+    listenerAddressCheckInterval: Int64, logger: Logger,
     services: [any Service], onServerRunning: @escaping @Sendable (any Channel) async -> Void,
     onScrapeListening: @escaping @Sendable (Int?) async -> Void,
     exemptingPeers: @escaping @Sendable (SocketAddress) -> Bool
@@ -110,7 +115,11 @@ public enum CoordinatorServer {
         (
           "clock_reset_refusal_log_window_seconds", clockResetRefusalLogWindow,
           CoordinatorServer.defaultClockResetRefusalLogWindow
-        )
+        ),
+        (
+          "listener_address_check_interval_seconds", listenerAddressCheckInterval,
+          CoordinatorServer.defaultListenerAddressCheckInterval
+        ),
       ], logger: logger)
     var listener: (any Service)?
     if let scrape {
@@ -155,6 +164,11 @@ public enum CoordinatorServer {
       SweepService(
         queue: queue, sessions: store, clock: coordinatorClock, sleeper: ContinuousClock(), logger: logger),
       SessionShutdown(sessions: sessions),
+      ListenerAddressService(
+        listeners: [.init(label: .api, address: configuration.host)]
+          + (scrape.map { [.init(label: .scrape, address: $0.address.host)] } ?? []),
+        intervalSeconds: listenerAddressCheckInterval, sleeper: ContinuousClock(), metrics: queue.metrics,
+        alerts: alerts, logger: logger),
     ]
     if let listener { running.append(listener) }
     running.append(contentsOf: services)

@@ -14,6 +14,27 @@ final class ManualClock: VerifyingClock, SigningClock {
   func set(_ value: TimeInterval) { seconds.withLock { $0 = value } }
 }
 
+/// A clock that moves forward `step` seconds after every read, and counts its reads, for tests that pin how often a
+/// verifier reads it.
+final class SteppingClock: VerifyingClock {
+  private let state: Mutex<(seconds: Int64, reads: Int)>
+  private let step: Int64
+
+  init(start: Int64, step: Int64) {
+    state = Mutex((start, 0))
+    self.step = step
+  }
+
+  var reads: Int { state.withLock { $0.reads } }
+
+  func now() -> Date {
+    state.withLock { state in
+      defer { state = (state.seconds + step, state.reads + 1) }
+      return Date(timeIntervalSince1970: TimeInterval(state.seconds))
+    }
+  }
+}
+
 /// A fixed signer directory, standing in for a roster.
 struct TestDirectory: SignerDirectory {
   var rosterVersion: UInt64

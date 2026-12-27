@@ -46,14 +46,14 @@ The token id is public: the coordinator learns it, and the device names it. The 
 
 A token is issued for a **grant**: everything the roster identity it adds will hold. That is the kind, a new id, the owner, the device class, labels, role bindings, capacity caps (on a node, and on no other kind), an optional expiry, whether the identity is a vault node, and optionally the id of the identity it replaces. A roster id is readable by others: every session hello shows it to anyone who can see the hello, a relay included, and every roster lists it, with the identity's owner, device class, labels and role bindings, in the clear to anyone who can see the traffic of a direct connection outside a session ([session.md](session.md)). So an id should tell nothing about the device, and its owner, device class and labels should hold nothing that may not be read there. In a development fleet, `cerebryte-dev enrollment random-id` draws a random id, to give both to the token's `--id` and to the device's `enroll`, and `enrollment token` without `--id` draws one itself. A random id is 16 characters, each drawn uniformly by the system's cryptographically secure generator from the 32 digits and lowercase letters but `i`, `l`, `o` and `u` (`0123456789abcdefghjkmnpqrstvwxyz`): 80 bits. An id that describes the device, such as `mac-1`, is for local development only. The authority issues a token under the chain it holds: every roster from the first. It refuses a chain that is not [whole](#approval) (`chain_not_held`). It refuses an id that any roster of the chain gives an identity or the [relay](roster.md#relay) (`id_reused`), as approval does. It records the version and content hash of the chain's head, the roster the token is issued under, and refuses a grant that does not fit that roster (`invalid_grant`), for any of these:
 
-- an id that is not a token;
+- an id that is not a token, or that has a `:` ([roster.md](roster.md#identities));
 - an owner or device class that is not a token, or a label that is not a token or contains `*`;
 - a role the roster does not define;
 - caps missing their memory or CPU on a node, or present on another kind;
 - a vault-node grant on a kind other than `node`;
 - a superseded id that is not in the roster, or is the grant's own id.
 
-An address hint that is not a token is refused too (`invalid_bundle`).
+A grant that fits is then refused for an id of `development_key`, `development-key` or `other`, which no roster gives an identity (`reserved_name`, [roster.md](roster.md#reserved-ids)), and only then for an id a roster of the chain held (`id_reused`). An address hint that is not a token is refused too (`invalid_bundle`).
 
 ## Bundle
 
@@ -286,9 +286,9 @@ An `enrollment-response` is a signed object ([signed-object.md](signed-object.md
 | Audience | `enrollment` |
 | Longest lifetime | 3600 s |
 | Largest size | 4 MiB (4 194 304 bytes) |
-| Body | Strict I-JSON: `request_id`, the request answered; `request_hash`, base64 SHA-256 of its claim; `sealed`, a base64 box |
+| Body | Strict I-JSON: `request_id`, the request answered; `request_hash`, base64 SHA-256 of its claim; `sealed`, a base64 box. Both are canonical base64 ([signed-object.md](signed-object.md#conventions)) |
 
-The box has one recipient: the id the device asked for, with the request id as the prekey id and the reply key as the prekey. It is bound to the purpose `enrollment-response` and to the response object's fleet, signer and unique id. AES-GCM does not commit to its key, so each enrollment box has exactly one recipient, and a box with more is refused when opened. The box holds strict I-JSON:
+The box has one recipient: the id the device asked for, with the request id as the prekey id and the reply key as the prekey. It is bound to the purpose `enrollment-response` and to the response object's fleet, signer and unique id. AES-GCM does not commit to its key, so each enrollment box has exactly one recipient, and a box with more is refused when opened. The box holds strict I-JSON, its bytes in canonical base64 ([signed-object.md](signed-object.md#conventions)):
 
 ```json
 {"trust": {"mode": "production",
@@ -305,7 +305,7 @@ The response carries one roster, whatever the fleet's history: the device catche
 
 ## Adoption
 
-The device adopts a response in two parts. First it opens the response, with the checks below in order. Any failure leaves nothing written, and is an `enrollment_response_refused`.
+The device adopts a response in two parts. First it opens the response, with the checks below in order. Any failure leaves nothing written, and is an `enrollment_response_refused`, except `engine_too_old` (below).
 
 | Check | Reason |
 |---|---|
@@ -320,6 +320,8 @@ The device adopts a response in two parts. First it opens the response, with the
 | The plaintext is strict I-JSON of this shape, and `roster` is a roster object | `invalid_response` |
 | It assigns the id asked for | `id_mismatch` |
 | The trust fits the authority: development trust whose key is the authority's own, from the development key; production trust with a genesis anchor and nothing else, from a vault node | `trust_mismatch` |
+| The roster's `minimum_engine_version`, read by itself as a node reads it ([roster.md](roster.md#roster-document)), is a version, and this engine's meets it. The response's signature vouches for the roster, so it is read before the rest of the roster, which a newer engine may write in ways this one cannot decode | `invalid_engine_version`, then `engine_too_old` |
+| The rest of the roster decodes | `invalid_response` |
 | `checkpoint` is a `roster-checkpoint` whose header signer is the authority, with no presence signer, naming `roster` by its content hash, version and epoch | `checkpoint_mismatch` |
 
 Then it catches up. The approval published the roster to the coordinator before the response, so the device, now listed under its new keys, asks for the chain with [signed directory requests](job-queue.md#the-directory): the first signed under roster version 0, each next one under the newest version it received, until it holds the version the checkpoint names. A request refused after its signature verified carries the rosters too, as for any new identity. The device keeps what it receives in memory only and then checks, in order:
@@ -333,7 +335,9 @@ Then it catches up. The approval published the roster to the coordinator before 
 | In production, the roster that first lists the device carries the presence signature of the console the device's words showed, holding that key in the roster before it (or in the genesis anchor) | `console_mismatch` |
 | The checkpoint verifies against that roster as a node verifies a stored checkpoint: signed by one of its vault nodes (or the development key), without the freshness checks, since the response's own lifetime bounds the answer | the checkpoint reasons of [roster.md](roster.md#checkpoints) |
 
-A chain roster refused as `engine_too_old` means the device's engine is behind the fleet's, not that the answer is wrong: the enrollment ends as for any refusal, logging both versions in `detail`, but raises no `enrollment_response_refused`. The operator upgrades the engine and issues a new bundle.
+While it catches up, the device reads each roster, unverified, only for its version and epoch, to choose what to ask for next. From a roster whose minimum it refuses it reads them without decoding the rest, so that the roster is kept, and the first check above reports it after its signatures, rather than dropped.
+
+A roster refused as `engine_too_old`, the response's or one of the chain, means the device's engine is behind the fleet's, not that the answer is wrong: the enrollment ends as for any refusal, logging both versions in `detail`, but raises no `enrollment_response_refused`. The operator upgrades the engine and issues a new bundle.
 
 Only then does the device write its trust file, pin its id and store the chain. The trust it adopts was vouched for twice: by the key the bundle pinned, which signed the response and the checkpoint, and by the chain, which verifies from it to a roster naming that key. The coordinator only relays: a coordinator that withholds rosters stops the enrollment, and one that serves other rosters is refused.
 
@@ -454,7 +458,7 @@ Its cases cover:
 
 - the device's state: `now`, the bundle, the served key and `enrollment-prekey`, the claim it sent, and its reply key's seed, named by the request id;
 - `rosters`, every roster a case's chain names, by name;
-- responses, each with the chain the device caught up, by roster names: one accepted, with the id and each roster's content hash; and each adoption reason of the tables above except `response_too_large`. Of the signed-object, body, opening, roster and checkpoint reasons it passes on, each kind has at least one case.
+- responses, each with the chain the device caught up, by roster names: one accepted, with the id and each roster's content hash; and each adoption reason of the tables above except `response_too_large`. Of the signed-object, body, opening, roster and checkpoint reasons it passes on, each kind has at least one case. A roster needing engine 999.0.0 (`engine_too_old`) and one whose minimum is `v1.0` (`invalid_engine_version`) each have a member this engine does not know, so they pin that the minimum is read before the rest of the roster. The cases assume an engine at 0.1.1 or later, below 999.0.0.
 
 Its rosters list only the authority, its console and the device, to keep the file small. Responses refused before the box is opened hold an empty object in their box. The size bound has no vector, since one would be over 4 MiB.
 

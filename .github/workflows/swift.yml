@@ -50,8 +50,9 @@ jobs:
   #
   # WHY ONE BUILD JOB. Every shard used to build the whole package itself. A restored build cache did not help
   # much: SwiftPM still recompiled about 400 targets from a restored `.build`, so a warm shard spent 141 to 249 s
-  # building before its tests. Now `macos-build` builds once and uploads its products as an artifact, and each
-  # shard downloads them and runs `swift test --skip-build`, so no shard compiles anything.
+  # building before its tests. Now `macos-build` builds once, lists the tests, and uploads its products and the
+  # list as an artifact, and each shard downloads them and runs the test bundle through SwiftPM's testing helper,
+  # as `swift test` does, so no shard compiles anything or plans the package (#243).
   #
   # WHY SHARD. Swift Testing starts every test at once, in one process, and each test's 60 s time limit starts
   # with the process. On the 3-core runner the ~2,100 tests that do not drive a real coordinator or worker cost
@@ -75,7 +76,7 @@ jobs:
   # build job's output is kept; once the artifact has expired the shard says so, and re-running every job
   # builds it again.
   #
-  # SwiftPM has no --shard, so scripts/test_shard.py partitions the output of `swift test list`:
+  # SwiftPM has no --shard, so scripts/test_shard.py partitions the output of `swift test list`, from the build job:
   # the real-process tests go to the last shard, every other suite (or test outside any suite) goes to one of
   # the others by a hash of its name. The hash ignores the rest of the list, so adding a test moves no other
   # test. Each shard first checks that every listed test matches exactly one shard's filter, then runs its own
@@ -135,6 +136,10 @@ jobs:
       - name: Name the products
         id: name
         run: echo "artifact=macos-products-${GITHUB_SHA}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+      # The shards partition this list. Here the package is already planned; in a shard's fresh checkout SwiftPM
+      # plans it again before listing, which took 34 to 48 s of every shard (#243).
+      - name: List the tests
+        run: swift test list --skip-build > "$RUNNER_TEMP/tests.txt"
       # What `swift test --skip-build` needs: the debug products (the test bundle, the executables the real-process
       # tests start, their resource bundles) and the build description. Left out, because no test run reads them:
       # the compiler's per-target intermediates (*.build), its module cache, the index store, the debug symbols,
@@ -158,7 +163,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.name.outputs.artifact }}
-          path: ${{ runner.temp }}/products.tgz
+          path: |
+            ${{ runner.temp }}/products.tgz
+            ${{ runner.temp }}/tests.txt
           # Already gzipped.
           compression-level: 0
           if-no-files-found: error
@@ -209,12 +216,20 @@ jobs:
           exit 1
       - name: Check the products
         run: |
+          if [ ! -x .build/debug/cerebrytePackageTests.xctest/Contents/MacOS/cerebrytePackageTests ]; then
+            echo "::error::the products artifact has no test bundle cerebrytePackageTests.xctest"
+            exit 1
+          fi
           for executable in cerebryte-coordinator cerebryte-worker; do
             if [ ! -x ".build/debug/$executable" ]; then
               echo "::error::the products artifact has no executable $executable next to the test bundle"
               exit 1
             fi
           done
+          if [ ! -s "$RUNNER_TEMP/products/tests.txt" ]; then
+            echo "::error::the products artifact has no test list tests.txt"
+            exit 1
+          fi
       - name: Test
         shell: bash
         env:
@@ -227,19 +242,38 @@ jobs:
           # tests at once it was 1 to 6 s, and the shards took as long. The variable is experimental: if a toolchain
           # drops it, that silence returns, as the shard's timing shows.
           SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: "12"
+        # The list is the build job's, and the tests run through SwiftPM's testing helper as `swift test` runs them,
+        # with the helper of the toolchain that built the products and the Testing library's search paths: `swift
+        # test` here would first plan the package again, 34 to 48 s (#243). The helper runs Swift Testing only; the
+        # package has no XCTest tests, and one would be listed but not run, which fails the count check.
         run: |
           shard=$((SHARD_INDEX + 1))
           if [ "$SHARD_LABEL" != "$shard" ]; then
             echo "::error::matrix.shard is '$SHARD_LABEL' but this is matrix job $shard of $SHARD_TOTAL; the shard list must be exactly 1..N in order"
             exit 1
           fi
-          list="$RUNNER_TEMP/tests.txt"
-          swift test list --skip-build > "$list"
+          list="$RUNNER_TEMP/products/tests.txt"
           python3 scripts/test_shard.py --total "$SHARD_TOTAL" --check "$list"
           filter=$(python3 scripts/test_shard.py --total "$SHARD_TOTAL" --index "$shard" "$list")
           expected=$(python3 scripts/test_shard.py --total "$SHARD_TOTAL" --members "$shard" "$list" | wc -l | tr -d ' ')
+          target_info=$(swift -print-target-info)
+          usr=$(python3 -c 'import json, os, sys; print(os.path.dirname(os.path.dirname(json.load(sys.stdin)["paths"]["runtimeResourcePath"])))' <<<"$target_info")
+          triple=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["target"]["unversionedTriple"])' <<<"$target_info")
+          helper="$usr/libexec/swift/pm/swiftpm-testing-helper"
+          if [ ! -x "$helper" ]; then
+            echo "::error::the toolchain has no testing helper at $helper"
+            exit 1
+          fi
+          platform=$(xcrun --sdk macosx --show-sdk-platform-path)
+          bundle="$PWD/.build/$triple/debug/cerebrytePackageTests.xctest/Contents/MacOS/cerebrytePackageTests"
           SECONDS=0
-          swift test --skip-build --filter "$filter" 2>&1 | tee "$RUNNER_TEMP/test.log"
+          # The helper exits non-zero when a test fails or the process crashes, so pipefail fails the step. Only
+          # the exit code catches a failed #expect: the run still prints its full count. The count check catches
+          # tests that did not run, including a crash, which prints no count.
+          NO_COLOR=1 \
+            DYLD_FRAMEWORK_PATH="$platform/Developer/Library/Frameworks:$platform/Developer/Library/PrivateFrameworks" \
+            DYLD_LIBRARY_PATH="$usr/lib/swift/macosx/testing:$platform/Developer/usr/lib" \
+            "$helper" --test-bundle-path "$bundle" "$bundle" --testing-library swift-testing --filter "$filter" 2>&1 | tee "$RUNNER_TEMP/test.log"
           echo "::notice::shard $shard/$SHARD_TOTAL: test process took ${SECONDS}s for $expected tests"
           ran=$(sed -n 's/.*Test run with \([0-9][0-9]*\) tests.*/\1/p' "$RUNNER_TEMP/test.log" | tail -1)
           if [ "$ran" != "$expected" ]; then

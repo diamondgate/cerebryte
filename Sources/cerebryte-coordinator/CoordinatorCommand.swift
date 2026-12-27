@@ -426,6 +426,13 @@ struct Serve: AsyncParsableCommand {
   @Option(help: "Log clock_reset_refused at most once within this long for each reason, in seconds.")
   var clockResetRefusalLogWindowSeconds = CoordinatorServer.defaultClockResetRefusalLogWindow
 
+  @Option(
+    help: """
+      Seconds between two checks that an interface that is up still holds the address each listener is bound to. \
+      From 1 to 300.
+      """)
+  var listenerAddressCheckIntervalSeconds = CoordinatorServer.defaultListenerAddressCheckInterval
+
   private static func scrapeAddress(_ text: String) throws -> ScrapeAddress {
     do {
       return try ScrapeAddress(parsing: text)
@@ -543,6 +550,9 @@ struct Serve: AsyncParsableCommand {
     try Self.check(
       "clock_reset_refusal_log_window_seconds", clockResetRefusalLogWindowSeconds,
       CoordinatorServer.clockResetRefusalLogWindowRange)
+    try Self.check(
+      "listener_address_check_interval_seconds", listenerAddressCheckIntervalSeconds,
+      CoordinatorServer.listenerAddressCheckIntervalRange)
     do {
       try sessionSettings.validate()
       try connectionSettings.validate()
@@ -620,7 +630,8 @@ struct Serve: AsyncParsableCommand {
       rateLimitSettings: rateLimitSettings,
       responderKey: { _ in try NodeKey.load(in: stateDirectory) },
       scrape: scrape,
-      clockResetRefusalLogWindow: clockResetRefusalLogWindowSeconds, logger: logger,
+      clockResetRefusalLogWindow: clockResetRefusalLogWindowSeconds,
+      listenerAddressCheckInterval: listenerAddressCheckIntervalSeconds, logger: logger,
       services: [enrollment]
     ).runService()
   }

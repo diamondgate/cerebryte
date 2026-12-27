@@ -45,7 +45,7 @@ private let everyRosterRejection: [RosterRejection] = [
   .consoleOnlyPermissionBoundRemotely, .noActiveVaultNode, .noActiveConsole, .invalidScope, .scopeNotAllowed,
   .nodeOnlyPermissionBoundToNonNode, .missingCapacityCaps, .invalidCapacityCaps, .conditionNotAllowed,
   .invalidSchedulingBounds, .invalidRelay, .invalidRelayUse, .deviceOnlyPermissionBoundToNonDevice,
-  .routeAndServeShared, .vaultNodeServes,
+  .routeAndServeShared, .vaultNodeServes, .reservedName,
 ]
 
 private func isRosterLevel(_ rejection: RosterRejection) -> Bool {
@@ -63,7 +63,7 @@ private func isRosterLevel(_ rejection: RosterRejection) -> Bool {
     .consoleOnlyPermissionBoundRemotely, .noActiveVaultNode, .noActiveConsole, .invalidScope,
     .scopeNotAllowed, .nodeOnlyPermissionBoundToNonNode, .missingCapacityCaps, .invalidCapacityCaps,
     .conditionNotAllowed, .invalidSchedulingBounds, .invalidRelay, .invalidRelayUse,
-    .deviceOnlyPermissionBoundToNonDevice, .routeAndServeShared, .vaultNodeServes:
+    .deviceOnlyPermissionBoundToNonDevice, .routeAndServeShared, .vaultNodeServes, .reservedName:
     true
   }
 }
@@ -333,6 +333,7 @@ struct RosterVectorGenerator {
       try RosterVectorGenerator().anchoredFile { try $0.relayRecordCases($1) },
       try RosterVectorGenerator().anchoredFile { try $0.engineVersionCases($1) },
       try RosterVectorGenerator().anchoredFile { try $0.modelGatewayCases($1) },
+      try RosterVectorGenerator().anchoredFile { try $0.reservedIDCases($1) },
     ]
   }
 
@@ -1002,6 +1003,73 @@ struct RosterVectorGenerator {
       ) {
         $0.identities.append(identity("worker-1", .node, fleet.worker, relay: [.serve, .push]))
         $0.relay = record
+      },
+    ]
+  }
+
+  /// The reserved identity ids and the `:` identity ids may not have: a group of its own.
+  private func reservedIDCases(_ objects: VectorObjects) throws -> [VectorCase] {
+    func single(
+      _ name: String, _ description: String, _ expect: String, _ change: (inout RosterDocument) -> Void
+    )
+      throws -> VectorCase
+    {
+      VectorCase(
+        name: name, description: description,
+        steps: [try objects.step(name, try signed(genesis(change), rosterVersion: 0), expect)])
+    }
+    func named(_ id: String) -> (inout RosterDocument) -> Void {
+      { $0.identities.append(self.identity(id, .node, self.fleet.worker)) }
+    }
+    return try [
+      single(
+        "reserved-id-development-key-underscore",
+        "A node with the id development_key, the signer the development key's acceptances are logged as.",
+        "reserved_name", named("development_key")),
+      single(
+        "reserved-id-development-key-hyphen",
+        "A node with the id development-key, the development key's seal recipient label.", "reserved_name",
+        named("development-key")),
+      single(
+        "reserved-id-other",
+        "A node with the id other, the node id metrics give every node past their limit.",
+        "reserved_name", named("other")),
+      single(
+        "reserved-id-other-uppercase", "A node with the id OTHER: ids are compared byte for byte.",
+        "accepted",
+        named("OTHER")),
+      single(
+        "reserved-id-twice", "Two nodes with the id other: the repeat is refused before the reserved id.",
+        "duplicate_name"
+      ) {
+        $0.identities += [
+          self.identity("other", .node, self.fleet.worker),
+          self.identity("other", .node, self.fleet.releaseKey),
+        ]
+      },
+      single(
+        "identity-id-relay-audience",
+        "A node with the id relay:5f0c8e2a9b7d4c31a6e8f2b0d9c7a514, which would read as a relay's audience.",
+        "invalid_name", named("relay:5f0c8e2a9b7d4c31a6e8f2b0d9c7a514")),
+      single("identity-id-colon-alone", "A node with the id :.", "invalid_name", named(":")),
+      single(
+        "reserved-names-outside-identity-ids",
+        [
+          "The reserved names, and names with a colon, as a tier, a role, an owner, a device class, labels and a",
+          "release key id: only identity ids are narrowed.",
+        ].joined(separator: " "), "accepted"
+      ) {
+        $0.tiers = [RosterTier(name: "other", ceremony: .auto)]
+        $0.roles = [self.role("development_key", self.readGrant(GrantScope(tiers: ["other"])))]
+        var worker = self.identity("worker-1", .node, self.fleet.worker)
+        worker.owner = "development-key"
+        worker.deviceClass = "mac:studio"
+        worker.labels = ["other", "zone:a"]
+        worker.bindings = [RoleBinding(role: "development_key", scope: nil, expires: nil)]
+        $0.identities.append(worker)
+        $0.releaseKeys = [
+          RosterReleaseKey(id: "release:1", publicKey: self.fleet.releaseKey.publicKey.rawRepresentation)
+        ]
       },
     ]
   }

@@ -6,13 +6,15 @@ import Foundation
 @testable import CerebryteSession
 
 /// The test fleet at roster version 2, which adds a `router` role granting `node.route` and binds it to
-/// ``responder``, a node. ``initiator`` is the operator's laptop. The
+/// ``responder``, a node, and suspends ``suspended``. ``initiator`` is the operator's laptop. The
 /// responder also has a presence key, ``responderPresenceKey``, so that a presence signature by it verifies.
 struct SessionFleet {
   static let initiator = Fleet.laptop
   static let responder = Fleet.otherMac
   /// A node without `node.route`.
   static let worker = Fleet.mac
+  /// An identity whose roster entry is suspended, so what it signs is `signer_not_active`.
+  static let suspended = Fleet.otherAgent
   /// The maximum age ``responder(as:replayStore:clock:maximumAgeSeconds:)`` states unless told otherwise: the
   /// coordinator's default.
   static let maximumAgeSeconds: Int64 = 43_200
@@ -39,6 +41,9 @@ struct SessionFleet {
         document.identities[index].presenceKey = RosterPublicKey(
           publicKey: presence.publicKey.rawRepresentation,
           protection: KeyProtection(mldsa: .hardware, ecdsa: .hardware))
+      }
+      for index in document.identities.indices where document.identities[index].id == suspended {
+        document.identities[index].status = .suspended
       }
     }
   }

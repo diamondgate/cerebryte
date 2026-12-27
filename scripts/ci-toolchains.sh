@@ -133,7 +133,7 @@ check() {
 }
 
 macos_test() {
-  local shard="" index total list filter expected ran
+  local shard="" index total list filter expected ran target_info usr triple testing_helper platform bundle
   while [[ $# -gt 0 ]]; do
     case $1 in
       --shard)
@@ -165,8 +165,20 @@ macos_test() {
   python3 scripts/test_shard.py --total "$total" --check "$list"
   filter="$(python3 scripts/test_shard.py --total "$total" --index "$index" "$list")"
   expected="$(python3 scripts/test_shard.py --total "$total" --members "$index" "$list" | wc -l | tr -d ' ')"
+  # As the shard job does: the test bundle through the toolchain's testing helper, not `swift test`.
+  target_info="$(ci_swift -print-target-info)"
+  usr="$(python3 -c 'import json, os, sys; print(os.path.dirname(os.path.dirname(json.load(sys.stdin)["paths"]["runtimeResourcePath"])))' <<<"$target_info")"
+  triple="$(python3 -c 'import json, sys; print(json.load(sys.stdin)["target"]["unversionedTriple"])' <<<"$target_info")"
+  testing_helper="$usr/libexec/swift/pm/swiftpm-testing-helper"
+  [[ -x $testing_helper ]] || fail "the toolchain has no testing helper at $testing_helper"
+  platform="$(xcrun --sdk macosx --show-sdk-platform-path)"
+  bundle="$PWD/$scratch/$triple/debug/cerebrytePackageTests.xctest/Contents/MacOS/cerebrytePackageTests"
+  [[ -x $bundle ]] || fail "there is no test bundle at $bundle"
   SECONDS=0
-  ci_swift test --skip-build --scratch-path "$scratch" --filter "$filter" 2>&1 | tee "$scratch/test.log"
+  NO_COLOR=1 \
+    DYLD_FRAMEWORK_PATH="$platform/Developer/Library/Frameworks:$platform/Developer/Library/PrivateFrameworks" \
+    DYLD_LIBRARY_PATH="$usr/lib/swift/macosx/testing:$platform/Developer/usr/lib" \
+    "$testing_helper" --test-bundle-path "$bundle" "$bundle" --testing-library swift-testing --filter "$filter" 2>&1 | tee "$scratch/test.log"
   say "shard $shard: the test process took ${SECONDS}s for $expected tests"
   ran="$(sed -n 's/.*Test run with \([0-9][0-9]*\) tests.*/\1/p' "$scratch/test.log" | tail -1)"
   [[ $ran == "$expected" ]] || fail "shard $shard ran ${ran:-no} tests, but the partition gives it $expected"

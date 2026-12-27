@@ -83,7 +83,7 @@ flowchart TD
 
 ## Scopes
 
-An absent list is unrestricted. Each entry is an exact value or a prefix followed by a single trailing `*`. Values and entries are compared as UTF-8 bytes, with no case folding or Unicode equivalence. `build-*` covers `build-ios` and `build-` but not `build`; `build*` also covers `buildevil`, so prefixes should end with a separator. `*` alone covers every value. The roster refuses `*` inside tier names, role names and identity labels, and job specs refuse it in `job_class`, `node_labels` and their payload's `tiers` and `repos`, so a value can never read as a pattern.
+An absent list is unrestricted. Each entry is an exact value or a prefix followed by a single trailing `*`. Values and entries are compared as UTF-8 bytes, with no case folding or Unicode equivalence. `build-*` covers `build-ios` and `build-` but not `build`; `build*` also covers `buildevil`, so prefixes should end with a separator. `*` alone covers every value. The roster refuses `*` inside tier names, role names and identity labels, job specs refuse it in `job_class`, `node_labels` and their payload's `tiers` and `repos`, and a model request refuses it in its `route` ([gateway.md](gateway.md#the-model-request)), so a value can never read as a pattern.
 
 | Dimension | Covered when |
 |---|---|

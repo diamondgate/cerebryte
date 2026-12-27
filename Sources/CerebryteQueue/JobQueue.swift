@@ -1636,7 +1636,8 @@ public actor JobQueue {
     return try rosterState()
   }
 
-  /// The signer recorded for an object the development key signed: not an identity id, which never has `_`.
+  /// The signer recorded for an object the development key signed. It is one of ``RosterIdentity/reservedIDs``, so
+  /// no identity, whose requests are recorded under its own id, has it.
   static let developmentKeySigner = "development_key"
 
   private nonisolated func isStoredCheckpoint(_ encoded: Data) throws(QueueRejection) -> Bool {

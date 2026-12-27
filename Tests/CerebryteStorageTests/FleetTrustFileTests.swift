@@ -85,6 +85,8 @@ private func production(_ fleet: Fleet, mode: String = "production") throws -> S
   let fleet = try Fleet(trust: .production)
   let directory = try TemporaryDirectory()
   let path = FleetTrustFile.path(in: directory.path)
+  let key = fleet.developmentKey.publicKey.rawRepresentation
+  let unusedBitSet = try #require(NonCanonicalBase64.unusedBitsSet.spelling(of: key))
   let cases: [(String, String)] = [
     (development(fleet, extra: #","note":1"#), "unknown_field"),
     (
@@ -100,6 +102,11 @@ private func production(_ fleet: Fleet, mode: String = "production") throws -> S
       "mode must be production with genesis_anchor, or development with development_key"
     ),
     ("not json", "malformed_body"),
+    // A key in base64 that is not canonical (docs/spec/signed-object.md, "Conventions"), as a hand-written file has.
+    (
+      development(fleet).replacingOccurrences(of: key.base64EncodedString(), with: unusedBitSet),
+      "malformed_body"
+    ),
     (development(fleet, extra: String(repeating: " ", count: 64 * 1024)), "larger than 65536 bytes"),
   ]
   for (text, reason) in cases {

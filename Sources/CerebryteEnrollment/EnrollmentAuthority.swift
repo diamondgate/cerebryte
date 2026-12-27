@@ -12,9 +12,11 @@ public enum EnrollmentAuthorityError: Error, Equatable, Sendable {
   /// The object given to restore a prekey is not this authority's own `enrollment-prekey` for that key, still
   /// valid: the reason the device's check gives, or `invalid_public_key` for another key.
   case invalidPrekey(AuthorityRejection)
-  /// The grant does not fit the chain's head: an id not a token, an unknown role or superseded identity, or caps or
-  /// a vault role on the wrong kind.
+  /// The grant does not fit the chain's head: an id not a token or with a `:`, an unknown role or superseded
+  /// identity, or caps or a vault role on the wrong kind.
   case invalidGrant
+  /// The grant's id is one of ``RosterIdentity/reservedIDs``, which no roster gives an identity.
+  case reservedName
   case bundle(EnrollmentBundleError)
   /// No token with the envelope's id was issued.
   case noOpenToken
@@ -58,6 +60,7 @@ public enum EnrollmentAuthorityError: Error, Equatable, Sendable {
     case .invalidLifetime: "invalid_lifetime"
     case .invalidPrekey(let rejection): rejection.reason
     case .invalidGrant: "invalid_grant"
+    case .reservedName: "reserved_name"
     case .bundle(let error): error.rawValue
     case .noOpenToken: "no_open_token"
     case .tokenUsed: "token_used"
@@ -263,6 +266,7 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
   ) throws(EnrollmentAuthorityError) -> EnrollmentBundle {
     let head = try Self.head(of: chain)
     guard Self.fits(grant, head.document) else { throw .invalidGrant }
+    guard !RosterIdentity.reservedIDs.contains(grant.id) else { throw .reservedName }
     guard !Self.anyRoster(of: chain, holds: grant.id) else { throw .idReused }
     let token = EnrollmentToken()
     let bundle: EnrollmentBundle
@@ -308,7 +312,7 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
     let roles = Set(roster.roles.map(\.name))
     let isNode = grant.kind == .node
     let caps = grant.capacityCaps
-    return [grant.id, grant.owner, grant.deviceClass].allSatisfy(Token.isValid)
+    return RosterIdentity.isValidID(grant.id) && [grant.owner, grant.deviceClass].allSatisfy(Token.isValid)
       && grant.labels.allSatisfy { Token.isValid($0) && !$0.contains("*") }
       && grant.supersedes.map { $0 != grant.id && ids.contains($0) } ?? true
       && grant.bindings.allSatisfy { roles.contains($0.role) }

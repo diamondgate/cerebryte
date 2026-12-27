@@ -239,6 +239,12 @@
       "issued_at" : 1800000075,
       "name" : "a null last_exchange",
       "refused" : "unknown_field"
+    },
+    {
+      "body_base64" : "eyJjYXBhY2l0eSI6IHsibWVtb3J5X2J5dGVzIjogMTcxNzk4NjkxODQsICJjcHVfbWlsbGlzIjogODAwMCwgImdwdXMiOiAxLCAibWFjb3Nfdm1fc2xvdHMiOiAyfSwgInJ1bm5pbmciOiBbXSwgImNsb2NrIjogeyJzdGF0ZSI6ICJvayIsICJoaWdoX3dhdGVyIjogMTgwMDAwMDAwMCwgImFwcGxpZWRfcmVzZXQiOiAiQVFJREJBVUdCd2dKQ2dzTURRNFBFQkVTRXhRVkZoY1lHUm9iSEIwZUh5Qj0iLCAic2VudF9hdF9taWxsaXNlY29uZHMiOiAxODAwMDAwMTIwMjUwfX0=",
+      "issued_at" : 1800000120,
+      "name" : "an applied_reset with an unused bit set",
+      "refused" : "malformed_body"
     }
   ],
   "description" : "heartbeat bodies as exact bytes, base64, and what a coordinator takes of each: the node's clock, or the reason it refuses the body, strict parsing's first. applied_reset is the content hash of the latest reset the node applied, base64, 32 bytes. sent_at_milliseconds is the node's clock when it signed the heartbeat, in the whole second of its header's issued_at; last_exchange, the times of the last heartbeat it had an answer to: when it signed that one, and when the answer came. See docs/spec/job-spec.md, \"heartbeat\", and docs/spec/time.md, \"Delivery\" and \"Measurement\"."

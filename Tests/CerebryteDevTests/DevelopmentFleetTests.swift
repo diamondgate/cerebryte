@@ -101,6 +101,31 @@ private struct Made {
   }
 }
 
+/// A document edited by hand is signed only when its keys are canonical base64 (docs/spec/signed-object.md,
+/// "Conventions"): every engine refuses a roster with any other spelling, so `roster sign` refuses to sign one.
+@Test(.timeLimit(.minutes(1)), arguments: NonCanonicalBase64.allCases)
+func aDocumentWithAKeyNotInCanonicalBase64IsNotSigned(form: NonCanonicalBase64) throws {
+  let fleet = try Made()
+  let (rosters, _) = try fleet.verifiers()
+  let first = try fleet.read(fleet.made.roster)
+  let genesis = try rosters.verify(first, current: nil, highestEpochSeen: 0)
+  var next = genesis.document
+  next.version = 2
+  next.previousHash = genesis.contentHash
+  let key = try #require(next.identities.first).identityKey.publicKey
+  let encoder = JSONEncoder()
+  encoder.outputFormatting = .withoutEscapingSlashes
+  let text = String(decoding: try encoder.encode(next), as: UTF8.self)
+  let canonical = key.base64EncodedString()
+  #expect(text.contains(canonical))
+  let spelling = try #require(form.spelling(of: key)).replacingOccurrences(of: "\n", with: #"\n"#)
+  #expect(throws: StrictJSONBodyError.malformedBody) {
+    try DevelopmentFleet.signRoster(
+      Data(text.replacingOccurrences(of: canonical, with: spelling).utf8), previous: first,
+      key: try fleet.key, at: Fleet.start)
+  }
+}
+
 @Test(.timeLimit(.minutes(1))) func initializingTwiceReplacesNothing() throws {
   let fleet = try Made()
   let trust = try fleet.read(fleet.made.trust)
