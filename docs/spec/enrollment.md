@@ -335,7 +335,7 @@ Then it catches up. The approval published the roster to the coordinator before 
 | In production, the roster that first lists the device carries the presence signature of the console the device's words showed, holding that key in the roster before it (or in the genesis anchor) | `console_mismatch` |
 | The checkpoint verifies against that roster as a node verifies a stored checkpoint: signed by one of its vault nodes (or the development key), without the freshness checks, since the response's own lifetime bounds the answer | the checkpoint reasons of [roster.md](roster.md#checkpoints) |
 
-While it catches up, the device reads each roster, unverified, only for its version and epoch, to choose what to ask for next. From a roster whose minimum it refuses it reads them without decoding the rest, so that the roster is kept, and the first check below reports it after its signatures, rather than dropped.
+While it catches up, the device reads each roster, unverified, only for its version and epoch, to choose what to ask for next. From a roster whose minimum it refuses it reads them without decoding the rest, so that the roster is kept, and the first check above reports it after its signatures, rather than dropped.
 
 A roster refused as `engine_too_old`, the response's or one of the chain, means the device's engine is behind the fleet's, not that the answer is wrong: the enrollment ends as for any refusal, logging both versions in `detail`, but raises no `enrollment_response_refused`. The operator upgrades the engine and issues a new bundle.
 
