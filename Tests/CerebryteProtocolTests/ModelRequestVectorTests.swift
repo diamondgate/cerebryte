@@ -340,6 +340,29 @@ struct ModelRequestVectorGenerator {
         ]), salt: salt, body: Self.provider)
     let otherSalt = randomBytes(count: 32)
     let shortDigest = Data(requestDigest(salt: salt, body: Self.provider).dropLast()).base64EncodedString()
+    let longDigest = (requestDigest(salt: salt, body: Self.provider) + Data([0])).base64EncodedString()
+    // The digest under a salt drawn until its standard base64 holds `+` or `/`, in the URL-safe alphabet.
+    var urlSafeSalt = randomBytes(count: 32)
+    while !requestDigest(salt: urlSafeSalt, body: Self.provider).base64EncodedString().contains(where: {
+      $0 == "+" || $0 == "/"
+    }) { urlSafeSalt = randomBytes(count: 32) }
+    let urlSafeDigest = requestDigest(salt: urlSafeSalt, body: Self.provider).base64EncodedString()
+      .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+    // The last character before the padding carries 2 unused bits; setting one keeps the decoded bytes for a lenient
+    // decoder.
+    let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".utf8)
+    var paddingBits = Array(requestDigest(salt: salt, body: Self.provider).base64EncodedString().utf8)
+    guard let value = alphabet.firstIndex(of: paddingBits[paddingBits.count - 2]) else {
+      throw VectorError(description: "a digest's base64 outside the alphabet")
+    }
+    paddingBits[paddingBits.count - 2] = alphabet[value ^ 1]
+    let paddingBitsDigest = String(decoding: paddingBits, as: UTF8.self)
+    func withDigest(_ digest: String, salt digestSalt: Data = salt) throws -> Data {
+      start(
+        try object(
+          salt: digestSalt, body: #"{"route":"example-route","body_digest":"\#(digest)","max_cost":50000}"#),
+        salt: digestSalt)
+    }
     // The provider request is padded for an object as long as the laptop's other one; an ECDSA signature's DER
     // takes 70 to 72 bytes, so it is signed again until it is.
     let padding =
@@ -481,6 +504,17 @@ struct ModelRequestVectorGenerator {
         "digest-31-bytes", "body_digest of 31 bytes.",
         try withBody { _ in #"{"route":"example-route","body_digest":"\#(shortDigest)","max_cost":50000}"# },
         "invalid_body"),
+      try single(
+        "digest-33-bytes", "body_digest of 33 bytes: the digest, then a zero byte.",
+        try withDigest(longDigest),
+        "invalid_body"),
+      try single(
+        "digest-url-safe", "The right digest in the URL-safe base64 alphabet, with - and _ for + and /.",
+        try withDigest(urlSafeDigest, salt: urlSafeSalt), "invalid_body"),
+      try single(
+        "digest-padding-bits",
+        "The right digest with one of the 2 unused bits before its padding set, which a lenient decoder reads as "
+          + "the same 32 bytes.", try withDigest(paddingBitsDigest), "invalid_body"),
       try single(
         "lifetime-120", "Expires 120 seconds after it was issued.", try bound(lifetime: 120), "accepted"),
       try single(
