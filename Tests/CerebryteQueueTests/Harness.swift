@@ -156,8 +156,31 @@ struct Harness {
   }
 }
 
+/// Stores `rosters` as the chain of a database of a release before, through the roster store alone, and gives the
+/// holder a queue has once it loaded them. This release's queue drops the relay admission record as it adopts a roster
+/// and reads it as it loads one (queue migration 12), so it neither adopts nor loads rosters on a schema from before
+/// that migration, as the release before would.
+func storedInAReleaseBefore(
+  _ rosters: [VerifiedRoster], in database: Database, fleet: Fleet
+) throws -> RosterHolder {
+  let store = RosterStore(database: database, trust: fleet.fleetTrust, clock: fleet.clock)
+  let adoption = store.adopt(sequence: rosters.map(\.encoded), onto: nil)
+  guard adoption.refusal == nil, let held = adoption.held else { throw HarnessError.notAdopted }
+  return RosterHolder(
+    fleet: fleet.fleetTrust, RosterHolder.Trust(roster: held.head, highestEpochSeen: held.highestEpochSeen))
+}
+
+/// The roster a release before loads from `database`, its chain verified again by the roster store, as the holder a
+/// queue has once it loaded it (see ``storedInAReleaseBefore(_:in:fleet:)``).
+func rosterLoadedByAReleaseBefore(from database: Database, fleet: Fleet) throws -> RosterHolder {
+  let store = RosterStore(database: database, trust: fleet.fleetTrust, clock: fleet.clock)
+  guard let held = try store.load().held else { throw HarnessError.notAdopted }
+  return RosterHolder(
+    fleet: fleet.fleetTrust, RosterHolder.Trust(roster: held.head, highestEpochSeen: held.highestEpochSeen))
+}
+
 enum HarnessError: Error {
-  case notCreated, noOffer
+  case notCreated, noOffer, notAdopted
 }
 
 /// Expects `body` to throw exactly `expected`.

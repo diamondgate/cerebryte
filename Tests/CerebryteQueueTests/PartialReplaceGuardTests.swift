@@ -77,9 +77,8 @@ private func seedEnrollmentRequests(in database: Database) throws {
 private func releaseBeforeDatabase(in directory: String, fleet: Fleet) async throws -> JobRecord {
   let database = try StateDatabase.open(releaseBefore, in: directory, at: Fleet.start)
   let queue = JobQueue(
-    database: database, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,
-    sleeper: ManualSleepClock(), metrics: .forTests())
-  _ = try await queue.publishRoster(fleet.roster.encoded)
+    database: database, roster: try storedInAReleaseBefore([fleet.roster], in: database, fleet: fleet),
+    clock: fleet.clock, sleeper: ManualSleepClock(), metrics: .forTests())
   _ = try await queue.publishPrekey(try fleet.publishedPrekey())
   guard case .created(let job) = try await queue.submit(try fleet.jobSpec()) else {
     throw HarnessError.notCreated
@@ -122,7 +121,9 @@ private func releaseBeforeDatabase(in directory: String, fleet: Fleet) async thr
     #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).count == 1)
     after = try objects(of: database)
     #expect(before.objects.allSatisfy(after.contains))
-    #expect(after.filter { !before.objects.contains($0) } == addedByPartialReplaceGuards)
+    #expect(
+      after.filter { !before.objects.contains($0) && !addedByRelayAdmission.contains($0) }
+        == addedByPartialReplaceGuards)
     #expect(try rows(of: database) == before.rows)
     #expect(try database.withConnection { try keysOpenToReplace(in: $0) } == [])
 
@@ -340,9 +341,9 @@ private func runningHarness() async throws -> Harness {
   let restored = try StateDatabase.open(releaseBefore, in: directory.path, at: Fleet.start + 40)
   #expect(try objects(of: restored) == before.objects)
   #expect(try rows(of: restored) == before.rows)
+  let loaded = try rosterLoadedByAReleaseBefore(from: restored, fleet: fleet)
+  #expect(loaded.current?.roster.rosterVersion == 1)
   let queue = JobQueue(
-    database: restored, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,
-    sleeper: ManualSleepClock(), metrics: .forTests())
-  _ = try await queue.loadRoster()
+    database: restored, roster: loaded, clock: fleet.clock, sleeper: ManualSleepClock(), metrics: .forTests())
   #expect(try await queue.job(job.jobID, for: Fleet.laptop).state == .assigned)
 }

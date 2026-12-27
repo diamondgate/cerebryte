@@ -232,7 +232,8 @@ private func reason(of response: SessionResponse?) -> String? {
   }
 }
 
-/// The authority's roster, roster checkpoint and clock reset outside a session each take one of the verifications
+/// The authority's roster, roster checkpoint, clock reset and relay admission record outside a session each take one
+/// of the verifications
 /// nothing has authenticated yet for the check of their signatures: while none is free, each is refused 503
 /// `verification_busy`, unchecked, so nothing of it is recorded, and once one is free the same bytes are taken. Each
 /// refusal is counted by operation. Inside a session, its peer authenticated, each takes none.
@@ -248,9 +249,11 @@ private func reason(of response: SessionResponse?) -> String? {
   try await app.test(.router) { client in
     let session = try await client.openSession(try scene.initiator())
     let version = try scene.held.roster.rosterVersion
+    // The relay admission record before the roster that replaces the one it names.
     let publications = [
       ("/roster/checkpoint", try fleet.checkpoint(of: try scene.held.roster)),
       ("/nodes/\(Fleet.mac)/clock-reset", try fleet.clockReset(for: Fleet.mac, replaces: Fleet.start + 600)),
+      ("/relay/admission", try fleet.relayAdmission(of: try scene.held.roster)),
       ("/roster", try scene.successor { $0.minimumEngineVersion = "0.0.2" }),
     ]
     #expect(limits.verifications.take(.openSession))
@@ -275,6 +278,7 @@ private func reason(of response: SessionResponse?) -> String? {
         "/nodes/\(Fleet.linux)/clock-reset",
         try fleet.clockReset(for: Fleet.linux, replaces: Fleet.start + 600)
       ),
+      ("/relay/admission", try fleet.relayAdmission(of: try scene.held.roster)),
       ("/roster", try scene.successor { $0.minimumEngineVersion = "0.0.3" }),
     ]
     for (path, object) in inSession {
@@ -285,7 +289,10 @@ private func reason(of response: SessionResponse?) -> String? {
     #expect(try scene.held.roster.rosterVersion == version + 2)
   }
   let metrics = scene.coordinator.queue.metrics
-  for operation in ["publishRoster", "publishRosterCheckpoint", "publishClockReset"] {
+  let publications = [
+    "publishRoster", "publishRosterCheckpoint", "publishClockReset", "publishRelayAdmission",
+  ]
+  for operation in publications {
     #expect(metrics.value(MetricCatalog.verificationBusyTotal, ["operation": operation]) == 1, "\(operation)")
   }
 }

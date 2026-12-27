@@ -29,7 +29,7 @@ struct AuthzGuardTests {
   /// docs/spec/enrollment.md), not a grant.
   static let rosterSignerOperations: Set<String> = [
     "publishRoster", "publishRosterCheckpoint", "publishEnrollmentPrekey", "openEnrollmentToken",
-    "listPendingEnrollmentRequests", "storeEnrollmentResponse", "publishClockReset",
+    "listPendingEnrollmentRequests", "storeEnrollmentResponse", "publishClockReset", "publishRelayAdmission",
   ]
   /// The enrollment authority's request for the requests waiting is answered at once, so it is a POST, as reading
   /// the directory is; every other roster-signer operation publishes, and is a PUT.
@@ -50,12 +50,15 @@ struct AuthzGuardTests {
   static let sessionOperations: Set<String> = ["getSessionResponder", "openSession", "exchangeSessionFrame"]
   /// The long-poll: a signed request, which travels in a session only, its wait holding the session's one exchange.
   static let longPollOperations: Set<String> = ["claimJob"]
-  /// The four signed operations answered outside a session as well as inside one (docs/spec/session.md, "Use"): the
+  /// The five signed operations answered outside a session as well as inside one (docs/spec/session.md, "Use"): the
   /// directory read, which a client needs before it can check a handshake, and the authority's publications, whose
-  /// signer holds no session. A fifth is a decision, never an edit of the spec alone.
+  /// signer holds no session. A sixth is a decision, never an edit of the spec alone.
   static let answeredOutsideSessions: Set<String> = [
-    "readDirectory", "publishRoster", "publishRosterCheckpoint", "publishClockReset",
+    "readDirectory", "publishRoster", "publishRosterCheckpoint", "publishClockReset", "publishRelayAdmission",
   ]
+  /// The relay admission record says whom the relay admits, so the relay never carries it (docs/spec/relay.md,
+  /// "Admission").
+  static let relayAdmissionOperations: Set<String> = ["publishRelayAdmission"]
   /// Operations any active node may make on its own signature for itself alone (docs/spec/sealed-box.md).
   static let prekeySignerOperations: Set<String> = ["publishPrekey"]
   /// Registry values that are not catalog permissions.
@@ -231,11 +234,11 @@ struct AuthzGuardTests {
     }
   }
 
-  /// Every enrollment operation, and nothing else, is `direct`: the coordinator answers it only on a direct
-  /// connection, never through a relay.
+  /// Every enrollment operation and the relay admission record, and nothing else, are `direct`: the coordinator
+  /// answers each only on a direct connection, never through a relay.
   @Test(.timeLimit(.minutes(1))) func enrollmentIsNeverRelayed() {
     let direct = Set(operations.filter { $0.authz?["transport"] as? String == "direct" }.map(\.id))
-    #expect(direct == Self.enrollmentOperations)
+    #expect(direct == Self.enrollmentOperations.union(Self.relayAdmissionOperations))
     let underEnrollment = Set(operations.filter { $0.path.hasPrefix("/enrollment/") }.map(\.id))
     #expect(underEnrollment == Self.enrollmentOperations)
   }
@@ -347,7 +350,7 @@ struct AuthzGuardTests {
   }
 
   /// A read is not signed, so only the session says who asks: every read but the public ones must travel in one. So
-  /// must every signed request but the four answered outside a session, the long-poll among them.
+  /// must every signed request but the five answered outside a session, the long-poll among them.
   @Test(.timeLimit(.minutes(1))) func readsAndSignedRequestsMustTravelInASession() {
     let required = Set(operations.filter { $0.authz?["session"] as? String == "required" }.map(\.id))
     let reads = Set(
@@ -401,8 +404,8 @@ struct AuthzGuardTests {
     #expect(never == Self.sessionOperations.union(Self.enrollmentOperations).union(["getHealth"]))
   }
 
-  /// Only the four signed operations answered outside a session may travel either way: each is signed by itself.
-  @Test(.timeLimit(.minutes(1))) func onlyTheFourExceptionsMayTravelEitherWay() {
+  /// Only the five signed operations answered outside a session may travel either way: each is signed by itself.
+  @Test(.timeLimit(.minutes(1))) func onlyTheFiveExceptionsMayTravelEitherWay() {
     for op in operations where op.authz?["session"] as? String == "optional" {
       #expect(op.requestMediaTypes == [Self.signedObjectMediaType], "\(op.id) is optional but not signed")
     }
