@@ -650,6 +650,9 @@ final class SessionPath: ClientTransport {
     var cuts = 0
     var held: [CheckedContinuation<Void, Never>] = []
     var refusesDirectory = false
+    var closeInterference: Interference?
+    var closesRemaining = 0
+    var closesInterfered = 0
   }
 
   private let limits: URLSessionClientTransport.Limits
@@ -680,6 +683,8 @@ final class SessionPath: ClientTransport {
   var cuts: Int { state.withLock { $0.cuts } }
   /// The frames held on the path.
   var held: Int { state.withLock { $0.held.count } }
+  /// The `close` frames interfered with so far.
+  var closesInterfered: Int { state.withLock { $0.closesInterfered } }
 
   /// Carries on every frame held.
   func release() {
@@ -699,6 +704,14 @@ final class SessionPath: ClientTransport {
 
   func stop() { state.withLock { $0.remaining = 0 } }
 
+  /// Interferes with the next `frames` `close` frames, apart from the request frames.
+  func interfereWithCloses(_ interference: Interference, frames: Int) {
+    state.withLock {
+      $0.closeInterference = interference
+      $0.closesRemaining = frames
+    }
+  }
+
   /// Refuses the connection for every directory read from now on, as a coordinator gone from the network would.
   func refuseDirectory() { state.withLock { $0.refusesDirectory = true } }
 
@@ -710,9 +723,15 @@ final class SessionPath: ClientTransport {
     if operationID == "exchangeSessionFrame", let sent = body {
       let frame = try await Data(collecting: sent, upTo: 1 << 20)
       body = HTTPBody(frame)
-      // `u16 version || u8 type || ...`: type 2 is a request.
-      let isRequest = frame.count > 2 && frame[frame.startIndex + 2] == 2
+      // `u16 version || u8 type || ...`: type 2 is a request, 4 a close.
+      let type = frame.count > 2 ? frame[frame.startIndex + 2] : 0
+      let isRequest = type == 2
       interference = state.withLock { state in
+        if type == 4, state.closesRemaining > 0 {
+          state.closesRemaining -= 1
+          state.closesInterfered += 1
+          return state.closeInterference
+        }
         if isRequest { state.requestFrames += 1 }
         guard isRequest, state.remaining > 0 else { return nil }
         state.remaining -= 1
@@ -1681,6 +1700,55 @@ private func refusals(
     #expect(Set(gaps(.control)) == [6], "\(reopenedAt)")
     #expect(Set(try pair.reopenReasons(of: .claim).keys) == ["expiring"])
     #expect(Set(try pair.reopenReasons().keys) == ["expiring"])
+  }
+}
+
+/// How a `close` gets no answer.
+enum LostClose: String, CaseIterable, Sendable {
+  /// It never leaves: the connection is refused.
+  case refused
+  /// It reaches the coordinator, which ends the session, and its answer is lost as the connection closes.
+  case answerLost
+
+  var interference: SessionPath.Interference {
+    switch self {
+    case .refused: .refuse
+    case .answerLost: .drop
+    }
+  }
+}
+
+/// A worker whose claim session's `close` gets no answer, as it reopens that session at its identity's least limit,
+/// sends the close again before its hello: the coordinator has ended the old claim session, by the first close or by
+/// the one sent again, which is answered `session_unknown` when the first got there, so the hello ends none of the
+/// worker's sessions to make room, and its control session goes on. With 300 s stated, a 5 s margin and a 55 s longest
+/// claim wait, the claim session reopens 250 s after it opened, ahead of the control session.
+@Test(.timeLimit(.minutes(1)), arguments: LostClose.allCases)
+func aClaimSessionsLostCloseIsSentAgainSoTheControlSessionIsKept(lost: LostClose) async throws {
+  let path = SessionPath()
+  var settings = SessionSettings()
+  settings.maximumAgeSeconds = 300
+  settings.perIdentity = 2
+  let limits = try WorkerLimits(claimWaitMaximumSeconds: 55, sessionReopenMarginSeconds: 5)
+  try await EndToEnd.scenario(through: path, limits: limits, sessionSettings: settings) { pair in
+    let claimPath = try #require(pair.claimPath)
+    try await pair.untilIdle { claimPath.operations.contains("openSession") }
+    try await pair.idle(running: false)
+    claimPath.interfereWithCloses(lost.interference, frames: 1)
+    var steps = 0
+    while try pair.reopenReasons(of: .claim).isEmpty, steps < 14 {
+      pair.workerClock.advance(by: .seconds(50))
+      try await pair.idle(running: false)
+      steps += 1
+    }
+    #expect(try pair.reopenReasons(of: .claim) == ["expiring": 1])
+    #expect(claimPath.closesInterfered == 1)
+    #expect(pair.workerLog.entries("session_close_unconfirmed").isEmpty)
+    let ended = pair.coordinatorLog.entries("session_closed")
+      .filter { $0.metadata["peer"]?.description == pair.node }
+      .compactMap { $0.metadata["reason"]?.description }
+    #expect(Set(ended) == ["peer_closed"], "\(ended)")
+    #expect(Set(try pair.reopenReasons().keys).isSubset(of: ["expiring"]))
   }
 }
 

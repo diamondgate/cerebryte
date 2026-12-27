@@ -21,6 +21,7 @@ import Testing
   #expect(standard.unknownPrekeyReplacementIntervalSeconds == 900)
   #expect(standard.staleRosterSessionMaximumAgeSeconds == 43_200)
   #expect(standard.sessionReopenMarginSeconds == 30)
+  #expect(standard.sessionCloseRetries == 2)
   #expect(try WorkerLimits() == standard)
 }
 
@@ -35,6 +36,21 @@ import Testing
   for value in [0, -1, range.lowerBound - 1, range.upperBound + 1] {
     #expect(throws: WorkerLimitError(name: "session_reopen_margin_seconds", value: value, allowed: range)) {
       try WorkerLimits(sessionReopenMarginSeconds: value)
+    }
+  }
+}
+
+/// The close retries the command-line client and the TUI take by default too, from 0 to 5.
+@Test(.timeLimit(.minutes(1))) func theSessionCloseRetriesAreHeldToTheirRange() {
+  let range = WorkerLimits.sessionCloseRetriesRange
+  #expect(range == 0...5)
+  #expect(WorkerLimits.standard.sessionCloseRetries == SessionClient.defaultCloseRetries)
+  for value in [range.lowerBound, range.upperBound] {
+    #expect((try? WorkerLimits(sessionCloseRetries: value))?.sessionCloseRetries == value)
+  }
+  for value in [-1, range.upperBound + 1] {
+    #expect(throws: WorkerLimitError(name: "session_close_retries", value: value, allowed: range)) {
+      try WorkerLimits(sessionCloseRetries: value)
     }
   }
 }
