@@ -19,6 +19,14 @@ extension MetricRegistry {
       increment(MetricCatalog.clockEventsTotal, labels: [LabelValue(ClockEventLabel(event.kind))])
     }
   }
+
+  /// Counts what the guard's readings met: samples taken again, and readings that ran out of tries.
+  public func countClockReads(_ reads: ClockReads) {
+    if reads.retries > 0 { increment(MetricCatalog.clockReadRetriesTotal, by: UInt64(reads.retries)) }
+    if !reads.exhausted.isEmpty {
+      increment(MetricCatalog.clockReadExhaustedTotal, by: UInt64(reads.exhausted.count))
+    }
+  }
 }
 
 extension ClockStateLabel {

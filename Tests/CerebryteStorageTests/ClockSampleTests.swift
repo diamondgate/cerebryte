@@ -1,0 +1,159 @@
+import CerebryteMetrics
+import CerebryteProtocol
+import CerebryteTestSupport
+import Foundation
+import Testing
+
+@_spi(Testing) @testable import CerebryteStorage
+
+// The guard reads its clocks as one sample (docs/spec/time.md, "One sample"): the monotonic clock, the system clock,
+// then the monotonic clock again, taken again while the two monotonic reads are further apart than the spread limit.
+
+/// A stall between the reads, far longer than the backwards limit, is time passing, not a step: the guard takes the
+/// sample again and stays confirmed, whichever side of the system clock's read the stall falls.
+@Test(
+  .timeLimit(.minutes(1)), arguments: [StallingClock.Point.beforeReading, StallingClock.Point.afterReading])
+func aStallBetweenTheReadsIsNotTakenForAStep(point: StallingClock.Point) throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  node.pass(10)
+  node.reads.stall([.seconds(30)], point)
+  #expect(node.now == Fleet.start + 40)
+  #expect(node.state == .ok)
+  node.pass(10)
+  #expect(node.now == Fleet.start + 50)
+  #expect(node.state == .ok)
+  #expect(try node.clockGuard.checkpoint().map(\.kind) == [.started])
+  #expect(node.clockGuard.takeReads() == ClockReads(retries: 1))
+}
+
+/// A stall in the start's own reading is not taken for a step at the next reading either: a restart within one boot,
+/// the boot clock saying the time passed, adopts it at once.
+@Test(.timeLimit(.minutes(1))) func aStallInTheStartsReadingIsNotTakenForAStep() throws {
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  let boot = ManualBootClock()
+  do {
+    let node = try GuardedNode(in: directory, system: system, boot: boot)
+    node.pass(10)
+    _ = try node.clockGuard.flush()
+  }
+  let node = try GuardedNode(in: directory, system: system, boot: boot, startStalls: [.seconds(30)])
+  #expect(node.reads.armedReads == 0)
+  #expect(node.clockGuard.takeReads() == ClockReads(retries: 1))
+  node.pass(10)
+  #expect(node.now == Fleet.start + 50)
+  #expect(node.state == .ok)
+  #expect(try node.clockGuard.checkpoint().map(\.kind) == [.started])
+}
+
+/// The issue's check: a following guard's clock moved forward between its reads, as a test moves it while a sweep
+/// reads it, is taken as time passing, never as a step that leaves the guard `unconfirmed`.
+@Test(.timeLimit(.minutes(1)), arguments: [[Duration.seconds(300)], [.zero, .seconds(300)]])
+func aFollowingClockMovedBetweenTheReadsIsTimePassing(stalls: [Duration]) throws {
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  let reads = StallingClock(system) { system.advance(by: $0) }
+  let database = try StateDatabase.open(clockNodeKind, in: directory.path, at: system.unixSeconds)
+  let clockGuard = try ClockGuard(
+    store: ClockMarkStore(database: database), followingSystem: reads,
+    markWriteInterval: ClockGuard.coordinatorMarkWriteInterval)
+  reads.stall(stalls, .afterReading)
+  #expect(wholeSeconds(clockGuard.clock.now()) == Fleet.start + 300)
+  #expect(reads.armedReads == 0)
+  #expect(clockGuard.status.state == .ok)
+  #expect(try clockGuard.checkpoint().map(\.kind) == [.started])
+}
+
+/// A sample taken again uses its own reads of both clocks, never one clock's from the sample before: guarded time is
+/// the system clock it read, and nothing later shows a step. Its own spread, within the limit, is taken at once.
+@Test(.timeLimit(.minutes(1))) func aSampleTakenAgainUsesItsOwnReadsOfBothClocks() throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  node.pass(10)
+  node.reads.stall([.seconds(30), .milliseconds(4)], .afterReading)
+  #expect(node.clockGuard.clock.now().timeIntervalSince1970 == TimeInterval(Fleet.start + 40))
+  #expect(node.reads.armedReads == 0)
+  #expect(node.state == .ok)
+  node.pass(100)
+  #expect(node.state == .ok)
+  #expect(try node.clockGuard.checkpoint().map(\.kind) == [.started])
+  #expect(node.clockGuard.takeReads() == ClockReads(retries: 1))
+}
+
+/// A real forward step is still seen at the backwards limit, whether or not a stall makes the reading take another
+/// sample: the guard goes `unconfirmed` on its old timeline.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func aRealForwardStepIsStillSeenAtTheLimit(stalled: Bool) throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  node.pass(10)
+  node.reads.stall(stalled ? [.seconds(30)] : [], .afterReading)
+  node.step(5)
+  #expect(node.state == .unconfirmed)
+  #expect(node.now == Fleet.start + (stalled ? 40 : 10))
+  #expect(try node.clockGuard.checkpoint().map(\.kind) == [.started, .steppedForward, .stateChanged])
+}
+
+/// A real step back is still seen at the backwards limit: back by the limit the guard holds at its mark, and back
+/// past it, it is `behind`.
+@Test(.timeLimit(.minutes(1))) func aRealStepBackIsStillSeenAtTheLimit() throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  node.pass(10)
+  node.step(-5)
+  #expect(
+    node.clockGuard.status == ClockStatus(state: .holding, highWater: Fleet.start + 10, behindSeconds: 5))
+  node.step(-1)
+  #expect(
+    node.clockGuard.status == ClockStatus(state: .behind, highWater: Fleet.start + 10, behindSeconds: 6))
+}
+
+/// A reading whose every sample stalls past the limit uses the tightest as it is, and it is judged as any reading
+/// is: the stall it holds shows as a step, so the guard refuses work for it, and the reading is noted for the node to
+/// log and count. Before the read of the system clock, the stall puts that read ahead of the sample's midpoint, a
+/// step at once, which the next reading undoes; after it, behind, so the next reading sees the clock step ahead.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (
+      StallingClock.Point.beforeReading, 60, ClockState.ok,
+      [ClockEvent.Kind.steppedForward, .stateChanged, .stateChanged]
+    ),
+    (.afterReading, 50, .unconfirmed, [.steppedForward, .stateChanged]),
+  ] as [(StallingClock.Point, Int64, ClockState, [ClockEvent.Kind])])
+func aReadingWhoseEverySampleStallsIsJudgedAsItIs(
+  point: StallingClock.Point, guarded: Int64, next: ClockState, events: [ClockEvent.Kind]
+) throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  node.pass(10)
+  _ = try node.clockGuard.checkpoint()
+  // The tightest sample is the second, its monotonic reads 20 s apart.
+  node.reads.stall([.seconds(40), .seconds(20), .seconds(30), .seconds(50)], point)
+  #expect(wholeSeconds(node.clockGuard.clock.now()) == Fleet.start + guarded)
+  #expect(node.reads.armedReads == 0)
+  #expect(node.state == next)
+  #expect(try node.clockGuard.checkpoint().map(\.kind) == events)
+  let reads = node.clockGuard.takeReads()
+  #expect(reads == ClockReads(retries: 3, exhausted: [.seconds(20)]))
+  #expect(node.clockGuard.takeReads() == ClockReads())
+
+  let metrics = MetricRegistry.forTests()
+  metrics.countClockReads(reads)
+  #expect(metrics.value(MetricCatalog.clockReadRetriesTotal) == 3)
+  #expect(metrics.value(MetricCatalog.clockReadExhaustedTotal) == 1)
+  #expect(
+    ClockReport(settings: .defaults).report(reads) == [
+      ClockReport.Line(
+        token: "clock_read_exhausted", isWarning: true,
+        metadata: ["spread_milliseconds": "20000", "limit_milliseconds": "10", "tries": "4"])
+    ])
+}
+
+/// The spread a line gives is rounded up, so a spread just past the limit never reads as within it.
+@Test(.timeLimit(.minutes(1))) func anExhaustedReadingsSpreadIsLoggedRoundedUp() {
+  let lines = ClockReport(settings: .defaults).report(
+    ClockReads(retries: 3, exhausted: [.microseconds(10_001), .milliseconds(12)]))
+  #expect(lines.map { $0.metadata["spread_milliseconds"] } == ["11", "12"])
+}

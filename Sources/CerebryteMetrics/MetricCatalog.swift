@@ -297,6 +297,12 @@ public enum MetricCatalog {
   public static let clockEventsTotal = MetricFamily(
     "clock_events_total", .counter, "Clock guard events written to its event log, by kind.",
     labels: [.enumeration("event", ClockEventLabel.self)])
+  public static let clockReadRetriesTotal = MetricFamily(
+    "clock_read_retries_total", .counter,
+    "Clock guard samples taken again, the monotonic clock having moved past the spread limit across one.")
+  public static let clockReadExhaustedTotal = MetricFamily(
+    "clock_read_exhausted_total", .counter,
+    "Clock guard readings whose every sample was past the spread limit: each used the tightest.")
   public static let clockWorkRefusedTotal = MetricFamily(
     "clock_work_refused_total", .counter,
     "Requests refused while the clock guard refuses new work, by operation.",
@@ -454,7 +460,8 @@ public enum MetricCatalog {
     rateLimitRefusalsTotal, verificationBusyTotal, sessionRequiredTotal, transportRefusalsTotal,
     coordinatorKeyLoadFailuresTotal,
     enrollmentAttemptsTotal, enrollmentPending,
-    clockState, clockHighWaterTimestampSeconds, clockBehindSeconds, clockEventsTotal, clockWorkRefusedTotal,
+    clockState, clockHighWaterTimestampSeconds, clockBehindSeconds, clockEventsTotal, clockReadRetriesTotal,
+    clockReadExhaustedTotal, clockWorkRefusedTotal,
     clockResetPublishedTotal, clockResetRefusedTotal, clockResetAppliedTotal, clockOffsetSeconds,
     clockOffsetBoundSeconds, clockRoundTripSeconds, clockSamplesTotal, clockOffsetMeasured, clockStanding,
     alertsTotal, alertLastRaisedTimestampSeconds,

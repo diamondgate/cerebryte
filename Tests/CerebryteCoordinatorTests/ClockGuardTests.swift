@@ -797,6 +797,66 @@ func anOfferMadeAfterARefusalEndsLapsesOnTime(claim: ClaimAfterRefusal) async th
   #expect(metrics.value(MetricCatalog.clockState, ["state": "ok"]) == 1)
 }
 
+/// A test that moves a following clock forward while the sweep reads it, between the guard's reads of the system and
+/// the monotonic clock, as #219's tests could, is time passing: the coordinator stays `ok` and logs no step.
+@Test(.timeLimit(.minutes(1))) func aFollowingClockMovedWhileTheSweepReadsItIsNoStep() throws {
+  let fleet = try Fleet()
+  let reads = StallingClock(fleet.clock) { fleet.clock.advance(by: $0) }
+  let clockGuard = try NodeClocks.following(reads, markWriteInterval: ClockGuard.coordinatorMarkWriteInterval)
+    .clockGuard(on: try inMemoryCoordinatorDatabase())
+  let log = CapturedLog()
+  let logger = Logger(label: "test") { _ in log }
+  let metrics = MetricRegistry.forTests()
+  let clock = CoordinatorClock(
+    clockGuard: clockGuard, alerts: alertSink(logger, metrics: metrics), metrics: metrics, logger: logger)
+  clock.checkpoint()
+  reads.stall([.zero, .seconds(300)], .afterReading)
+  clock.checkpoint()
+  #expect(reads.armedReads == 0)
+  #expect(clockGuard.status == ClockStatus(state: .ok, highWater: Fleet.start + 300, behindSeconds: 0))
+  #expect(!log.all.contains { $0.1 == "clock_stepped_forward" || $0.1 == "clock_read_exhausted" })
+  #expect(metrics.value(MetricCatalog.clockReadRetriesTotal) == 1)
+  #expect(metrics.value(MetricCatalog.clockState, ["state": "ok"]) == 1)
+}
+
+/// A reading whose every sample stalls past the spread limit is logged `clock_read_exhausted` and counted at the next
+/// checkpoint, with the spread of the sample it used, and the samples taken again are counted; the stall it holds is
+/// judged as any reading is, here a step.
+@Test(.timeLimit(.minutes(1))) func aReadingThatRunsOutOfTriesIsLoggedAndCountedAtTheNextCheckpoint() throws {
+  let fleet = try Fleet()
+  let monotonic = ManualSleepClock()
+  let reads = StallingClock(fleet.clock) { stall in
+    fleet.clock.advance(by: stall)
+    monotonic.advance(by: stall)
+  }
+  let clockGuard = try NodeClocks(system: reads) { store in
+    try ClockGuard(
+      store: store, system: reads, monotonic: monotonic, boot: NoBootClock(),
+      markWriteInterval: ClockGuard.coordinatorMarkWriteInterval)
+  }.clockGuard(on: try inMemoryCoordinatorDatabase())
+  let log = CapturedLog()
+  let logger = Logger(label: "test") { _ in log }
+  let metrics = MetricRegistry.forTests()
+  let clock = CoordinatorClock(
+    clockGuard: clockGuard, alerts: alertSink(logger, metrics: metrics), metrics: metrics, logger: logger)
+  clock.checkpoint()
+  reads.stall([.seconds(40), .seconds(20), .seconds(30), .seconds(50)], .afterReading)
+  _ = clockGuard.clock.now()
+  #expect(clockGuard.status.state == .unconfirmed)
+  #expect(log.all.filter { $0.1 == "clock_read_exhausted" }.isEmpty)
+  clock.checkpoint()
+  let exhausted = log.all.filter { $0.1 == "clock_read_exhausted" }
+  #expect(exhausted.map(\.0) == [.warning])
+  #expect(exhausted.first?.2 == ["spread_milliseconds": "20000", "limit_milliseconds": "10", "tries": "4"])
+  #expect(log.all.contains { $0.1 == "clock_stepped_forward" })
+  #expect(metrics.value(MetricCatalog.clockReadRetriesTotal) == 3)
+  #expect(metrics.value(MetricCatalog.clockReadExhaustedTotal) == 1)
+  #expect(metrics.value(MetricCatalog.clockState, ["state": "unconfirmed"]) == 1)
+  clock.checkpoint()
+  #expect(log.all.filter { $0.1 == "clock_read_exhausted" }.count == 1)
+  #expect(metrics.value(MetricCatalog.clockReadExhaustedTotal) == 1)
+}
+
 /// A clock setting other than its default is logged at start, as every coordinator setting is.
 @Test(.timeLimit(.minutes(1))) func aClockSettingOtherThanItsDefaultIsLoggedAtStart() async throws {
   let fleet = try Fleet()

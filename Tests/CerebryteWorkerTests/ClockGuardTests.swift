@@ -1,5 +1,6 @@
 import CerebryteDeviceEnrollment
 import CerebryteJobs
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteTestSupport
 import Foundation
@@ -494,6 +495,41 @@ private func cancelRefusals(_ setup: EngineSetup) -> [String?] {
   let line = setup.log.all.first { $0.message == "clock_stepped_forward" }
   #expect(line?.level == .warning)
   #expect(line?.metadata["cause"] == "step")
+}
+
+/// A reading whose every sample stalls past the spread limit is logged `clock_read_exhausted` and counted at the
+/// worker's next watch, as on the coordinator, once; the stall it holds is judged as any reading is, here a step.
+@Test(.timeLimit(.minutes(1))) func aWorkerLogsAndCountsAReadingThatRunsOutOfTriesAtItsNextWatch()
+  async throws
+{
+  let fleet = try Fleet()
+  let monotonic = ManualSleepClock()
+  let reads = StallingClock(fleet.clock) { stall in
+    fleet.clock.advance(by: stall)
+    monotonic.advance(by: stall)
+  }
+  let clocks = NodeClocks(system: reads) { store in
+    try ClockGuard(
+      store: store, system: reads, monotonic: monotonic, boot: NoBootClock(),
+      markWriteInterval: ClockGuard.workerMarkWriteInterval)
+  }
+  let setup = try EngineSetup(fleet, clocks: clocks)
+  let engine = try setup.engine()
+  let clockGuard = await engine.environment.clockGuard
+  reads.stall([.seconds(40), .seconds(20), .seconds(30), .seconds(50)], .afterReading)
+  _ = clockGuard.clock.now()
+  #expect(setup.log.entries("clock_read_exhausted").isEmpty)
+  await engine.watch()
+  let exhausted = setup.log.entries("clock_read_exhausted")
+  #expect(exhausted.map(\.level) == [.warning])
+  #expect(
+    exhausted.first?.metadata == ["spread_milliseconds": "20000", "limit_milliseconds": "10", "tries": "4"])
+  #expect(setup.alerts.all.contains(.clockSteppedForward(stepSeconds: 10, settleSeconds: 120)))
+  #expect(engine.metrics.value(MetricCatalog.clockReadRetriesTotal) == 3)
+  #expect(engine.metrics.value(MetricCatalog.clockReadExhaustedTotal) == 1)
+  await engine.watch()
+  #expect(setup.log.entries("clock_read_exhausted").count == 1)
+  #expect(engine.metrics.value(MetricCatalog.clockReadExhaustedTotal) == 1)
 }
 
 /// A start logs how far its clock is ahead of the stored mark, and the state it starts in: within the backwards

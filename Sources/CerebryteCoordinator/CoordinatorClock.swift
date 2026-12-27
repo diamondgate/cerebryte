@@ -97,6 +97,16 @@ final class CoordinatorClock: Sendable {
       logger.error("clock_mark_write_failed", metadata: ["error": "\(error)"])
     }
     metrics.exportClock(clockGuard.status)
+    recordReads()
+  }
+
+  /// Counts and logs what the guard's readings met since the last write, whether or not the write succeeded.
+  private func recordReads() {
+    let reads = clockGuard.takeReads()
+    metrics.countClockReads(reads)
+    for line in report.withLock({ $0.report(reads) }) {
+      logger.warning("\(line.token)", metadata: line.metadata.mapValues { .string($0) })
+    }
   }
 
   /// Counts, logs and raises the alerts of the events just written, oldest first.

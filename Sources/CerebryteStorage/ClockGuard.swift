@@ -19,6 +19,10 @@ public struct ClockGuardSettings: Equatable, Sendable {
   /// Parts per million of monotonic time by which the mark may run ahead of the monotonic clock without counting
   /// toward a creeping step. 500 by default, the kernel's limit on an NTP frequency correction.
   public var driftDrainPPM: Int64 = 500
+  /// Milliseconds the monotonic clock may move across a read of the system clock for the two to count as one sample;
+  /// a sample further apart is taken again (docs/spec/time.md, "One sample"). Each sample within it is off by at most
+  /// half of it, so its range, up to half the least backwards limit, keeps two such samples from showing a step.
+  public var readSpreadMilliseconds: Int64 = 10
 
   public init() {}
 
@@ -36,6 +40,7 @@ public struct ClockGuardSettings: Equatable, Sendable {
       name: "clock_backwards_limit_seconds", range: backwardsLimitRange, keyPath: \.backwardsLimitSeconds),
     Setting(name: "clock_step_settle_seconds", range: 30...3_600, keyPath: \.stepSettleSeconds),
     Setting(name: "clock_drift_drain_ppm", range: 100...1_000, keyPath: \.driftDrainPPM),
+    Setting(name: "clock_read_spread_milliseconds", range: 1...500, keyPath: \.readSpreadMilliseconds),
   ]
 
   /// A setting outside its range.
@@ -116,6 +121,21 @@ public struct RawClock: SigningClock {
   public func now() -> Date { system.now() }
 }
 
+/// What the guard's readings of its clocks met since they were last taken (docs/spec/time.md, "One sample"), for the
+/// node to log and count.
+public struct ClockReads: Equatable, Sendable {
+  /// Samples taken again because the monotonic clock moved further than the spread limit across the one before.
+  public var retries: Int
+  /// The spread of the tightest sample of each reading whose every sample was further apart than the limit: the
+  /// sample it used. Oldest first.
+  public var exhausted: [Duration]
+
+  public init(retries: Int = 0, exhausted: [Duration] = []) {
+    self.retries = retries
+    self.exhausted = exhausted
+  }
+}
+
 /// The raw clock read at the start of a span the monotonic clock measures, with the monotonic clock read just
 /// before it, so the span is never measured short (docs/spec/time.md, "Measurement").
 package struct RawReading: Sendable {
@@ -160,6 +180,8 @@ public final class ClockGuard: Sendable {
   public static let coordinatorMarkWriteInterval: Duration = .seconds(5)
   /// How often a worker writes an advancing mark: with its heartbeat.
   public static let workerMarkWriteInterval: Duration = .seconds(15)
+  /// The samples one reading takes at most before it uses the tightest (docs/spec/time.md, "One sample").
+  public static let readTries = 4
 
   private struct Held {
     var reckoning: ClockReckoning
@@ -169,6 +191,16 @@ public final class ClockGuard: Sendable {
     var writtenAt: Duration?
     /// The latest reset applied.
     var latestReset: LatestReset?
+    /// What the readings met since ``takeReads()`` last took it.
+    var reads: ClockReads
+  }
+
+  /// The system clock read between two reads of the monotonic clock, taken as read at their midpoint.
+  private struct Sample {
+    let system: TimeInterval
+    let monotonic: Duration
+    /// How far the monotonic clock moved across the read.
+    let spread: Duration
   }
 
   /// What one write stores.
@@ -253,12 +285,16 @@ public final class ClockGuard: Sendable {
     self.boot = boot
     self.monotonic = elapsed
     self.markWriteInterval = markWriteInterval
+    var reads = ClockReads()
+    let first = Self.sample(
+      system: system, monotonic: elapsed, spreadLimit: .milliseconds(settings.readSpreadMilliseconds),
+      noting: &reads)
     held = Mutex(
       Held(
         reckoning: ClockReckoning(
-          stored: stored, system: system.now().timeIntervalSince1970, boot: boot.now(), monotonic: elapsed(),
+          stored: stored, system: first.system, boot: boot.now(), monotonic: first.monotonic,
           settings: settings),
-        writtenHighWater: stored?.highWater, writtenAt: nil, latestReset: latestReset))
+        writtenHighWater: stored?.highWater, writtenAt: nil, latestReset: latestReset, reads: reads))
   }
 
   /// Guarded time, for every verifier and all time-driven work.
@@ -316,7 +352,16 @@ public final class ClockGuard: Sendable {
     }
   }
 
-  func now() -> Date { Date(timeIntervalSince1970: held.withLock { observe(&$0) }) }
+  func now() -> Date { Date(timeIntervalSince1970: held.withLock { observe(&$0).guarded }) }
+
+  /// What the readings met since this was last called: samples taken again, and readings that used a sample
+  /// further apart than the limit. The node logs and counts them as it writes the mark.
+  public func takeReads() -> ClockReads {
+    held.withLock { held in
+      defer { held.reads = ClockReads() }
+      return held.reads
+    }
+  }
 
   /// Writes the pending events, and the mark if it has advanced and the write interval has passed since the last
   /// write. Returns the events written.
@@ -385,8 +430,7 @@ public final class ClockGuard: Sendable {
   public func completeQuarantine() throws -> [ClockEvent] {
     try writing.withLock { _ -> [ClockEvent] in
       let write = held.withLock { held -> Write? in
-        let now = monotonic()
-        _ = held.reckoning.observe(system: system.now().timeIntervalSince1970, monotonic: now)
+        let now = observe(&held).monotonic
         guard held.reckoning.quarantined else { return nil }
         let events = held.reckoning.pending
         held.reckoning.pending = []
@@ -413,8 +457,7 @@ public final class ClockGuard: Sendable {
   private func write(ignoringInterval: Bool) throws -> [ClockEvent] {
     try writing.withLock { _ in
       let due = held.withLock { held -> Write? in
-        let now = monotonic()
-        _ = held.reckoning.observe(system: system.now().timeIntervalSince1970, monotonic: now)
+        let now = observe(&held).monotonic
         let mark = held.reckoning.mark
         let advanced = held.writtenHighWater.map { mark > $0 } ?? true
         let intervalPassed = ignoringInterval || held.writtenAt.map { now - $0 >= markWriteInterval } ?? true
@@ -464,8 +507,36 @@ public final class ClockGuard: Sendable {
       system: min(reckoning.systemTime, reckoning.highWater), boot: now, drift: reckoning.drift)
   }
 
-  private func observe(_ held: inout Held) -> TimeInterval {
-    held.reckoning.observe(system: system.now().timeIntervalSince1970, monotonic: monotonic())
+  /// Takes one sample of the clocks and observes it; returns guarded time and the sample's monotonic time.
+  private func observe(_ held: inout Held) -> (guarded: TimeInterval, monotonic: Duration) {
+    let reading = Self.sample(
+      system: system, monotonic: monotonic, spreadLimit: .milliseconds(settings.readSpreadMilliseconds),
+      noting: &held.reads)
+    return (held.reckoning.observe(system: reading.system, monotonic: reading.monotonic), reading.monotonic)
+  }
+
+  /// One sample of the system clock against the monotonic clock (docs/spec/time.md, "One sample"): the monotonic
+  /// clock, the system clock, then the monotonic clock again. A stall between the reads, such as the process being
+  /// descheduled, would otherwise be taken for a step of the system clock, so a sample whose monotonic reads are
+  /// further apart than `spreadLimit` is taken again, up to ``readTries`` samples in all. Past that the tightest is
+  /// used as it is, and judged as any reading is: a step it shows is a step.
+  private static func sample(
+    system: any WallClock, monotonic: () -> Duration, spreadLimit: Duration, noting reads: inout ClockReads
+  ) -> Sample {
+    func take() -> Sample {
+      let before = monotonic()
+      let time = system.now().timeIntervalSince1970
+      let spread = monotonic() - before
+      return Sample(system: time, monotonic: before + spread / 2, spread: spread)
+    }
+    var tightest = take()
+    for _ in 1..<readTries where tightest.spread > spreadLimit {
+      reads.retries += 1
+      let next = take()
+      if next.spread < tightest.spread { tightest = next }
+    }
+    if tightest.spread > spreadLimit { reads.exhausted.append(tightest.spread) }
+    return tightest
   }
 
   /// Whether `issuedAt` is at most `limit` ahead of the system clock `system`, in whole seconds, `limit` rounded

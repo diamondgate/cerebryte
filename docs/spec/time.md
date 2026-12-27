@@ -42,6 +42,12 @@ A forward step smaller than the limit is adopted at once. A step is only seen be
 
 The monotonic clock is the one Swift's `ContinuousClock` reads, which counts time asleep: `CLOCK_MONOTONIC_RAW` on Darwin, and `CLOCK_BOOTTIME` on Linux. Linux's moves with the time service's frequency corrections (`adjtimex`), slightly faster or slower than true time, but never by a step.
 
+### One sample
+
+Each reading takes the two clocks as one sample: the monotonic clock, the system clock, then the monotonic clock again, with the system clock taken as read at the midpoint of the two monotonic reads. Read one after the other, anything that ran between them, such as the process being descheduled under load or paused, would show as a step of the system clock against the monotonic clock as long as the stall. So a sample whose two monotonic reads are further apart than `clock_read_spread_milliseconds`, 10 by default, is taken again, up to 4 samples in all, and the first within the limit is used. Past that, the reading uses the tightest sample as it is and judges it as any reading: a stall it still holds shows as a step of up to half its spread, and the node refuses new work for it as for any step. Nothing is taken as confirmed that the clocks did not show. The node counts each sample taken again in `clock_read_retries_total` and each reading that used one past the limit in `clock_read_exhausted_total`, and logs that reading `clock_read_exhausted` ([operations.md](../operations.md#time-sync)).
+
+A sample within the limit is off by at most half the limit either way from when the system clock was read, so two such samples differ by at most the limit. The limit's range ends at 500 ms, half the least backwards limit, 1 s, so two samples within it never show a step between them.
+
 ### At start
 
 A node that was stopped has no monotonic history of its own, so its mark is written with the time it trusts and a boot clock read together: the same monotonic clock, as time since boot, and the boot's id (`kern.bootsessionuuid` on Darwin, `/proc/sys/kernel/random/boot_id` on Linux). The time it trusts is the system clock, or, while a step settles, the old timeline, so a restart in the middle of a settle sees the step again and settles it from the start. A start whose system clock is less than `clock_backwards_limit_seconds` ahead of the stored mark adopts it. Further ahead:
@@ -402,5 +408,6 @@ Each is refused outside its range before the guard starts.
 | `clock_backwards_limit_seconds` | 5 | 1 to 60 |
 | `clock_step_settle_seconds` | 120 | 30 to 3 600 |
 | `clock_drift_drain_ppm` | 500 | 100 to 1 000 |
+| `clock_read_spread_milliseconds` | 10 | 1 to 500 |
 
-The backwards limit's range stays under the 120 s tolerance, so no setting can loosen what the protocol accepts. The drain's range keeps it above a clock oscillator's own error, tens of parts per million, which a Darwin node's monotonic clock shows against a disciplined system clock, and low enough that a day's undetected creep, 86 s at 1 000, stays under that tolerance.
+The backwards limit's range stays under the 120 s tolerance, so no setting can loosen what the protocol accepts. The drain's range keeps it above a clock oscillator's own error, tens of parts per million, which a Darwin node's monotonic clock shows against a disciplined system clock, and low enough that a day's undetected creep, 86 s at 1 000, stays under that tolerance. The spread limit's range keeps it at most half the least backwards limit ([One sample](#one-sample)). Its default is far more than reading the clocks takes, microseconds, and a five-hundredth of the default backwards limit.

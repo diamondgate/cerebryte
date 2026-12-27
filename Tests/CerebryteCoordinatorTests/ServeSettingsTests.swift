@@ -71,7 +71,7 @@ import Testing
   @Test(.timeLimit(.minutes(1))) func serveHandsItsClockGuardSettingsToTheGuard() async throws {
     try await expectServeHandsOver([
       ("clock-backwards-limit-seconds", "7"), ("clock-step-settle-seconds", "31"),
-      ("clock-drift-drain-ppm", "501"),
+      ("clock-drift-drain-ppm", "501"), ("clock-read-spread-milliseconds", "11"),
     ])
   }
 

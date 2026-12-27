@@ -18,9 +18,25 @@ public struct ClockReport: Sendable {
   }
 
   private let settleSeconds: Int64
+  private let readSpreadMilliseconds: Int64
   private var behindRaised = false
 
-  public init(settings: ClockGuardSettings) { settleSeconds = settings.stepSettleSeconds }
+  public init(settings: ClockGuardSettings) {
+    settleSeconds = settings.stepSettleSeconds
+    readSpreadMilliseconds = settings.readSpreadMilliseconds
+  }
+
+  /// A line for each reading of `reads` that ran out of tries, oldest first, with the spread of the sample it used.
+  public func report(_ reads: ClockReads) -> [Line] {
+    reads.exhausted.map { spread in
+      Line(
+        token: "clock_read_exhausted", isWarning: true,
+        metadata: [
+          "spread_milliseconds": "\(roundedUpMilliseconds(spread))",
+          "limit_milliseconds": "\(readSpreadMilliseconds)", "tries": "\(ClockGuard.readTries)",
+        ])
+    }
+  }
 
   /// The lines and alerts of `events`, oldest first.
   public mutating func report(_ events: [ClockEvent]) -> (lines: [Line], alerts: [Alert]) {
@@ -81,4 +97,10 @@ public struct ClockReport: Sendable {
     behindRaised = true
     return .clockBehind(behindSeconds: behind, highWater: event.highWater)
   }
+}
+
+/// Whole milliseconds of `spread`, rounded up, so a spread just past the limit never reads as within it.
+private func roundedUpMilliseconds(_ spread: Duration) -> Int64 {
+  let whole = milliseconds(spread)
+  return whole < .max && .milliseconds(whole) < spread ? whole + 1 : whole
 }

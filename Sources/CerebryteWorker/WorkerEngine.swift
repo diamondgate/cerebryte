@@ -208,6 +208,7 @@ public actor WorkerEngine {
     }
     clockReport = report
     metrics.exportClock(environment.clockGuard.status)
+    Self.recordClockReads(report, environment)
     metrics.set(MetricCatalog.clockOffsetMeasured, to: 0)
     gaugeCapacity()
     environment.transport.serve(self)
@@ -383,6 +384,16 @@ public actor WorkerEngine {
     } catch {
       environment.logger.error("clock_mark_write_failed", metadata: ["error": "\(error)"])
       metrics.exportClock(environment.clockGuard.status)
+    }
+    Self.recordClockReads(clockReport, environment)
+  }
+
+  /// Counts and logs what the guard's readings met since the last write, whether or not the write succeeded.
+  private static func recordClockReads(_ report: ClockReport, _ environment: WorkerEnvironment) {
+    let reads = environment.clockGuard.takeReads()
+    environment.metrics.countClockReads(reads)
+    for line in report.report(reads) {
+      environment.logger.warning("\(line.token)", metadata: line.metadata.mapValues { .string($0) })
     }
   }
 
