@@ -12,8 +12,11 @@ private let hour: Int64 = 3_600
 
 /// The machine's clocks at `offset`, as a coordinator builds them on the state directory at `path`.
 private func clocks(at offset: Int64, in path: String) throws -> NodeClocks {
-  try NodeClocks.machine(
-    settings: .defaults, markWriteInterval: ClockGuard.coordinatorMarkWriteInterval,
+  // The widest limit: the mark is seeded as the database opens, and a stalled setup must not start unconfirmed.
+  var settings = ClockGuardSettings()
+  settings.backwardsLimitSeconds = ClockGuardSettings.backwardsLimitRange.upperBound
+  return try NodeClocks.machine(
+    settings: settings, markWriteInterval: ClockGuard.coordinatorMarkWriteInterval,
     systemClockOffsetSeconds: offset, inStateDirectory: path)
 }
 
@@ -46,10 +49,12 @@ func theOffsetMovesRawTimeAlone(offset: Int64) throws {
     clockNodeKind, in: directory.path, at: wholeSeconds(Date()) + hour)
   let ahead = try clocks(at: hour, in: directory.path).clockGuard(on: database)
   #expect(ahead.status.state == .ok)
+  // Read before the flush: the ahead node's clock goes on, past what it wrote, if the runner stalls after it.
+  let shown = ahead.status.highWater
   _ = try ahead.flush()
   let corrected = try clocks(at: 0, in: directory.path).clockGuard(on: database)
   #expect(corrected.status.state == .behind)
-  #expect(corrected.status.highWater >= ahead.status.highWater - 1)
+  #expect(corrected.status.highWater >= shown)
   #expect(corrected.status.behindSeconds > hour - 60)
 }
 
