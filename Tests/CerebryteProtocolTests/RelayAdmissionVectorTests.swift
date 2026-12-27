@@ -125,6 +125,9 @@ struct RelayAdmissionVectorFile: VectorDocument {
     for index in copy.groups.indices {
       copy.groups[index].genesisAnchor.vaultNodeKey = ""
       copy.groups[index].genesisAnchor.consolePresenceKey = ""
+      for projection in (copy.groups[index].projections ?? []).indices {
+        copy.groups[index].projections?[projection].body = ""
+      }
     }
     return copy
   }
@@ -188,14 +191,23 @@ struct RelayAdmissionVectorFile: VectorDocument {
         }
       }
     }
+    func refill(_ projections: inout [ProjectionVector]) throws {
+      for index in projections.indices {
+        let projection = projections[index]
+        let document = try JSONDecoder().decode(
+          RosterDocument.self, from: SignedObject(parsing: object(projection.roster)).body)
+        projections[index] = try ProjectionVector(
+          name: projection.name, roster: projection.roster, at: projection.at, of: document)
+      }
+    }
     try rehash(&copy.cases)
-    for index in copy.groups.indices { try rehash(&copy.groups[index].cases) }
-    for index in copy.projections.indices {
-      let projection = copy.projections[index]
-      let document = try JSONDecoder().decode(
-        RosterDocument.self, from: SignedObject(parsing: object(projection.roster)).body)
-      copy.projections[index] = try ProjectionVector(
-        name: projection.name, roster: projection.roster, at: projection.at, of: document)
+    try refill(&copy.projections)
+    for index in copy.groups.indices {
+      try rehash(&copy.groups[index].cases)
+      if var projections = copy.groups[index].projections {
+        try refill(&projections)
+        copy.groups[index].projections = projections
+      }
     }
     return copy
   }
@@ -226,6 +238,14 @@ struct RelayAdmissionVectorFile: VectorDocument {
           ? .insecureDevelopment(developmentKey: developmentKey()) : .production(genesisAnchor: nil),
         rosters: rosters, clock: clock)
     }
+    return try found + Self.mismatches(of: projections, rosters: rosters)
+  }
+
+  /// Each projection against the roster it names, among `rosters`.
+  private static func mismatches(
+    of projections: [ProjectionVector], rosters: [String: VerifiedRoster]
+  ) throws -> [String] {
+    var found: [String] = []
     for vector in projections {
       guard let roster = rosters[vector.roster] else { throw VectorError(description: "no \(vector.roster)") }
       let projection = RelayAdmission.projection(of: roster.document, at: vector.at)
@@ -253,7 +273,7 @@ struct RelayAdmissionVectorFile: VectorDocument {
         trust: .production(genesisAnchor: nil),
         rosters: rosters, clock: clock)
     }
-    return found
+    return try found + Self.mismatches(of: group.projections ?? [], rosters: rosters)
   }
 
   /// Each roster of `names` by name: the chain accepted in order up to it.
@@ -352,6 +372,8 @@ struct RelayAdmissionVectorGroup: Codable {
   /// Names of roster objects, accepted in order against the group's anchor.
   var rosters: [String]
   var cases: [VectorCase]
+  /// The lists records of the group's rosters carry, as the file's `projections` give them.
+  var projections: [ProjectionVector]? = nil
 
   /// The names of the group's objects: its rosters and its cases' steps.
   func objects() -> Set<String> { Set(rosters + cases.flatMap { $0.steps.map(\.object) }) }
@@ -359,7 +381,7 @@ struct RelayAdmissionVectorGroup: Codable {
   enum CodingKeys: String, CodingKey {
     case name, description
     case genesisAnchor = "genesis_anchor"
-    case rosters, cases
+    case rosters, cases, projections
   }
 }
 
@@ -423,6 +445,8 @@ struct RelayAdmissionVectorGenerator {
   static let changedRelayIDs = ("3a4b5c6d7e8f90a1b2c3d4e5f6071829", "7e6d5c4b3a2918070f1e2d3c4b5a6978")
   /// The relay id of the forgeries-and-limits group.
   static let limitsRelayID = "d4c3b2a1f0e9d8c7b6a5948372615041"
+  /// The relay id of the serve group.
+  static let servingRelayID = "6f5e4d3c2b1a40918273645546372819"
 
   let fleet: RosterFixture
   let vaultPresence: SoftwareCompositeSigningKey
@@ -437,6 +461,9 @@ struct RelayAdmissionVectorGenerator {
   let expiringPhone: SoftwareCompositeSigningKey
   /// The forgeries-and-limits group's fleet.
   let limits: RosterFixture
+  /// The serve group's fleet, and its gateway's key.
+  let serving: RosterFixture
+  let gateway: SoftwareCompositeSigningKey
   let now = Fixture.now
   /// The tablet's `expires`: a record issued through this second lists it.
   var tabletExpires: Int64 { now - 30 }
@@ -453,6 +480,8 @@ struct RelayAdmissionVectorGenerator {
     revokedPhone = try SoftwareCompositeSigningKey()
     expiringPhone = try SoftwareCompositeSigningKey()
     limits = try RosterFixture(keys: .fresh)
+    serving = try RosterFixture(keys: .fresh)
+    gateway = try SoftwareCompositeSigningKey()
   }
 
   func file() throws -> RelayAdmissionVectorFile {
@@ -478,7 +507,7 @@ struct RelayAdmissionVectorGenerator {
     let cases =
       try cases(objects, first: first, second: second)
       + developmentCases(objects, first: developmentFirst, second: developmentSecond)
-    let groups = [try rosterChanges(objects), try forgeriesAndLimits(objects)]
+    let groups = [try rosterChanges(objects), try forgeriesAndLimits(objects), try serve(objects)]
     return RelayAdmissionVectorFile(
       description: [
         "Relay admission vectors (docs/spec/relay.md, Admission). Each roster in the verifier block is its chain",
@@ -492,7 +521,8 @@ struct RelayAdmissionVectorGenerator {
         "the refusal raises an alert. held, where present, names the object whose record is held after the",
         "steps. Each group in groups is accepted the same way, its rosters against its own genesis",
         "anchor, and its cases run under production trust against their roster or the group's last.",
-        "Each projection gives the list a record issued at `at` carries for the named roster:",
+        "Each projection, of the file or of a group, gives the list a record issued at `at` carries for the named",
+        "roster:",
         "its ids in order, and its body as base64, to compare as decoded entries, not bytes. Keys are throwaway;",
         "only public keys are included.",
       ].joined(separator: " "),
@@ -516,6 +546,100 @@ struct RelayAdmissionVectorGenerator {
         try ProjectionVector(name: "no-relay", roster: "roster-1", at: now, of: first),
         try ProjectionVector(name: "no-marks", roster: "development-roster-1", at: now, of: developmentFirst),
       ], groups: groups)
+  }
+
+  /// A chain of its own whose version 2 adds a relay record, the built-in gateway role and a gateway: the laptop marked
+  /// client, the worker route, push and serve, and the gateway serve alone. A record lists neither `serve` nor the
+  /// gateway, and one that lists either is refused.
+  private func serve(_ objects: VectorObjects) throws -> RelayAdmissionVectorGroup {
+    let first = try serving.genesis()
+    let firstObject = try serving.signedByVaultAndConsole(first, rosterVersion: 0)
+    var second = first
+    second.version = 2
+    second.previousHash = try SignedObject(parsing: firstObject).contentHash
+    second.relay = RosterRelay(id: Self.servingRelayID, origins: ["https://relay.example.com"])
+    second.roles.append(
+      RosterRole(
+        name: "model-gateway", builtin: true,
+        grants: ["node.model.serve", "node.heartbeat", "roster.read"].map {
+          Grant(permission: $0, scope: GrantScope(), condition: .none)
+        }))
+    second.identities[2].relay = [.route, .push, .serve]
+    second.identities[3].relay = [.client]
+    var gatewayIdentity = second.identities[2]
+    gatewayIdentity.id = "gateway-1"
+    gatewayIdentity.identityKey.publicKey = gateway.publicKey.rawRepresentation
+    gatewayIdentity.bindings = [RoleBinding(role: "model-gateway", scope: nil, expires: nil)]
+    gatewayIdentity.relay = [.serve]
+    second.identities.append(gatewayIdentity)
+    let secondObject = try serving.signedByVaultAndConsole(second, rosterVersion: 1)
+    let names = ["serving-roster-1", "serving-roster-2"]
+    for (name, object) in zip(names, [firstObject, secondObject]) {
+      _ = try objects.step(name, object, "accepted")
+    }
+    let byVault1 = [ObjectSigner.identity(.rosterKey("vault-1"), serving.vaultNode)]
+    let listed = RelayAdmission.projection(of: second, at: now).identities
+    func listing(_ identities: [RelayAdmission.Entry], signers: [ObjectSigner]? = nil) throws -> Data {
+      try signed(
+        second, signers: signers ?? byVault1,
+        identities: identities.sorted { $0.id.utf8.lexicographicallyPrecedes($1.id.utf8) }
+      ).encoded
+    }
+    func single(_ name: String, _ description: String, _ object: Data, _ expect: String, alert: Bool? = nil)
+      throws -> VectorCase
+    {
+      VectorCase(
+        name: name, description: description,
+        steps: [try objects.step("serving-\(name)", object, expect, alert: alert)])
+    }
+    let gatewayKey = gateway.publicKey.rawRepresentation
+    let serveOnly = listed + [RelayAdmission.Entry(id: "gateway-1", identityKey: gatewayKey, uses: [.serve])]
+    let tampered = try listing(serveOnly)
+    let cases = [
+      try single(
+        "projection-without-serve",
+        "By vault-1: the laptop as client and worker-1 as route and push. Neither serve nor gateway-1 is listed.",
+        try signed(second, signers: byVault1).encoded, "accepted"),
+      try single(
+        "entry-lists-serve", "The projection, with worker-1 listed as route, push and serve.",
+        try listing(
+          listed.map { entry in
+            var entry = entry
+            if entry.id == "worker-1" { entry.uses = [.route, .push, .serve] }
+            return entry
+          }), "invalid_relay_use", alert: true),
+      try single(
+        "serve-only-entry", "The projection, with gateway-1 listed as serve.",
+        try listing(serveOnly), "invalid_relay_use", alert: true),
+      try single(
+        "serve-only-as-route",
+        "The projection, with gateway-1, which is marked serve alone, listed as route: not the projection.",
+        try listing(
+          listed + [RelayAdmission.Entry(id: "gateway-1", identityKey: gatewayKey, uses: [.route])]),
+        "admission_mismatch", alert: true),
+      try single(
+        "serve-entry-other-key",
+        "gateway-1 listed as serve, signed as vault-1 with a key the roster does not hold: the signature is checked "
+          + "before the entries, so it raises no alert.",
+        try listing(serveOnly, signers: [.identity(.rosterKey("vault-1"), stranger)]), "invalid_signature",
+        alert: false),
+      try single(
+        "serve-entry-tampered",
+        "gateway-1 listed as serve by vault-1, with the signature's last byte changed.",
+        flipping(tampered, at: tampered.count - 1), "invalid_signature", alert: false),
+    ]
+    return RelayAdmissionVectorGroup(
+      name: "serve",
+      description:
+        "The serve relay use, which no record lists: the projection drops it, and leaves out an identity marked serve "
+        + "alone.",
+      genesisAnchor: VectorAnchor(
+        vaultNode: "vault-1",
+        vaultNodeKey: serving.vaultNode.publicKey.rawRepresentation.base64EncodedString(),
+        console: "console-1",
+        consolePresenceKey: serving.consolePresence.publicKey.rawRepresentation.base64EncodedString()),
+      rosters: names, cases: cases,
+      projections: [try ProjectionVector(name: "serve-left-out", roster: names[1], at: now, of: second)])
   }
 
   /// A chain of its own whose version 2 adds a relay record and marks the laptop. A record naming a newer roster is

@@ -117,8 +117,9 @@ struct EnrollmentCommand: ParsableCommand {
         let permissions = builtin.grants.compactMap { grant in
           Permission.catalog.first { $0.name == grant.permission }
         }
-        guard kind == .node || !permissions.contains(where: \.nodeOnly) else {
-          throw ValidationError("the \(name) role holds permissions only a node may hold.")
+        guard permissions.allSatisfy({ $0.boundTo.allows(kind) }) else {
+          throw ValidationError(
+            "the \(name) role holds permissions an identity of kind \(kind.rawValue) may not hold.")
         }
         guard tier.isEmpty || permissions.contains(where: { $0.scopes.contains(.tiers) }) else {
           throw ValidationError(

@@ -115,7 +115,9 @@ info:
 # any active identity may do on its hello's own signature, and `session-peer`
 # for a session's frames, which only its peer can seal (docs/spec/session.md).
 # All five are restricted by a guard test. No operation names `node.route`,
-# which carries ciphertext and authorizes nothing.
+# which carries ciphertext and authorizes nothing, or `node.model.serve`, which
+# a gateway holds and which likewise authorizes nothing. `model.invoke` and
+# `model.usage.read` are the model gateway's, whose operations are not here.
 x-cerebryte-permissions:
   - public
   - roster-signers
@@ -133,6 +135,9 @@ x-cerebryte-permissions:
   - policy.read
   - roster.read
   - metrics.read
+  - model.invoke
+  - node.model.serve
+  - model.usage.read
 paths:
   /health:
     get:

@@ -22,9 +22,10 @@ A role is a named list of grants.
 | agent | Built in. Coding agents and the MCP server get their own identity, limited to job classes without secrets. |
 | worker | Built in. The node permissions (`node.jobs.run`, `node.heartbeat`, `node.results.report`), bound only to nodes and narrowed per node by job class and labels, and `roster.read`. |
 | coordinator | Built in. `node.route` and `roster.read`, for the coordinator's own identity, a node of its own ([enrollment.md](spec/enrollment.md#the-coordinator)); bound only to nodes. |
+| model-gateway | Built in. `node.model.serve`, `node.heartbeat` and `roster.read`, for a model gateway's identity, a node of its own; bound only to nodes. It is never a vault node, and under production trust never the coordinator ([roster.md](spec/roster.md#identities)). |
 | custom | Operator-defined, fine-grained, edited only at the vault console. |
 
-Every built-in role holds `roster.read`, with no scope: a submitter needs the rosters and the nodes' prekeys to seal a job's payload, and the roster holds public keys, grants, labels and tier names, never a secret. Built-in roles are written out in full in the roster, so any change to what a role allows is a visible change the operator approves at the vault console. Console-only permissions can never be bound to a remote identity, and node permissions only to nodes, with the condition `none`, since nodes act unattended. A binding may narrow its role only on dimensions the role's cataloged permissions have, so a narrowing never silently narrows nothing. Workers hold their own entitlements (which job classes and tiers they may receive), checked by the vault on every lease; the coordinator places work only where a node's `node.jobs.run` grant allows it.
+Every built-in role holds `roster.read`, with no scope: a submitter needs the rosters and the nodes' prekeys to seal a job's payload, and the roster holds public keys, grants, labels and tier names, never a secret. Built-in roles are written out in full in the roster, so any change to what a role allows is a visible change the operator approves at the vault console. Console-only permissions can never be bound to a remote identity, and node permissions only to nodes, with the condition `none`, since nodes act unattended. `model.invoke` is bound only to the devices people hold, an `operator-device` or a `client-device`. A binding may narrow its role only on dimensions the role's cataloged permissions have, so a narrowing never silently narrows nothing. Workers hold their own entitlements (which job classes and tiers they may receive), checked by the vault on every lease; the coordinator places work only where a node's `node.jobs.run` grant allows it.
 
 ## Ceremony levels
 
@@ -60,6 +61,7 @@ Requests that need presence at the vault wait as pending and are approved from t
 - LLM-agent jobs never receive secret values.
 - Console-only operations stay console-only.
 - The coordinator holds no authority: nothing is allowed because of who relayed it, and `node.route` satisfies no other permission.
+- A model gateway holds no authority over the fleet: `node.model.serve` satisfies no other permission.
 
 ## Revocation and suspension
 
@@ -129,8 +131,11 @@ Permissions in the registry so far:
 | `policy.read` | read the scheduling bounds, the current tuning and the values in force | coordinator |
 | `metrics.read` | read the coordinator's metrics, as JSON or as text, and a worker's report as it signed it, inside a session only ([metrics](spec/metrics.md#export)) | coordinator |
 | `roster.read` | read the rosters and the nodes' prekeys, to seal a job's payload ([job-queue.md](spec/job-queue.md#the-directory)) | coordinator |
+| `model.invoke` | none here: a model gateway's, on the routes a grant names | |
+| `node.model.serve` | none: a gateway holds it, and it authorizes nothing, so no operation names it | |
+| `model.usage.read` | none here: a model gateway's | |
 
-The coordinator evaluates `jobs.status.read`, `jobs.cancel`, the node permissions other than `node.route`, `schedule.tuning.write`, `policy.read`, `metrics.read` and `roster.read`. `jobs.submit` is evaluated by the workers and the vault, and workers check cancels again ([spec/worker.md](spec/worker.md)). The worker agent runs those checks on every job it is offered and every cancel relayed to it, so `submitJob` and `cancelJob` are fully enforced; the vault will check `jobs.submit` too once it exists.
+The coordinator evaluates `jobs.status.read`, `jobs.cancel`, the node permissions other than `node.route`, `schedule.tuning.write`, `policy.read`, `metrics.read` and `roster.read`. `jobs.submit` is evaluated by the workers and the vault, and workers check cancels again ([spec/worker.md](spec/worker.md)). The worker agent runs those checks on every job it is offered and every cancel relayed to it, so `submitJob` and `cancelJob` are fully enforced; the vault will check `jobs.submit` too once it exists. The model gateway's permissions are in the registry because it lists the whole catalog; no operation of this document names them, and the gateway's operations will have a document of their own.
 
 Each operation's annotation also says what is enforced today (`enforced`). Every operation is `full` today, and the guard test refuses any other level. The levels below `full` stay defined for an operation added before a verifier it lists exists; allowing one again means listing it in the guard, and such an operation must name the issue that completes it (`tracking`).
 

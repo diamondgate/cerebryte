@@ -576,9 +576,12 @@ private final class RecordingReply: URLProtocol, @unchecked Sendable {
     ["--kind", "operator-device", "--role", "worker"],
     ["--kind", "operator-device", "--role", "coordinator"],
   ] {
-    #expect(throws: (any Error).self) {
+    let error = #expect(throws: (any Error).self) {
       try EnrollmentCommand.Token.parse(["--dir", "/fleet", "--id", "laptop-5"] + invalid)
     }
+    #expect(
+      error.map(EnrollmentCommand.Token.message(for:))
+        == "the \(invalid[3]) role holds permissions an identity of kind operator-device may not hold.")
   }
   _ = try EnrollmentCommand.Token.parse(["--dir", "/fleet", "--id", "coordinator-1", "--role", "coordinator"])
   _ = try EnrollmentCommand.Token.parse([
