@@ -319,11 +319,8 @@ private func parsedRequestID(_ text: String) throws -> UUID {
 private func publish(
   _ object: Data, to path: String, at coordinator: LoopbackCoordinator, method: String = "PUT"
 ) async throws -> Data {
-  let target = "\(coordinator.url.absoluteString)\(path)"
-  let answer = try await coordinator.sendWhileBusy(object, to: path, method: method) { wait in
-    printNote("Sent to \(target): 503 verification_busy; sending again in \(wait) s")
-  }
-  printNote("Sent to \(target): \(answer.status)")
+  let answer = try await coordinator.sendNotingBusy(object, to: path, method: method)
+  printNote("Sent to \(coordinator.url.absoluteString)\(path): \(answer.status)")
   guard (200..<300).contains(answer.status) else {
     printNote(String(decoding: answer.body, as: UTF8.self))
     throw ExitCode.failure

@@ -75,8 +75,9 @@ struct FleetCommand: ParsableCommand {
         Writes roster-<version>.json, roster-<version>.cbo and checkpoint-<version>.cbo after the newest signed \
         roster, and, when the roster names a relay, its relay admission record, \
         relay-admission-<version>-<issued at>.cbo. Publish them in that order (PUT /roster, PUT \
-        /roster/checkpoint, then PUT /relay/admission), or use --send, which stops at the first refusal; a record \
-        it could not publish is named with the command that sends it again. Revocation is final: a revoked \
+        /roster/checkpoint, then PUT /relay/admission), or use --send, which sends each again as the same bytes \
+        while the coordinator refuses it verification_busy, and stops at the first other refusal; a record it \
+        could not publish is named with the command that sends it again. Revocation is final: a revoked \
         identity is never changed again, and a new key comes with a new id. Writes nothing if any file it would \
         write exists.
         """)
@@ -106,14 +107,15 @@ struct FleetCommand: ParsableCommand {
     }
 
     /// Publishes what `change` wrote, in order: the roster, its checkpoint, then its relay admission record, if
-    /// any. A refusal stops there; a record not published is said, with the command that sends it again.
+    /// any, each sent again as the same bytes while refused `verification_busy`. A refusal stops there; a record
+    /// not published is said, with the command that sends it again.
     static func publish(
       _ change: DevelopmentFleet.StatusChange, to coordinator: LoopbackCoordinator,
       sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) async throws {
       for (path, endpoint) in [(change.roster, "/roster"), (change.checkpoint, "/roster/checkpoint")] {
-        let answer = try await coordinator.send(
-          try Data(contentsOf: URL(fileURLWithPath: path)), to: endpoint, method: "PUT")
+        let answer = try await coordinator.sendNotingBusy(
+          try Data(contentsOf: URL(fileURLWithPath: path)), to: endpoint, sleep: sleep)
         print("Sent to \(coordinator.url.absoluteString)\(endpoint): \(answer.status)")
         guard (200..<300).contains(answer.status) else {
           print(String(decoding: answer.body, as: UTF8.self))

@@ -61,12 +61,8 @@ extension LoopbackCoordinator {
   func publishRelayAdmission(
     _ object: Data, sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
   ) async throws {
-    let target = "\(url.absoluteString)\(Self.relayAdmissionEndpoint)"
-    let answer = try await sendWhileBusy(
-      object, to: Self.relayAdmissionEndpoint, method: "PUT",
-      retrying: { wait in printNote("Sent to \(target): 503 verification_busy; sending again in \(wait) s") },
-      sleep: sleep)
-    print("Sent to \(target): \(answer.status)")
+    let answer = try await sendNotingBusy(object, to: Self.relayAdmissionEndpoint, sleep: sleep)
+    print("Sent to \(url.absoluteString)\(Self.relayAdmissionEndpoint): \(answer.status)")
     print(String(decoding: answer.body, as: UTF8.self))
     guard (200..<300).contains(answer.status) else { throw ExitCode.failure }
   }

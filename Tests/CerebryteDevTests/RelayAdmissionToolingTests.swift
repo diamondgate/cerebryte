@@ -233,6 +233,32 @@ private struct RelayFleet {
   #expect(ScriptedCoordinator.seen(port: 9203).map(\.line) == ["PUT /roster", "PUT /roster/checkpoint"])
 }
 
+/// `--send` sends the roster and the checkpoint the coordinator refused `verification_busy` again too, as the bytes
+/// written, and goes on to the record once each is taken.
+@Test(.timeLimit(.minutes(1))) func aStatusChangeRefusedBusyIsSentAgainAsTheSameBytes() async throws {
+  let fleet = try RelayFleet()
+  let change = try DevelopmentFleet.setStatus(
+    fleetDirectory: fleet.directory, id: "mac-b", status: .suspended, at: Fleet.start)
+  let busy = [(status: 503, reason: "verification_busy")]
+  let coordinator = try ScriptedCoordinator.at(
+    port: 9206, refusing: ["/roster": busy, "/roster/checkpoint": busy])
+  let slept = Mutex<[Duration]>([])
+  try await FleetCommand.SetStatus.publish(change, to: coordinator) { wait in
+    slept.withLock { $0.append(wait) }
+  }
+  let seen = ScriptedCoordinator.seen(port: 9206)
+  #expect(
+    seen.map(\.line) == [
+      "PUT /roster", "PUT /roster", "PUT /roster/checkpoint", "PUT /roster/checkpoint",
+      "PUT /relay/admission",
+    ])
+  let roster = try fleet.read(change.roster)
+  let checkpoint = try fleet.read(change.checkpoint)
+  let record = try fleet.read(try #require(change.relayAdmission))
+  #expect(seen.map(\.body) == [roster, roster, checkpoint, checkpoint, record])
+  #expect(slept.withLock { $0 } == [.seconds(1), .seconds(1)])
+}
+
 /// A refused roster stops the publication before the record; a refused record fails the command, and the command it
 /// names sends the same file again.
 @Test(.timeLimit(.minutes(1))) func aRefusedPublicationStopsAndARefusedRecordIsNamed() async throws {

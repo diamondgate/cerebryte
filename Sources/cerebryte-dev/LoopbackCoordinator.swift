@@ -106,6 +106,18 @@ struct LoopbackCoordinator {
     return (answer.status, answer.body)
   }
 
+  /// Sends `object` as ``sendWhileBusy(_:to:method:retrying:sleep:)`` does, noting each wait on standard error.
+  func sendNotingBusy(
+    _ object: Data, to path: String, method: String = "PUT",
+    sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+  ) async throws -> (status: Int, body: Data) {
+    let target = "\(url.absoluteString)\(path)"
+    return try await sendWhileBusy(
+      object, to: path, method: method,
+      retrying: { wait in printNote("Sent to \(target): 503 verification_busy; sending again in \(wait) s") },
+      sleep: sleep)
+  }
+
   private struct Problem: Decodable {
     let reason: String
   }
