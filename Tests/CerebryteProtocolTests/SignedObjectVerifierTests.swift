@@ -4,6 +4,20 @@ import Testing
 
 // MARK: - Acceptance
 
+/// Every check judges the object at one reading of the clock: one valid at the first read and expired at a second
+/// passes, and the clock is read once.
+@Test(.timeLimit(.minutes(1))) func everyCheckReadsTheClockOnce() throws {
+  let harness = try VerifierHarness()
+  let clock = SteppingClock(start: Fixture.now, step: 1_000)
+  let verifier = SignedObjectVerifier(
+    policy: harness.policy, clock: clock, replayStore: InMemoryReplayStore())
+  let object = try harness.sign(try Fixture.header(expiresAt: Fixture.now + 60))
+  _ = try verifier.check(
+    object.encoded, expecting: try ObjectType(Fixture.objectType), signers: harness.directory,
+    highestEpochSeen: 1)
+  #expect(clock.reads == 1)
+}
+
 @Test(.timeLimit(.minutes(1))) func validObjectIsAcceptedAndReportsItsSigners() throws {
   let harness = try VerifierHarness()
   let verified = try harness.verify(try harness.sign())
