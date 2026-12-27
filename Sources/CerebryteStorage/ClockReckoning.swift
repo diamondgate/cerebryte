@@ -109,6 +109,10 @@ public struct ClockEvent: Equatable, Sendable {
   public let seconds: Int64?
   /// For a reset, the mark it replaced.
   public let replacedHighWater: Int64?
+  /// Whether a reading that ran out of tries caused this state change, or the next reading within the spread limit
+  /// ended what one caused: for the node to log such changes windowed, as a starved process can flap between them at
+  /// every reading. Not stored.
+  public var byExhaustedReading = false
 }
 
 /// What the node's measure of its clock against a reference says of it, against its limit (docs/spec/time.md,
@@ -431,16 +435,19 @@ struct ClockReckoning: Sendable {
   mutating func observe(_ reading: Reading) -> TimeInterval {
     defer { noteBehind() }
     let before = state
+    // A state change this reading makes is the exhausted reading's: one that ran out of tries, or the first within
+    // the limit after one.
+    let byExhaustedReading = reading.exhausted || readingExhausted
     if reading.exhausted {
       readingExhausted = true
-      noteChange(from: before)
+      noteChange(from: before, byExhaustedReading: true)
       return highWater
     }
     readingExhausted = false
     if let awaiting = awaitingStart {
       awaitingStart = nil
       if let cause = judgeStart(against: awaiting.stored, at: reading) { pending.append(cause) }
-      noteChange(from: before)
+      noteChange(from: before, byExhaustedReading: byExhaustedReading)
       return highWater
     }
     let system = reading.system
@@ -481,7 +488,7 @@ struct ClockReckoning: Sendable {
         if !settled || settling.vetoed {
           condition = .unconfirmed(settling)
           highWater = max(track, highWater)
-          noteChange(from: before)
+          noteChange(from: before, byExhaustedReading: byExhaustedReading)
           return highWater
         }
         // Settled: the new time is adopted, and the bucket starts again. An undo leaves it as it was, so creeping
@@ -496,7 +503,7 @@ struct ClockReckoning: Sendable {
       condition = .unconfirmed(
         Settling(timeline: timeline, floor: floor, at: monotonic, uncertainty: baselineUncertainty))
       pending.append(event(.steppedForward, seconds: whole(step + uncertainty)))
-      noteChange(from: before)
+      noteChange(from: before, byExhaustedReading: byExhaustedReading)
       return highWater
     } else {
       // The mark's advance beyond the monotonic clock's fills the bucket, which drains at the slew a time service
@@ -511,14 +518,14 @@ struct ClockReckoning: Sendable {
         condition = .unconfirmed(
           Settling(timeline: system - level, at: monotonic, uncertainty: reading.uncertainty))
         pending.append(event(.driftDetected, seconds: whole(level)))
-        noteChange(from: before)
+        noteChange(from: before, byExhaustedReading: byExhaustedReading)
         return highWater
       }
     }
     highWater = max(highWater, reached)
     condition = Self.standing(
       of: system, against: highWater, limit: backwardsLimit, wasBehind: condition == .behind)
-    noteChange(from: before)
+    noteChange(from: before, byExhaustedReading: byExhaustedReading)
     return highWater
   }
 
@@ -560,10 +567,12 @@ struct ClockReckoning: Sendable {
       replacedHighWater: mark)
   }
 
-  private mutating func noteChange(from before: ClockState) {
+  private mutating func noteChange(from before: ClockState, byExhaustedReading: Bool) {
     let after = state
     guard after != before else { return }
-    pending.append(event(.stateChanged, from: before, to: after, seconds: status.behindSeconds))
+    var changed = event(.stateChanged, from: before, to: after, seconds: status.behindSeconds)
+    changed.byExhaustedReading = byExhaustedReading
+    pending.append(changed)
     noteRefusal(from: before)
   }
 

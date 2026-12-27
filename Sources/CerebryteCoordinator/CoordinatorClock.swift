@@ -112,7 +112,7 @@ final class CoordinatorClock: Sendable {
   /// Counts, logs and raises the alerts of the events just written, oldest first.
   private func record(_ events: [ClockEvent]) {
     metrics.countClockEvents(events)
-    let (lines, raised) = report.withLock { $0.report(events) }
+    let (lines, raised) = report.withLock { $0.report(events, at: clockGuard.elapsed) }
     for line in lines {
       let metadata = line.metadata.mapValues { Logger.MetadataValue.string($0) }
       if line.isWarning {

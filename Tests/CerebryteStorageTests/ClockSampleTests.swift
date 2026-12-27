@@ -132,6 +132,7 @@ func aReadingWhoseEverySampleStallsHoldsGuardedTimeUntilOneWithinTheSpread(point
   let events = try node.clockGuard.checkpoint()
   #expect(events.map(\.kind) == [.stateChanged, .stateChanged])
   #expect(events.map { [$0.from, $0.to] } == [[.ok, .unconfirmed], [.unconfirmed, .ok]])
+  #expect(events.map(\.byExhaustedReading) == [true, true])
   let reads = node.clockGuard.takeReads()
   #expect(reads == ClockReads(retries: 3, exhausted: 1, widestExhaustedSpread: .seconds(20)))
   #expect(node.clockGuard.takeReads() == ClockReads())
@@ -401,6 +402,7 @@ func aStepSeenWithTheBaselinesUncertaintyIsNotUndoneByTheNextReading(
   let events = try node.clockGuard.checkpoint()
   #expect(events.map(\.kind) == [.started, .steppedForward, .stateChanged])
   #expect(events.last?.to == .unconfirmed)
+  #expect(events.last?.byExhaustedReading == false)
 }
 
 /// A step of exactly the limit is seen at the default settings with the wall clock near 1.8e9 s, where its sum with
@@ -567,6 +569,8 @@ func anExhaustedStartIsJudgedByTheNextReadingWithinTheSpread(step: Int64, judged
     events.map(\.kind) == (step == 0 ? [.started, .stateChanged] : [.started, .steppedForward]))
   #expect(events.first?.to == .unconfirmed)
   #expect(events.first?.highWater == Fleet.start + 10)
+  #expect(events.filter { $0.kind == .stateChanged }.allSatisfy { $0.byExhaustedReading })
+  #expect(events.filter { $0.kind == .stateChanged }.count == (step == 0 ? 1 : 0))
 }
 
 /// A database whose only migration is the clock's: with no history when it applies, it seeds no mark.

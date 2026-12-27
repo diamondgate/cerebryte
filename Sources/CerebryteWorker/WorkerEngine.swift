@@ -409,7 +409,7 @@ public actor WorkerEngine {
   private static func record(
     _ events: [ClockEvent], in report: inout ClockReport, _ environment: WorkerEnvironment
   ) {
-    let (lines, alerts) = report.report(events)
+    let (lines, alerts) = report.report(events, at: environment.clockGuard.elapsed)
     for line in lines {
       let metadata = line.metadata.mapValues { Logger.MetadataValue.string($0) }
       if line.isWarning {

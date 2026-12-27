@@ -829,6 +829,50 @@ func anOfferMadeAfterARefusalEndsLapsesOnTime(claim: ClaimAfterRefusal) async th
   #expect(metrics.value(MetricCatalog.clockState, ["state": "ok"]) == 1)
 }
 
+/// A coordinator whose readings run out of tries and recover again and again writes every state change, but logs
+/// each kind of change those readings cause once a minute, by its monotonic clock, with how many were left out.
+@Test(.timeLimit(.minutes(1))) func aCoordinatorFlappingOnExhaustedReadingsLogsItsStateChangesOncePerWindow()
+  throws
+{
+  let fleet = try Fleet()
+  let monotonic = ManualSleepClock()
+  let reads = StallingClock(fleet.clock) { stall in
+    fleet.clock.advance(by: stall)
+    monotonic.advance(by: stall)
+  }
+  let clockGuard = try NodeClocks(system: reads) { store in
+    try ClockGuard(
+      store: store, system: reads, monotonic: monotonic, boot: NoBootClock(),
+      markWriteInterval: ClockGuard.coordinatorMarkWriteInterval)
+  }.clockGuard(on: try inMemoryCoordinatorDatabase())
+  let log = CapturedLog()
+  let logger = Logger(label: "test") { _ in log }
+  let metrics = MetricRegistry.forTests()
+  let clock = CoordinatorClock(
+    clockGuard: clockGuard, alerts: alertSink(logger, metrics: metrics), metrics: metrics, logger: logger)
+  clock.checkpoint()
+  func flap(_ times: Int) {
+    for _ in 0..<times {
+      reads.stall(Array(repeating: .milliseconds(20), count: ClockGuard.readTries), .afterReading)
+      _ = clockGuard.clock.now()
+      _ = clockGuard.clock.now()
+    }
+  }
+  func changes() -> [[Logger.MetadataValue?]] {
+    log.all.filter { $0.1 == "clock_state_changed" }.map { [$0.2["from"], $0.2["to"], $0.2["suppressed"]] }
+  }
+  flap(3)
+  clock.checkpoint()
+  #expect(changes() == [["ok", "unconfirmed", "0"], ["unconfirmed", "ok", "0"]])
+  #expect(metrics.value(MetricCatalog.clockEventsTotal, ["event": "state_changed"]) == 6)
+  monotonic.advance(by: .seconds(60))
+  fleet.clock.advance(by: 60)
+  flap(1)
+  clock.checkpoint()
+  #expect(changes().suffix(2) == [["ok", "unconfirmed", "2"], ["unconfirmed", "ok", "2"]])
+  #expect(metrics.value(MetricCatalog.clockEventsTotal, ["event": "state_changed"]) == 8)
+}
+
 /// Readings whose every sample stalls past the spread limit are logged in one `clock_read_exhausted` at the next
 /// checkpoint, two of them as `readings` 2 with the widest spread of the samples they used, and each is counted, with
 /// the samples taken again. They leave the coordinator `unconfirmed` until the checkpoint's own reading, within the

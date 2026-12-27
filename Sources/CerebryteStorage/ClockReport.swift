@@ -1,3 +1,5 @@
+import CerebryteCore
+
 /// What a node logs and raises for the clock events its guard wrote (docs/operations.md, "Time sync"), the same on
 /// the coordinator and on a worker. Fed each batch ``ClockGuard/checkpoint()`` and ``ClockGuard/flush()`` return,
 /// in order, so the log follows the event log.
@@ -17,9 +19,14 @@ public struct ClockReport: Sendable {
     case clockSteppedForward(stepSeconds: Int64, settleSeconds: Int64)
   }
 
+  /// Seconds on the monotonic clock between two lines of one state change a reading that ran out of tries made.
+  public static let exhaustedChangeWindowSeconds: Int64 = 60
+
   private let settleSeconds: Int64
   private let readSpreadMilliseconds: Int64
   private var behindRaised = false
+  /// The state changes readings that ran out of tries made, by `from>to`, logged once a window.
+  private var exhaustedChanges = EventWindow(seconds: exhaustedChangeWindowSeconds)
 
   public init(settings: ClockGuardSettings) {
     settleSeconds = settings.stepSettleSeconds
@@ -39,8 +46,17 @@ public struct ClockReport: Sendable {
       ])
   }
 
-  /// The lines and alerts of `events`, oldest first.
-  public mutating func report(_ events: [ClockEvent]) -> (lines: [Line], alerts: [Alert]) {
+  /// How many of `event`'s change were left out since one was last logged, when it is logged at `elapsed`; nil when
+  /// it is left out.
+  private mutating func admitExhaustedChange(_ event: ClockEvent, at elapsed: Duration) -> Int? {
+    let change = "\(event.from?.rawValue ?? "none")>\(event.to?.rawValue ?? "none")"
+    return exhaustedChanges.admit(change, at: elapsed.components.seconds)
+  }
+
+  /// The lines and alerts of `events`, oldest first, at `elapsed` on the node's monotonic clock.
+  public mutating func report(_ events: [ClockEvent], at elapsed: Duration) -> (
+    lines: [Line], alerts: [Alert]
+  ) {
     var lines: [Line] = []
     var alerts: [Alert] = []
     for event in events {
@@ -59,13 +75,17 @@ public struct ClockReport: Sendable {
           alerts.append(alert)
         }
       case .stateChanged, .resetApplied, .quarantineCompleted:
-        lines.append(
-          Line(
-            token: "clock_state_changed", isWarning: event.to != .ok,
-            metadata: [
-              "from": event.from?.rawValue ?? "none", "to": event.to?.rawValue ?? "none",
-              "behind_seconds": "\(event.seconds ?? 0)", "high_water": "\(event.highWater)",
-            ]))
+        var metadata = [
+          "from": event.from?.rawValue ?? "none", "to": event.to?.rawValue ?? "none",
+          "behind_seconds": "\(event.seconds ?? 0)", "high_water": "\(event.highWater)",
+        ]
+        // A starved process can flap at every reading: each such change is logged once a window, with how many
+        // were left out since. The event and any alert are not.
+        let logged = event.byExhaustedReading ? admitExhaustedChange(event, at: elapsed) : 0
+        if let logged {
+          if event.byExhaustedReading { metadata["suppressed"] = "\(logged)" }
+          lines.append(Line(token: "clock_state_changed", isWarning: event.to != .ok, metadata: metadata))
+        }
         if event.to == .behind, let alert = enteredBehind(event, behind: event.seconds ?? 0) {
           alerts.append(alert)
         }

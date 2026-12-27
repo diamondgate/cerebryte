@@ -4,6 +4,7 @@ import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteTestSupport
 import Foundation
+import Logging
 import Testing
 
 @_spi(Testing) @testable import CerebryteStorage
@@ -495,6 +496,49 @@ private func cancelRefusals(_ setup: EngineSetup) -> [String?] {
   let line = setup.log.all.first { $0.message == "clock_stepped_forward" }
   #expect(line?.level == .warning)
   #expect(line?.metadata["cause"] == "step")
+}
+
+/// A worker whose readings run out of tries and recover again and again writes every state change, but logs each
+/// kind of change those readings cause once a minute, by its monotonic clock, with how many were left out.
+@Test(.timeLimit(.minutes(1))) func aWorkerFlappingOnExhaustedReadingsLogsItsStateChangesOncePerWindow()
+  async throws
+{
+  let fleet = try Fleet()
+  let monotonic = ManualSleepClock()
+  let reads = StallingClock(fleet.clock) { stall in
+    fleet.clock.advance(by: stall)
+    monotonic.advance(by: stall)
+  }
+  let clocks = NodeClocks(system: reads) { store in
+    try ClockGuard(
+      store: store, system: reads, monotonic: monotonic, boot: NoBootClock(),
+      markWriteInterval: ClockGuard.workerMarkWriteInterval)
+  }
+  let setup = try EngineSetup(fleet, clocks: clocks)
+  let engine = try setup.engine()
+  let clockGuard = await engine.environment.clockGuard
+  func flap(_ times: Int) {
+    for _ in 0..<times {
+      reads.stall(Array(repeating: .milliseconds(20), count: ClockGuard.readTries), .afterReading)
+      _ = clockGuard.clock.now()
+      _ = clockGuard.clock.now()
+    }
+  }
+  func changes() -> [[Logger.MetadataValue?]] {
+    setup.log.entries("clock_state_changed").map {
+      [$0.metadata["from"], $0.metadata["to"], $0.metadata["suppressed"]]
+    }
+  }
+  flap(3)
+  await engine.watch()
+  #expect(changes() == [["ok", "unconfirmed", "0"], ["unconfirmed", "ok", "0"]])
+  #expect(engine.metrics.value(MetricCatalog.clockEventsTotal, ["event": "state_changed"]) == 6)
+  monotonic.advance(by: .seconds(60))
+  fleet.clock.advance(by: 60)
+  flap(1)
+  await engine.watch()
+  #expect(changes().suffix(2) == [["ok", "unconfirmed", "2"], ["unconfirmed", "ok", "2"]])
+  #expect(engine.metrics.value(MetricCatalog.clockEventsTotal, ["event": "state_changed"]) == 8)
 }
 
 /// Readings whose every sample stalls past the spread limit are logged in one `clock_read_exhausted` at the worker's
