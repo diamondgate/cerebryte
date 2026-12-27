@@ -611,6 +611,66 @@ func aSessionWhoseRequestEndedHasNoneInFlight(end: RequestEnd) throws {
   #expect(try exchange(sessions, newer) == .response(SessionResponse(status: 200)), "\(end)")
 }
 
+/// A session whose next request was taken after the response to the one before was sealed, before the store recorded
+/// that response as sent: what a client that breaks the protocol brings about by sealing its next request without
+/// opening the response, and sending it until it lands there. A stock initiator refuses to seal while it waits for a
+/// response, so the client's channel is set as if it had stopped waiting.
+private func requestTakenAsTheOneBeforeIsAnswered(
+  _ scene: SessionScene, _ settings: SessionSettings, log: CapturedLog
+) throws -> (store: SessionStore, session: InitiatorSession, next: SessionExchange) {
+  let racing = Mutex<(store: SessionStore, session: InitiatorSession)?>(nil)
+  let next = Mutex<Result<SessionExchange, any Error>?>(nil)
+  let sessions = store(
+    scene, settings, log: log,
+    interleaving: SessionStore.Interleaving(afterResponseSealed: {
+      guard let racing = racing.withLock({ $0.take() }) else { return }
+      racing.session.channel.withLock { $0.exchanging = false }
+      next.withLock { $0 = Result { try takeRequest(racing.store, racing.session) } }
+    }))
+  let session = try openSession(sessions, scene)
+  let request = try takeRequest(sessions, session)
+  racing.withLock { $0 = (sessions, session) }
+  _ = try sessions.respond(SessionResponse(status: 200), to: request, fallback: SessionResponse(status: 500))
+  return (sessions, session, try #require(next.withLock { $0 }).get())
+}
+
+/// A request taken as the one before it is answered stays in flight once that answer is recorded: its session is not
+/// idle while it is answered, and only its own response clears it.
+@Test(.timeLimit(.minutes(1))) func aRequestTakenAsTheOneBeforeIsAnsweredStaysInFlight() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  var settings = SessionSettings()
+  settings.idleSeconds = 60
+  let (sessions, _, next) = try requestTakenAsTheOneBeforeIsAnswered(scene, settings, log: log)
+  let withdrawn = withdrawal(of: next)
+  scene.clock.advance(by: 61)
+  sessions.sweep()
+  #expect(log.closeReasons.isEmpty)
+  #expect(!withdrawn())
+  _ = try sessions.respond(SessionResponse(status: 200), to: next, fallback: SessionResponse(status: 500))
+  scene.clock.advance(by: 61)
+  sessions.sweep()
+  #expect(log.closeReasons == ["idle"])
+  #expect(!withdrawn())
+}
+
+/// Ending a session whose request was taken as the one before it was answered withdraws that request, as it does any
+/// request in flight, such as a claim waiting for work.
+@Test(.timeLimit(.minutes(1))) func endingASessionWithdrawsARequestTakenAsTheOneBeforeIsAnswered() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let (sessions, session, next) = try requestTakenAsTheOneBeforeIsAnswered(scene, SessionSettings(), log: log)
+  let withdrawn = withdrawal(of: next)
+  guard case .closed = try sessions.receive(try #require(session.close()), from: .direct) else {
+    throw SessionSceneError.unexpected("not closed")
+  }
+  #expect(log.closeReasons == ["peer_closed"])
+  #expect(withdrawn())
+  #expect(throws: SessionRefusal.unknown) {
+    try sessions.respond(SessionResponse(status: 200), to: next, fallback: SessionResponse(status: 500))
+  }
+}
+
 /// No more sessions are held than the total limit, pending ones included, nor more pending than their own limit.
 @Test(.timeLimit(.minutes(1))) func helloesBeyondTheTotalOrPendingLimitAreRefused() throws {
   let scene = try SessionScene()
