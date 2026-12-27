@@ -19,7 +19,8 @@ import Testing
   let reasons: [EnrollmentResponseRejection] = [
     .object(.expired), .signerMismatch, .body(.unknownField), .requestMismatch, .box(.unsealFailed),
     .box(.invalidSealedPayload),
-    .invalidResponse, .idMismatch, .trustMismatch, .roster(.object(.invalidSignature)),
+    .invalidResponse, .idMismatch, .trustMismatch, .roster(.invalidEngineVersion),
+    .roster(.engineTooOld(minimum: "999.0.0", engine: "0.1.1")), .roster(.object(.invalidSignature)),
     .authorityNotVaultNode,
     .deviceNotListed, .consoleMismatch, .checkpointMismatch, .chainMismatch,
   ]
@@ -151,6 +152,8 @@ struct ResponseVectorGenerator {
     let anotherConsole = try fixture.chainUnderAnotherConsole()
     let replacedConsoleKey = try fixture.chainUnderAReplacedConsoleKey()
     let named = try #require(standard.last)
+    let newerEngine = [fixture.genesis.encoded, try fixture.headForANewerEngine(minimum: "999.0.0")]
+    let malformedMinimum = [fixture.genesis.encoded, try fixture.headForANewerEngine(minimum: "v1.0")]
     let cases: [(String, String, Data, [Data], String)] = [
       (
         "approved", "The authority's response to an approved request.", approval.response, caughtUp,
@@ -204,6 +207,16 @@ struct ResponseVectorGenerator {
       (
         "development-trust", "Development trust from a vault node.", try fixture.response(trust: development),
         standard, "trust_mismatch"
+      ),
+      (
+        "newer-engine-roster",
+        "The roster needs engine 999.0.0, and it has a member this engine does not know.",
+        try fixture.response(rosters: newerEngine), newerEngine, "engine_too_old"
+      ),
+      (
+        "malformed-engine-version",
+        "The roster's minimum_engine_version is v1.0, and it has a member this engine does not know.",
+        try fixture.response(rosters: malformedMinimum), malformedMinimum, "invalid_engine_version"
       ),
       (
         "checkpoint-of-another-roster",
@@ -264,7 +277,7 @@ struct ResponseVectorGenerator {
     }
     return ResponseVectorFile(
       description:
-        "Enrollment responses as the device checks them (docs/spec/enrollment.md, \"Adoption\"). Check the authority object and served key against the bundle at now, parse the claim, derive the reply key from its seed (named by the claim's request id), then open each response at now and adopt it with the case's chain, the rosters the device caught up from version 1. Expect accepted, with the id and the content hash of each roster adopted, or a refusal reason. Keys are throwaway.",
+        "Enrollment responses as the device checks them (docs/spec/enrollment.md, \"Adoption\"). Check the authority object and served key against the bundle at now, parse the claim, derive the reply key from its seed (named by the claim's request id), then open each response at now and adopt it with the case's chain, the rosters the device caught up from version 1. Expect accepted, with the id and the content hash of each roster adopted, or a refusal reason. The cases assume an engine at 0.1.1 or later, below 999.0.0. Keys are throwaway.",
       now: fleet.clock.unixSeconds, bundle: fixture.bundle.line,
       served: fixture.harness.authorityKey.rawRepresentation.base64EncodedString(),
       authority: fixture.harness.prekeyObject.base64EncodedString(),
