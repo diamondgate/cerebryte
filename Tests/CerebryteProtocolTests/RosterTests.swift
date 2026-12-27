@@ -743,42 +743,45 @@ func theMinimumEngineVersionIsCheckedBeforeTheBodyIsDecoded(
   }
 }
 
+private let relayOriginCases: [([String], Bool)] = [
+  (["https://relay.example.com"], true), (["https://a-b.example.com", "https://1relay.example.com"], true),
+  (["https://relay.example.a1", "https://xn--bcher-kva.xn--p1ai"], true),
+  (["https://relay.example.com", "https://relay.example.com:8443"], true),
+  (
+    [
+      "https://relay.example.com:9", "https://relay.example.com:442", "https://relay.example.com:444",
+      "https://relay.example.com:65534",
+    ], true
+  ),
+  ([], false),
+  (
+    [
+      "https://a.example.com", "https://b.example.com", "https://c.example.com", "https://d.example.com",
+      "https://e.example.com",
+    ], false
+  ),
+  (["https://relay.example.com", "https://relay.example.com"], false),
+  (["http://relay.example.com"], false), (["HTTPS://relay.example.com"], false),
+  (["https:/relay.example.com"], false), (["https://"], false), (["https://:8443"], false),
+  (["https://Relay.example.com"], false), (["https://relay.example.COM"], false),
+  (["https://relay.example.com/"], false), (["https://relay.example.com/path"], false),
+  (["https://relay.example.com?x"], false), (["https://relay.example.com#x"], false),
+  (["https://user@relay.example.com"], false), (["https://relay_1.example.com"], false),
+  (["https://-relay.example.com"], false), (["https://relay-.example.com"], false),
+  (["https://relay.example.-com"], false), (["https://relay..example.com"], false),
+  (["https://.relay.example.com"], false), ([" https://relay.example.com"], false),
+  (["https://relay.example.com "], false), (["https://relay.example.com\u{0}"], false),
+  (["https://relay.e\u{301}xample.com"], false), (["https://relay.example.com:"], false),
+  (["https://relay.example.com:+80"], false), (["https://relay.example.com: 80"], false),
+  (["https://relay.example.com:0443"], false), (["https://relay.example.com:123456"], false),
+  (["https://relay.example.com:8443:1"], false), (["https://relay.example.com:8443/"], false),
+]
+
 /// The origin grammar beyond the vectors (docs/spec/roster.md, "Relay"): each list is refused as a whole.
 @Test(
   .timeLimit(.minutes(1)),
-  arguments: [
-    (["https://relay.example.com"], true), (["https://a-b.example.com", "https://1relay.example.com"], true),
-    (["https://relay.example.a1", "https://xn--bcher-kva.xn--p1ai"], true),
-    (["https://relay.example.com", "https://relay.example.com:8443"], true),
-    (
-      [
-        "https://relay.example.com:9", "https://relay.example.com:442", "https://relay.example.com:444",
-        "https://relay.example.com:65534",
-      ], true
-    ),
-    ([], false),
-    (
-      [
-        "https://a.example.com", "https://b.example.com", "https://c.example.com", "https://d.example.com",
-        "https://e.example.com",
-      ], false
-    ),
-    (["https://relay.example.com", "https://relay.example.com"], false),
-    (["http://relay.example.com"], false), (["HTTPS://relay.example.com"], false),
-    (["https:/relay.example.com"], false), (["https://"], false), (["https://:8443"], false),
-    (["https://Relay.example.com"], false), (["https://relay.example.COM"], false),
-    (["https://relay.example.com/"], false), (["https://relay.example.com/path"], false),
-    (["https://relay.example.com?x"], false), (["https://relay.example.com#x"], false),
-    (["https://user@relay.example.com"], false), (["https://relay_1.example.com"], false),
-    (["https://-relay.example.com"], false), (["https://relay-.example.com"], false),
-    (["https://relay.example.-com"], false), (["https://relay..example.com"], false),
-    (["https://.relay.example.com"], false), ([" https://relay.example.com"], false),
-    (["https://relay.example.com "], false), (["https://relay.example.com\u{0}"], false),
-    (["https://relay.e\u{301}xample.com"], false), (["https://relay.example.com:"], false),
-    (["https://relay.example.com:+80"], false), (["https://relay.example.com: 80"], false),
-    (["https://relay.example.com:0443"], false), (["https://relay.example.com:123456"], false),
-    (["https://relay.example.com:8443:1"], false), (["https://relay.example.com:8443/"], false),
-  ])
+  arguments: relayOriginCases
+)
 func relayOriginsFollowTheGrammar(origins: [String], accepted: Bool) throws {
   let fleet = try RosterFixture()
   var genesis = try fleet.genesis()
