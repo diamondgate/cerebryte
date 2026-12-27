@@ -48,7 +48,7 @@ Each reading takes the two clocks as one sample: the monotonic clock, the system
 
 A start, and every write of the mark, also read the boot clock ([At start](#at-start)) inside the same sample: a start before the system clock, a write after it. A stall before the boot clock's read is then caught as any stall in the sample is, and what is left of one within the limit can only shorten the time a start within the boot takes to have passed since the mark was written, so it shows a step as larger, never smaller.
 
-A sample within the limit is off by at most half the limit either way from when the system clock was read, so two such samples differ by at most the limit. The limit's range ends at 500 ms, half the least backwards limit, 1 s, so two samples within it never show a step between them.
+A sample within the limit is off by at most half the limit either way from when the system clock was read, so two such samples differ by at most the limit. The limit's range ends at 250 ms, a quarter of the least backwards limit, 1 s, so two samples within it never show a step between them.
 
 ### At start
 
@@ -410,6 +410,6 @@ Each is refused outside its range before the guard starts.
 | `clock_backwards_limit_seconds` | 5 | 1 to 60 |
 | `clock_step_settle_seconds` | 120 | 30 to 3 600 |
 | `clock_drift_drain_ppm` | 500 | 100 to 1 000 |
-| `clock_read_spread_milliseconds` | 10 | 1 to 500 |
+| `clock_read_spread_milliseconds` | 10 | 1 to 250 |
 
 The backwards limit's range stays under the 120 s tolerance, so no setting can loosen what the protocol accepts. The drain's range keeps it above a clock oscillator's own error, tens of parts per million, which a Darwin node's monotonic clock shows against a disciplined system clock, and low enough that a day's undetected creep, 86 s at 1 000, stays under that tolerance. The spread limit's range keeps it at most half the least backwards limit ([One sample](#one-sample)). Its default is far more than reading the clocks takes, microseconds, and a five-hundredth of the default backwards limit.

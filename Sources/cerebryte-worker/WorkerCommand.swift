@@ -283,7 +283,7 @@ struct ClockGuardOptions: ParsableArguments {
   @Option(
     help: """
       Milliseconds the monotonic clock may move across a read of the system clock before the read is taken \
-      again. From 1 to 500.
+      again. From 1 to 250.
       """)
   var clockReadSpreadMilliseconds = ClockGuardSettings.defaults.readSpreadMilliseconds
 

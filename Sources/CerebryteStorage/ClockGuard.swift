@@ -40,7 +40,7 @@ public struct ClockGuardSettings: Equatable, Sendable {
       name: "clock_backwards_limit_seconds", range: backwardsLimitRange, keyPath: \.backwardsLimitSeconds),
     Setting(name: "clock_step_settle_seconds", range: 30...3_600, keyPath: \.stepSettleSeconds),
     Setting(name: "clock_drift_drain_ppm", range: 100...1_000, keyPath: \.driftDrainPPM),
-    Setting(name: "clock_read_spread_milliseconds", range: 1...500, keyPath: \.readSpreadMilliseconds),
+    Setting(name: "clock_read_spread_milliseconds", range: 1...250, keyPath: \.readSpreadMilliseconds),
   ]
 
   /// A setting outside its range.

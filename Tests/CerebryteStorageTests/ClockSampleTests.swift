@@ -281,11 +281,11 @@ func aStepWhileStoppedIsSeenThoughTheStartsBootReadStalls(stallSeconds: Int64) t
 private let pendingJudging: Comment =
   "pending a decision on how a step within a sample's spread, and an exhausted reading, are judged (#254)"
 
-/// A node with the least backwards limit, 1 s, and the widest spread limit, 500 ms.
+/// A node with the least backwards limit, 1 s, and the widest spread limit, 250 ms.
 private func wideNode(_ directory: TemporaryDirectory) throws -> GuardedNode {
   try GuardedNode(
     in: directory, system: ManualClock(Fleet.start),
-    settings: clockSettings(limit: 1, settle: 120, spread: 500))
+    settings: clockSettings(limit: 1, settle: 120, spread: 250))
 }
 
 /// A real step of exactly the limit is seen though a stall within the spread limit, after the system clock's read,
@@ -296,9 +296,9 @@ func aStepAtTheLimitIsSeenThoughAStallWithinTheSpreadHidesPartOfIt() throws {
   let node = try wideNode(directory)
   node.pass(10)
   node.system.advance(by: 1.0)
-  node.reads.stall([.milliseconds(500)], .afterReading)
+  node.reads.stall([.milliseconds(250)], .afterReading)
   _ = node.clockGuard.clock.now()
-  node.reads.stall([.milliseconds(500)], .afterReading)
+  node.reads.stall([.milliseconds(250)], .afterReading)
   #expect(node.state == .unconfirmed)
   for _ in 0..<5 { node.pass(1) }
   #expect(try node.clockGuard.checkpoint().map(\.kind).contains(.steppedForward))
@@ -311,14 +311,14 @@ func aStepPastTheLimitIsSeenThoughEveryReadingStallsWithinTheSpread() throws {
   let directory = try TemporaryDirectory()
   let node = try wideNode(directory)
   node.pass(10)
-  node.system.advance(by: 1.2)
+  node.system.advance(by: 1.1)
   for _ in 0..<20 {
-    node.reads.stall([.milliseconds(500)], .afterReading)
+    node.reads.stall([.milliseconds(250)], .afterReading)
     _ = node.clockGuard.clock.now()
   }
-  node.reads.stall([.milliseconds(500)], .afterReading)
+  node.reads.stall([.milliseconds(250)], .afterReading)
   #expect(node.state == .unconfirmed)
-  node.reads.stall([.milliseconds(500)], .afterReading)
+  node.reads.stall([.milliseconds(250)], .afterReading)
   #expect(try node.clockGuard.checkpoint().map(\.kind).contains(.steppedForward))
 }
 
@@ -329,26 +329,26 @@ func aStepIsSeenThoughStallsWithinTheSpreadSwingFromAheadToBehind() throws {
   let directory = try TemporaryDirectory()
   let node = try wideNode(directory)
   node.pass(10)
-  node.reads.stall([.milliseconds(500)], .beforeReading)
+  node.reads.stall([.milliseconds(250)], .beforeReading)
   _ = node.clockGuard.clock.now()
-  // What the stalls put in the bucket, 0.25 s, drains at 500 parts per million in 500 s. Every reading from here
+  // What the stalls put in the bucket, 0.125 s, drains at 500 parts per million in 250 s. Every reading from here
   // to the step stalls before its read, so the bias holds: a clean reading, such as an unarmed checkpoint, would
   // undo it.
   for _ in 0..<60 {
     node.system.advance(by: 20)
     node.boot.advance(by: .seconds(20))
     node.monotonic.advance(by: .seconds(20))
-    node.reads.stall([.milliseconds(500)], .beforeReading)
+    node.reads.stall([.milliseconds(250)], .beforeReading)
     _ = node.clockGuard.clock.now()
   }
-  node.system.advance(by: 1.45)
+  node.system.advance(by: 1.2)
   for _ in 0..<5 {
-    node.reads.stall([.milliseconds(500)], .afterReading)
+    node.reads.stall([.milliseconds(250)], .afterReading)
     _ = node.clockGuard.clock.now()
   }
-  node.reads.stall([.milliseconds(500)], .afterReading)
+  node.reads.stall([.milliseconds(250)], .afterReading)
   #expect(node.state == .unconfirmed)
-  node.reads.stall([.milliseconds(500)], .afterReading)
+  node.reads.stall([.milliseconds(250)], .afterReading)
   #expect(try node.clockGuard.checkpoint().map(\.kind).contains(.steppedForward))
 }
 
