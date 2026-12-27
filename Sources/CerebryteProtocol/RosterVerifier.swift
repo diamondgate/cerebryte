@@ -475,7 +475,7 @@ public struct RosterVerifier: Sendable {
     }
     let document: RosterDocument
     do {
-      document = try JSONDecoder().decode(RosterDocument.self, from: body)
+      document = try StrictJSONBody.decoder().decode(RosterDocument.self, from: body)
     } catch {
       throw .malformedBody
     }

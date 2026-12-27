@@ -19,7 +19,7 @@ When a body breaks more than one rule, the verifier reports one reason, by this 
 
 Checks on the signed object itself, and `not_based_on_current_roster` and `signers_not_authorized`, come before all of these ([signed-object.md](signed-object.md#rosters)). Unknown fields are refused, because an engine that ignored a newer roster's field could apply looser rules than the roster intends. Optional fields are omitted when absent, never `null`.
 
-Binary values (public keys, hashes) are standard base64. Public keys are RFC 10073 MLDSA65-ECDSA-P256-SHA512 encodings (2017 bytes). Times are Unix seconds. Names, ids, labels and permission names are tokens as defined in [signed-object.md](signed-object.md#conventions).
+Binary values (public keys, hashes) are canonical base64 ([signed-object.md](signed-object.md#conventions)). Public keys are RFC 10073 MLDSA65-ECDSA-P256-SHA512 encodings (2017 bytes). Times are Unix seconds. Names, ids, labels and permission names are tokens as defined in [signed-object.md](signed-object.md#conventions).
 
 ## Top level
 
@@ -153,7 +153,7 @@ The 12-word enrollment fingerprint covers both the vault key and the console pre
 
 ### The fleet trust file
 
-A node keeps its trust in `fleet-trust.json` in its state directory: the fleet id and either the genesis anchor or, for a development fleet, the development public key. It holds public keys only. It must be owned by the node's user with no group or other permissions and no symbolic links in its path, like the state directory itself, and is at most 64 KiB of strict I-JSON (the rules at the top of this page). Unknown members are refused.
+A node keeps its trust in `fleet-trust.json` in its state directory: the fleet id and either the genesis anchor or, for a development fleet, the development public key. It holds public keys only. It must be owned by the node's user with no group or other permissions and no symbolic links in its path, like the state directory itself, and is at most 64 KiB of strict I-JSON (the rules at the top of this page), its keys in canonical base64 ([signed-object.md](signed-object.md#conventions)). Unknown members are refused.
 
 ```json
 {"fleet_id": "<uuid>", "mode": "production",

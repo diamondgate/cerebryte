@@ -286,9 +286,9 @@ An `enrollment-response` is a signed object ([signed-object.md](signed-object.md
 | Audience | `enrollment` |
 | Longest lifetime | 3600 s |
 | Largest size | 4 MiB (4 194 304 bytes) |
-| Body | Strict I-JSON: `request_id`, the request answered; `request_hash`, base64 SHA-256 of its claim; `sealed`, a base64 box |
+| Body | Strict I-JSON: `request_id`, the request answered; `request_hash`, base64 SHA-256 of its claim; `sealed`, a base64 box. Both are canonical base64 ([signed-object.md](signed-object.md#conventions)) |
 
-The box has one recipient: the id the device asked for, with the request id as the prekey id and the reply key as the prekey. It is bound to the purpose `enrollment-response` and to the response object's fleet, signer and unique id. AES-GCM does not commit to its key, so each enrollment box has exactly one recipient, and a box with more is refused when opened. The box holds strict I-JSON:
+The box has one recipient: the id the device asked for, with the request id as the prekey id and the reply key as the prekey. It is bound to the purpose `enrollment-response` and to the response object's fleet, signer and unique id. AES-GCM does not commit to its key, so each enrollment box has exactly one recipient, and a box with more is refused when opened. The box holds strict I-JSON, its bytes in canonical base64 ([signed-object.md](signed-object.md#conventions)):
 
 ```json
 {"trust": {"mode": "production",

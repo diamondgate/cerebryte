@@ -1768,6 +1768,29 @@ func duplicateMemberNamesAreRefused(original: String, duplicated: String) throws
   }
 }
 
+/// A key is a byte member, so canonical base64 alone spells it (docs/spec/signed-object.md, "Conventions"): the same
+/// key with an unused bit of its base64 set, which `Data(base64Encoded:)` alone reads as the same bytes, is refused.
+@Test(.timeLimit(.minutes(1))) func aKeyNotInCanonicalBase64IsRefused() throws {
+  let fleet = try RosterFixture()
+  // Unescaped, `\/` is `/`, so each key reads as the base64 it decodes from.
+  let encoded = String(decoding: try fleet.encode(fleet.genesis()), as: UTF8.self)
+    .replacingOccurrences(of: #"\/"#, with: "/")
+  let member = try #require(encoded.firstRange(of: #/"public_key":"[A-Za-z0-9+/]+==/#))
+  // A key's 2017 bytes leave the last character before the padding 4 unused bits, zero in canonical base64.
+  let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+  let canonical = String(encoded[member].dropFirst(#""public_key":""#.count))
+  var characters = Array(canonical)
+  let last = characters.count - 3
+  characters[last] = alphabet[try #require(alphabet.firstIndex(of: characters[last])) | 1]
+  let spelled = String(characters)
+  #expect(Data(base64Encoded: spelled) == Data(base64Encoded: canonical))
+  let body = encoded.replacingOccurrences(of: canonical, with: spelled)
+  #expect(throws: RosterRejection.malformedBody) {
+    try fleet.developmentVerifier().verify(
+      try fleet.signedByDevelopmentKey(body: Data(body.utf8)), current: nil, highestEpochSeen: 0)
+  }
+}
+
 @Test(.timeLimit(.minutes(1))) func malformedBodyIsRefused() throws {
   let fleet = try RosterFixture()
   let tooDeep = "{\"a\":" + String(repeating: "[", count: 64) + String(repeating: "]", count: 64) + "}"
