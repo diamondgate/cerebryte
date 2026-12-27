@@ -321,7 +321,6 @@ struct RosterVectorGenerator {
       try RosterVectorGenerator().anchoredFile { try $0.relayCases($1) },
       try RosterVectorGenerator().anchoredFile { try $0.relayRecordCases($1) },
       try RosterVectorGenerator().anchoredFile { try $0.engineVersionCases($1) },
-      try RosterVectorGenerator().anchoredFile { try $0.relayMarkLimitCases($1) },
     ]
   }
 
@@ -354,15 +353,35 @@ struct RosterVectorGenerator {
         "names.",
         "Keys are throwaway; only public keys are included.",
       ].joined(separator: " "),
-      verifier: RosterVectorVerifier(
-        fleetID: Fixture.fleet, audiences: ["fleet"], now: Fixture.now,
-        consoleOnlyPermissions: RosterFixture.consoleOnly.sorted(),
-        genesisAnchor: VectorAnchor(
-          vaultNode: "vault-1",
-          vaultNodeKey: fleet.vaultNode.publicKey.rawRepresentation.base64EncodedString(),
-          console: "console-1",
-          consolePresenceKey: fleet.consolePresence.publicKey.rawRepresentation.base64EncodedString())),
-      objects: objects.byName, cases: cases)
+      verifier: verifier, objects: objects.byName, cases: cases)
+  }
+
+  /// The roster limit vectors (spec/vectors/roster-limits.json): roster.json's shape, under this generator's anchor.
+  /// Their rosters are too large to keep beside roster.json's.
+  func limitFile() throws -> RosterVectorFile {
+    let objects = VectorObjects()
+    let cases = try relayMarkLimitCases(objects)
+    return RosterVectorFile(
+      description: [
+        "Roster limit test vectors (docs/spec/roster.md, Relay), in the shape of roster.json. Production trust",
+        "with the enrollment anchor below. Run each case with a fresh replay store, no current roster and a",
+        "highest epoch seen of 0; every accepted step becomes the current roster and raises the highest epoch",
+        "seen to its epoch. Each step names a base64 entry in objects and expects \"accepted\" or a rejection",
+        "reason. The cases assume an engine at 0.1.1 or later.",
+        "Keys are throwaway; only public keys are included.",
+      ].joined(separator: " "),
+      verifier: verifier, objects: objects.byName, cases: cases)
+  }
+
+  private var verifier: RosterVectorVerifier {
+    RosterVectorVerifier(
+      fleetID: Fixture.fleet, audiences: ["fleet"], now: Fixture.now,
+      consoleOnlyPermissions: RosterFixture.consoleOnly.sorted(),
+      genesisAnchor: VectorAnchor(
+        vaultNode: "vault-1",
+        vaultNodeKey: fleet.vaultNode.publicKey.rawRepresentation.base64EncodedString(),
+        console: "console-1",
+        consolePresenceKey: fleet.consolePresence.publicKey.rawRepresentation.base64EncodedString()))
   }
 
   /// The smallest replaceable roster: the anchored vault node and console.
@@ -1011,9 +1030,9 @@ struct RosterVectorGenerator {
     ]
   }
 
-  /// At most 256 identities carry a relay mark, whatever their status or expiry: a group of its own. Beside the vault
-  /// node's push, a worker's route and an operator-device's client, the other marks are on client devices, the
-  /// smallest identities a mark is allowed on.
+  /// At most 256 identities carry a relay mark, whatever their status or expiry. Beside the vault node's push, a
+  /// worker's route and an operator-device's client, the other marks are on client devices, the smallest identities
+  /// a mark is allowed on.
   private func relayMarkLimitCases(_ objects: VectorObjects) throws -> [VectorCase] {
     let record = RosterRelay(id: "c4e1a7d09f2b4683b5e0d8a6f1c3e927", origins: ["https://relay.example.com"])
     let deviceKeys = try (0..<254).map { _ in try SoftwareCompositeSigningKey() }
