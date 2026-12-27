@@ -612,11 +612,13 @@ func aSessionWhoseRequestEndedHasNoneInFlight(end: RequestEnd) throws {
 }
 
 /// A session whose next request was taken after the response to the one before was sealed, before the store recorded
-/// that response as sent: what a client that breaks the protocol brings about by sealing its next request without
-/// opening the response, and sending it until it lands there. A stock initiator refuses to seal while it waits for a
-/// response, so the client's channel is set as if it had stopped waiting.
+/// that response as sent, `races` times in a row: what a client that breaks the protocol brings about by sealing its
+/// next request without opening the response, and sending it until it lands there. A stock initiator refuses to seal
+/// while it waits for a response, so the client's channel is set as if it had stopped waiting. `beforeTaking` runs
+/// before each such request is taken; the request taken last is returned.
 private func requestTakenAsTheOneBeforeIsAnswered(
-  _ scene: SessionScene, _ settings: SessionSettings, log: CapturedLog
+  _ scene: SessionScene, _ settings: SessionSettings, log: CapturedLog, races: Int = 1,
+  beforeTaking: @escaping @Sendable () -> Void = {}, elapsed: (@Sendable () -> Duration)? = nil
 ) throws -> (store: SessionStore, session: InitiatorSession, next: SessionExchange) {
   let racing = Mutex<(store: SessionStore, session: InitiatorSession)?>(nil)
   let next = Mutex<Result<SessionExchange, any Error>?>(nil)
@@ -624,14 +626,20 @@ private func requestTakenAsTheOneBeforeIsAnswered(
     scene, settings, log: log,
     interleaving: SessionStore.Interleaving(afterResponseSealed: {
       guard let racing = racing.withLock({ $0.take() }) else { return }
+      beforeTaking()
       racing.session.channel.withLock { $0.exchanging = false }
       next.withLock { $0 = Result { try takeRequest(racing.store, racing.session) } }
-    }))
+    }),
+    elapsed: elapsed)
   let session = try openSession(sessions, scene)
-  let request = try takeRequest(sessions, session)
-  racing.withLock { $0 = (sessions, session) }
-  _ = try sessions.respond(SessionResponse(status: 200), to: request, fallback: SessionResponse(status: 500))
-  return (sessions, session, try #require(next.withLock { $0 }).get())
+  var request = try takeRequest(sessions, session)
+  for _ in 0..<races {
+    racing.withLock { $0 = (sessions, session) }
+    _ = try sessions.respond(
+      SessionResponse(status: 200), to: request, fallback: SessionResponse(status: 500))
+    request = try #require(next.withLock { $0.take() }).get()
+  }
+  return (sessions, session, request)
 }
 
 /// A request taken as the one before it is answered stays in flight once that answer is recorded: its session is not
@@ -652,6 +660,20 @@ private func requestTakenAsTheOneBeforeIsAnswered(
   sessions.sweep()
   #expect(log.closeReasons == ["idle"])
   #expect(!withdrawn())
+}
+
+/// A response recorded after the next request was taken leaves its session's frame time at that request's opening, never
+/// before it: a request that opens within the liveness window after that one is recent, though it opened outside the
+/// window after the response was sealed.
+@Test(.timeLimit(.minutes(1))) func aResponseRecordedAsTheNextRequestIsTakenKeepsTheFrameTime() throws {
+  let scene = try SessionScene()
+  let log = CapturedLog()
+  let monotonic = Mutex(Duration.zero)
+  let (_, _, next) = try requestTakenAsTheOneBeforeIsAnswered(
+    scene, SessionSettings(), log: log, races: 2,
+    beforeTaking: { monotonic.withLock { $0 += JobQueue.heartbeatFreshness } },
+    elapsed: { monotonic.withLock { $0 } })
+  #expect(next.recent)
 }
 
 /// Ending a session whose request was taken as the one before it was answered withdraws that request, as it does any
