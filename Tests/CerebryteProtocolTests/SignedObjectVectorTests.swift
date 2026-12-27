@@ -278,11 +278,15 @@ struct VectorStep: Codable {
   var detail: VectorEngineDetail? = nil
   /// Relay admission vectors only: for a refused step, whether it raises an alert.
   var alert: Bool? = nil
+  /// Model request vectors only: the session's peer, in place of the verifier block's.
+  var peer: String? = nil
+  /// Model request vectors only: the gateway's reservation for the start, in millionths of a USD, in place of 0.
+  var reservation: UInt64? = nil
 
   enum CodingKeys: String, CodingKey {
     case object, expect
     case contentHash = "content_hash"
-    case now, plaintext, detail, alert
+    case now, plaintext, detail, alert, peer, reservation
   }
 }
 
