@@ -80,7 +80,6 @@ struct GuardedNode {
 
   var state: ClockState { clockGuard.status.state }
 
-  /// The mark as stored: its high water and whether a quarantine is pending.
   /// The drift bucket as stored, in milliseconds, after the pending events and the mark are written.
   func storedBucketMilliseconds() throws -> Int64 {
     _ = try clockGuard.flush()
@@ -89,6 +88,7 @@ struct GuardedNode {
     }
   }
 
+  /// The mark as stored: its high water and whether a quarantine is pending.
   func storedMark() throws -> StoredMarkRow? {
     try database.withConnection { connection in
       try connection.row("SELECT high_water, quarantined FROM clock_mark WHERE slot = 1") {
@@ -817,6 +817,31 @@ func aCaughtCreepTurnedBackIsNotCaughtAgain(settings: ClockGuardSettings, creep:
   #expect(node.state == .unconfirmed)
   #expect(try node.clockGuard.checkpoint().filter { $0.kind == .driftDetected }.map(\.seconds) == [5])
   #expect(try node.storedBucketMilliseconds() == 2_995)
+}
+
+/// A start within the boot that adopts a creep under the limit, made while the node was stopped, counts it into the
+/// bucket: 4 s, after 1 s stopped. The next such restart brings the bucket to the limit, and is caught.
+@Test(.timeLimit(.minutes(1))) func aStartThatAdoptsACreepCountsIt() throws {
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  let boot = ManualBootClock()
+  do {
+    let node = try GuardedNode(in: directory, system: system, boot: boot)
+    node.pass(10)
+    #expect(try node.storedBucketMilliseconds() == 0)
+  }
+  system.advance(by: 5)
+  boot.advance(by: .seconds(1))
+  do {
+    let node = try GuardedNode(in: directory, system: system, boot: boot)
+    #expect(node.state == .ok)
+    #expect(try node.storedBucketMilliseconds() == 4_000)
+  }
+  system.advance(by: 5)
+  boot.advance(by: .seconds(1))
+  let node = try GuardedNode(in: directory, system: system, boot: boot)
+  #expect(node.state == .unconfirmed)
+  #expect(try node.clockGuard.checkpoint().filter { $0.kind == .driftDetected }.map(\.seconds) == [7])
 }
 
 /// The bucket is under the limit after every reading, whatever the clock does: what fills it to the limit is caught,
