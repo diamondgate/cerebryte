@@ -307,6 +307,12 @@ private func exchangeOnce(_ initiator: InitiatorSession, _ responder: ResponderS
   }
 }
 
+/// A model gateway's bound on a start body (docs/spec/gateway.md) is the largest padded plaintext, so it never refuses
+/// a start body that came in a frame.
+@Test(.timeLimit(.minutes(1))) func aModelStartIsBoundedByAFramesPlaintext() {
+  #expect(ModelRequestObject.maximumStartSize == Frame.maximumPlaintextCount)
+}
+
 @Test(.timeLimit(.minutes(1))) func aCloseEndsTheSessionOnBothSides() throws {
   let fleet = try SessionFleet()
   let (initiator, responder) = try fleet.open()

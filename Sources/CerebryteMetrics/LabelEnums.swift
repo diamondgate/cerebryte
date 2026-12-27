@@ -155,6 +155,11 @@ public enum Reason: String, MetricLabelEnum {
   case admissionConflict = "admission_conflict"
   case staleAdmission = "stale_admission"
   case storedColumnsDisagree = "stored_columns_disagree"
+  // A model gateway's refusals of a start's model request (CerebryteProtocol's `ModelRequestRejection`).
+  case malformedStart = "malformed_start"
+  case requestDigestMismatch = "request_digest_mismatch"
+  case signerNotPeer = "signer_not_peer"
+  case maxCostExceeded = "max_cost_exceeded"
   case invalidRosterHash = "invalid_roster_hash"
   case invalidConsole = "invalid_console"
   case authorityKeyMismatch = "authority_key_mismatch"
@@ -292,6 +297,7 @@ public enum ObjectTypeLabel: String, MetricLabelEnum {
   case jobCancel = "job-cancel"
   case jobClaim = "job-claim"
   case jobSpec = "job-spec"
+  case modelRequest = "model-request"
   case clockReset = "clock-reset"
   case nodeMetrics = "node-metrics"
   case prekey
