@@ -2,28 +2,33 @@
 """Shows that a regenerated vector file only appends cases to the one at a base revision.
 
 The session vectors' generator draws fresh keys and signatures each time it writes, so adding cases rewrites every
-object. This compares the file in the working tree with the one at `--base` and passes only when every case of the
-base is still there, at the same index, with the same name, side, steps (object names and expectations) and every
-other member unchanged, but that a step may gain the `plaintext_sha256` it lacked, which is reported, and the only
-other cases come after the last of them; the file's settings that name no key and its top-level and handshake
-members are the same; its seeds and development key are present; the handshake's hashes, session id and `info`
-strings are what its objects give; and every object of the base is still there and reads the same once what each
-generation draws is set aside. For a signed object that is its header but the unique id, and its body with each
-value of the members in DRAWN read by its spelling alone: for a string, its length, its alphabet, its `=` padding,
-each whitespace character and where it is, and the unused low bits of its last character; for any other value, the
-value. For a frame it is its header, whether it names the handshake's session, and its length. A base object in
+object. This compares the file in the working tree with the one at `--base` and passes only when every case of the base
+is still there, at the same index, with the same name, side, steps (object names and expectations) and every other
+member unchanged, but that over a base with no `plaintext_sha256` at all a step of a `requests` or `responses` case may
+gain one, which is reported, and the only other cases come after the last of them; the file's settings that name no key
+and its top-level and handshake members are the same; its seeds and development key are present; the handshake's hashes,
+session id and `info` strings are what its objects give; and every object of the base is still there and reads the same
+once what each generation draws is set aside. For a signed object that is its header but the unique id, and its body
+with each value of the members in DRAWN read by its spelling alone: for a string, its length, its alphabet, its `=`
+padding, each whitespace character and where it is, and the unused low bits of its last character; for any other value,
+the value. For a frame it is its header, whether it names the handshake's session, and its length. A base object in
 ALLOWED_CHANGES may read otherwise, which is reported.
 
 What it does not cover:
 - Signatures, body digests and salts: it verifies none. The Swift vector tests do.
 - What frames seal: it opens no frame. Each step of a `requests` or `responses` case whose frame opens there holds
-  the digest of the frame's plaintext, which the Swift vector tests check against the frame and this checks is
-  unchanged, so a frame given in place of another there fails one or the other. The frames of `finish` cases, whose
-  plaintexts hold signed objects drawn afresh, and frames that do not open where they are given have no digest: they
-  are read by their header, session and length alone, so two of them alike in those and expected alike can trade
-  places unnoticed by every check, as `close-forged` and `request-retyped-as-close` can.
+  the digest of the frame's plaintext. A frame that opens given in place of another fails the second decoder of the
+  Swift vector tests, unless that frame's digest is moved with it. A moved digest fails this check against a base
+  that has digests, but not against one with none, over which a step may gain a digest. The Swift test that the
+  generator makes the file's manifest, every digest included, catches it against any base: that test, not this
+  check, is what pins the digests.
+- Frames with no digest: those of `finish` cases, whose plaintexts hold signed objects drawn afresh, and those that do
+  not open where they are given. They are read by their header, session and length alone, so two of them alike in
+  those and expected alike can trade places unnoticed by every check, as `close-forged` and
+  `request-retyped-as-close` can.
 - The bytes a drawn value holds: one replaced by other bytes of the same spelling reads the same, whether a key, an
-  encapsulation or a hash, and whether valid or not.
+  encapsulation or a hash, and whether valid or not. Characters outside both base64 alphabets are lumped together as
+  the alphabet `other`.
 - The content of an object that is neither a signed object nor a frame, of which it reads the length alone, or that
   is not base64.
 - The description: whether it changed is reported, not checked.
@@ -287,12 +292,27 @@ def derive(file):
     return derived
 
 
+# The sides whose steps may hold a digest (docs/spec/session.md, "Test vectors").
+DIGESTED_SIDES = ("requests", "responses")
+
+
+def has_digests(file):
+    """Whether any step of `file` holds a plaintext digest."""
+    cases = file.get("cases") if isinstance(file.get("cases"), list) else []
+    steps = (step for case in cases if isinstance(case, dict) and isinstance(case.get("steps"), list)
+             for step in case["steps"])
+    return any(isinstance(step, dict) and DIGEST in step for step in steps)
+
+
 def without_gained_digests(old, now):
-    """`now`, a case, without the plaintext digest of each step whose step at the same index of `old` has none, and
-    how many it dropped: a step may gain a digest, which the Swift vector tests check, but not lose or change one."""
+    """`now`, a case, without the plaintext digest of each step whose step at the same index of `old` has none, when
+    both are of a side that has digests, and how many it dropped. Called only for a base with no digest at all, the
+    one change to the vectors that adds them: a step may then gain one, but not elsewhere or later."""
     if not isinstance(now, dict) or not isinstance(now.get("steps"), list):
         return now, 0
-    base_steps = old.get("steps") if isinstance(old, dict) and isinstance(old.get("steps"), list) else []
+    if not isinstance(old, dict) or old.get("side") not in DIGESTED_SIDES or now.get("side") != old.get("side"):
+        return now, 0
+    base_steps = old.get("steps") if isinstance(old.get("steps"), list) else []
     steps, gained = [], 0
     for index, step in enumerate(now["steps"]):
         base = base_steps[index] if index < len(base_steps) and isinstance(base_steps[index], dict) else {}
@@ -327,9 +347,12 @@ def compare(base, new):
     unchanged_manifests = 0
     identical = 0
     digests_gained = 0
+    base_has_digests = has_digests(base)
     for index, old in enumerate(base_cases):
-        now, gained = without_gained_digests(old, new_cases[index] if index < len(new_cases) else None)
-        digests_gained += gained
+        now = new_cases[index] if index < len(new_cases) else None
+        if not base_has_digests:
+            now, gained = without_gained_digests(old, now)
+            digests_gained += gained
         if now is not None and manifest(now) == manifest(old):
             unchanged_manifests += 1
         else:
@@ -347,7 +370,9 @@ def compare(base, new):
     )
     check(identical == len(base_cases), f"{identical} of {len(base_cases)} base cases are identical in every member")
     lines.append(
-        f"info {digests_gained} steps of base cases gained {DIGEST}, which the Swift vector tests check")
+        f"info the base has {DIGEST}, so no base step may gain one" if base_has_digests else
+        f"info the base has no {DIGEST}, and {digests_gained} steps of its requests and responses cases gained one: "
+        "the Swift vector tests check each against its frame and the generator's")
 
     check(set(base) == set(new), "top-level members unchanged" + (
         "" if set(base) == set(new)

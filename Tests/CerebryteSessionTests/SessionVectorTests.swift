@@ -21,20 +21,48 @@ import Testing
   #expect(mismatches.isEmpty, "\(mismatches)")
 }
 
+/// The generator writes the file's manifest, each plaintext digest included. The writer leaves the file only when
+/// it does, and this pins every digest to the generator's whatever base the manifest check compares with.
+@Test(.timeLimit(.minutes(1))) func theGeneratorMakesTheSessionVectorsManifest() throws {
+  #expect(try SessionVectorFile.load(SessionVectorFile.name).hasManifest(of: SessionVectorGenerator().file()))
+}
+
 /// A frame given in place of another that the library refuses alike is caught by its plaintext's digest, as is a
-/// frame that opens given in place of one that does not, or one that does not in place of one that does.
+/// frame that opens given in place of one that does not, or one that does not in place of one that does. With the
+/// other frame's digest too, the second decoder passes it and the generator's manifest does not.
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
-    ("response-status-99", "response-status-600"), ("request-method-lowercase", "request-path-with-space"),
-    ("request-truncated", "request-not-whole-buckets"), ("request-not-whole-buckets", "request-truncated"),
-  ])
-func aFrameInPlaceOfAnotherFailsItsPlaintextDigest(name: String, other: String) throws {
+    ("response-status-99", "response-status-600", false),
+    ("request-method-lowercase", "request-path-with-space", false),
+    ("request-truncated", "request-not-whole-buckets", false),
+    ("request-not-whole-buckets", "request-truncated", false),
+    ("response-status-99", "response-status-600", true),
+    ("request-method-lowercase", "request-path-with-space", true),
+    ("request-truncated", "request-not-whole-buckets", true),
+  ] as [(String, String, Bool)])
+func aFrameInPlaceOfAnotherFailsItsPlaintextDigest(name: String, other: String, withDigest: Bool) throws {
   var file = try SessionVectorFile.load(SessionVectorFile.name)
   file.objects[name] = file.objects[other]
+  if withDigest {
+    // Each object is the first step's of its own case, named alike.
+    let index = try #require(file.cases.firstIndex { $0.name == name })
+    let digest = file.cases.first { $0.name == other }?.steps[0].plaintextSHA256
+    file.cases[index].steps[0].plaintextSHA256 = digest
+  }
   #expect(try file.mismatches().isEmpty)
   let mismatches = try file.decodedIndependently()
-  // Each object is its own case's, named alike.
+  #expect(mismatches == (withDigest ? [] : ["\(name) \(name): plaintext digest"]), "\(mismatches)")
+  #expect(try file.hasManifest(of: SessionVectorGenerator().file()) == !withDigest)
+}
+
+/// A digest on a step of a hello, accept or finish case is refused: no frame there gives one.
+@Test(.timeLimit(.minutes(1)), arguments: ["hello", "accept", "finish"])
+func aPlaintextDigestOutsideTheRequestAndResponseCasesIsRefused(name: String) throws {
+  var file = try SessionVectorFile.load(SessionVectorFile.name)
+  let index = try #require(file.cases.firstIndex { $0.name == name })
+  file.cases[index].steps[0].plaintextSHA256 = String(repeating: "ab", count: 32)
+  let mismatches = try file.decodedIndependently()
   #expect(mismatches == ["\(name) \(name): plaintext digest"], "\(mismatches)")
 }
 
@@ -523,7 +551,7 @@ extension SessionFrameError {
 /// Reads the vectors from docs/spec/session.md alone: it parses frames, builds `info`, opens the contexts with
 /// HPKE and unpads and parses messages by itself, using none of the library's session code. Signed objects are
 /// checked with the signed-object verifier. It also opens the frame of every step of the `requests` and `responses`
-/// cases, whatever the step expects, and checks its plaintext's digest.
+/// cases, whatever the step expects, and checks its plaintext's digest, and that no other step has one.
 extension SessionVectorFile {
   func decodedIndependently() throws -> [String] {
     let parties = try roster()
@@ -633,13 +661,15 @@ extension SessionVectorFile {
         }
       }
     }
-    // A frame that opens there gives its plaintext's digest and no other does, so a frame put in place of another
-    // shows even where both are refused alike.
-    for vectorCase in cases where [.requests, .responses].contains(vectorCase.side) {
+    // A frame of a requests or responses case that opens there gives its plaintext's digest and no other step has
+    // one, so a frame that opens put in place of another shows even where both are refused alike.
+    for vectorCase in cases {
       let byInitiator = vectorCase.side == .requests
+      let opens = [.requests, .responses].contains(vectorCase.side)
       for step in vectorCase.steps {
         let plaintext = RawFrame(try object(step.object)).flatMap { frame -> Data? in
-          guard frame.sessionID == sessionID, var context = contexts[byInitiator]?[frame.counter] else {
+          guard opens, frame.sessionID == sessionID, var context = contexts[byInitiator]?[frame.counter]
+          else {
             return nil
           }
           return try? context.open(frame.ciphertext, authenticating: frame.header)

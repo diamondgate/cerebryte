@@ -379,12 +379,34 @@ class ManifestTests(unittest.TestCase):
         self.assertNotEqual(read(b"AQ=="), read(b"AQ"))
         self.assertNotIn("AQ", read(b"AQ=="))
 
-    def test_a_base_step_gaining_a_plaintext_digest_passes(self):
+    def test_a_request_step_gaining_a_digest_over_a_base_with_none_passes(self):
         new = regenerated()
         new["cases"][3]["steps"][0]["plaintext_sha256"] = "ab" * 32
         passed, lines = vector_manifest.compare(BASE, new)
         self.assertTrue(passed, lines)
-        self.assertIn("info 1 steps of base cases gained plaintext_sha256, which the Swift vector tests check", lines)
+        self.assertIn(
+            "info the base has no plaintext_sha256, and 1 steps of its requests and responses cases gained one: the "
+            "Swift vector tests check each against its frame and the generator's", lines)
+
+    def test_a_step_gaining_a_digest_over_a_base_with_one_fails(self):
+        base, new = generated(1), regenerated()
+        for file in (base, new):
+            file["cases"][3]["steps"] = [
+                {"object": "request", "expect": "opened", "plaintext_sha256": "ab" * 32},
+                {"object": "request", "expect": "counter_out_of_order"}]
+        new["cases"][3]["steps"][1]["plaintext_sha256"] = "ab" * 32
+        passed, lines = vector_manifest.compare(base, new)
+        self.assertFalse(passed)
+        self.assertIn("FAIL case 3 'request': members changed: steps", lines)
+        self.assertIn("info the base has plaintext_sha256, so no base step may gain one", lines)
+
+    def test_a_step_of_another_side_gaining_a_digest_fails(self):
+        for index in (0, 1, 2):
+            new = regenerated()
+            new["cases"][index]["steps"][0]["plaintext_sha256"] = "ab" * 32
+            passed, lines = vector_manifest.compare(BASE, new)
+            self.assertFalse(passed, index)
+            self.assertTrue(any(line.endswith("members changed: steps") for line in lines), lines)
 
     def test_a_changed_or_dropped_plaintext_digest_fails(self):
         base = generated(1)
@@ -455,7 +477,8 @@ class FileProbeTests(unittest.TestCase):
 
     def test_a_frame_swapped_with_its_plaintext_digest_fails(self):
         for name, other in (
-                ("response-status-99", "response-status-600"), ("request-method-lowercase", "request-path-with-space")):
+                ("response-status-99", "response-status-600"), ("request-method-lowercase", "request-path-with-space"),
+                ("request-truncated", "request-not-whole-buckets")):
             def swap(new):
                 steps = {case["name"]: case["steps"] for case in new["cases"]}
                 new["objects"][name] = new["objects"][other]

@@ -26,10 +26,14 @@ extension SessionVectorDocument {
     try JSONDecoder().decode(Self.self, from: Data(contentsOf: vectorURL(name)))
   }
 
+  /// Whether `other` has the same manifest as `self`.
+  func hasManifest(of other: Self) throws -> Bool {
+    try vectorEncoder.encode(manifest) == vectorEncoder.encode(other.manifest)
+  }
+
   /// Writes `self` unless the file at `name` has the same manifest and still passes.
   func write(to name: String) throws {
-    if let existing = try? Self.load(name),
-      try vectorEncoder.encode(existing.manifest) == vectorEncoder.encode(manifest),
+    if let existing = try? Self.load(name), try existing.hasManifest(of: self),
       (try? existing.mismatches().isEmpty) == true
     {
       return
