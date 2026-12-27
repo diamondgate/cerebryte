@@ -162,6 +162,11 @@ struct ClockReckoning: Sendable {
       since = monotonic
       self.uncertainty = uncertainty
     }
+
+    /// The old timeline at the monotonic clock's `monotonic`.
+    func track(at monotonic: Duration) -> TimeInterval {
+      timelineSystem + ClockReckoning.seconds(monotonic - timelineMonotonic)
+    }
   }
 
   struct Observation: Equatable {
@@ -466,38 +471,37 @@ struct ClockReckoning: Sendable {
     let timeline = min(expected, highWater + elapsed)
     let reached = agreement == .disputes ? min(system, highWater + elapsed) : system
     latest = reading
-    if case .unconfirmed(var settling) = condition {
-      let track = settling.timelineSystem + Self.seconds(monotonic - settling.timelineMonotonic)
-      // Back inside the limit of the old timeline, each reading's uncertainty counted, the step is undone; otherwise
-      // it is adopted once settled. The rounding allowance leans this check to keeping the step, as it leans the
-      // step's own check to seeing one; no case is known where it changes the result here, as a step is seen only
-      // past the exact floor too.
-      if system + settling.uncertainty + reading.uncertainty + Self.roundingAllowance >= track + limit,
-        system >= settling.floor + limit
-      {
-        if step + uncertainty >= limit || step <= -limit {
-          settling.since = monotonic
-          settling.vetoed = false
-          if step + uncertainty >= limit {
-            pending.append(event(.steppedForward, seconds: whole(step + uncertainty)))
-          }
+    let settlingStep: Settling? = if case .unconfirmed(let settling) = condition { settling } else { nil }
+    let track = settlingStep?.track(at: monotonic)
+    // Back inside the limit of the old timeline, each reading's uncertainty counted, a step is undone; otherwise it
+    // is adopted once settled. The rounding allowance leans this check to keeping the step, as it leans the step's
+    // own check to seeing one; no case is known where it changes the result here, as a step is seen only past the
+    // exact floor too.
+    if var settling = settlingStep, let track,
+      system + settling.uncertainty + reading.uncertainty + Self.roundingAllowance >= track + limit,
+      system >= settling.floor + limit
+    {
+      if step + uncertainty >= limit || step <= -limit {
+        settling.since = monotonic
+        settling.vetoed = false
+        if step + uncertainty >= limit {
+          pending.append(event(.steppedForward, seconds: whole(step + uncertainty)))
         }
-        let settled = monotonic - settling.since >= settle
-        if settled, agreement.map({ $0 != .agrees }) ?? false, !settling.vetoed {
-          settling.vetoed = true
-          pending.append(event(.stepVetoed, seconds: whole(system - max(track, highWater))))
-        }
-        if !settled || settling.vetoed {
-          condition = .unconfirmed(settling)
-          highWater = max(track, highWater)
-          noteChange(from: before, byExhaustedReading: byExhaustedReading)
-          return highWater
-        }
-        // Settled: the new time is adopted, and the bucket starts again. An undo leaves it as it was, so creeping
-        // steps between a step and its undo still add up.
-        drift = 0
       }
-    } else if step + uncertainty >= limit, system >= highWater + limit {
+      let settled = monotonic - settling.since >= settle
+      if settled, agreement.map({ $0 != .agrees }) ?? false, !settling.vetoed {
+        settling.vetoed = true
+        pending.append(event(.stepVetoed, seconds: whole(system - max(track, highWater))))
+      }
+      if !settled || settling.vetoed {
+        condition = .unconfirmed(settling)
+        highWater = max(track, highWater)
+        noteChange(from: before, byExhaustedReading: byExhaustedReading)
+        return highWater
+      }
+      // Settled: the new time is adopted, and the bucket starts again.
+      drift = 0
+    } else if settlingStep == nil, step + uncertainty >= limit, system >= highWater + limit {
       // The floor is the mark as it stood, exact; the old timeline, which may raise it, is as uncertain as the
       // baseline.
       let floor = highWater
@@ -511,9 +515,14 @@ struct ClockReckoning: Sendable {
       // The mark's advance beyond the monotonic clock's fills the bucket, which drains at the slew a time service
       // may apply; steps each under the limit that add up to it settle as one large step would. It takes each step
       // as measured, which may be short by up to the readings' uncertainty: counting that would fill it with every
-      // reading that stalls.
+      // reading that stalls. An undo is charged the same way: the mark has kept the old timeline's pace while the
+      // step settled, so what the undo adopts beyond it is charged as a creeping step of that size, and creeping
+      // steps between a step and its undo still add up. That charge is what the system clock ran ahead over the
+      // whole settle, so the bucket drains over the whole settle too, from the reading that began it, as it would
+      // have with the node `ok` all that time; that reading drained nothing past itself.
+      let draining = settlingStep.map { Self.seconds(monotonic - $0.timelineMonotonic) } ?? elapsed
       let level =
-        Self.drained(drift, by: drainRate * elapsed) + max(0, max(highWater, reached) - highWater - elapsed)
+        Self.drained(drift, by: drainRate * draining) + max(0, max(highWater, reached) - highWater - elapsed)
       drift = level
       if level >= limit {
         highWater = max(highWater, timeline)

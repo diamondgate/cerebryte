@@ -322,7 +322,7 @@ func aStepWhileStoppedIsSeenThoughTheStartsBootReadStalls(stallSeconds: Int64) t
 // MARK: - Judging within a sample's spread
 
 /// Guarded time, to the fraction of a second, as seconds past `Fleet.start`: read with a reading of the clocks.
-private func guardedSeconds(_ node: GuardedNode) -> TimeInterval {
+func guardedSeconds(_ node: GuardedNode) -> TimeInterval {
   node.clockGuard.clock.now().timeIntervalSince1970 - TimeInterval(Fleet.start)
 }
 
