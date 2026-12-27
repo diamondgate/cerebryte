@@ -331,7 +331,9 @@ func aStepIsSeenThoughStallsWithinTheSpreadSwingFromAheadToBehind() throws {
   node.pass(10)
   node.reads.stall([.milliseconds(500)], .beforeReading)
   _ = node.clockGuard.clock.now()
-  // What the stalls put in the bucket, 0.25 s, drains at 500 parts per million in 500 s.
+  // What the stalls put in the bucket, 0.25 s, drains at 500 parts per million in 500 s. Every reading from here
+  // to the step stalls before its read, so the bias holds: a clean reading, such as an unarmed checkpoint, would
+  // undo it.
   for _ in 0..<60 {
     node.system.advance(by: 20)
     node.boot.advance(by: .seconds(20))
@@ -339,7 +341,6 @@ func aStepIsSeenThoughStallsWithinTheSpreadSwingFromAheadToBehind() throws {
     node.reads.stall([.milliseconds(500)], .beforeReading)
     _ = node.clockGuard.clock.now()
   }
-  _ = try node.clockGuard.checkpoint()
   node.system.advance(by: 1.45)
   for _ in 0..<5 {
     node.reads.stall([.milliseconds(500)], .afterReading)
