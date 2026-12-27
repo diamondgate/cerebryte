@@ -517,9 +517,11 @@ public final class ClockGuard: Sendable {
           drift: reckoning.drift + drained)
       }
     }
-    // While a step settles, the old timeline less its uncertainty, which a start measures from exactly.
+    // While a step settles, the old timeline less its uncertainty, which a start measures from exactly. The bucket,
+    // under the limit, is rounded up to the millisecond, but never to the limit.
     let trusted = reckoning.highWater - (reckoning.settlingUncertainty ?? 0)
-    return MarkReading(system: min(latest.system, trusted), boot: latest.boot, drift: reckoning.drift)
+    let bucket = min(reckoning.drift, TimeInterval(reckoning.backwardsLimit) - ClockReckoning.bucketMargin)
+    return MarkReading(system: min(latest.system, trusted), boot: latest.boot, drift: bucket)
   }
 
   /// Takes one sample of the clocks and observes it; returns guarded time and the sample's monotonic time. A guard
