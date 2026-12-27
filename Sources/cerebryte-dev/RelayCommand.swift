@@ -98,14 +98,14 @@ extension LoopbackCoordinator {
     return "The relay admission record \(path) is not published, and sending it again cannot succeed "
       + "(\(reason)). Sign a new one of the newest roster and send it:\n"
       + "cerebryte-dev relay admission sign --dir \(Self.shellQuoted(fleetDirectory)) --send --coordinator "
-      + url.absoluteString
+      + Self.shellQuoted(url.absoluteString)
   }
 
   /// The command that publishes the record at `path` to this coordinator again, the same bytes, as the getting-started
   /// guide publishes a roster.
   func resendCommand(forRelayAdmissionAt path: String) -> String {
     "curl -X PUT -H 'Content-Type: \(Self.signedObjectMediaType)' --data-binary @\(Self.shellQuoted(path)) "
-      + "\(url.absoluteString)\(Self.relayAdmissionEndpoint)"
+      + Self.shellQuoted("\(url.absoluteString)\(Self.relayAdmissionEndpoint)")
   }
 
   /// `text` as one word to a POSIX shell.

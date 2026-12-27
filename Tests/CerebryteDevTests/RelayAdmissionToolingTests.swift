@@ -330,7 +330,7 @@ private struct RelayFleet {
   #expect(
     refusing.resendCommand(forRelayAdmissionAt: record)
       == "curl -X PUT -H 'Content-Type: application/vnd.cerebryte.signed-object' --data-binary @'\(record)' "
-      + "http://127.0.0.1:9205/relay/admission")
+      + "'http://127.0.0.1:9205/relay/admission'")
   #expect(
     refusing.resendCommand(forRelayAdmissionAt: "/fleet/it's.cbo").contains(
       #"--data-binary @'/fleet/it'\''s.cbo' "#))
@@ -363,8 +363,22 @@ private struct RelayFleet {
       note((status, reason))
         == "The relay admission record \(record) is not published, and sending it again cannot succeed "
         + "(\(reason)). Sign a new one of the newest roster and send it:\n"
-        + "cerebryte-dev relay admission sign --dir '/fleet' --send --coordinator http://127.0.0.1:9208")
+        + "cerebryte-dev relay admission sign --dir '/fleet' --send --coordinator 'http://127.0.0.1:9208'")
   }
+}
+
+/// Both commands a note gives quote the coordinator's address, so that a shell such as zsh takes an IPv6 one, whose
+/// brackets it would otherwise read as a pattern, as written.
+@Test(.timeLimit(.minutes(1))) func theCommandsANoteGivesQuoteTheCoordinator() throws {
+  let coordinator = try LoopbackCoordinator("http://[::1]:23732")
+  #expect(
+    coordinator.resendCommand(forRelayAdmissionAt: "/fleet/r.cbo").hasSuffix(
+      " --data-binary @'/fleet/r.cbo' 'http://[::1]:23732/relay/admission'"))
+  let refused = (409, Data(#"{"reason":"roster_not_current"}"#.utf8))
+  #expect(
+    coordinator.notPublishedNote(refusal: refused, writtenAt: "/fleet/r.cbo", fleetDirectory: "/fleet")
+      .hasSuffix(
+        "\ncerebryte-dev relay admission sign --dir '/fleet' --send --coordinator 'http://[::1]:23732'"))
 }
 
 /// `roster sign` writes a roster naming a relay with its record, issued as it is signed; a roster naming none has
