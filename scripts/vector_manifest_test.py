@@ -120,6 +120,26 @@ def replaced(file, name, data):
     file["objects"][name] = base64.b64encode(data).decode()
 
 
+def spelled(data, form):
+    """`data` in base64, canonical or in one of the spellings of NonCanonicalBase64."""
+    canonical = base64.b64encode(data).decode()
+    last = len(canonical.rstrip("=")) - 1
+    return {
+        "canonical": canonical,
+        "unused-bits-set": canonical[:last] + chr(ord(canonical[last]) + 1) + canonical[last + 1:],
+        "unpadded": canonical.rstrip("="),
+        "line-break": canonical[:-4] + "\n" + canonical[-4:],
+        "url-safe": canonical.replace("+", "-").replace("/", "_"),
+    }[form]
+
+
+def with_key(file, public_key, draw):
+    """`file` with hello-replayed's public_key `public_key`."""
+    replaced(file, "hello-replayed", signed(
+        "session-hello", "coordinator", {"responder": "mac-2", "public_key": public_key}, draw))
+    return file
+
+
 class ManifestTests(unittest.TestCase):
     def test_a_regenerated_file_with_cases_appended_passes(self):
         new = regenerated()
@@ -258,7 +278,7 @@ class ManifestTests(unittest.TestCase):
     def test_a_changed_header_field_or_body_member_fails(self):
         new = regenerated()
         replaced(new, "hello-replayed", signed(
-            "session-hello", "coordinator", {"responder": "mac-2", "public_key": "k"}, draw=2))
+            "session-hello", "coordinator", {"responder": "mac-2", "public_key": key(2)}, draw=2))
         passed, lines = vector_manifest.compare(BASE, new)
         self.assertTrue(passed, lines)
         changes = {
@@ -268,7 +288,8 @@ class ManifestTests(unittest.TestCase):
         for what, change in changes.items():
             new = regenerated()
             arguments = dict(
-                object_type="session-hello", audience="coordinator", members={"responder": "mac-2", "public_key": "k"})
+                object_type="session-hello", audience="coordinator",
+                members={"responder": "mac-2", "public_key": key(2)})
             arguments.update(change)
             replaced(new, "hello-replayed", signed(draw=2, **arguments))
             passed, lines = vector_manifest.compare(BASE, new)
@@ -291,7 +312,7 @@ class ManifestTests(unittest.TestCase):
         self.assertTrue(passed, lines)
         self.assertIn(
             "ok   8 of 8 base objects read as at the base: each signed object's header and body and each frame's "
-            "header and length, the drawn values aside", lines)
+            "header and length, the drawn values by their spelling", lines)
 
     def test_an_allowed_change_is_reported_not_failed(self):
         new = regenerated()
@@ -314,6 +335,36 @@ class ManifestTests(unittest.TestCase):
         replaced(new, "hello-replayed", data)
         passed, _ = vector_manifest.compare(BASE, new)
         self.assertFalse(passed)
+
+    def test_a_drawn_value_keeps_its_spelling(self):
+        forms = ("canonical", "unused-bits-set", "unpadded", "line-break", "url-safe")
+        for old_form in forms:
+            for new_form in forms:
+                base = with_key(generated(1), spelled(b"\xfb\xef\xbe" * 10 + b"\x01\x02", old_form), 1)
+                new = with_key(regenerated(), spelled(b"\xff\xbf\xfb" * 10 + b"\x03\x04", new_form), 2)
+                passed, lines = vector_manifest.compare(base, new)
+                self.assertEqual(passed, old_form == new_form, (old_form, new_form, lines))
+
+    def test_a_drawn_member_that_is_not_a_string_reads_as_it_is(self):
+        for old, new, same in ((1216, 1216, True), (1216, None, False), (None, key(2), False), (1216, 1217, False)):
+            passed, lines = vector_manifest.compare(with_key(generated(1), old, 1), with_key(regenerated(), new, 2))
+            self.assertEqual(passed, same, (old, new, lines))
+
+    def test_the_spelling_of_a_drawn_value(self):
+        self.assertEqual(
+            vector_manifest.spelling("AR==\n"),
+            {"length": 5, "alphabet": "standard", "padding": 2, "whitespace": [4], "unused_bits": 1})
+        self.assertEqual(vector_manifest.spelling("-_8")["alphabet"], "url-safe")
+        self.assertEqual(vector_manifest.spelling("+_8=")["alphabet"], "other")
+        self.assertEqual(vector_manifest.spelling("")["unused_bits"], None)
+
+    def test_a_body_that_is_not_json_keeps_its_drawn_values_spelling(self):
+        def read(public_key):
+            return vector_manifest.masked(b'{"responder": "mac-2", "public_key": "' + public_key + b'"')
+
+        self.assertEqual(read(b"AQ=="), read(b"Ag=="))
+        self.assertNotEqual(read(b"AQ=="), read(b"AQ"))
+        self.assertNotIn("AQ", read(b"AQ=="))
 
     def test_the_output_says_what_the_swift_tests_check(self):
         _, lines = vector_manifest.compare(BASE, regenerated())
@@ -347,6 +398,17 @@ class FileProbeTests(unittest.TestCase):
     def test_roster_1_swapped_for_roster_2_fails(self):
         passed, _ = self.probe(lambda new: new["objects"].update({"roster-1": new["objects"]["roster-2"]}))
         self.assertFalse(passed)
+
+    def swapped(self, name, other):
+        return self.probe(lambda new: new["objects"].update({name: new["objects"][other]}))
+
+    def test_an_accept_key_swapped_for_one_spelled_otherwise_fails(self):
+        for name, other in (
+                ("accept-key-url-safe", "accept-key-unpadded"), ("accept-key-line-break", "accept-key-unused-bits-set"),
+                ("accept-key-a-number", "accept-hello-hash-null")):
+            passed, lines = self.swapped(name, other)
+            self.assertFalse(passed, name)
+            self.assertTrue(any(line.startswith(f"FAIL object {name} reads as at the base: body.") for line in lines))
 
     def test_an_altered_session_id_fails(self):
         def alter(new):

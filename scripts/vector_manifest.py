@@ -8,8 +8,10 @@ other member unchanged, and the only other cases come after the last of them; th
 and its top-level and handshake members are the same; its seeds and development key are present; the handshake's
 hashes, session id and `info` strings are what its objects give; and every object of the base is still there and
 reads the same once what each generation draws is set aside. For a signed object that is its header but the unique
-id, and its body with the values of the members in DRAWN replaced; for a frame, its header, whether it names the
-handshake's session, and its length. A base object in ALLOWED_CHANGES may read otherwise, which is reported.
+id, and its body with each value of the members in DRAWN read by its spelling alone: for a string, its length, its
+alphabet, its `=` padding, where its whitespace is and the unused low bits of its last character. For a frame it is
+its header, whether it names the handshake's session, and its length. A base object in ALLOWED_CHANGES may read
+otherwise, which is reported.
 
 It verifies no signature and opens no frame: the Swift vector tests check those.
 
@@ -36,9 +38,12 @@ HANDSHAKE_NAMES = ("hello", "accept", "finish")
 KEYS = {"ki_seed": 32, "kr_seed": 32, "development_public_key": None}
 
 
-# Body members whose values each generation draws afresh: keys, encapsulations, and hashes over drawn bytes.
+# Body members whose values each generation draws afresh: keys, encapsulations, and hashes over drawn bytes. Each is
+# read by its spelling.
 DRAWN = ("public_key", "encapsulation", "hello_hash", "transcript_hash", "previous_hash")
-DRAWN_VALUE = re.compile(rb'"(' + b"|".join(name.encode() for name in DRAWN) + rb')"(\s*:\s*)"[^"]*"')
+DRAWN_VALUE = re.compile(rb'"(' + b"|".join(name.encode() for name in DRAWN) + rb')"(\s*:\s*)"([^"]*)"')
+BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+DIGITS = {character: value for value, character in enumerate(BASE64 + "+/")} | {"-": 62, "_": 63}
 # Base objects whose decoded content may differ from the base's, each with why. Every entry hides a change from this
 # check, so keep it empty.
 ALLOWED_CHANGES = {}
@@ -75,24 +80,51 @@ class Reader:
         return [kind, signer[kind](), self.int(1)]
 
 
+class Number(str):
+    """A JSON number as written, so that it is not read as a string."""
+
+
 MEMBER_NAME = re.compile(rb'"((?:[^"\\]|\\.)*)"\s*:')
+
+
+def spelling(value):
+    """How a drawn value is written, the bytes it holds set aside: for a string, its length, its alphabet (standard,
+    url-safe or other), its `=` padding, where its whitespace is and the unused low bits of its last character
+    (docs/spec/signed-object.md, "Conventions"); any other value as it is, as no generation draws one."""
+    if type(value) is not str:
+        return value
+    text = "".join(character for character in value if not character.isspace())
+    digits = text.rstrip("=")
+    marks = set(digits) - set(BASE64)
+    last = DIGITS.get(digits[-1:])
+    return {
+        "length": len(value),
+        "alphabet": "standard" if marks <= set("+/") else "url-safe" if marks <= set("-_") else "other",
+        "padding": len(text) - len(digits),
+        "whitespace": [index for index, character in enumerate(value) if character.isspace()],
+        "unused_bits": None if last is None else last & ((1 << (6 * len(digits) % 8)) - 1),
+    }
 
 
 def pairs(members):
     """A JSON object as a tuple of its members in order of name, duplicates kept, the values of the members in DRAWN
-    replaced; arrays stay lists."""
-    drawn = ((name, "<drawn>" if name in DRAWN else value) for name, value in members)
+    by their spelling; arrays stay lists."""
+    drawn = ((name, spelling(value) if name in DRAWN else value) for name, value in members)
     return tuple(sorted(drawn, key=lambda member: (member[0], repr(member[1]))))
 
 
 def masked(body):
     """What of `body` stays the same each time the file is generated: the JSON as members by name, numbers as written,
     with the names as spelled, since the generator's member order is drawn too; otherwise the text, with the values
-    of the members in DRAWN replaced."""
+    of the members in DRAWN, as written, by their spelling."""
     try:
-        parsed = json.loads(body, object_pairs_hook=pairs, parse_float=str, parse_int=str, parse_constant=str)
+        parsed = json.loads(
+            body, object_pairs_hook=pairs, parse_float=Number, parse_int=Number, parse_constant=Number)
     except ValueError:
-        return DRAWN_VALUE.sub(rb'"\1"\2"<drawn>"', body).decode("latin-1")
+        def spelled(match):
+            return b'"%s"%s%r' % (match[1], match[2], spelling(match[3].decode("latin-1")))
+
+        return DRAWN_VALUE.sub(spelled, body).decode("latin-1")
     return {"json": parsed, "names": sorted(name.decode("latin-1") for name in MEMBER_NAME.findall(body))}
 
 
@@ -318,7 +350,7 @@ def compare(base, new):
     check(
         unchanged == len(base_objects),
         f"{unchanged} of {len(base_objects)} base objects read as at the base: each signed object's header and body "
-        "and each frame's header and length, the drawn values aside",
+        "and each frame's header and length, the drawn values by their spelling",
     )
     added = sorted(set(new_objects) - set(base_objects))
     lines.append(f"info {len(added)} objects added: {', '.join(added) or 'none'}")
