@@ -317,6 +317,9 @@ struct GatewaySignInVectorGenerator {
         "escaped-value", #"The service written "mod\u0065l": the value with escapes resolved."#,
         try withBody(#"{"service":"mod\u0065l"}"#), "accepted"),
       try single(
+        "escaped-member-name", #"The member name written "servic\u0065": the name with escapes resolved."#,
+        try withBody(#"{"servic\u0065":"model"}"#), "accepted"),
+      try single(
         "other-service", #"service "vault"."#, try withBody(#"{"service":"vault"}"#), "invalid_body"),
       try single(
         "empty-service", #"service "", the empty string."#, try withBody(#"{"service":""}"#), "invalid_body"),
