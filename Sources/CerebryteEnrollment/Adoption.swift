@@ -2,7 +2,8 @@ import CerebryteProtocol
 import Foundation
 
 /// Why the device refused the authority's response. ``reason`` is a stable string suitable as a metric label; every
-/// refusal is an `enrollment_response_refused`.
+/// refusal is an `enrollment_response_refused`, except `engine_too_old`, which means the device's engine is behind the
+/// fleet's.
 public enum EnrollmentResponseRejection: Error, Equatable, Sendable {
   /// Larger than ``EnrollmentResponse/maximumCount``: not read at all.
   case tooLarge
