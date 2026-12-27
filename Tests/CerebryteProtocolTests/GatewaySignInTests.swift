@@ -30,12 +30,28 @@ private struct SignIns {
   let store = InMemoryReplayStore()
   let verifier: GatewaySignInVerifier
 
-  /// - Parameter alsoServingUntil: when given, gateway-1 is also bound, until then, to a role of its own that grants
-  ///   `node.model.serve`.
-  init(development: Bool = false, bindingExpires: Int64? = nil, alsoServingUntil: Int64? = nil) throws {
+  /// - Parameters:
+  ///   - alsoServingUntil: when given, gateway-1 is also bound, until then, to a role of its own that grants
+  ///     `node.model.serve`.
+  ///   - signerExpires: when given, gateway-1 itself expires then.
+  ///   - alsoBoundNotServing: gateway-1 is also bound, with no expiry, to a role that does not grant
+  ///     `node.model.serve`.
+  init(
+    development: Bool = false, bindingExpires: Int64? = nil, alsoServingUntil: Int64? = nil,
+    signerExpires: Int64? = nil, alsoBoundNotServing: Bool = false
+  ) throws {
     fleet = try RosterFixture()
     gatewayKey = try SoftwareCompositeSigningKey()
     var document = withGateway(try fleet.genesis(), key: gatewayKey, bindingExpires: bindingExpires)
+    let gateway = document.identities.count - 1
+    document.identities[gateway].expires = signerExpires
+    if alsoBoundNotServing {
+      document.roles.append(
+        RosterRole(
+          name: "not-serving", builtin: false,
+          grants: [Grant(permission: "node.heartbeat", scope: GrantScope(), condition: .none)]))
+      document.identities[gateway].bindings.append(RoleBinding(role: "not-serving", scope: nil, expires: nil))
+    }
     if let alsoServingUntil {
       document.roles.append(
         RosterRole(
@@ -114,6 +130,37 @@ struct GatewaySignInTests {
     }
     let unbounded = try SignIns(alsoServingUntil: Fixture.now + 20)
     #expect(try unbounded.verifier.commit(try unbounded.check(try unbounded.signIn())).servesUntil == nil)
+  }
+
+  /// A signer past its own expiry holds no permission, so it serves until the earlier of its expiry and its serving
+  /// bindings', and without a limit only when neither expires.
+  @Test(.timeLimit(.minutes(1))) func aSignInServesNoLongerThanItsSigner() throws {
+    for (bindingExpires, signerExpires, expected) in [
+      (Fixture.now + 20, Fixture.now + 10, Fixture.now + 10),
+      (Fixture.now + 10, Fixture.now + 20, Fixture.now + 10),
+      (nil, Fixture.now + 10, Fixture.now + 10), (nil, nil, nil),
+    ] as [(Int64?, Int64?, Int64?)] {
+      let signIns = try SignIns(bindingExpires: bindingExpires, signerExpires: signerExpires)
+      #expect(
+        try signIns.verifier.commit(try signIns.check(try signIns.signIn())).servesUntil == expected,
+        "binding \(String(describing: bindingExpires)), signer \(String(describing: signerExpires))")
+    }
+  }
+
+  /// Only a binding to a role that grants `node.model.serve` counts: one with no expiry to another role does not
+  /// lift the serving binding's limit.
+  @Test(.timeLimit(.minutes(1))) func aSignInServesUntilItsServingBindingsOnly() throws {
+    let signIns = try SignIns(bindingExpires: Fixture.now + 10, alsoBoundNotServing: true)
+    #expect(
+      try signIns.verifier.commit(try signIns.check(try signIns.signIn())).servesUntil == Fixture.now + 10)
+  }
+
+  /// A signer that expires between check and commit is refused for its own expiry, not its binding's.
+  @Test(.timeLimit(.minutes(1))) func aSignInWhoseSignerExpiresBeforeItsCommitIsRefused() throws {
+    let signIns = try SignIns(signerExpires: Fixture.now + 10)
+    let checked = try signIns.check(try signIns.signIn())
+    signIns.fleet.clock.set(TimeInterval(Fixture.now + 11))
+    #expect(throws: GatewaySignInRejection.object(.signerExpired)) { try signIns.verifier.commit(checked) }
   }
 
   /// Time passes between check and commit: a sign-in whose serving binding expired meanwhile records nothing, so

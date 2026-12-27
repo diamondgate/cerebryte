@@ -57,8 +57,9 @@ public enum GatewaySignInRejection: Error, Equatable, Sendable {
 }
 
 /// A sign-in that passed verification and was recorded against replay: ``signer`` may hold the link until
-/// ``servesUntil``. The caller drops the held link once that second has passed, as it does when a roster it adopts no
-/// longer lets the signer serve: nothing here watches the clock or the roster after the commit.
+/// ``servesUntil``. Once that second has passed the caller ends the link's sessions and closes it with
+/// ``LinkCloseCode/refused``, as it does when a roster it adopts no longer lets the signer serve: nothing here watches
+/// the clock or the roster after the commit.
 public struct VerifiedGatewaySignIn: Equatable, Sendable {
   /// The gateway's roster id.
   public let signer: String
@@ -67,8 +68,10 @@ public struct VerifiedGatewaySignIn: Equatable, Sendable {
   public let epoch: UInt64
   /// With the signer, names the sign-in.
   public let uniqueID: UUID
-  /// Unix seconds: the last second through which a binding live at the check grants the signer
-  /// `node.model.serve`, the latest of them. Nil when one of those bindings has no expiry.
+  /// Unix seconds: the last second the signer may serve. That is the latest second through which a binding live at
+  /// the check grants it `node.model.serve`, or the signer's own expiry if that comes first, since a signer past it
+  /// holds no permission. Nil only when neither expires: a serving binding with no expiry, and no expiry on the
+  /// signer.
   public let servesUntil: Int64?
   /// Callers log it on every acceptance.
   public let acceptedUnderDevelopmentKey: Bool
@@ -78,6 +81,9 @@ public struct VerifiedGatewaySignIn: Equatable, Sendable {
 /// commit it.
 public struct CheckedGatewaySignIn: Sendable {
   fileprivate let pending: VerifiedGatewaySignIn
+  /// The latest second a serving binding lasts, nil for one with no expiry. The signer's own expiry is not in it:
+  /// the signed-object commit refuses a signer expired since the check as `signer_expired`.
+  fileprivate let bindingsUntil: Int64?
   fileprivate let checked: CheckedObject
   fileprivate let verifier: SignedObjectVerifier
   fileprivate let checkedBy: GatewaySignInVerifierInstance
@@ -141,12 +147,13 @@ public struct GatewaySignInVerifier: Sendable {
     {
       throw .permissionDenied(denial)
     }
+    let bindingsUntil = Self.bindingsUntil(identity, in: current.document, at: now)
+    let servesUntil = [bindingsUntil, identity.expires].compactMap { $0 }.min()
     return CheckedGatewaySignIn(
       pending: VerifiedGatewaySignIn(
-        signer: signer, epoch: header.epoch, uniqueID: header.uniqueID,
-        servesUntil: Self.servesUntil(identity, in: current.document, at: now),
+        signer: signer, epoch: header.epoch, uniqueID: header.uniqueID, servesUntil: servesUntil,
         acceptedUnderDevelopmentKey: checked.acceptedUnderDevelopmentKey),
-      checked: checked, verifier: verifier, checkedBy: instance)
+      bindingsUntil: bindingsUntil, checked: checked, verifier: verifier, checkedBy: instance)
   }
 
   /// Records a checked sign-in against replay in the verifier's replay store. Time passes between check and commit,
@@ -156,7 +163,7 @@ public struct GatewaySignInVerifier: Sendable {
   public func commit(_ checked: CheckedGatewaySignIn) throws(GatewaySignInRejection) -> VerifiedGatewaySignIn
   {
     guard checked.checkedBy === instance else { throw .object(.checkedByAnotherVerifier) }
-    if let servesUntil = checked.pending.servesUntil, wholeSeconds(clock.now()) > servesUntil {
+    if let bindingsUntil = checked.bindingsUntil, wholeSeconds(clock.now()) > bindingsUntil {
       throw .permissionDenied(.bindingExpired)
     }
     do {
@@ -167,9 +174,10 @@ public struct GatewaySignInVerifier: Sendable {
     return checked.pending
   }
 
-  /// ``VerifiedGatewaySignIn/servesUntil`` for `identity`, which holds `node.model.serve` at `now`: as the grant
-  /// evaluator judges a binding, one is live through the second it expires.
-  private static func servesUntil(
+  /// The latest second through which a binding of `identity` live at `now` grants `node.model.serve`, nil when one
+  /// has no expiry. `identity` holds the permission at `now`; as the grant evaluator judges a binding, one is live
+  /// through the second it expires.
+  private static func bindingsUntil(
     _ identity: RosterIdentity, in document: RosterDocument, at now: Int64
   ) -> Int64? {
     var latest = now
