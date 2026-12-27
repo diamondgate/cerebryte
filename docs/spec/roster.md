@@ -153,7 +153,7 @@ The 12-word enrollment fingerprint covers both the vault key and the console pre
 
 ### The fleet trust file
 
-A node keeps its trust in `fleet-trust.json` in its state directory: the fleet id and either the genesis anchor or, for a development fleet, the development public key. It holds public keys only. It must be owned by the node's user with no group or other permissions and no symbolic links in its path, like the state directory itself, and is at most 64 KiB of strict I-JSON (the rules at the top of this page). Unknown members are refused.
+A node keeps its trust in `fleet-trust.json` in its state directory: the fleet id and either the genesis anchor or, for a development fleet, the development public key. It holds public keys only. It must be owned by the node's user with no group or other permissions and no symbolic links in its path, like the state directory itself, and is at most 64 KiB of strict I-JSON (the rules at the top of this page), its keys in canonical base64 ([signed-object.md](signed-object.md#conventions)). Unknown members are refused.
 
 ```json
 {"fleet_id": "<uuid>", "mode": "production",
