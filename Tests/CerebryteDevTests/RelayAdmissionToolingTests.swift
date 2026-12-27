@@ -536,6 +536,43 @@ private struct RelayFleet {
 
 private struct WordsAsked: Error {}
 
+/// A request that supersedes a marked node is shown with the marks it will carry, and its approval's record lists the
+/// new identity with them in the old one's place. Superseding an unmarked identity carries none (issue #215).
+@Test(.timeLimit(.minutes(1))) func aReplacementShowsAndCarriesTheRelayMarks() throws {
+  let fleet = try RelayFleet()
+  let clock = ManualClock(Fleet.start + 10)
+  let grant = EnrollmentGrant(
+    kind: .node, id: "mac-f", owner: "operator", deviceClass: "mac", labels: ["macos"],
+    bindings: [RoleBinding(role: "worker", scope: nil, expires: nil)],
+    capacityCaps: CapacityCaps(memoryBytes: 32 << 30, cpuMillis: 8_000), supersedes: "mac-a")
+  let issued = try DevelopmentFleet.issueToken(
+    fleetDirectory: fleet.directory, grant: grant, addressHint: "http://127.0.0.1:23732", clock: clock)
+  let key = try SoftwareCompositeSigningKey()
+  let device = try deviceRequest(issued, id: "mac-f", key: key, fleetDirectory: fleet.directory, clock: clock)
+  let shown = try #require(
+    DevelopmentFleet.receiveRequests(
+      fleetDirectory: fleet.directory,
+      answer: try JSONSerialization.data(withJSONObject: [
+        "requests": [device.pending.envelope.encoded.base64EncodedString()]
+      ]), clock: clock
+    ).pending.first)
+  let head = try DevelopmentFleet.latestRoster(in: fleet.directory).document
+  #expect(EnrollmentCommand.Pending.describe(shown, under: head).contains("\n  Relay:        route, push\n"))
+  var unrelated = shown.grant
+  unrelated.supersedes = "mac-e"
+  #expect(unrelated.relayMarks(carriedIn: head) == nil)
+
+  let approved = try DevelopmentFleet.approve(
+    fleetDirectory: fleet.directory, requestID: device.pending.requestID,
+    typedWords: { device.pending.fingerprint.typedWords.joined(separator: " ") }, clock: clock)
+  let verified = try fleet.verify(try fleet.read(try #require(approved.relayAdmission)), at: Fleet.start + 10)
+  #expect(
+    verified.identities == [
+      try fleet.entry("mac-b", [.route]), try fleet.entry("mac-d", [.route]),
+      RelayAdmission.Entry(id: "mac-f", identityKey: key.publicKey.rawRepresentation, uses: [.route, .push]),
+    ])
+}
+
 /// A node's request under a new token, taken in by the authority of `fleet` and pending: its id and the words that
 /// approve it.
 private func pendingDevice(

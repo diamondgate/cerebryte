@@ -51,7 +51,8 @@ A token is issued for a **grant**: everything the roster identity it adds will h
 - a role the roster does not define;
 - caps missing their memory or CPU on a node, or present on another kind;
 - a vault-node grant on a kind other than `node`;
-- a superseded id that is not in the roster, or is the grant's own id.
+- a superseded id that is not in the roster, or is the grant's own id;
+- a superseded identity with a [relay mark](roster.md#relay) the grant cannot hold, by roster.md's rule for each use: `client` needs an `operator-device` or a `client-device`, `route` and `serve` a `node` that is not a vault node, and `push` a `node`. A supersede never drops a mark ([Replacement](#replacement)): one into a kind its marks are not allowed on is refused, as is a vault-node grant for an identity marked `route` or `serve`.
 
 A grant that fits is then refused for an id of `development_key`, `development-key` or `other`, which no roster gives an identity (`reserved_name`, [roster.md](roster.md#reserved-ids)), and only then for an id a roster of the chain held (`id_reused`). An address hint that is not a token is refused too (`invalid_bundle`).
 
@@ -233,7 +234,7 @@ The operator approves a pending request with the typed words and a grant: the to
 | The chain holds the roster the token was issued under, at its version and content hash, so it is that roster or a later one | `chain_not_held` |
 | No roster of the chain gives the id to an identity or the [relay](roster.md#relay), so an id removed since is not used again, and a grant never ends refused as `invalid_relay` | `id_reused` |
 | The [ceiling](#ceiling) allows the grant | `ceiling_exceeded` |
-| The identity being replaced is still present | `stale_grant` |
+| The identity being replaced is still present, and the grant can hold that identity's relay marks as the head has them, by the rule [issue](#token) applies, since they may have changed after the token was issued | `stale_grant` |
 | The next roster passes every check a node applies to it | the roster reasons of [signed-object.md](signed-object.md#rosters) |
 
 A failure to sign or seal is `signing_failed` or `sealing_failed`, and a response larger than the [maximum](#response) is `response_too_large`. In each case nothing is approved, and the request stays pending.
@@ -259,7 +260,7 @@ The authority writes the roster after the current head:
 - `previous_hash` is the head's content hash;
 - the epoch is unchanged;
 - the identity is added, active, with the grant's fields and the claim's keys and protection;
-- an identity being replaced is set `revoked` in the same version, and its id is never reused;
+- an identity being replaced is set `revoked` in the same version, and its id is never reused. Its relay mark, as the head has it, passes to the new identity and is cleared from the old one;
 - a vault-node grant appends the id to `vault_nodes`.
 
 It is signed as every roster is: by the development key alone, or by the vault node's identity key with the console's presence signature. In production that presence signature is the approval at the console. The library is given its signers and never drives that approval itself. The authority checks the roster as a node would before it signs anything else. It then signs a [checkpoint](roster.md#checkpoints) of it, with a lifetime of 300 seconds, and the response.
@@ -344,6 +345,8 @@ Only then does the device write its trust file, pin its id and store the chain. 
 ## Replacement
 
 A key is never replaced in place, and an id is never reused. When a device's hardware is replaced, its state directory is lost, or a software key moves to hardware, it enrolls again under a **new id**. The token names the old id it supersedes. If the device still holds the old key, it adds a proof by that key (role 3). The approval sets the old identity `revoked` in the same roster version that adds the new one.
+
+The new identity takes over the old one's [relay mark](roster.md#relay), read from the head roster when the request is approved, and the old identity's mark is cleared in the same roster. A revoked identity's mark still counts toward the 256 marked identities, so clearing it keeps the count where it was and leaves no mark on an identity no one uses. Neither the grant nor the token carries a mark: the marks come only from the roster. A grant that could not hold the old identity's marks is refused when the token is issued (`invalid_grant`), and again at approval if the marks changed since (`stale_grant`); the roster's own check (`invalid_relay_use`) stays behind both. To replace a marked identity with one that cannot hold its marks, clear or change them in a roster change first, so that dropping them is deliberate. The authority's approval screen shows the marks the new identity will carry, or `none`.
 
 A worker never adds that proof: it enrolls into a new state directory, so its request shows as `old_key_unavailable`. Revoking or suspending an identity without replacing it is a roster change by the authority; in a development fleet, `cerebryte-dev fleet set-status` makes it.
 

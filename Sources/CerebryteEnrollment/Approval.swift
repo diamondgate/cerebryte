@@ -28,6 +28,19 @@ extension EnrollmentGrant {
     guard let bound else { return true }
     return value.map { $0 <= bound } ?? false
   }
+
+  /// The relay marks the identity this grant adds carries when approved under `roster`: those of the identity it
+  /// supersedes there, which that identity gives up (docs/spec/enrollment.md, "Replacement"). None when it
+  /// supersedes nothing, or an identity with no mark.
+  public func relayMarks(carriedIn roster: RosterDocument) -> [RelayUse]? {
+    supersedes.flatMap { id in roster.identities.first { $0.id == id }?.relay }
+  }
+
+  /// Whether the identity this grant adds may hold `marks` under the roster's rule for its kind: a supersede never
+  /// drops a mark, so a grant that cannot hold its carried marks is refused.
+  func canHold(_ marks: [RelayUse]?) -> Bool {
+    (marks ?? []).allSatisfy { $0.isAllowed(on: kind, isVaultNode: vaultNode) }
+  }
 }
 
 extension RoleBinding {

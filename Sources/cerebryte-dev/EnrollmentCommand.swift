@@ -193,7 +193,10 @@ struct EnrollmentCommand: ParsableCommand {
         print("No request is pending.")
         return
       }
-      print(pending.map(Self.describe).joined(separator: "\n\n"))
+      let head = try DevelopmentFleet.withAuthority(fleetDirectory: fleet.dir, clock: clock) {
+        $0.head.document
+      }
+      print(pending.map { Self.describe($0, under: head) }.joined(separator: "\n\n"))
     }
 
     /// A refusal, with the id its token was issued for when the request names a token the ledger holds: a request
@@ -206,8 +209,11 @@ struct EnrollmentCommand: ParsableCommand {
       return "Refused:  \(request) (\(refused.reason)\(token))"
     }
 
-    static func describe(_ pending: PendingApproval) -> String {
+    /// `pending` as the operator approves it under `head`, with the relay marks the identity would carry from the
+    /// one it supersedes, which approval reads from the head again.
+    static func describe(_ pending: PendingApproval, under head: RosterDocument) -> String {
       let claim = pending.claim
+      let relay = pending.grant.relayMarks(carriedIn: head)
       let caps =
         pending.grant.capacityCaps.map {
           "memory \($0.memoryBytes.map(String.init) ?? "none") bytes, "
@@ -220,6 +226,7 @@ struct EnrollmentCommand: ParsableCommand {
         "  Labels:       \(pending.grant.labels.isEmpty ? "none" : pending.grant.labels.joined(separator: ", "))",
         "  Roles:        \(pending.grant.bindings.map(\.role).joined(separator: ", "))",
         "  Caps:         \(caps)",
+        "  Relay:        \(relay.map { $0.map(\.rawValue).joined(separator: ", ") } ?? "none")",
         "  Identity key: \(protection(claim.identityKey))",
       ]
       if let presence = claim.presenceKey { lines.append("  Presence key: \(protection(presence))") }

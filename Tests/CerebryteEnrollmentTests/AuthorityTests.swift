@@ -243,6 +243,24 @@ struct AuthorityHarness {
   }
 }
 
+/// A replacement takes over the relay marks of the identity it supersedes, read from the head, and the old identity
+/// gives them up, so the count of marked identities is unchanged (issue #215).
+@Test(.timeLimit(.minutes(1))) func aReplacementCarriesTheRelayMarks() throws {
+  var harness = try AuthorityHarness()
+  let marked = try harness.fleet.relayRoster(
+    after: harness.genesis, marks: [Fleet.mac: [.route, .push], Fleet.laptop: [.client]])
+  let chain = [harness.genesis, marked]
+  let grant = AuthorityFixture.grant(supersedes: Fleet.mac)
+  let pending = try harness.device(harness.issue(grant, chain: chain), replyKey: PrekeyPrivateKey())
+  _ = try harness.receiving(pending, chain: chain).get()
+  let identities = try harness.approve(pending, grant: grant, chain: chain).roster.document.identities
+  #expect(identities.first { $0.id == AuthorityFixture.deviceID }?.relay == [.route, .push])
+  let old = try #require(identities.first { $0.id == Fleet.mac })
+  #expect(old.status == .revoked && old.relay == nil)
+  #expect(identities.first { $0.id == Fleet.laptop }?.relay == [.client])
+  #expect(identities.count { $0.relay != nil } == marked.document.identities.count { $0.relay != nil })
+}
+
 @Test(.timeLimit(.minutes(1))) func aVaultNodeGrantNamesTheIdentityInVaultNodes() throws {
   var harness = try AuthorityHarness()
   var grant = AuthorityFixture.grant()
@@ -362,6 +380,44 @@ struct AuthorityHarness {
   }
   let badHint = harness.issuing(AuthorityFixture.grant(), addressHint: "no hint")
   #expect(badHint.refusal == .bundle(.invalidBundle))
+}
+
+/// A supersede never drops a relay mark: a grant that cannot hold the marks of the identity it supersedes, under
+/// roster.md's rule for each use, is refused before any token is issued. A kind change of an unmarked identity drops
+/// nothing (issue #215).
+@Test(.timeLimit(.minutes(1))) func issuingRefusesASupersedeThatWouldDropARelayMark() throws {
+  var harness = try AuthorityHarness()
+  let marked = try harness.fleet.relayRoster(
+    after: harness.genesis,
+    marks: [Fleet.mac: [.route], Fleet.otherMac: [.push], Fleet.laptop: [.client], Fleet.phone: [.client]])
+  let chain = [harness.genesis, marked]
+  func node(superseding id: String, vaultNode: Bool = false) -> EnrollmentGrant {
+    var grant = AuthorityFixture.grant(supersedes: id)
+    grant.vaultNode = vaultNode
+    return grant
+  }
+  func device(_ kind: IdentityKind, superseding id: String) -> EnrollmentGrant {
+    EnrollmentGrant(
+      kind: kind, id: AuthorityFixture.deviceID, owner: "operator", deviceClass: "mac",
+      bindings: [RoleBinding(role: "client", scope: nil, expires: nil)], supersedes: id)
+  }
+  let refused = [
+    node(superseding: Fleet.laptop), node(superseding: Fleet.mac, vaultNode: true),
+    device(.operatorDevice, superseding: Fleet.otherMac), device(.clientDevice, superseding: Fleet.mac),
+    device(.agent, superseding: Fleet.phone), device(.console, superseding: Fleet.laptop),
+  ]
+  for grant in refused {
+    #expect(harness.issuing(grant, chain: chain).refusal == .invalidGrant, "\(grant)")
+  }
+  #expect(harness.authority.ledger.tokens.isEmpty)
+  let held = [
+    node(superseding: Fleet.mac), node(superseding: Fleet.otherMac, vaultNode: true),
+    device(.clientDevice, superseding: Fleet.laptop), device(.operatorDevice, superseding: Fleet.phone),
+    device(.operatorDevice, superseding: Fleet.linux),
+  ]
+  for grant in held {
+    #expect(harness.issuing(grant, chain: chain).refusal == nil, "\(grant)")
+  }
 }
 
 /// The ids no identity may have are refused when the token is issued, as the roster would refuse them (issue #197).
@@ -599,6 +655,26 @@ func issuingRefusesAnIDWithAColon(id: String) throws {
     refusal = error
   }
   #expect(refusal == .staleGrant)
+}
+
+/// The marks are read again from the head at approval: one the approved grant cannot hold, added since the token
+/// was issued, refuses it as `stale_grant` and leaves the request pending. An approval narrowed to an ordinary node
+/// holds them (issue #215).
+@Test(.timeLimit(.minutes(1))) func approvalRefusesARelayMarkTheGrantCannotHoldAddedSinceTheToken() throws {
+  var harness = try AuthorityHarness()
+  let marked = try harness.fleet.relayRoster(after: harness.genesis, marks: [Fleet.mac: [.push]])
+  let remarked = try harness.fleet.relayRoster(after: marked, marks: [Fleet.mac: [.route, .push]])
+  var grant = AuthorityFixture.grant(supersedes: Fleet.mac)
+  grant.vaultNode = true
+  let pending = try harness.device(
+    harness.issue(grant, chain: [harness.genesis, marked]), replyKey: PrekeyPrivateKey())
+  _ = try harness.receiving(pending, chain: [harness.genesis, marked]).get()
+  let changed = [harness.genesis, marked, remarked]
+  #expect(harness.approving(pending, grant: grant, chain: changed).refusal == .staleGrant)
+  var ordinary = grant
+  ordinary.vaultNode = false
+  let roster = try harness.approve(pending, grant: ordinary, chain: changed).roster
+  #expect(roster.document.identities.first { $0.id == grant.id }?.relay == [.route, .push])
 }
 
 /// The next roster gets every check a node applies: here, a device key already in the roster.
