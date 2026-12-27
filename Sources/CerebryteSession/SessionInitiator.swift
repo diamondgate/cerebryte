@@ -40,6 +40,10 @@ public final class SessionInitiator: Sendable {
       highestEpochSeen: highestEpochSeen, clock: clock, signingClock: clock, monotonic: monotonic)
   }
 
+  /// Refuses a service other than the coordinator's with a responder whose roster id is `coordinator` as
+  /// ``SessionRejection/responderNotServing``, before anything is signed: that hello's audience would be the
+  /// coordinator's own, so it could not be told from a hello to the coordinator.
+  ///
   /// - Parameters:
   ///   - clock: what the accept is judged by.
   ///   - signingClock: what the hello and the finish are issued at, and the clock offset measured from.
@@ -48,6 +52,9 @@ public final class SessionInitiator: Sendable {
     roster: VerifiedRoster, highestEpochSeen: UInt64, clock: any VerifyingClock,
     signingClock: any SigningClock, monotonic: any Clock<Duration> = ContinuousClock()
   ) throws(SessionRejection) {
+    guard service == .coordinator || responder != SessionHandshake.audience else {
+      throw .responderNotServing
+    }
     let start = HandshakeStart(clock: signingClock, monotonic: monotonic)
     let key = try generateEphemeralKey()
     let hello = try identity.sign(

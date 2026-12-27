@@ -850,3 +850,24 @@ private func replacing(_ old: Data, with new: Data, in data: Data) throws -> Dat
     #expect(throws: SessionRejection.object(.wrongAudience)) { try pending.finish(frame) }
   }
 }
+
+/// A routed service is refused with a responder whose roster id is `coordinator` before anything is signed, as the
+/// hello's audience would be the coordinator's own and a coordinator would take it as a hello to itself. Under
+/// development trust, where one node may hold both `node.route` and `node.model.serve`, such a node could otherwise
+/// pass the accept's checks.
+@Test(.timeLimit(.minutes(1))) func aRoutedServiceIsRefusedWithAResponderNamedCoordinator() throws {
+  let fleet = try SessionFleet()
+  #expect(fleet.fleet.trust == .development)
+  for service in RoutedService.allCases.map(\.service) {
+    #expect(throws: SessionRejection.responderNotServing) {
+      try fleet.initiator(to: SessionHandshake.audience, for: service)
+    }
+  }
+  #expect(try fleet.initiator(to: SessionHandshake.audience).service == .coordinator)
+}
+
+/// Every service but the coordinator's is a routed one, named the same.
+@Test(.timeLimit(.minutes(1))) func everyServiceButTheCoordinatorsIsRouted() {
+  #expect(RoutedService.allCases.map(\.service) == ResponderService.allCases.filter { $0 != .coordinator })
+  #expect(RoutedService.allCases.map(\.rawValue) == RoutedService.allCases.map(\.service.rawValue))
+}

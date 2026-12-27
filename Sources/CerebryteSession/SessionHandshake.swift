@@ -50,6 +50,20 @@ public enum ResponderService: String, Sendable, CaseIterable {
   }
 }
 
+/// A service opened with a node the initiator names by its roster id: every ``ResponderService`` but the
+/// coordinator's own, so a routed session cannot be asked for with the coordinator's service.
+public enum RoutedService: String, Sendable, CaseIterable {
+  /// ``ResponderService/model``.
+  case model
+
+  /// The service it opens.
+  public var service: ResponderService {
+    switch self {
+    case .model: .model
+    }
+  }
+}
+
 /// The body of a `session-hello`: the responder it is for and the initiator's fresh X-Wing public key, Ki.
 public struct SessionHelloBody: Codable, Equatable, Sendable {
   public var responder: String
@@ -136,7 +150,9 @@ public enum SessionRejection: Error, Equatable, Sendable {
   /// the coordinator.
   case responderNotRouting
   /// The accept's signer is not an active `node` holding the serving permission of the service the initiator opened,
-  /// `node.model.serve` for ``ResponderService/model``, in the initiator's roster.
+  /// `node.model.serve` for ``ResponderService/model``, in the initiator's roster. An initiator also refuses to open
+  /// a routed service with a responder whose roster id is `coordinator`, before signing a hello: that hello's audience
+  /// would be the coordinator's own.
   case responderNotServing
   /// The finish is signed by someone other than the hello's signer.
   case initiatorMismatch
