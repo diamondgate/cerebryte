@@ -911,13 +911,15 @@ private func paced(_ elapsed: Duration) -> Int {
 /// first look after the allowance and those bytes, at the rate, have passed. Its kernel acknowledged no more than it
 /// received, which it holds unread as it is closed, so that is a bound; it is given 2 s more for the listener's loop.
 /// Counted as the listener's kernel took them, the bytes queued in the listener's socket would keep it open longer:
-/// about 350 KB more on macOS, 5 s at this rate, and 2.5 MB more on Linux.
+/// about 350 KB more on macOS, 5 s at this rate, and 2.5 MB more on Linux. Its receive buffer is set to 256 KiB,
+/// which stops macOS growing it toward 4 MiB, and the answer is 16 MiB, so that the buffers of both kernels cannot
+/// take all of it, which would end the wait unclosed.
 @Test(.timeLimit(.minutes(1))) func aClientThatStopsReadingIsClosedOnceWhatItsKernelAcknowledgedFallsShort()
   async throws
 {
   let closings = Closings(allowance: 1, rate: 64 << 10, cap: 60)
-  try await servingLarge(closings) { port in
-    let connection = try RawConnection(port: port)
+  try await servingLarge(closings, size: 16 << 20) { port in
+    let connection = try RawConnection(port: port, receiveBufferBytes: 256 << 10)
     #expect(try await connection.write("GET /large HTTP/1.1\r\nHost: localhost\r\n\r\n"))
     let requested = ContinuousClock.now
     try await eventually(timeout: .seconds(50)) {
