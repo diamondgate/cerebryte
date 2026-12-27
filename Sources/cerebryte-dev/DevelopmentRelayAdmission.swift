@@ -19,8 +19,9 @@ extension DevelopmentFleet {
   /// ``relayAdmissionPath(fleetDirectory:rosterVersion:issuedAt:)``.
   /// The roster must verify under the fleet's development trust, as a node verifies it: as the successor of the
   /// roster before it in `fleetDirectory`, every one of them signed by the development key. Holds the enrollment lock,
-  /// as every command that reads the newest roster does. Never replaces a file, and refuses, whatever `output` says,
-  /// when the default file for this roster and second exists: a second record of them is `admission_conflict`.
+  /// as every command that reads the newest roster does. Never replaces a file. A record written to `output` is
+  /// written to the default file too, which refuses every other record of this roster and second, wherever it goes:
+  /// a second record of them is `admission_conflict`.
   static func signRelayAdmissionFile(
     fleetDirectory: String, roster rosterPath: String?, output: String?, lifetime: Int64, at now: Int64
   ) throws -> SignedRelayAdmission {
@@ -30,11 +31,18 @@ extension DevelopmentFleet {
       let object = try signRelayAdmission(of: roster, key: key, lifetime: lifetime, at: now)
       let ownPath = relayAdmissionPath(
         fleetDirectory: fleetDirectory, rosterVersion: roster.version, issuedAt: now)
-      // A record of this roster signed this second already, wherever this one goes, makes this one
-      // admission_conflict.
+      // A record of this roster signed this second already, wherever it went, makes this one admission_conflict.
       guard try !exists(ownPath) else { throw DevelopmentFleetError.relayAdmissionSignedThisSecond(ownPath) }
+      try writeNew(object, to: ownPath)
       let path = output ?? ownPath
-      try writeNew(object, to: path)
+      if path != ownPath {
+        do {
+          try writeNew(object, to: path)
+        } catch {
+          unlink(ownPath)
+          throw error
+        }
+      }
       return SignedRelayAdmission(
         path: path, object: object, rosterVersion: roster.version,
         identities: RelayAdmission.projection(of: roster, at: now).identities.count, lifetime: lifetime)

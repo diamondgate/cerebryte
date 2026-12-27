@@ -19,8 +19,9 @@ struct RelayCommand: ParsableCommand {
           (no_relay). It is of the newest signed roster in the fleet directory unless --roster names another, \
           which must verify there under the fleet's development trust, as the successor of the roster before it. \
           Writes relay-admission-<version>-<issued at>.cbo in the fleet directory unless --output names another \
-          file, and never replaces a file. Refuses while that file exists, even with --output: another record of \
-          the same roster signed in the same second is admission_conflict. Publish it after its roster with PUT \
+          file, and then there as well, and never replaces a file. Refuses while that file exists, with --output \
+          or without: another record of the same roster signed in the same second is admission_conflict. Publish \
+          it after its roster with PUT \
           /relay/admission, or use --send. A record not published is named with what to do: send the same file \
           again after a refusal of the moment, or sign a new one after one it would meet again. Every command \
           that writes a roster naming a relay signs one with it.
@@ -31,7 +32,7 @@ struct RelayCommand: ParsableCommand {
       @Option(help: "The signed roster the record is of. Default: the newest in the fleet directory.")
       var roster: String?
 
-      @Option(help: "Where to write the signed record. Never replaced.")
+      @Option(help: "Where else to write the signed record, besides the fleet directory. Never replaced.")
       var output: String?
 
       @Option(help: "How long the record is valid, in seconds: 1 to \(RelayAdmission.maximumLifetime).")

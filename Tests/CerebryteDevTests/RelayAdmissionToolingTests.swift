@@ -132,6 +132,29 @@ private struct RelayFleet {
   #expect(!FileManager.default.fileExists(atPath: fleet.root.file("elsewhere.cbo")))
 }
 
+/// However the records of one second are written, to the fleet directory or to `--output`, only the first is signed:
+/// a record written to `--output` leaves its copy in the default file, which refuses the rest.
+@Test(.timeLimit(.minutes(1))) func onlyOneRecordOfARosterIsSignedInASecond() throws {
+  for (first, second) in [
+    ("elsewhere-1.cbo", nil), (nil, "elsewhere-1.cbo"), ("elsewhere-1.cbo", "elsewhere-2.cbo"),
+  ] as [(String?, String?)] {
+    let fleet = try RelayFleet()
+    let ownPath = fleet.file("relay-admission-2-\(Fleet.start + 1).cbo")
+    let signed = try DevelopmentFleet.signRelayAdmissionFile(
+      fleetDirectory: fleet.directory, roster: nil, output: first.map(fleet.root.file), lifetime: 3600,
+      at: Fleet.start + 1)
+    #expect(FileManager.default.contents(atPath: ownPath) == signed.object)
+    #expect(try fleet.read(signed.path) == signed.object)
+    #expect(throws: DevelopmentFleetError.relayAdmissionSignedThisSecond(ownPath)) {
+      try DevelopmentFleet.signRelayAdmissionFile(
+        fleetDirectory: fleet.directory, roster: nil, output: second.map(fleet.root.file), lifetime: 3600,
+        at: Fleet.start + 1)
+    }
+    if let second { #expect(!FileManager.default.fileExists(atPath: fleet.root.file(second))) }
+    #expect(FileManager.default.contents(atPath: ownPath) == signed.object)
+  }
+}
+
 /// A roster that names no relay gives a record no audience: refused, `no_relay`, and nothing is written.
 @Test(.timeLimit(.minutes(1))) func aRosterNamingNoRelayIsRefused() throws {
   let fleet = try RelayFleet(namingARelay: false)
