@@ -13,6 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # How the macOS shard runs its tests, without `swift test`: the parts the workflow and its mirror share.
 HELPER_RUN = (
     "-print-target-info",
+    '["target"]["unversionedTriple"]',
     "libexec/swift/pm/swiftpm-testing-helper",
     "xcrun --sdk macosx --show-sdk-platform-path",
     "--testing-library swift-testing --filter \"$filter\"",

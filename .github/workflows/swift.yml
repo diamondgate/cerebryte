@@ -216,7 +216,7 @@ jobs:
           exit 1
       - name: Check the products
         run: |
-          if [ ! -x .build/arm64-apple-macosx/debug/cerebrytePackageTests.xctest/Contents/MacOS/cerebrytePackageTests ]; then
+          if [ ! -x .build/debug/cerebrytePackageTests.xctest/Contents/MacOS/cerebrytePackageTests ]; then
             echo "::error::the products artifact has no test bundle cerebrytePackageTests.xctest"
             exit 1
           fi
@@ -256,15 +256,20 @@ jobs:
           python3 scripts/test_shard.py --total "$SHARD_TOTAL" --check "$list"
           filter=$(python3 scripts/test_shard.py --total "$SHARD_TOTAL" --index "$shard" "$list")
           expected=$(python3 scripts/test_shard.py --total "$SHARD_TOTAL" --members "$shard" "$list" | wc -l | tr -d ' ')
-          usr=$(swift -print-target-info | python3 -c 'import json, os, sys; print(os.path.dirname(os.path.dirname(json.load(sys.stdin)["paths"]["runtimeResourcePath"])))')
+          target_info=$(swift -print-target-info)
+          usr=$(python3 -c 'import json, os, sys; print(os.path.dirname(os.path.dirname(json.load(sys.stdin)["paths"]["runtimeResourcePath"])))' <<<"$target_info")
+          triple=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["target"]["unversionedTriple"])' <<<"$target_info")
           helper="$usr/libexec/swift/pm/swiftpm-testing-helper"
           if [ ! -x "$helper" ]; then
             echo "::error::the toolchain has no testing helper at $helper"
             exit 1
           fi
           platform=$(xcrun --sdk macosx --show-sdk-platform-path)
-          bundle="$PWD/.build/arm64-apple-macosx/debug/cerebrytePackageTests.xctest/Contents/MacOS/cerebrytePackageTests"
+          bundle="$PWD/.build/$triple/debug/cerebrytePackageTests.xctest/Contents/MacOS/cerebrytePackageTests"
           SECONDS=0
+          # The helper exits non-zero when a test fails or the process crashes, so pipefail fails the step. Only
+          # the exit code catches a failed #expect: the run still prints its full count. The count check catches
+          # tests that did not run, including a crash, which prints no count.
           NO_COLOR=1 \
             DYLD_FRAMEWORK_PATH="$platform/Developer/Library/Frameworks:$platform/Developer/Library/PrivateFrameworks" \
             DYLD_LIBRARY_PATH="$usr/lib/swift/macosx/testing:$platform/Developer/usr/lib" \

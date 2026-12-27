@@ -133,7 +133,7 @@ check() {
 }
 
 macos_test() {
-  local shard="" index total list filter expected ran usr testing_helper platform bundle
+  local shard="" index total list filter expected ran target_info usr triple testing_helper platform bundle
   while [[ $# -gt 0 ]]; do
     case $1 in
       --shard)
@@ -166,11 +166,13 @@ macos_test() {
   filter="$(python3 scripts/test_shard.py --total "$total" --index "$index" "$list")"
   expected="$(python3 scripts/test_shard.py --total "$total" --members "$index" "$list" | wc -l | tr -d ' ')"
   # As the shard job does: the test bundle through the toolchain's testing helper, not `swift test`.
-  usr="$(ci_swift -print-target-info | python3 -c 'import json, os, sys; print(os.path.dirname(os.path.dirname(json.load(sys.stdin)["paths"]["runtimeResourcePath"])))')"
+  target_info="$(ci_swift -print-target-info)"
+  usr="$(python3 -c 'import json, os, sys; print(os.path.dirname(os.path.dirname(json.load(sys.stdin)["paths"]["runtimeResourcePath"])))' <<<"$target_info")"
+  triple="$(python3 -c 'import json, sys; print(json.load(sys.stdin)["target"]["unversionedTriple"])' <<<"$target_info")"
   testing_helper="$usr/libexec/swift/pm/swiftpm-testing-helper"
   [[ -x $testing_helper ]] || fail "the toolchain has no testing helper at $testing_helper"
   platform="$(xcrun --sdk macosx --show-sdk-platform-path)"
-  bundle="$(ci_swift build --scratch-path "$scratch" --show-bin-path)/cerebrytePackageTests.xctest/Contents/MacOS/cerebrytePackageTests"
+  bundle="$PWD/$scratch/$triple/debug/cerebrytePackageTests.xctest/Contents/MacOS/cerebrytePackageTests"
   [[ -x $bundle ]] || fail "there is no test bundle at $bundle"
   SECONDS=0
   NO_COLOR=1 \
