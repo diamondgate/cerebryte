@@ -113,6 +113,7 @@ The coordinator keeps every tuning it applied and a policy event for every chang
 | `metrics_scrape_write_stall_seconds` | 30 | 1 to 60 | The scrape listener's `write_stall_seconds`: the allowance of its rate on answers ([Connection limits](#connection-limits)). |
 | `metrics_scrape_write_min_bytes_per_second` | 16 384 | 2 048 to 1 048 576 | The scrape listener's `write_min_bytes_per_second`. |
 | `metrics_scrape_write_wait_max_seconds` | 300 | 30 to 3 600 | The scrape listener's `write_wait_max_seconds`. With `--metrics-listen`, `serve` refuses to start when a 4 MiB answer at `metrics_scrape_write_min_bytes_per_second`, plus `metrics_scrape_write_stall_seconds`, would take longer. |
+| `listener_address_check_interval_seconds` | 10 | 1 to 300 | Seconds between two checks that an interface that is up still holds the address the API's listener is bound to beyond loopback ([A listener's address](#a-listeners-address)). |
 | `clock_reset_refusal_log_window_seconds` | 60 | 1 to 3 600 | Log `clock_reset_refused` at most once within this long for each reason, measured on the monotonic clock ([Time sync](#time-sync)). |
 | `clock_offset_window` | 8 | 1 to 32 | Estimate each node's clock offset from the narrowest of its latest this many heartbeat exchanges ([time.md](spec/time.md#measurement)). A wider window rides out more slow exchanges in a row, and follows a change in the offset more slowly. |
 | `clock_offset_restart_floor_milliseconds` | 5 | 1 to 1 000 | Start a node's clock offset estimate again for a step once an exchange's bounds are this far from the estimate's, plus the drift below ([time.md](spec/time.md#measurement)). It covers the times' resolution and the drift during the exchanges themselves. A higher floor starts the estimate again less often, and leaves a step under it unseen: the estimate may then miss the offset by up to the floor and the drift, plus an exchange's width, beyond its bound, until the window moves past it. |
@@ -141,6 +142,20 @@ What the API answers does not depend on where it listens. Sessions are required 
 Check `scope` after every start. A `direct` one means the API is reachable from beyond the Mac, and the firewall must let in only what you meant ([Deployment](deployment.md#harden-the-mac)).
 
 `--metrics-listen <address:port>` starts the scrape listener beside the API's, on a loopback address only, written `127.0.0.1:9464` or `[::1]:9464`; anything else is refused before anything starts, as is the API's own address and port. Only an address configured on the Mac binds: on macOS that is `127.0.0.1` alone of 127.0.0.0/8, so another address in it passes the check and fails at start. It is off unless given. The four scrape settings apply only with it.
+
+### A listener's address
+
+A listener bound to one address stays open when its Mac stops holding that address (a DHCP lease change, a temporary IPv6 address expiring, an interface going down), and then receives nothing. So from its start, and every `listener_address_check_interval_seconds` after it, the coordinator checks that an interface that is up still holds the address the API's listener is bound to, from `--host`. A loopback address, in 127.0.0.0/8 or `::1`, cannot be lost and is not checked, so neither is the scrape listener's, which is always loopback; a wildcard address is not one address and is not checked either (`serve` takes none), nor is anything that is not an address literal, such as a name or an address with a zone id (`serve` takes none as `--host`). At its start the coordinator logs `listener_address_not_checked` once for each listener it does not check. The check only reports: it changes nothing about what a listener serves, and stops nothing. `listener_address_held{listener}` is 1 while the address is held and 0 while it is not.
+
+| Token | Level | Metadata |
+|---|---|---|
+| `listener_address_lost` | warning (alert) | `listener` (`api`), `address`; the listener's address stopped being held. Raised once per loss, not again while it stays lost, and counted in `listener_address_lost_total{listener}` |
+| `listener_address_returned` | info | `listener`, `address`, `lost_seconds` (from the check that found it lost to the one that found it held again) |
+| `listener_address_check_failed` | warning | none; the Mac's interfaces could not be read, so `listener_address_held` and what is known of each address stay as they were. Logged at the first failed check, not again while they keep failing; every one is counted in `listener_address_check_failures_total` |
+| `listener_address_check_recovered` | info | `failed_checks`, `failed_seconds`; the interfaces could be read again, after that many failed checks over that long |
+| `listener_address_not_checked` | info | `listener` (`api` or `scrape`), `address`, `reason` (`loopback`, `unspecified` for a wildcard, or `not_an_address`); the listener's address is not checked. Logged once for each such listener, at start |
+
+On `listener_address_lost`, give the Mac the address back, or restart the coordinator with `--host` set to an address it keeps ([Deployment](deployment.md#the-coordinators-address)) and give workers and operator devices the new one. Once the address is back, check that `listener_address_held` is 1; if remote clients still cannot connect, restart the coordinator. An address gone and back between two checks is not seen.
 
 ### Connection limits
 
@@ -732,6 +747,9 @@ The coordinator keeps its metrics in one registry, made at start and shared by t
 | `listener_idle_closed_total` | `listener` | connections the listener closed because they had been idle for `connection_idle_seconds`, `api` ([Connection limits](#connection-limits)) |
 | `listener_peer_limit_refused_total` | `listener` | connections the listener closed unserved because their peer address already held `connections_per_peer_max`, `api` ([Connection limits](#connection-limits)) |
 | `listener_accept_errors_total` | `listener`, `kind` | errors the listener met as it accepted a connection, `api` or `scrape`: `recoverable`, on which it stays open, or `closing`, which close it and stop the process ([Accept errors](#accept-errors)) |
+| `listener_address_held` | `listener` | 1 while an interface that is up holds the listener's address, 0 while none does; set from the start ([A listener's address](#a-listeners-address)) |
+| `listener_address_lost_total` | `listener` | times the listener's address stopped being held |
+| `listener_address_check_failures_total` | none | checks of the listeners' addresses that could not read the Mac's interfaces |
 | `rate_limit_refusals_total` | `scope` | requests and hellos refused over their identity's budget, `request` or `handshake` ([Rate limits](#rate-limits)) |
 | `verification_busy_total` | `operation` | hellos, the enrollment operations the authority signs, and outside a session directory reads and roster, roster checkpoint, clock reset and relay admission publications, refused `verification_busy`, as more checks of unauthenticated signatures ran than `verifications_max` allows, by operation ([Rate limits](#rate-limits)) |
 | `session_required_total` | `operation` | reads and signed requests refused `session_required` outside a session, by operation ([Sessions](#sessions)); a worker of an older release counts here ([Going back to an older engine](#going-back-to-an-older-engine)) |
@@ -761,7 +779,7 @@ Until the alert webhook exists, every alert of the coordinator goes through one 
 | `clock_unmeasured_nodes` | `nodes`, `fix` | an alive node has been left `unmeasured` for longer than `clock_offset_unmeasured_after_seconds`, so it is offered no work ([Clock offset limits](#clock-offset-limits)); raised once while any node is, and again only after none has been; checked at each move of a standing and at each sweep |
 | `node_liveness_credited` | `node_id`, `silent_seconds`, `lost_after_seconds`, `fix` | a node has been silent for longer than `node_lost_after_seconds` since its last heartbeat taken, and is not lost only because refused heartbeats, on either basis, were counted toward its liveness ([Nodes alive on credits](#nodes-alive-on-credits)); once per node until a heartbeat is taken from it or it is lost, logged then as `node_liveness_credited_cleared`; checked at each sweep |
 
-The roster, sealing, session and enrollment alerts are in their own sections below.
+The listener address, roster, sealing, session and enrollment alerts are in their own sections.
 
 The three scheduling alerts were logged as prose messages (for example `a node reported a result for an attempt it was never told to start`, and one for each cause of a moved setting, now the `reason` metadata); they are now these tokens, so a log rule keyed on the old text must change to the token.
 
