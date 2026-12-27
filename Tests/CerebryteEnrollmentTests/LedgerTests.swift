@@ -1,4 +1,5 @@
 import CerebryteTestSupport
+import Crypto
 import Foundation
 import Testing
 
@@ -10,11 +11,12 @@ import Testing
 extension AuthorityHarness {
   /// An authority over the same fleet and signer, given `ledger`: as the next process would start from storage.
   func reloaded(
-    _ ledger: EnrollmentLedger, maximumResponseCount: Int = EnrollmentResponse.maximumCount
-  ) throws -> EnrollmentAuthority {
+    _ ledger: EnrollmentLedger, maximumResponseCount: Int = EnrollmentResponse.maximumCount,
+    maximumRefusals: Int = EnrollmentAuthority.defaultMaximumRefusals
+  ) throws(EnrollmentAuthorityError) -> EnrollmentAuthority {
     try EnrollmentAuthority(
       trust: fleet.fleetTrust, signer: Self.signer(fleet), clock: fleet.clock, ledger: ledger,
-      maximumResponseCount: maximumResponseCount)
+      maximumResponseCount: maximumResponseCount, maximumRefusals: maximumRefusals)
   }
 }
 
@@ -210,18 +212,165 @@ extension AuthorityHarness {
   #expect(harness.approving(pending, typed: wrong).refusal == .fingerprintAttemptsExhausted)
 }
 
-/// The stored ledger names its format version, and a ledger of another version or none is not loaded.
+/// The stored ledger names its format version, and a ledger of another version or none is not loaded. One of
+/// version 1, stored before refusals were kept, is loaded as keeping none, and stored again as version 2; one of
+/// version 1 that lists refusals, or of version 2 that lists none, is not loaded.
 @Test(.timeLimit(.minutes(1))) func aStoredLedgerNamesItsVersion() throws {
   var harness = try AuthorityHarness()
   _ = try harness.issue()
+  _ = harness.receiving(Data("garbage".utf8))
   let stored = try JSONEncoder().encode(harness.authority.ledger)
   let object = try #require(try JSONSerialization.jsonObject(with: stored) as? [String: Any])
-  #expect(object["version"] as? Int == 1)
+  #expect(object["version"] as? Int == 2)
+  #expect((object["refusals"] as? [Any])?.count == 1)
   #expect(try JSONDecoder().decode(EnrollmentLedger.self, from: stored) == harness.authority.ledger)
-  for version: Any? in [2, 0, "1", nil] {
+  for version: Any? in [1, 3, 0, "2", nil] {
     var changed = object
     changed["version"] = version
     let data = try JSONSerialization.data(withJSONObject: changed)
     #expect(throws: DecodingError.self) { try JSONDecoder().decode(EnrollmentLedger.self, from: data) }
+  }
+  var unlisted = object
+  unlisted["refusals"] = nil
+  let withoutRefusals = try JSONSerialization.data(withJSONObject: unlisted)
+  #expect(throws: DecodingError.self) {
+    try JSONDecoder().decode(EnrollmentLedger.self, from: withoutRefusals)
+  }
+
+  unlisted["version"] = 1
+  let earlier = try JSONDecoder().decode(
+    EnrollmentLedger.self, from: JSONSerialization.data(withJSONObject: unlisted))
+  let ledger = harness.authority.ledger
+  #expect(earlier.tokens == ledger.tokens && earlier.requests == ledger.requests && earlier.refusals.isEmpty)
+  let storedAgain = try #require(
+    try JSONSerialization.jsonObject(with: JSONEncoder().encode(earlier)) as? [String: Any])
+  #expect(storedAgain["version"] as? Int == 2 && (storedAgain["refusals"] as? [Any])?.isEmpty == true)
+}
+
+/// A stored refusal names exactly one of a request id and the SHA-256 of an envelope, and the last second it is kept.
+@Test(.timeLimit(.minutes(1))) func aStoredRefusalNamesOneRequest() throws {
+  let requestID = UUID().uuidString
+  let hash = Data(repeating: 7, count: 32).base64EncodedString()
+  func ledger(_ refusal: [String: Any]) throws -> Data {
+    try JSONSerialization.data(withJSONObject: [
+      "version": 2, "tokens": [Any](), "requests": [Any](), "refusals": [refusal],
+    ])
+  }
+  let valid: [[String: Any]] = [
+    ["request_id": requestID, "expires_at": 5], ["envelope_hash": hash, "expires_at": 5],
+  ]
+  for refusal in valid {
+    #expect(try JSONDecoder().decode(EnrollmentLedger.self, from: ledger(refusal)).refusals.count == 1)
+  }
+  let invalid: [[String: Any]] = [
+    ["request_id": requestID, "envelope_hash": hash, "expires_at": 5], ["expires_at": 5],
+    ["request_id": requestID], ["envelope_hash": Data(count: 31).base64EncodedString(), "expires_at": 5],
+    ["request_id": "not a uuid", "expires_at": 5],
+  ]
+  for refusal in invalid {
+    let data = try ledger(refusal)
+    #expect(throws: DecodingError.self) { try JSONDecoder().decode(EnrollmentLedger.self, from: data) }
+  }
+}
+
+// MARK: - Refusals
+
+/// A refused request is kept by its request id until its token would have expired, and is known as refused when it
+/// is offered again, however often it is refused again; a request never refused is not.
+@Test(.timeLimit(.minutes(1))) func aRefusedRequestIsKeptByItsRequestID() throws {
+  var harness = try AuthorityHarness()
+  let bundle = try harness.issue()
+  let tokenExpiry = try #require(harness.authority.ledger.tokens.first?.expiresAt)
+  let mistyped = try harness.device(bundle, id: "mac-10", replyKey: PrekeyPrivateKey())
+  #expect(!harness.authority.hasRefused(mistyped.envelope.encoded))
+  for _ in 0..<2 {
+    #expect(harness.receiving(mistyped).refusal == .request(.box(.unsealFailed)))
+  }
+  #expect(
+    harness.authority.ledger.refusals == [.init(key: .request(mistyped.requestID), expiresAt: tokenExpiry)])
+  #expect(harness.authority.hasRefused(mistyped.envelope.encoded))
+  let corrected = try harness.device(bundle, replyKey: PrekeyPrivateKey())
+  #expect(!harness.authority.hasRefused(corrected.envelope.encoded))
+}
+
+/// An envelope that does not parse is kept by its SHA-256, and a request under a token the ledger does not hold by
+/// its request id, each for the longest lifetime a token has.
+@Test(.timeLimit(.minutes(1))) func aRefusalWithNoTokenIsKeptForATokensLifetime() throws {
+  var harness = try AuthorityHarness()
+  let unknown = try harness.device(harness.issue(), replyKey: PrekeyPrivateKey())
+  harness.authority = try harness.reloaded(EnrollmentLedger())
+  let garbage = Data("garbage".utf8)
+  #expect(harness.receiving(garbage).refusal == .request(.invalidRequest))
+  #expect(harness.receiving(unknown).refusal == .noOpenToken)
+  let keptUntil = harness.fleet.clock.unixSeconds + EnrollmentToken.lifetime
+  #expect(
+    harness.authority.ledger.refusals == [
+      .init(key: .envelope(Data(SHA256.hash(data: garbage))), expiresAt: keptUntil),
+      .init(key: .request(unknown.requestID), expiresAt: keptUntil),
+    ])
+  #expect(harness.authority.hasRefused(garbage) && harness.authority.hasRefused(unknown.envelope.encoded))
+  #expect(!harness.authority.hasRefused(Data("garbagf".utf8)))
+}
+
+/// A sweep keeps a refusal through its last second and drops it the second after: one under a token with the token.
+@Test(.timeLimit(.minutes(1))) func aSweepDropsARefusalOnceItExpires() throws {
+  var harness = try AuthorityHarness()
+  let mistyped = try harness.device(harness.issue(), id: "mac-10", replyKey: PrekeyPrivateKey())
+  _ = harness.receiving(mistyped)
+  harness.fleet.clock.advance(by: TimeInterval(EnrollmentToken.lifetime))
+  let garbage = Data("garbage".utf8)
+  _ = harness.receiving(garbage)
+  #expect(harness.authority.sweep() == 0)
+  harness.fleet.clock.advance(by: 1)
+  #expect(harness.authority.sweep() == 2)
+  #expect(!harness.authority.hasRefused(mistyped.envelope.encoded) && harness.authority.hasRefused(garbage))
+  harness.fleet.clock.advance(by: TimeInterval(EnrollmentToken.lifetime) - 1)
+  #expect(harness.authority.sweep() == 0)
+  harness.fleet.clock.advance(by: 1)
+  #expect(harness.authority.sweep() == 1)
+  #expect(harness.authority.ledger.refusals.isEmpty)
+}
+
+/// The ledger keeps at most the authority's maximum of refusals. Past it the oldest are dropped, and counted; a
+/// ledger stored under a higher maximum is cut to the lower one at its next refusal.
+@Test(.timeLimit(.minutes(1))) func refusalsPastTheMaximumDropTheOldest() throws {
+  var harness = try AuthorityHarness()
+  let maximum = EnrollmentAuthority.maximumRefusalsRange.lowerBound
+  let higher = maximum + 4
+  harness.authority = try harness.reloaded(EnrollmentLedger(), maximumRefusals: higher)
+  let envelopes = (0...higher + 1).map { Data("garbage \($0)".utf8) }
+  for envelope in envelopes.dropLast() { _ = harness.receiving(envelope) }
+  #expect(harness.authority.ledger.refusals.count == higher)
+  #expect(harness.authority.refusalsDropped == 1)
+  #expect(!harness.authority.hasRefused(envelopes[0]))
+  #expect(envelopes.dropFirst().dropLast().allSatisfy(harness.authority.hasRefused))
+
+  harness.authority = try harness.reloaded(harness.authority.ledger, maximumRefusals: maximum)
+  #expect(harness.authority.refusalsDropped == 0)
+  _ = harness.receiving(envelopes[higher + 1])
+  #expect(harness.authority.ledger.refusals.count == maximum)
+  #expect(harness.authority.refusalsDropped == higher + 1 - maximum)
+  #expect(envelopes.suffix(maximum).allSatisfy(harness.authority.hasRefused))
+  #expect(!envelopes.dropLast(maximum).contains(where: harness.authority.hasRefused))
+}
+
+/// An authority keeps from 16 to 16,384 refusals, 1,024 unless told otherwise.
+@Test(.timeLimit(.minutes(1))) func theMaximumOfRefusalsIsBounded() throws {
+  let harness = try AuthorityHarness()
+  let range = EnrollmentAuthority.maximumRefusalsRange
+  #expect(range == 16...16_384 && EnrollmentAuthority.defaultMaximumRefusals == 1_024)
+  for maximum in [range.lowerBound - 1, range.upperBound + 1, 0, -1] {
+    #expect(throws: EnrollmentAuthorityError.invalidMaximumRefusals) {
+      try harness.reloaded(EnrollmentLedger(), maximumRefusals: maximum)
+    }
+  }
+  for maximum in [range.lowerBound, range.upperBound] {
+    _ = try harness.reloaded(EnrollmentLedger(), maximumRefusals: maximum)
+  }
+  #expect(throws: EnrollmentAuthorityError.invalidMaximumRefusals) {
+    try EnrollmentAuthority(
+      trust: harness.fleet.fleetTrust, signer: AuthorityHarness.signer(harness.fleet),
+      clock: harness.fleet.clock,
+      maximumRefusals: range.upperBound + 1)
   }
 }

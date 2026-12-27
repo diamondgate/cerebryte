@@ -55,11 +55,18 @@ private struct Authority {
     try JSONSerialization.data(withJSONObject: ["requests": envelopes.map { $0.base64EncodedString() }])
   }
 
-  func receive(_ envelopes: [Data]) throws -> (
-    refused: [DevelopmentFleet.RefusedRequest], pending: [PendingApproval]
-  ) {
+  func receive(
+    _ envelopes: [Data], maximumRefusals: Int = EnrollmentAuthority.defaultMaximumRefusals
+  ) throws -> (refused: [DevelopmentFleet.RefusedRequest], droppedRefusals: Int, pending: [PendingApproval]) {
     try DevelopmentFleet.receiveRequests(
-      fleetDirectory: fleetDirectory, answer: try Self.answer(envelopes), clock: clock)
+      fleetDirectory: fleetDirectory, answer: try Self.answer(envelopes), maximumRefusals: maximumRefusals,
+      clock: clock)
+  }
+
+  /// How many refusals the stored ledger keeps.
+  func storedRefusals() throws -> Int {
+    let ledger = try JSONSerialization.jsonObject(with: read(file(DevelopmentFleet.ledgerFileName)))
+    return try #require((ledger as? [String: Any])?["refusals"] as? [Any]).count
   }
 
   func approve(_ pending: PendingEnrollment, typing typed: String? = nil) throws -> DevelopmentFleet.Approved
@@ -219,6 +226,54 @@ private func granted(_ arguments: [String]) throws -> EnrollmentGrant {
   #expect(throws: DevelopmentFleetError.malformedPendingReply) {
     try DevelopmentFleet.receiveRequests(
       fleetDirectory: fleet.fleetDirectory, answer: Data(#"{"requests":[1]}"#.utf8), clock: fleet.clock)
+  }
+}
+
+/// A refused request is refused once: two `pending --send` runs offered the same refused requests, one made for a
+/// mistyped id and one that does not parse, record and show one refusal for each. The ledger stored after their
+/// token's lifetime keeps neither.
+@Test(.timeLimit(.minutes(1))) func aRefusedRequestIsRefusedAndRecordedOnce() throws {
+  let fleet = try Authority()
+  let mistyped = try fleet.device(try fleet.issue(), id: "mac-2")
+  let offered = [mistyped.pending.envelope.encoded, Data("garbage".utf8)]
+  let first = try fleet.receive(offered)
+  #expect(first.refused.map(\.requestID) == [mistyped.pending.requestID, nil])
+  #expect(first.refused.first?.reason == "payload_unseal_failed" && first.droppedRefusals == 0)
+  let second = try fleet.receive(offered)
+  #expect(second.refused.isEmpty && second.pending.isEmpty && second.droppedRefusals == 0)
+  let refusals = try fleet.recordLines().filter { $0["event"] == "request_refused" }
+  #expect(refusals.map { $0["request_id"] } == [mistyped.pending.requestID.uuidString.lowercased(), "none"])
+  #expect(try fleet.storedRefusals() == 2)
+
+  fleet.clock.advance(by: TimeInterval(EnrollmentToken.lifetime) + 1)
+  _ = try fleet.issue("mac-3")
+  #expect(try fleet.storedRefusals() == 0)
+}
+
+/// Past the maximum, the oldest refusals are dropped from the ledger, and the record says how many, once a run.
+@Test(.timeLimit(.minutes(1))) func refusalsPastTheMaximumAreDroppedAndRecorded() throws {
+  let fleet = try Authority()
+  let maximum = EnrollmentAuthority.maximumRefusalsRange.lowerBound
+  let offered = (0...maximum + 1).map { Data("garbage \($0)".utf8) }
+  let received = try fleet.receive(offered, maximumRefusals: maximum)
+  #expect(received.refused.count == maximum + 2 && received.droppedRefusals == 2)
+  #expect(try fleet.storedRefusals() == maximum)
+  let dropped = try fleet.recordLines().filter { $0["event"] == "refusals_dropped" }
+  #expect(dropped.map { [$0["count"], $0["maximum"]] } == [["2", "\(maximum)"]])
+  #expect(try fleet.receive(Array(offered.suffix(maximum)), maximumRefusals: maximum).refused.isEmpty)
+  #expect(try fleet.recordLines().filter { $0["event"] == "refusals_dropped" }.count == 1)
+}
+
+/// `enrollment pending` keeps at most `--refusals-max` refusals, from 16 to 16,384, and 1,024 by default.
+@Test(.timeLimit(.minutes(1))) func pendingTakesTheMaximumOfRefusals() throws {
+  let fleet = ["--dir", "/fleet"]
+  let standard = try EnrollmentCommand.Pending.parse(fleet)
+  #expect(standard.refusalsMax == EnrollmentAuthority.defaultMaximumRefusals)
+  #expect(try EnrollmentCommand.Pending.parse(fleet + ["--refusals-max", "16384"]).refusalsMax == 16_384)
+  for value in ["15", "16385"] {
+    #expect(throws: (any Error).self) {
+      try EnrollmentCommand.Pending.parse(fleet + ["--refusals-max", value])
+    }
   }
 }
 
@@ -398,7 +453,7 @@ private struct AnotherRun {
 }
 
 /// One ledger has one writer: a second command waits for none and changes nothing. A ledger another version wrote,
-/// or one others may read, is refused.
+/// or one others may read, is refused; one stored before refusals were kept is taken up.
 @Test(.timeLimit(.minutes(1))) func theLedgerHasOneWriterAndIsOwnerOnly() throws {
   let fleet = try Authority()
   _ = try fleet.issue()
@@ -414,9 +469,18 @@ private struct AnotherRun {
   #expect(throws: StorageError.self) { try fleet.issue("mac-3") }
   #expect(chmod(ledger, 0o600) == 0)
   let otherVersion = String(decoding: stored, as: UTF8.self).replacingOccurrences(
-    of: #""version":1"#, with: #""version":2"#)
+    of: #""version":2"#, with: #""version":3"#)
   try Data(otherVersion.utf8).write(to: URL(fileURLWithPath: ledger))
   #expect(throws: DevelopmentFleetError.malformedLedger(ledger)) { try fleet.issue("mac-3") }
+
+  // A ledger stored before refusals were kept is taken up, and stored again in the current form.
+  let text = String(decoding: stored, as: UTF8.self)
+  #expect(text.contains(#""refusals":[],"#) && text.contains(#""version":2"#))
+  let earlier = text.replacingOccurrences(of: #""refusals":[],"#, with: "")
+    .replacingOccurrences(of: #""version":2"#, with: #""version":1"#)
+  try Data(earlier.utf8).write(to: URL(fileURLWithPath: ledger))
+  _ = try fleet.issue("mac-3")
+  #expect(try fleet.storedRefusals() == 0)
 }
 
 /// `--send` publishes with PUT where the operation is a PUT, a signed object either way.

@@ -168,12 +168,28 @@ struct EnrollmentCommand: ParsableCommand {
       abstract: "List the enrollment requests pending, with the words to compare.",
       discussion: """
         With --send, first asks the coordinator for the requests it holds (POST /enrollment/requests/pending) and \
-        takes them in. Each request shows the first six of its twelve words; the device shows all twelve. \
-        Approve only when they match, typing the last six the device shows.
+        takes them in. A request refused is refused once: the ledger keeps the refusal until the request's token \
+        expires, and later runs skip it. Each request shows the first six of its twelve words; the device shows \
+        all twelve. Approve only when they match, typing the last six the device shows.
         """)
 
     @OptionGroup var fleet: FleetDirectoryOption
     @OptionGroup var sending: SendOptions
+
+    @Option(
+      help: """
+        Refused requests the ledger keeps at most; past it, the oldest is dropped, and may be refused again. \
+        From \(EnrollmentAuthority.maximumRefusalsRange.lowerBound) to \
+        \(EnrollmentAuthority.maximumRefusalsRange.upperBound).
+        """)
+    var refusalsMax = EnrollmentAuthority.defaultMaximumRefusals
+
+    func validate() throws {
+      let range = EnrollmentAuthority.maximumRefusalsRange
+      guard range.contains(refusalsMax) else {
+        throw ValidationError("--refusals-max must be from \(range.lowerBound) to \(range.upperBound).")
+      }
+    }
 
     func run() async throws {
       let clock = UnguardedSystemClock()
@@ -183,8 +199,13 @@ struct EnrollmentCommand: ParsableCommand {
         let answer = try await publish(
           request, to: "/enrollment/requests/pending", at: coordinator, method: "POST")
         let received = try DevelopmentFleet.receiveRequests(
-          fleetDirectory: fleet.dir, answer: answer, clock: clock)
+          fleetDirectory: fleet.dir, answer: answer, maximumRefusals: refusalsMax, clock: clock)
         for refused in received.refused { printNote(Self.describe(refused)) }
+        if received.droppedRefusals > 0 {
+          printNote(
+            "Dropped \(received.droppedRefusals) of the oldest refusals from the ledger, past --refusals-max "
+              + "\(refusalsMax): a request among them may be refused again.")
+        }
         pending = received.pending
       } else {
         pending = try DevelopmentFleet.pendingApprovals(fleetDirectory: fleet.dir, clock: clock)

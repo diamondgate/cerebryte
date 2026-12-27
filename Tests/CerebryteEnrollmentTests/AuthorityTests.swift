@@ -847,7 +847,7 @@ struct AuthorityHarness {
     (.staleGrant, "stale_grant"), (.idReused, "id_reused"), (.chainNotHeld, "chain_not_held"),
     (.roster(.duplicateKey), "duplicate_key"),
     (.signingFailed, "signing_failed"), (.sealingFailed, "sealing_failed"),
-    (.responseTooLarge, "response_too_large"),
+    (.responseTooLarge, "response_too_large"), (.invalidMaximumRefusals, "invalid_maximum_refusals"),
   ]
   for (error, reason) in reasons { #expect(error.reason == reason) }
 }
