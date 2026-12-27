@@ -369,6 +369,10 @@ struct AuthorityHarness {
 func issuingRefusesAReservedID(id: String) throws {
   var harness = try AuthorityHarness()
   #expect(harness.issuing(AuthorityFixture.grant(id: id)).refusal == .reservedName)
+  // The grant must fit the roster first: a reserved id with a role the roster does not define is invalid_grant.
+  var unfit = AuthorityFixture.grant(id: id)
+  unfit.bindings = [RoleBinding(role: "admin", scope: nil, expires: nil)]
+  #expect(harness.issuing(unfit).refusal == .invalidGrant)
   #expect(harness.authority.ledger.tokens.isEmpty)
 }
 
