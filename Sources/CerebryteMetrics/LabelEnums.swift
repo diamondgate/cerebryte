@@ -293,6 +293,7 @@ public enum ObjectTypeLabel: String, MetricLabelEnum {
   case enrollmentPrekey = "enrollment-prekey"
   case enrollmentResponse = "enrollment-response"
   case enrollmentToken = "enrollment-token"
+  case gatewaySignIn = "gateway-sign-in"
   case heartbeat
   case jobCancel = "job-cancel"
   case jobClaim = "job-claim"

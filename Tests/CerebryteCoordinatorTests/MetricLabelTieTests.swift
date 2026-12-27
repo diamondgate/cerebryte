@@ -46,6 +46,7 @@ struct MetricLabelTieTests {
       "RosterCheckpointRejection": everyCheckpointRejection.map(\.reason),
       "RelayAdmissionRejection": everyRelayAdmissionRejection.map(\.reason),
       "RelayAdmissionLoad": [JobQueue.storedColumnsDisagree],
+      "GatewaySignInRejection": everyGatewaySignInRejection.map(\.reason),
       "PrekeyRejection": everyPrekeyRejection.map(\.reason),
       "ClockResetRejection": everyClockResetRejection.map(\.reason),
       "ClockResetRefusal": ClockResetRefusal.allCases.map(\.rawValue),
@@ -54,6 +55,9 @@ struct MetricLabelTieTests {
       "PayloadSealRejection": everyPayloadSealRejection.map(\.reason),
       "SessionRejection": everySessionRejection.map(\.reason),
       "ModelRequestRejection": everyModelRequestRejection.map(\.reason),
+      "LinkMessageOutcome": [LinkMessageError.unknownOrigin(requestID: 1).outcome].compactMap {
+        if case .refusedInAccept(_, _, let reason) = $0 { reason } else { nil }
+      },
     ]
     for (source, tokens) in sources {
       let unmapped = Set(tokens.filter { Reason(rawValue: $0).map { $0 == .other || $0 == .none } ?? true })
@@ -73,6 +77,7 @@ struct MetricLabelTieTests {
     #expect(Set(everyRosterRejection.map(caseName)).count == everyRosterRejection.count)
     #expect(Set(everyCheckpointRejection.map(caseName)).count == everyCheckpointRejection.count)
     #expect(Set(everyRelayAdmissionRejection.map(caseName)).count == everyRelayAdmissionRejection.count)
+    #expect(Set(everyGatewaySignInRejection.map(caseName)).count == everyGatewaySignInRejection.count)
     #expect(Set(everyPrekeyRejection.map(caseName)).count == everyPrekeyRejection.count)
     #expect(Set(everyClockResetRejection.map(caseName)).count == everyClockResetRejection.count)
     #expect(Set(everyAuthorityRejection.map(caseName)).count == everyAuthorityRejection.count)
