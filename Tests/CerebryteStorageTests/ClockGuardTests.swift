@@ -844,6 +844,45 @@ func aCaughtCreepTurnedBackIsNotCaughtAgain(settings: ClockGuardSettings, creep:
   #expect(try node.clockGuard.checkpoint().filter { $0.kind == .driftDetected }.map(\.seconds) == [7])
 }
 
+/// A bucket within a millisecond of the limit is not stored at it, though a write rounds the bucket up to the
+/// millisecond: a creep of 4.9996 s, under the 5 s limit, is stored as 4999 ms, and a restart at once, with nothing
+/// more adopted, starts `ok`.
+@Test(.timeLimit(.minutes(1))) func aBucketJustUnderTheLimitIsNotStoredAtIt() throws {
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  let boot = ManualBootClock()
+  do {
+    let node = try GuardedNode(in: directory, system: system, boot: boot)
+    node.pass(10)
+    node.step(seconds: 4.9996)
+    #expect(node.state == .ok)
+    #expect(try node.storedBucketMilliseconds() == 4_999)
+  }
+  let node = try GuardedNode(in: directory, system: system, boot: boot)
+  #expect(node.state == .ok)
+  #expect(try node.clockGuard.checkpoint().allSatisfy { $0.kind != .driftDetected })
+  #expect(try node.storedBucketMilliseconds() == 4_999)
+}
+
+/// A bucket stored at the limit, as a release before stored the level that caught a creep and as a write from the
+/// clocks read when the node fell behind can, is not caught at the next start on its own: the start keeps it just
+/// under the limit, and with nothing adopted starts `ok`.
+@Test(.timeLimit(.minutes(1))) func aBucketStoredAtTheLimitIsNotCaughtAtTheNextStartOnItsOwn() throws {
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  let boot = ManualBootClock()
+  do {
+    let node = try GuardedNode(in: directory, system: system, boot: boot)
+    node.pass(10)
+    _ = try node.clockGuard.flush()
+    try node.database.withConnection { try $0.run("UPDATE clock_mark SET drift_ms = 5000 WHERE slot = 1") }
+  }
+  let node = try GuardedNode(in: directory, system: system, boot: boot)
+  #expect(node.state == .ok)
+  #expect(try node.clockGuard.checkpoint().allSatisfy { $0.kind != .driftDetected })
+  #expect(try node.storedBucketMilliseconds() == 4_999)
+}
+
 /// The bucket is under the limit after every reading, whatever the clock does: what fills it to the limit is caught,
 /// not adopted, and so not kept. Creeps, a creep caught and turned back, steps undone in part and in full, and a
 /// restart within the boot, at the defaults and at the least limit.

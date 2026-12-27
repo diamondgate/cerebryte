@@ -215,6 +215,9 @@ struct ClockReckoning: Sendable {
   /// 0.24 µs apart, so a sum such as a step of exactly the limit and a 10 ms spread's uncertainty can round below
   /// the limit. Far less than any spread limit.
   static let roundingAllowance: TimeInterval = 1e-6
+  /// How far under the limit a bucket is kept that a write or a start would otherwise round to it: the millisecond
+  /// it is stored in.
+  static let bucketMargin: TimeInterval = 0.001
   /// The drift bucket: seconds the mark has run ahead of the monotonic clock, less what has drained.
   private(set) var drift: TimeInterval
   /// The latest guarded time read, which no later reading goes below. The mark is its whole second.
@@ -305,7 +308,11 @@ struct ClockReckoning: Sendable {
     let sinceWrite = Self.sinceWrite(of: stored, boot: reading.startBoot)
     let carried = TimeInterval(stored.writtenAt.driftMilliseconds) / 1000
     let rate = drainRate
-    let kept = sinceWrite.map { Self.drained(carried, by: rate * $0.stopped) } ?? carried
+    // Under the limit, as after every reading, once drained: a release before stored the level that caught a creep,
+    // and a write from the clocks read when the node fell behind adds back what drained since, either of which can
+    // carry the bucket at the limit with nothing adopted to fill it.
+    let kept = min(
+      sinceWrite.map { Self.drained(carried, by: rate * $0.stopped) } ?? carried, limit - Self.bucketMargin)
     var cause: (kind: ClockEvent.Kind, seconds: Int64)?
     if system >= mark + limit, let sinceWrite, system >= sinceWrite.expected + limit {
       highWater = max(sinceWrite.expected, mark)
