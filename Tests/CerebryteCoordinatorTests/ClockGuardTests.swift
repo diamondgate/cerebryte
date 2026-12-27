@@ -100,10 +100,8 @@ private func heartbeat(by node: String, freshUntil seconds: Int64, before time: 
   let directory = try coordinatorState(fleet)
   let opened = try await start(directory, fleet)
   let marked = Fleet.start + 300
-  // Moved on before the application's sweep runs: a following guard reading the clock as it moves forward takes the
-  // move for a step.
-  fleet.clock.advance(by: 300)
   try await application(opened).testInSession { client in
+    fleet.clock.advance(by: 300)
     #expect(try await client.post("/nodes/heartbeat", try fleet.heartbeat()).status == .ok)
     fleet.clock.advance(by: -4)
     let stale = try await client.post(
@@ -151,9 +149,8 @@ private func heartbeat(by node: String, freshUntil seconds: Int64, before time: 
   let marked = Fleet.start + 300
   do {
     let opened = try await start(directory, fleet)
-    // Before the sweep runs, as in the test above.
-    fleet.clock.advance(by: 300)
     try await application(opened).test(.live) { _ in
+      fleet.clock.advance(by: 300)
       _ = try await opened.queue.heartbeat(try fleet.heartbeat())
     }
   }
