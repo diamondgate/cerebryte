@@ -78,6 +78,8 @@ extension JobQueue {
   ) -> RelayAdmissionPublication? {
     let now = self.now
     guard let relay = trust.roster.document.relay, held.record.rosterVersion == trust.roster.rosterVersion,
+      // Defence in depth, which cannot fail today: the highest epoch seen is the current roster's, loaded or adopted,
+      // and the record held names that roster at its epoch.
       held.record.epoch >= trust.highestEpochSeen,
       held.record.issuedAt <= now + SignedObjectVerifier.clockTolerance, now <= held.answerableThrough
     else { return nil }
@@ -278,8 +280,8 @@ extension JobQueue {
       relayAdmissionStaleRaised = false
       return
     }
-    if relayAdmission == nil, let adoptedAt = rosterAdoptedAt,
-      (0...SignedObjectVerifier.clockTolerance).contains(now - adoptedAt)
+    if relayAdmission == nil, let awaitedSince = relayAdmissionAwaitedSince,
+      (0...SignedObjectVerifier.clockTolerance).contains(now - awaitedSince)
     {
       return
     }

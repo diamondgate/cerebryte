@@ -151,6 +151,26 @@ func aRecordOfTheCurrentRosterIsKeptExactly(trust: Fleet.Trust) async throws {
   #expect(busy.asked.withLock { $0 } == 1)
 }
 
+/// Bytes held, with the clock set back the tolerance since they were issued, are answered before any check, as they
+/// still verify; set back a second more, they are checked, and refused as not yet valid.
+@Test(.timeLimit(.minutes(1))) func anExactRepeatIssuedPastTheToleranceAheadIsChecked() async throws {
+  let (harness, relay) = try await relayHarness(trust: .production)
+  let record = try harness.fleet.relayAdmission(of: relay)
+  _ = try await harness.queue.publishRelayAdmission(record)
+  harness.clock.advance(by: -120)
+  let busy = BusyAdmission()
+  #expect(!(try await harness.queue.publishRelayAdmission(record, outsideASession: busy).kept))
+  #expect(busy.asked.withLock { $0 } == 0)
+  harness.clock.advance(by: -1)
+  await expectRejection(.verificationBusy) {
+    try await harness.queue.publishRelayAdmission(record, outsideASession: busy)
+  }
+  await expectRejection(.relayAdmission(.object(.notYetValid))) {
+    try await harness.queue.publishRelayAdmission(record)
+  }
+  #expect(busy.asked.withLock { $0 } == 1)
+}
+
 /// Bytes held whose signer has expired in the roster since are checked as any record is, and refused for it.
 @Test(.timeLimit(.minutes(1))) func anExactRepeatAfterItsSignerExpiredIsChecked() async throws {
   let (harness, relay) = try await relayHarness(trust: .production)
@@ -608,6 +628,36 @@ func aStoredRecordThatFailsAtStartIsDroppedAndRaised(change: StoredRowChange) as
   let (queue, alerts) = try await restarted(harness)
   try await queue.sweep()
   #expect(alerts.all == [.relayAdmissionStale(rosterVersion: 3, heldExpiresAt: nil)])
+}
+
+/// The wait is dated from the first roster adopted since a record was last held: rosters adopted after it, with no
+/// record, put the alert off no further, and the alert raised stays raised for a roster adopted after it.
+@Test(.timeLimit(.minutes(1))) func rosterAfterRosterWithoutARecordPutsTheAlertOffNoFurther() async throws {
+  let (harness, relay) = try await relayHarness()
+  harness.clock.advance(by: 100)
+  let next = try harness.fleet.successor(of: relay) { $0.minimumEngineVersion = "0.0.3" }
+  _ = try await harness.queue.publishRoster(next.encoded)
+  try await harness.sweep(after: 20)
+  #expect(harness.alerts.all.isEmpty)
+  try await harness.sweep(after: 1)
+  #expect(harness.alerts.all == [.relayAdmissionStale(rosterVersion: 3, heldExpiresAt: nil)])
+  let after = try harness.fleet.successor(of: next) { $0.minimumEngineVersion = "0.0.4" }
+  _ = try await harness.queue.publishRoster(after.encoded)
+  try await harness.sweep(after: 121)
+  #expect(harness.alerts.all == [.relayAdmissionStale(rosterVersion: 3, heldExpiresAt: nil)])
+}
+
+/// A roster naming no relay awaits no record: the wait runs from the first roster adopted that names one.
+@Test(.timeLimit(.minutes(1))) func theWaitRunsFromTheFirstRosterNamingARelay() async throws {
+  let harness = try Harness(published: false)
+  _ = try await harness.queue.publishRoster(harness.fleet.roster.encoded)
+  harness.clock.advance(by: 200)
+  let relay = try harness.fleet.relayRoster(after: harness.fleet.roster)
+  _ = try await harness.queue.publishRoster(relay.encoded)
+  try await harness.sweep(after: 120)
+  #expect(harness.alerts.all.isEmpty)
+  try await harness.sweep(after: 1)
+  #expect(harness.alerts.all == [.relayAdmissionStale(rosterVersion: 2, heldExpiresAt: nil)])
 }
 
 @Test(.timeLimit(.minutes(1))) func aRosterWithoutARelayIsNeverStaleForARecord() async throws {

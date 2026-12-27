@@ -28,14 +28,19 @@ public actor JobQueue {
   /// The newest relay admission record of the current roster, kept in the coordinator database
   /// (docs/spec/relay.md, "Admission"); changed only in the turn that writes it.
   var relayAdmission: HeldRelayAdmission? {
-    didSet { heldRelayAdmissionCopy.withLock { $0 = relayAdmission } }
+    didSet {
+      heldRelayAdmissionCopy.withLock { $0 = relayAdmission }
+      if relayAdmission != nil { relayAdmissionAwaitedSince = nil }
+    }
   }
   /// `relayAdmission`, read off the queue: set in every turn that changes it, as it changes, so a publication
   /// answers an exact repeat, and checks any other record, without waiting for the queue.
   let heldRelayAdmissionCopy = Mutex<HeldRelayAdmission?>(nil)
-  /// When the current roster was adopted, by the coordinator's clock; nil for a roster loaded at start.
-  /// `relay_admission_stale` waits the clock tolerance after it, for the record the vault signs with each roster.
-  var rosterAdoptedAt: Int64?
+  /// When the coordinator adopted the first roster naming a relay since a record was last held, by its clock: nil
+  /// since a record was held, while the roster names no relay, and for a roster loaded at start.
+  /// `relay_admission_stale` waits the clock tolerance after it, for the record the vault signs with the roster, so
+  /// further adoptions without a record never put the alert off.
+  var relayAdmissionAwaitedSince: Int64?
   /// Whether `relay_admission_stale` stands raised: from its crossing until an unexpired record is held, or the
   /// roster names no relay.
   var relayAdmissionStaleRaised = false
@@ -1585,7 +1590,11 @@ public actor JobQueue {
     gate.roster.replace(with: RosterHolder.Trust(roster: roster, highestEpochSeen: roster.document.epoch))
     checkpoint = nil
     relayAdmission = nil
-    rosterAdoptedAt = now
+    if roster.document.relay == nil {
+      relayAdmissionAwaitedSince = nil
+    } else if relayAdmissionAwaitedSince == nil {
+      relayAdmissionAwaitedSince = now
+    }
     try refreshPolicy()
     try dropJobsOfInactiveSubmitters(under: roster)
     // The roster is adopted: a failure here is noticed, and the sweep drops the prekeys again.

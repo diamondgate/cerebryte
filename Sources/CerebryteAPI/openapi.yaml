@@ -805,10 +805,12 @@ paths:
         as inside one (`session: optional`): its signer is the fleet's
         authority, which can hold no session. It is `direct`: never through
         a relay, inside a session or outside one, since it says whom the
-        relay admits. Outside a session its check
-        takes one of the coordinator's verifications: with none free it is refused 503 `verification_busy`,
-        with `Retry-After` 1, unchecked and unrecorded, so the same bytes may
-        be sent again. Its signers are the roster's authority, so it is
+        relay admits. The exact bytes of the record held, sent again while
+        they would verify as a repeat, are answered before any check and take
+        no verification. Outside a session the check of any other bytes takes
+        one of the coordinator's verifications: with none free it is refused
+        503 `verification_busy`, with `Retry-After` 1, unchecked and
+        unrecorded, so the same bytes may be sent again. Its signers are the roster's authority, so it is
         charged to no identity's request budget (docs/operations.md, "Rate
         limits").
       x-cerebryte-authz:
