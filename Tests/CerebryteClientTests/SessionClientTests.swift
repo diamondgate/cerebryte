@@ -927,6 +927,91 @@ private final class StallingCloseCarrier: SessionCarrier {
   }
 }
 
+/// The deadline holds even on a carrier that goes on with a `close` once canceled, as one whose request in flight
+/// stops only at its own limit: the client gives up on the close at the deadline without waiting for that attempt,
+/// opens the next session, and the attempt left running holds nothing of the client's.
+@Test(.timeLimit(.minutes(1))) func theCloseDeadlineHoldsOnACarrierThatIgnoresCancellation() async throws {
+  let parking = Mutex<ParkingCloseCarrier?>(nil)
+  defer { parking.withLock { $0 }?.release() }
+  weak var clientAfterward: SessionClient?
+  do {
+    let connected = try await expiringSession(carrier: { coordinator in
+      let carrier = ParkingCloseCarrier(coordinator)
+      parking.withLock { $0 = carrier }
+      return carrier
+    })
+    let (carrier, client) = (try #require(parking.withLock { $0 }), connected.client)
+    clientAfterward = client
+    let sending = Task { try await client.send(listing) }
+    try await eventually { carrier.closes == 1 && connected.monotonic.sleeperCount == 1 }
+    connected.monotonic.advance(by: SessionClient.closeDeadline)
+    #expect(try await value(of: sending).status == 200)
+    #expect(carrier.closes == 1)
+    #expect(carrier.parked == 1)
+    #expect(connected.log.entries("session_close_unconfirmed").count == 1)
+    #expect(connected.coordinator.openAtHello == [false, true])
+  }
+  try await eventually { clientAfterward == nil }
+  #expect(parking.withLock { $0 }?.parked == 1)
+}
+
+/// The coordinator behind a carrier on which every `close` frame waits, canceled or not, until the test releases it,
+/// and then goes unanswered; one sent after the release goes unanswered at once.
+private final class ParkingCloseCarrier: SessionCarrier {
+  private struct State {
+    var closes = 0
+    var waiting: [CheckedContinuation<Void, Never>] = []
+    var isReleased = false
+  }
+
+  private let coordinator: SessionCoordinator
+  private let state = Mutex(State())
+
+  init(_ coordinator: SessionCoordinator) { self.coordinator = coordinator }
+
+  /// The `close` frames sent so far.
+  var closes: Int { state.withLock { $0.closes } }
+
+  /// The `close` frames waiting on the release.
+  var parked: Int { state.withLock { $0.waiting.count } }
+
+  /// Lets every `close` waiting go on, unanswered.
+  func release() {
+    let waiting = state.withLock { state in
+      state.isReleased = true
+      defer { state.waiting = [] }
+      return state.waiting
+    }
+    for continuation in waiting { continuation.resume() }
+  }
+
+  func directory(_ request: Data) async throws -> CarrierAnswer<DeliveredRosters> {
+    try await coordinator.directory(request)
+  }
+
+  func responder() async throws -> CarrierAnswer<ResponderHint> { try await coordinator.responder() }
+
+  func open(_ hello: Data) async throws -> CarrierAnswer<Data> { try await coordinator.open(hello) }
+
+  func exchange(_ frame: Data) async throws -> CarrierAnswer<Data?> {
+    // The frame's type is its third byte; 4 is a close.
+    guard frame.count > 2, frame[frame.startIndex + 2] == 4 else {
+      return try await coordinator.exchange(frame)
+    }
+    await withCheckedContinuation { continuation in
+      let isReleased = state.withLock { state in
+        state.closes += 1
+        if !state.isReleased { state.waiting.append(continuation) }
+        return state.isReleased
+      }
+      if isReleased { continuation.resume() }
+    }
+    throw CarrierUnanswered()
+  }
+}
+
+private struct CarrierUnanswered: Error {}
+
 /// An accept that states no maximum age, as one of an older coordinator, leaves the session as before: however long
 /// it has been open, the client closes nothing early.
 @Test(.timeLimit(.minutes(1))) func aSessionWhoseAcceptStatedNoMaximumAgeIsNeverReopenedEarly() async throws {

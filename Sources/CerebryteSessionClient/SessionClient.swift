@@ -4,6 +4,7 @@ import CerebryteSession
 import CerebryteStorage
 import Foundation
 import Logging
+import Synchronization
 
 /// Why a session the client held ended. Raw values are stable log and metric labels.
 public enum ClientSessionEnd: String, CaseIterable, Sendable {
@@ -522,18 +523,27 @@ public actor SessionClient {
   }
 
   /// Whether the coordinator said the session ended once `close` was sent, as ``isEnded(sending:through:retries:)``
-  /// says, within ``closeDeadline``: past it, the attempt in flight is canceled, and the close is unconfirmed.
+  /// says, within ``closeDeadline``: past it, or once this task is canceled, the close is unconfirmed. The attempts
+  /// are canceled then but not waited for, as a carrier may finish an exchange in flight only at its own limit
+  /// (docs/spec/worker.md); they hold nothing of the client's, so what they come to later changes nothing.
   private func isEnded(sending close: Data) async -> Bool {
     let (carrier, retries, monotonic) = (carrier, closeRetries, monotonic)
-    return await withTaskGroup(of: Bool.self) { group in
-      group.addTask { await Self.isEnded(sending: close, through: carrier, retries: retries) }
-      group.addTask {
-        try? await Self.sleep(on: monotonic, for: Self.closeDeadline)
-        return false
-      }
-      let ended = await group.next() ?? false
-      group.cancelAll()
-      return ended
+    let outcome = CloseOutcome()
+    let attempts = Task {
+      outcome.settle(await Self.isEnded(sending: close, through: carrier, retries: retries))
+    }
+    let deadline = Task {
+      try? await Self.sleep(on: monotonic, for: Self.closeDeadline)
+      outcome.settle(false)
+    }
+    defer {
+      attempts.cancel()
+      deadline.cancel()
+    }
+    return await withTaskCancellationHandler {
+      await outcome.value
+    } onCancel: {
+      outcome.settle(false)
     }
   }
 
@@ -628,6 +638,41 @@ extension InitiatorSession {
       return .success(try open(frame))
     } catch {
       return .failure(error)
+    }
+  }
+}
+
+/// The first word on a `close`, from its attempts or its deadline; any later word is dropped.
+private final class CloseOutcome: Sendable {
+  private enum State {
+    case waiting(CheckedContinuation<Bool, Never>?)
+    case settled(Bool)
+  }
+
+  private let state = Mutex(State.waiting(nil))
+
+  func settle(_ ended: Bool) {
+    let waiter = state.withLock { state -> CheckedContinuation<Bool, Never>? in
+      guard case .waiting(let waiter) = state else { return nil }
+      state = .settled(ended)
+      return waiter
+    }
+    waiter?.resume(returning: ended)
+  }
+
+  /// The first word, once it comes.
+  var value: Bool {
+    get async {
+      await withCheckedContinuation { continuation in
+        let settled: Bool? = state.withLock { state in
+          switch state {
+          case .settled(let ended): return ended
+          case .waiting: state = .waiting(continuation)
+          }
+          return nil
+        }
+        if let settled { continuation.resume(returning: settled) }
+      }
     }
   }
 }
