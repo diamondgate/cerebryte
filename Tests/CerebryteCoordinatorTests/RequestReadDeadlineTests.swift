@@ -243,10 +243,11 @@ private func lingerAfterA408() async throws -> Lingered? {
 /// order it would be closed, and counted, idle too.
 @Test(.timeLimit(.minutes(1)))
 func theAPIListenerLeavesALingeringConnectionToTheReadDeadline() async throws {
-  var lingered = try await lingerAfterA408()
-  while lingered == nil { lingered = try await lingerAfterA408() }
-  #expect(lingered?.atDeadline == 1)
-  #expect(lingered?.idle == nil)
+  var lingered: Lingered?
+  for _ in 1...5 where lingered == nil { lingered = try await lingerAfterA408() }
+  let counted = try #require(lingered, "no 408 in 5 attempts: the idle bound closed first every time")
+  #expect(counted.atDeadline == 1)
+  #expect(counted.idle == nil)
 }
 
 /// A connection that sends nothing is closed by the idle bound, not held for the server's own 60 s. The closing is
