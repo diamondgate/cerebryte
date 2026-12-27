@@ -305,7 +305,7 @@ The response carries one roster, whatever the fleet's history: the device catche
 
 ## Adoption
 
-The device adopts a response in two parts. First it opens the response, with the checks below in order. Any failure leaves nothing written, and is an `enrollment_response_refused`.
+The device adopts a response in two parts. First it opens the response, with the checks below in order. Any failure leaves nothing written, and is an `enrollment_response_refused`, except `engine_too_old` (below).
 
 | Check | Reason |
 |---|---|
@@ -320,6 +320,8 @@ The device adopts a response in two parts. First it opens the response, with the
 | The plaintext is strict I-JSON of this shape, and `roster` is a roster object | `invalid_response` |
 | It assigns the id asked for | `id_mismatch` |
 | The trust fits the authority: development trust whose key is the authority's own, from the development key; production trust with a genesis anchor and nothing else, from a vault node | `trust_mismatch` |
+| The roster's `minimum_engine_version`, read by itself as a node reads it ([roster.md](roster.md#roster-document)), is a version, and this engine's meets it. The response's signature vouches for the roster, so it is read before the rest of the roster, which a newer engine may write in ways this one cannot decode | `invalid_engine_version`, then `engine_too_old` |
+| The rest of the roster decodes | `invalid_response` |
 | `checkpoint` is a `roster-checkpoint` whose header signer is the authority, with no presence signer, naming `roster` by its content hash, version and epoch | `checkpoint_mismatch` |
 
 Then it catches up. The approval published the roster to the coordinator before the response, so the device, now listed under its new keys, asks for the chain with [signed directory requests](job-queue.md#the-directory): the first signed under roster version 0, each next one under the newest version it received, until it holds the version the checkpoint names. A request refused after its signature verified carries the rosters too, as for any new identity. The device keeps what it receives in memory only and then checks, in order:
@@ -333,7 +335,9 @@ Then it catches up. The approval published the roster to the coordinator before 
 | In production, the roster that first lists the device carries the presence signature of the console the device's words showed, holding that key in the roster before it (or in the genesis anchor) | `console_mismatch` |
 | The checkpoint verifies against that roster as a node verifies a stored checkpoint: signed by one of its vault nodes (or the development key), without the freshness checks, since the response's own lifetime bounds the answer | the checkpoint reasons of [roster.md](roster.md#checkpoints) |
 
-A chain roster refused as `engine_too_old` means the device's engine is behind the fleet's, not that the answer is wrong: the enrollment ends as for any refusal, logging both versions in `detail`, but raises no `enrollment_response_refused`. The operator upgrades the engine and issues a new bundle.
+While it catches up, the device reads each roster, unverified, only for its version and epoch, to choose what to ask for next. From a roster whose minimum it refuses it reads them without decoding the rest, so that the roster is kept, and the first check below reports it after its signatures, rather than dropped.
+
+A roster refused as `engine_too_old`, the response's or one of the chain, means the device's engine is behind the fleet's, not that the answer is wrong: the enrollment ends as for any refusal, logging both versions in `detail`, but raises no `enrollment_response_refused`. The operator upgrades the engine and issues a new bundle.
 
 Only then does the device write its trust file, pin its id and store the chain. The trust it adopts was vouched for twice: by the key the bundle pinned, which signed the response and the checkpoint, and by the chain, which verifies from it to a roster naming that key. The coordinator only relays: a coordinator that withholds rosters stops the enrollment, and one that serves other rosters is refused.
 

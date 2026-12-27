@@ -1,4 +1,3 @@
-import CerebryteEnrollment
 import CerebryteJobs
 import CerebryteTestSupport
 import Foundation
@@ -7,6 +6,7 @@ import Synchronization
 import Testing
 
 @testable import CerebryteDeviceEnrollment
+@testable import CerebryteEnrollment
 @testable import CerebryteProtocol
 @_spi(Testing) @testable import CerebryteStorage
 @testable import CerebryteWorker
@@ -84,9 +84,11 @@ extension EnrollmentCoordinator.State {
   }
 }
 
+/// A roster's version, read alone, as a coordinator serves a roster for a newer engine too.
 private func version(of roster: Data) -> UInt64 {
+  struct Versioned: Decodable { let version: UInt64 }
   guard let object = try? SignedObject(parsing: roster) else { return 0 }
-  return (try? StrictJSONBody.decode(RosterDocument.self, from: object.body))?.version ?? 0
+  return (try? JSONDecoder().decode(Versioned.self, from: object.body))?.version ?? 0
 }
 
 /// A state directory with nothing in it yet, the fleet's authority, and a coordinator serving its prekey and the
@@ -172,6 +174,47 @@ private struct Enrolling {
       $0.responses[requestID] = response
     }
     return approval
+  }
+
+  /// The answer to the request kept, signed and sealed as the authority signs and seals one, carrying `roster` and a
+  /// checkpoint naming it at `version`: a roster this engine's authority never writes, as a newer engine's might.
+  func response(carrying roster: Data, version: UInt64) throws -> Data {
+    let pending = try pending()
+    let checkpoint = try fleet.signByDevelopmentKey(
+      .rosterCheckpoint,
+      body: JSONEncoder().encode(CheckpointBody(rosterHash: try SignedObject(parsing: roster).contentHash)),
+      audience: RosterVerifier.audience, rosterVersion: version)
+    let plaintext = try JSONEncoder().encode(
+      EnrollmentResponsePlaintext(
+        trust: try #require(ResponseTrust(fleet.fleetTrust)), id: pending.claim.id, roster: roster,
+        checkpoint: checkpoint))
+    let uniqueID = SignedObjectHeader.newUniqueID()
+    let sealed = try SealedBox.seal(
+      plaintext, to: [try #require(pending.claim.replyRecipient)],
+      binding: EnrollmentResponse.binding(
+        fleetID: Fleet.fleetID, signer: .developmentKey, uniqueID: uniqueID))
+    let issued = fleet.clock.unixSeconds
+    let header = SignedObjectHeader(
+      protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: .enrollmentResponse,
+      fleetID: Fleet.fleetID, uniqueID: uniqueID, issuedAt: issued, expiresAt: issued + 3600, epoch: 1,
+      rosterVersion: version, signer: .developmentKey, audience: EnrollmentResponse.audience)
+    return try SignedObject.sign(
+      header: header,
+      body: JSONEncoder().encode(
+        EnrollmentResponseBody(requestID: pending.requestID, requestHash: pending.claim.hash, sealed: sealed)),
+      signers: [.identity(.developmentKey, fleet.developmentKey)]
+    ).encoded
+  }
+
+  /// `document`, with a member this engine does not know, signed by the development key as the successor of the
+  /// roster at `replacing`.
+  func rosterForANewerEngine(_ document: RosterDocument, replacing version: UInt64) throws -> Data {
+    var json = try #require(
+      try JSONSerialization.jsonObject(with: JSONEncoder().encode(document)) as? [String: Any])
+    json["future_rule"] = true
+    return try fleet.signByDevelopmentKey(
+      .roster, body: JSONSerialization.data(withJSONObject: json), audience: RosterVerifier.audience,
+      rosterVersion: version)
   }
 
   /// Steps `enrollment` until it waits or ends, at most `limit` steps.
@@ -474,6 +517,76 @@ private func expectNothingWritten(_ enrolling: Enrolling, reason: String) throws
     enrolling.log.entries("enrollment_failed").last?.metadata["detail"].map { "\($0)" }
       == "the roster needs engine 99.0.0 or later; this engine is \(SemanticVersion.engine)")
   #expect(enrolling.alerts.all.isEmpty)
+}
+
+/// The same for the response's own roster, even with a member this engine does not know: its minimum is read before
+/// the rest of it, once the response's signature verified.
+@Test(.timeLimit(.minutes(1))) func aResponseRosterForANewerEngineEndsTheEnrollmentWithoutAnAlert()
+  async throws
+{
+  let enrolling = try Enrolling()
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment()
+  try await enrolling.settle(&enrollment)
+  var head = enrolling.fleet.roster.document
+  head.version = 2
+  head.previousHash = enrolling.fleet.roster.contentHash
+  head.minimumEngineVersion = "99.0.0"
+  let roster = try enrolling.rosterForANewerEngine(head, replacing: 1)
+  let response = try enrolling.response(carrying: roster, version: 2)
+  let requestID = try enrolling.pending().requestID
+  enrolling.coordinator.state.withLock {
+    $0.rosters.append(roster)
+    $0.responses[requestID] = response
+  }
+  #expect(try await enrolling.settle(&enrollment) == .wait)
+  try expectNothingWritten(enrolling, reason: "engine_too_old")
+  #expect(
+    enrolling.log.entries("enrollment_failed").last?.metadata["detail"].map { "\($0)" }
+      == "the roster needs engine 99.0.0 or later; this engine is \(SemanticVersion.engine)")
+  #expect(enrolling.alerts.all.isEmpty)
+}
+
+/// Catch-up keeps a roster this engine is too old to decode, for the chain's checks to report, rather than dropping
+/// it and refusing the chain as altered.
+@Test(.timeLimit(.minutes(1))) func aChainRosterForANewerEngineIsReportedNotDropped() async throws {
+  let enrolling = try Enrolling()
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment()
+  try await enrolling.settle(&enrollment)
+  try enrolling.approve()
+  var genesis = enrolling.fleet.roster.document
+  genesis.minimumEngineVersion = "99.0.0"
+  let served = try enrolling.rosterForANewerEngine(genesis, replacing: 0)
+  enrolling.coordinator.state.withLock { $0.rosters[0] = served }
+  #expect(try await enrolling.settle(&enrollment) == .wait)
+  try expectNothingWritten(enrolling, reason: "engine_too_old")
+  #expect(
+    enrolling.log.entries("enrollment_failed").last?.metadata["detail"].map { "\($0)" }
+      == "the roster needs engine 99.0.0 or later; this engine is \(SemanticVersion.engine)")
+  #expect(enrolling.alerts.all.isEmpty)
+}
+
+/// A chain roster whose minimum is not a version is kept too, and refused as a node refuses it, with the alert.
+@Test(.timeLimit(.minutes(1))) func aChainRosterWithAMalformedMinimumIsRefusedAsANodeRefusesIt()
+  async throws
+{
+  let enrolling = try Enrolling()
+  try enrolling.handOff()
+  var enrollment = enrolling.enrollment()
+  try await enrolling.settle(&enrollment)
+  try enrolling.approve()
+  let requestID = try enrolling.pending().requestID
+  var genesis = enrolling.fleet.roster.document
+  genesis.minimumEngineVersion = "0.1"
+  let served = try enrolling.rosterForANewerEngine(genesis, replacing: 0)
+  enrolling.coordinator.state.withLock { $0.rosters[0] = served }
+  #expect(try await enrolling.settle(&enrollment) == .wait)
+  try expectNothingWritten(enrolling, reason: "invalid_engine_version")
+  #expect(
+    enrolling.alerts.all == [
+      .enrollmentResponseRefused(requestID: requestID, reason: "invalid_engine_version")
+    ])
 }
 
 /// Only the engine's version is excused from the alert: a chain roster refused for anything else is an altered

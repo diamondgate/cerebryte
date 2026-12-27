@@ -97,10 +97,12 @@ extension PendingEnrollment {
 
 extension OpenedEnrollmentResponse {
   /// The checks in order: the size; the signature by the pinned authority; the request id and claim hash; the box
-  /// under the reply key; the id; the trust against the authority; then the checkpoint names the response's roster.
+  /// under the reply key; the id; the trust against the authority; the roster's minimum engine version against
+  /// `engineVersion`; then the checkpoint names the response's roster.
   static func open(
     _ response: Data, authority: VerifiedAuthority, claim: EnrollmentClaim, replyKey: PrekeyPrivateKey,
-    clock: any VerifyingClock, maximumCount: Int = EnrollmentResponse.maximumCount
+    clock: any VerifyingClock, maximumCount: Int = EnrollmentResponse.maximumCount,
+    engineVersion: SemanticVersion = .engine
   ) throws(EnrollmentResponseRejection) -> OpenedEnrollmentResponse {
     guard response.count <= maximumCount else { throw .tooLarge }
     let object = try verifiedObject(response, authority: authority, clock: clock)
@@ -114,9 +116,18 @@ extension OpenedEnrollmentResponse {
     let plaintext = try openBox(body.sealed, of: object.header, claim: claim, replyKey: replyKey)
     guard plaintext.id == claim.id else { throw .idMismatch }
     let trust = try fleetTrust(plaintext.trust, authority: authority)
-    guard let roster = try? SignedObject(parsing: plaintext.roster), roster.header.objectType == .roster,
-      let document = try? StrictJSONBody.decode(RosterDocument.self, from: roster.body)
+    guard let roster = try? SignedObject(parsing: plaintext.roster), roster.header.objectType == .roster
     else { throw .invalidResponse }
+    // Before the rest of the roster, as a node reads it: a roster for a newer engine may have what this one cannot
+    // decode, and the version is what to report then. The response's signature vouches for the roster.
+    do {
+      try RosterVerifier.checkMinimumEngineVersion(of: roster.body, engine: engineVersion)
+    } catch {
+      throw .roster(error)
+    }
+    guard let document = try? StrictJSONBody.decode(RosterDocument.self, from: roster.body) else {
+      throw .invalidResponse
+    }
     guard let checkpoint = try? SignedObject(parsing: plaintext.checkpoint),
       checkpoint.header.objectType == .rosterCheckpoint, checkpoint.header.signer == authority.signer,
       checkpoint.header.presenceSigner == nil,
