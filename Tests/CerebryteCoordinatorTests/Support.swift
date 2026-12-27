@@ -74,7 +74,8 @@ struct Coordinator {
       rateLimitSettings: rateLimitSettings,
       limits: limits ?? self.limits(rateLimitSettings, logger: logger, alerts: alerts),
       responderKey: responderKey, scrape: nil,
-      clockResetRefusalLogWindow: CoordinatorServer.defaultClockResetRefusalLogWindow, logger: logger,
+      clockResetRefusalLogWindow: CoordinatorServer.defaultClockResetRefusalLogWindow,
+      listenerAddressCheckInterval: CoordinatorServer.defaultListenerAddressCheckInterval, logger: logger,
       services: [], onServerRunning: onServerRunning, onScrapeListening: { _ in },
       exemptingPeers: exemptingPeers)
   }

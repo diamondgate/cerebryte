@@ -23,7 +23,7 @@ The body follows the signed-body rules of [roster.md](roster.md): I-JSON checked
 | Member | Type | Rule |
 |---|---|---|
 | `id` | string | The identity's roster id, a token |
-| `identity_key` | base64 | The identity key's `public_key`: the bare 2017-byte RFC 10073 composite key, without its protection record |
+| `identity_key` | base64 ([canonical](signed-object.md#conventions)) | The identity key's `public_key`: the bare 2017-byte RFC 10073 composite key, without its protection record |
 | `uses` | array of strings | The identity's relay mark without `serve`: `client`, `route` and `push`, each at most once, in that order, never empty |
 
 Entries are sorted by id, comparing the UTF-8 bytes as unsigned values, a shorter id before any id it starts; no two ids are the same.

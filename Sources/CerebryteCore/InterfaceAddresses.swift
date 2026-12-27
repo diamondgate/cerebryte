@@ -22,8 +22,14 @@ public struct InterfaceAddresses: Equatable, Sendable {
 
   /// The addresses as the interfaces hold them now; none when they cannot be read, so nothing is taken as held.
   public static func ofThisHost() -> InterfaceAddresses {
+    read() ?? InterfaceAddresses(held: [], broadcast: [])
+  }
+
+  /// The addresses as the interfaces hold them now; nil when they cannot be read, for a caller that must tell that
+  /// apart from holding none.
+  public static func read() -> InterfaceAddresses? {
     var first: UnsafeMutablePointer<ifaddrs>?
-    guard getifaddrs(&first) == 0 else { return InterfaceAddresses(held: [], broadcast: []) }
+    guard getifaddrs(&first) == 0 else { return nil }
     defer { freeifaddrs(first) }
     var held: [AddressLiteral] = []
     var broadcast: [AddressLiteral] = []

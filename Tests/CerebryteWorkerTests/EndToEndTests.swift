@@ -150,13 +150,14 @@ private final class EndToEnd {
   // MARK: Processes
 
   /// Serves the coordinator on its port. Until the worker has been given the port, one taken since it was picked
-  /// is replaced with a fresh one, served from the same queue.
+  /// is replaced with a fresh one, served from the same queue. Once it has, the port is kept: whoever holds it is
+  /// waited out for `rebindAttempts` tries, `rebindInterval` apart, and the first time it is named in the log.
   func startCoordinator() async throws {
     let opened = try await openQueue()
     let queue = opened.queue
     let clockGuard = opened.clockGuard
     let key = coordinatorKey
-    for _ in 1...3 {
+    for attempt in 1...(portGiven ? Self.rebindAttempts : 3) {
       let running = Flag()
       let application = try CoordinatorServer.makeApplication(
         queue: queue, clockGuard: clockGuard,
@@ -179,13 +180,48 @@ private final class EndToEnd {
       }
       let outcome = await run.result
       guard !portGiven else {
-        try outcome.get()
-        throw CoordinatorNotServing()
+        guard case .failure(let error) = outcome, "\(error)".contains("Address already in use") else {
+          try outcome.get()
+          throw CoordinatorNotServing()
+        }
+        if attempt == 1 { await logPortHolders() }
+        guard attempt < Self.rebindAttempts else { throw CoordinatorPortHeld(port: port, attempts: attempt) }
+        print("coordinator port \(port) is in use: bind retry \(attempt) of \(Self.rebindAttempts - 1)")
+        try await Task.sleep(for: Self.rebindInterval)
+        continue
       }
       port = try freeLoopbackPort()
       address = try CoordinatorAddress("http://127.0.0.1:\(port)")
     }
     throw CoordinatorNotServing()
+  }
+
+  /// The attempts to bind a port the worker has been given, and the wait between them.
+  private static let rebindAttempts = 51
+  private static let rebindInterval = Duration.milliseconds(100)
+
+  /// Writes to the log what holds the coordinator's port, as `lsof` names it; a missing or hung `lsof` is logged.
+  private func logPortHolders() async {
+    let lsof = Process()
+    lsof.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+    lsof.arguments = ["-nP", "-i", ":\(port)"]
+    let output = Pipe()
+    lsof.standardOutput = output
+    lsof.standardError = FileHandle.nullDevice
+    do {
+      try lsof.run()
+    } catch {
+      print("coordinator port \(port) is in use; lsof did not start: \(error)")
+      return
+    }
+    for _ in 1...100 where lsof.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
+    guard !lsof.isRunning else {
+      lsof.terminate()
+      print("coordinator port \(port) is in use; lsof did not finish in 5 s")
+      return
+    }
+    let held = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    print("coordinator port \(port) is in use; lsof -nP -i :\(port):\n\(held)")
   }
 
   /// Opens the queue as `serve` does, once a coordinator stopped before has let go of the database.
@@ -874,6 +910,31 @@ private func freeLoopbackPort() throws -> Int {
   return Int(UInt16(bigEndian: address.sin_port))
 }
 
+/// A socket bound to `port` on the loopback, as another process's would be, until it is closed; answers its
+/// descriptor.
+private func holdLoopbackPort(_ port: Int) throws -> Int32 {
+  let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+  guard descriptor >= 0 else { throw POSIXError(.EMFILE) }
+  // As the listener's own, so that the connections the stopped coordinator left do not keep this one from binding.
+  var reuse: Int32 = 1
+  setsockopt(descriptor, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+  var address = sockaddr_in()
+  address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+  address.sin_family = sa_family_t(AF_INET)
+  address.sin_port = UInt16(port).bigEndian
+  address.sin_addr.s_addr = inet_addr("127.0.0.1")
+  let bound = withUnsafePointer(to: &address) { pointer in
+    pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+      bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+    }
+  }
+  guard bound else {
+    close(descriptor)
+    throw POSIXError(.EADDRINUSE)
+  }
+  return descriptor
+}
+
 /// Set once, from any task.
 private final class Flag: Sendable {
   private let value = Mutex(false)
@@ -888,6 +949,13 @@ private struct NoWordsShown: Error {}
 
 /// The coordinator stopped without serving.
 private struct CoordinatorNotServing: Error {}
+
+/// Something else held the coordinator's port, which the worker has, through every try to bind it.
+private struct CoordinatorPortHeld: Error, CustomStringConvertible {
+  let port: Int
+  let attempts: Int
+  var description: String { "port \(port) stayed in use through \(attempts) tries to bind it" }
+}
 
 private struct CoordinatorNotPinned: Error {}
 
@@ -1392,6 +1460,22 @@ private let restartEnds: Set<String> = ["session_unknown", "unreachable"]
     #expect(path.operations.filter { $0 == "openSession" }.count == 1)
     #expect(pair.closedReasons().isEmpty)
     #expect(!pair.workerLog.entries("roster_stale").isEmpty)
+  }
+}
+
+/// A port something else holds when the coordinator restarts on it, as another process may have taken it since it
+/// was freed, is waited for: the coordinator serves once the holder lets go.
+@Test(.timeLimit(.minutes(1))) func aRestartWaitsOutAHolderOfItsPort() async throws {
+  try await EndToEnd.scenario { pair in
+    await pair.stopCoordinator()
+    let held = try holdLoopbackPort(pair.port)
+    let release = Task {
+      try await Task.sleep(for: .milliseconds(300))
+      close(held)
+    }
+    try await pair.startCoordinator()
+    try await release.value
+    try await pair.until { await pair.engine?.heldRosterVersion == pair.rosterVersion }
   }
 }
 

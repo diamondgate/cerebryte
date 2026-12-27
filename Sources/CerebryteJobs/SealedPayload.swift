@@ -21,7 +21,7 @@ public enum PayloadSealRejection: Error, Equatable, Sendable {
 extension JobSpecBody {
   /// The payload's box, its header read: whom it is sealed to. Reads no key, so the coordinator can route by it.
   public func sealedPayload() throws(PayloadSealRejection) -> SealedBox {
-    guard let bytes = Data(base64Encoded: payload) else { throw .notSealed }
+    guard let bytes = StrictJSONBody.bytes(base64: payload) else { throw .notSealed }
     // A box begins with its version, big-endian; anything else was never sealed, and is told apart from a box
     // that is malformed.
     guard bytes.count >= 2,

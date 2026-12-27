@@ -26,17 +26,23 @@ public struct RosterFork: Equatable, Sendable {
 
 /// Where a refused roster puts itself in the chain, read without the rest of its body, which a roster for a newer
 /// engine may write in ways this one cannot decode.
-private struct ClaimedPlace: Decodable {
+package struct ClaimedPlace: Decodable {
   let fleetID: UUID
-  let version: UInt64
+  package let version: UInt64
   let previousHash: Data?
-  let epoch: UInt64
+  package let epoch: UInt64
 
   enum CodingKeys: String, CodingKey {
     case fleetID = "fleet_id"
     case version
     case previousHash = "previous_hash"
     case epoch
+  }
+
+  /// The place a roster's `body` claims; nil when it claims none this engine can read.
+  package init?(body: Data) {
+    guard let place = try? JSONDecoder().decode(Self.self, from: body) else { return nil }
+    self = place
   }
 }
 
@@ -54,7 +60,7 @@ extension RosterStore {
       } ?? false
     guard !isCopy, let head,
       let header = object?.header,
-      let claimed = object.flatMap({ try? JSONDecoder().decode(ClaimedPlace.self, from: $0.body) })
+      let claimed = object.flatMap({ ClaimedPlace(body: $0.body) })
     else { return RosterRefusalAssessment(isCopy: isCopy, followsSignatures: followsSignatures, fork: nil) }
     return RosterRefusalAssessment(
       isCopy: false, followsSignatures: followsSignatures,

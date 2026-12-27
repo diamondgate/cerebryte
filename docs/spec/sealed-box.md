@@ -86,18 +86,18 @@ When a box is opened, all of these must hold; otherwise the result is `invalid_p
 
 ## Opening
 
-A recipient opens a box after it has verified the carrying object. It checks in this order and stops at the first failure.
+A recipient opens a box after it has verified the carrying object. It checks in this order and stops at the first failure. The first check is the job payload's, made where a job spec's `payload` is read ([job-spec.md](job-spec.md#payload)); every other is the box's own, whatever carries it. So a box that does not begin with version 1 is `payload_not_sealed` as a job payload, and `invalid_sealed_payload` given to the box's parser, as the [test vectors](#test-vectors) give boxes.
 
-| Check | Reason |
-|---|---|
-| The carried bytes are a box: they begin with `Version` 1. A job payload that does not is cleartext, which no worker or coordinator accepts | `payload_not_sealed` |
-| The box parses ([Layout](#layout)) | `invalid_sealed_payload` |
-| Its suite is one this engine implements | `unknown_suite` |
-| Its suite is at least the roster's `minimum_suite` | `suite_below_floor` |
-| The opener's roster id is one of the recipients | `payload_not_for_this_node` |
-| The opener still holds the private prekey named for it | `prekey_not_held` |
-| The wrapped key and then the content open under the binding of the object that carries the box | `payload_unseal_failed` |
-| The length and padding are right ([Padding](#padding)) | `invalid_payload` |
+| Layer | Check | Reason |
+|---|---|---|
+| Job payload | The bytes of the job spec's `payload` are a box: they begin with `Version` 1. A job payload that does not is cleartext, which no worker or coordinator accepts | `payload_not_sealed` |
+| Box | The box parses ([Layout](#layout)), its `Version` 1 included | `invalid_sealed_payload` |
+| Box | Its suite is one this engine implements | `unknown_suite` |
+| Box | Its suite is at least the roster's `minimum_suite` | `suite_below_floor` |
+| Box | The opener's roster id is one of the recipients | `payload_not_for_this_node` |
+| Box | The opener still holds the private prekey named for it | `prekey_not_held` |
+| Box | The wrapped key and then the content open under the binding of the object that carries the box | `payload_unseal_failed` |
+| Box | The length and padding are right ([Padding](#padding)) | `invalid_payload` |
 
 Sealing refuses:
 
@@ -121,7 +121,7 @@ A prekey is a signed object of type `prekey` ([signed-object.md](signed-object.m
 | Signed by | A `node` identity, with its identity key alone |
 | Audience | `fleet` |
 | Longest lifetime | 172 800 s |
-| Body | Strict I-JSON `{"public_key": "<base64>"}`: a 1216-byte X-Wing public key |
+| Body | Strict I-JSON `{"public_key": "<base64>"}`: a 1216-byte X-Wing public key, in canonical base64 ([signed-object.md](signed-object.md#conventions)) |
 | Body limit | 64 KiB, as sent to the coordinator |
 | Prekey id | The object's unique id |
 

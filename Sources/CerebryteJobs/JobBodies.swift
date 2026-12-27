@@ -131,7 +131,7 @@ extension JobSpecBody {
   /// Every rule of docs/spec/job-spec.md that does not depend on who submitted it.
   public func validated() throws(JobBodyError) -> ValidSchedule {
     let schedule = schedule
-    guard Data(base64Encoded: payload) != nil else { throw .invalidBody("payload is not base64") }
+    guard StrictJSONBody.bytes(base64: payload) != nil else { throw .invalidBody("payload is not base64") }
     // Grant scopes match these by prefix pattern; a `*` in the value would read as one.
     guard Token.isValid(schedule.jobClass), !schedule.jobClass.contains("*") else {
       throw .invalidBody("job_class must be a token without *")
