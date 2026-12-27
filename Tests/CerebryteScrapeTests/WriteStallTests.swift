@@ -918,9 +918,10 @@ private func paced(_ elapsed: Duration) -> Int {
 /// first look after the allowance and those bytes, at the rate, have passed. Its kernel acknowledged no more than it
 /// received, which it holds unread as it is closed, so that is a bound; it is given 2 s more for the listener's loop.
 /// Counted as the listener's kernel took them, the bytes queued in the listener's socket would keep it open longer:
-/// about 350 KB more on macOS, 5 s at this rate, and 2.5 MB more on Linux. Its receive buffer is set to 256 KiB,
-/// which stops macOS growing it toward 4 MiB, and the answer is 16 MiB, so that the buffers of both kernels cannot
-/// take all of it, which would end the wait unclosed.
+/// about 350 KB more on macOS, 5 s at this rate, and 2.5 MB more on Linux. Its receive buffer is set to 256 KiB, and
+/// the answer is 16 MiB, so that the buffers of both kernels cannot take all of it, which would end the wait unclosed.
+/// On macOS loopback the client's kernel held about 1.18 MB unread with its buffer unset, and about 540 KB with it
+/// set; with a 4 MiB answer and the buffer unset, the test once went unclosed for 50 s in a loaded run.
 @Test(.timeLimit(.minutes(1))) func aClientThatStopsReadingIsClosedOnceWhatItsKernelAcknowledgedFallsShort()
   async throws
 {
