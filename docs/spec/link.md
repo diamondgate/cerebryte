@@ -1,6 +1,6 @@
 # Links
 
-Status: the `gateway-sign-in` object is implemented in `CerebryteProtocol` (`GatewaySignIn`, `GatewaySignInVerifier`), with test vectors in [`spec/vectors/gateway-sign-in.json`](../../spec/vectors/gateway-sign-in.json). No link is built yet, and the byte encoding of its messages is not decided: [Open questions](#open-questions) lists what is still open. The rest of this page is decided design.
+Status: the `gateway-sign-in` object is implemented in `CerebryteProtocol` (`GatewaySignIn`, `GatewaySignInVerifier`), with test vectors in [`spec/vectors/gateway-sign-in.json`](../../spec/vectors/gateway-sign-in.json). No link is built yet. Its shape is decided: the sign-in first, the six message kinds and what each carries, the WebSocket transport and the limits. Its bytes are not: [Open questions](#open-questions) lists them, each with a recommendation awaiting decision. Of the sign-in, the object, its audience, lifetime and body and every signed-object check are decided; its other checks, their order and their reasons, marked below, are proposed in L12, awaiting decision, and are built as proposed.
 
 A link is one long-lived connection that carries many routed sessions at once ([session.md](session.md)). It has two roles:
 
@@ -14,13 +14,13 @@ A model gateway dials the coordinator: the gateway is the dialer and the coordin
 A link carries no authority. It is an exception to the rule that, once the coordinator listens beyond loopback, everything travels inside a session, under these rules:
 
 - The listener forwards routed hellos, accepts and frames on it, each of which authenticates itself, and acts on nothing else the link carries.
-- It runs over the listener's plain-HTTP listener. A captured sign-in, a message injected on the path, or a party who takes over the link's connection after the sign-in costs availability only. Every routed message on the link is sealed to its session's keys or is a handshake object that authenticates itself, so whoever holds the link can drop or delay, never forge an accept or open a frame.
+- The gateway link runs over the coordinator's plain-HTTP listener. A captured sign-in, a message injected on the path, or a party who takes over the link's connection after the sign-in costs availability only. Every routed message on the link is sealed to its session's keys or is a handshake object that authenticates itself, so whoever holds the link can drop or delay, never forge an accept or open a frame.
 
 The responder still checks everything it is sent again, with a replay store of its own.
 
 ## Transport
 
-The link is a WebSocket ([RFC 6455](https://www.rfc-editor.org/rfc/rfc6455)) on the listener's plain-HTTP listener. Each link message travels as one binary WebSocket message. Once upgraded, the connection carries no HTTP requests, so the listener's idle bound and request read deadline, which work on HTTP request parts, do not apply to it, and `ping` keeps it alive. Common reverse proxies and tunnels pass WebSocket; some close a connection that carries no data for a while (nginx after 60 s by default), so pings must come more often than that.
+The link is a WebSocket ([RFC 6455](https://www.rfc-editor.org/rfc/rfc6455)); the gateway link's is on the coordinator's plain-HTTP listener. Once upgraded, the connection carries no HTTP requests, so the listener's idle bound and request read deadline, which work on HTTP request parts, do not apply to it, and `ping` keeps it alive. Common reverse proxies and tunnels pass WebSocket; some close a connection that carries no data for a while (nginx after 60 s by default), so pings must come more often than that.
 
 ## Messages
 
@@ -42,8 +42,6 @@ Message =
 | `ended` | either side | a session id and a reason, sent when that side ends a routed session (its ages, a roster change, a close) | |
 | `ping` | either side | | echoed with the same request id |
 
-An unknown kind is refused.
-
 The origin byte says which of the listener's origins the session opened on, `direct` or `relay` ([session.md](session.md#origin)). It is unsigned: the dialer uses it only to keep the session on its origin and for metrics, never for authority.
 
 A message is at most one session frame, 4 195 471 bytes ([session.md](session.md#frames)), plus its header and a small margin.
@@ -63,24 +61,26 @@ The gateway opens the link with a signed `gateway-sign-in`, in the manner of the
 |---|---|
 | Object type | `gateway-sign-in` |
 | Audience | `coordinator` |
-| Signer | The gateway: an active node holding `node.model.serve` and not named in `vault_nodes`, with its identity key alone |
+| Signer | The gateway: an active node holding `node.model.serve`, with its identity key. That it is not named in `vault_nodes`, and that no presence signature may follow, are proposed in L12, awaiting decision |
 | Lifetime | At most 120 seconds |
-| Body | Strict I-JSON `{"service": "model"}`, at most 1 KiB (1024 bytes): `body_too_large` otherwise, before anything of it is read |
+| Body | Strict I-JSON `{"service": "model"}`. Proposed in L12, awaiting decision: at most 1 KiB (1024 bytes), `body_too_large` otherwise, before anything of it is read |
 
-`service` names the service the link serves, and only `model` is defined; its permission is `node.model.serve`. The body follows the signed-body rules of [roster.md](roster.md): I-JSON checked on the exact bytes, ASCII member names, integer numbers, no unknown member (`unknown_field`) and no missing one (`malformed_body`). A `service` that is not a string, `null` included, is `malformed_body`; any string but `model` is `invalid_body`. The value is compared with its escapes resolved.
+`service` names the service the link serves, and only `model` is defined; its permission is `node.model.serve`. The body follows the signed-body rules of [roster.md](roster.md): I-JSON checked on the exact bytes, ASCII member names, integer numbers, no unknown member (`unknown_field`) and no missing one (`malformed_body`). A `service` that is not a string, `null` included, is `malformed_body`; any string but `model` is refused, as `invalid_body` as proposed in L12. Member names and values are compared with their escapes resolved, so `{"servic\u0065": "mod\u0065l"}` is the same body.
 
-The listener checks a sign-in against its current roster in this order, and stops at the first failure:
+The listener checks a sign-in against its current roster in this order, and stops at the first failure. Step 1 is decided; steps 2 to 6, their order and their reasons are proposed in L12, awaiting decision:
 
 1. Every signed-object check ([signed-object.md](signed-object.md#verification)): signatures, fleet, audience, `stale_epoch`, the lifetime, `not_yet_valid`, `expired`, replay, then the signer's standing. The expected object type is `gateway-sign-in`.
 2. It carries no presence signature (`signers_not_authorized`).
 3. The body: its size, strict I-JSON, then `service`.
 4. The signer is a `node` (`wrong_identity_kind`).
-5. The signer is not named in `vault_nodes` (`vault_node_serves`). A roster that grants a vault node `node.model.serve` is refused at load ([roster.md](roster.md#identities)); this check holds whatever the roster grants, so a vault node never signs in.
+5. The signer is not named in `vault_nodes` (`vault_node_serves`). This refusal at sign-in is itself proposed in L12, awaiting decision. A roster that grants a vault node `node.model.serve` is refused at load ([roster.md](roster.md#identities)); this check holds whatever the roster grants, so a vault node never signs in.
 6. The signer holds `node.model.serve` now, through a live binding ([grants.md](grants.md#steps)): the evaluator's reason otherwise, `permission_not_granted` or `binding_expired`.
 
 Then the sign-in is recorded against replay under (signer, unique id). A copy is refused as `replayed`, a copy with other signature bytes included, and never answered as a repeat, so a captured sign-in cannot be sent again to take the link over. A gateway that dials again signs a new sign-in, which passes as any other and replaces the link held, as [Limits](#limits) says.
 
-A sign-in that passes names the identity that holds the link: its signer, with the epoch it was signed under and its unique id.
+A sign-in that passes names the identity that holds the link: its signer, with the epoch it was signed under, its unique id, and the last second a serving binding lets it serve. A binding that expires between the check and the record is `binding_expired`, recording nothing. The listener drops the held link once that second has passed.
+
+The reasons after the signed-object reasons are proposed in L12, awaiting decision:
 
 | Reason | Refused when |
 |---|---|
@@ -101,9 +101,9 @@ The cases cover an accepted sign-in, a copy and a mirrored copy refused as `repl
 
 ## Open questions
 
-The framing above names each message and what it carries, but not yet its bytes. Each of these needs a decision before the link is built:
+The framing above names each message and what it carries, but not yet its bytes. Each of these needs a decision before the link is built, and each has a recommendation awaiting it (L1 to L12):
 
-- **Kind values.** The byte each of the six kinds takes.
+- **Kind values.** The byte each of the six kinds takes, and what a message of any other kind does.
 - **The sign-in's message.** Whether it is the bare signed object, or a message of the format above with request id 0, and then of which kind, since none of the six is a sign-in.
 - **The sign-in's outcome.** How the listener reports a refused sign-in, and with which reason, and whether it acknowledges one that passed.
 - **`hello`.** Where the origin byte sits, and the value of each origin.
@@ -113,6 +113,7 @@ The framing above names each message and what it carries, but not yet its bytes.
 - **`ping`.** Its payload; how a side tells the echo of its own ping from a ping of the other side's that it must echo; and how often each side pings.
 - **Request ids.** Who allocates them, whether one may be reused while in flight or after its answer, and whether they must increase.
 - **Size.** The margin over a frame, as an exact maximum message size.
-- **WebSocket.** The upgrade's path, any subprotocol, the largest WebSocket frame and whether a message may be fragmented, and the close codes.
+- **WebSocket.** The upgrade's path, any subprotocol, whether each link message travels as exactly one binary WebSocket message, the largest WebSocket frame and whether a message may be fragmented, and the close codes.
 - **Replacement.** Whether a newer sign-in is the one that passes later, or the one with the later `issued_at`.
 - **Roster changes.** What the listener does with a held link once its roster no longer lists the dialer as holding `node.model.serve`, or its epoch moves.
+- **Sign-in refusals.** The checks, order and reasons marked in [The sign-in](#the-sign-in) as proposed in L12: the refusal of a vault node, of a presence signature and of another service, the 1 KiB cap, and the reasons each refusal takes.
