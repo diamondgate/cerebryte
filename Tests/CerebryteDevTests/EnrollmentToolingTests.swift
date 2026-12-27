@@ -63,6 +63,21 @@ private struct Authority {
       clock: clock)
   }
 
+  /// Makes every store of the ledger fail until the returned closure is called: the store writes its new contents
+  /// beside the ledger first, and a directory there cannot be replaced.
+  func blockingLedgerStores() throws -> () throws -> Void {
+    let aside = file("\(DevelopmentFleet.ledgerFileName).new")
+    try FileManager.default.createDirectory(atPath: aside, withIntermediateDirectories: false)
+    return { try FileManager.default.removeItem(atPath: aside) }
+  }
+
+  /// The ids of the prekeys the stored ledger notes as published.
+  func storedPublishedPrekeys() throws -> [String] {
+    let ledger = try JSONSerialization.jsonObject(with: read(file(DevelopmentFleet.ledgerFileName)))
+    let published = try #require((ledger as? [String: Any])?["published_prekeys"] as? [[String: Any]])
+    return published.compactMap { ($0["id"] as? String)?.lowercased() }
+  }
+
   /// How many refusals the stored ledger keeps.
   func storedRefusals() throws -> Int {
     let ledger = try JSONSerialization.jsonObject(with: read(file(DevelopmentFleet.ledgerFileName)))
@@ -304,10 +319,90 @@ private func granted(_ arguments: [String]) throws -> EnrollmentGrant {
   let received = try fleet.receive(offered, maximumRefusals: maximum)
   #expect(received.refused.count == maximum + 2 && received.droppedRefusals == 2)
   #expect(try fleet.storedRefusals() == maximum)
-  let dropped = try fleet.recordLines().filter { $0["event"] == "refusals_dropped" }
-  #expect(dropped.map { [$0["count"], $0["maximum"]] } == [["2", "\(maximum)"]])
+  // Each refusal that drops older ones is followed by a line saying how many, written before the ledger without them.
+  let tail = try fleet.recordLines().suffix(4).map { [$0["event"], $0["count"]] }
+  #expect(
+    tail == [
+      ["request_refused", nil], ["refusals_dropped", "1"], ["request_refused", nil],
+      ["refusals_dropped", "1"],
+    ])
+  #expect(
+    try fleet.recordLines().filter { $0["event"] == "refusals_dropped" }.allSatisfy {
+      $0["maximum"] == "\(maximum)"
+    })
   #expect(try fleet.receive(Array(offered.suffix(maximum)), maximumRefusals: maximum).refused.isEmpty)
-  #expect(try fleet.recordLines().filter { $0["event"] == "refusals_dropped" }.count == 1)
+  #expect(try fleet.recordLines().filter { $0["event"] == "refusals_dropped" }.count == 2)
+
+  // A drop is recorded even when the ledger that leaves it out is never stored.
+  let unblock = try fleet.blockingLedgerStores()
+  #expect(throws: (any Error).self) {
+    try fleet.receive([Data("garbage past".utf8)], maximumRefusals: maximum)
+  }
+  try unblock()
+  #expect(try fleet.recordLines().filter { $0["event"] == "refusals_dropped" }.count == 3)
+}
+
+/// A run records each outcome before it stores the ledger that keeps it: a run whose store fails after a refusal has
+/// recorded it, and the next run, given the ledger as it was, refuses and records the request again.
+@Test(.timeLimit(.minutes(1))) func aRefusalIsRecordedBeforeTheLedgerIsStored() throws {
+  let fleet = try Authority()
+  let mistyped = try fleet.device(try fleet.issue(), id: "mac-2")
+  let refusals = { try fleet.recordLines().filter { $0["event"] == "request_refused" }.count }
+  let unblock = try fleet.blockingLedgerStores()
+  #expect(throws: (any Error).self) { try fleet.receive([mistyped.pending.envelope.encoded]) }
+  try unblock()
+  #expect(try refusals() == 1 && fleet.storedRefusals() == 0)
+  #expect(try fleet.receive([mistyped.pending.envelope.encoded]).refused.count == 1)
+  #expect(try refusals() == 2 && fleet.storedRefusals() == 1)
+}
+
+/// A prekey is noted as published in the stored ledger before its files are written, whether the command that made it
+/// went on or not: `enrollment prekey`, and `enrollment token` refused after it published one.
+@Test(.timeLimit(.minutes(1))) func aPrekeyIsNotedAsPublishedBeforeItsFilesAreWritten() throws {
+  let fleet = try Authority()
+  let prekey = try DevelopmentFleet.ensurePrekey(fleetDirectory: fleet.fleetDirectory, clock: fleet.clock)
+  let first = try SignedObject(parsing: prekey.object).header.uniqueID.uuidString.lowercased()
+  #expect(prekey.isNew)
+  #expect(try fleet.storedPublishedPrekeys() == [first])
+
+  let other = try Authority()
+  #expect(throws: DevelopmentFleetError.authorityRefused("reserved_name")) {
+    try DevelopmentFleet.issueToken(
+      fleetDirectory: other.fleetDirectory, grant: Authority.grant("other"),
+      addressHint: "http://127.0.0.1:23732",
+      clock: other.clock)
+  }
+  let directory = other.file(DevelopmentFleet.prekeyDirectoryName)
+  let written = try FileManager.default.contentsOfDirectory(atPath: directory).filter { $0.hasSuffix(".cbo") }
+    .map {
+      try SignedObject(parsing: other.read("\(directory)/\($0)")).header.uniqueID.uuidString.lowercased()
+    }
+  #expect(written.count == 1)
+  #expect(try other.storedPublishedPrekeys() == written)
+}
+
+/// After an upgrade from a ledger that noted no prekey as published, an authority holding no prekey at all, its
+/// `enrollment-prekeys/` missing, keeps no refusal of a request sealed to one: it opens no request, so the refusal is
+/// its own. Once the prekeys are back, the next run takes the request in.
+@Test(.timeLimit(.minutes(1))) func anUpgradedAuthorityWithItsPrekeysMissingKeepsNoRefusal() throws {
+  let fleet = try Authority()
+  let device = try fleet.device(try fleet.issue())
+  let ledger = fleet.file(DevelopmentFleet.ledgerFileName)
+  var earlier = try #require(try JSONSerialization.jsonObject(with: fleet.read(ledger)) as? [String: Any])
+  earlier["version"] = 1
+  earlier["refusals"] = nil
+  earlier["published_prekeys"] = nil
+  try JSONSerialization.data(withJSONObject: earlier).write(to: URL(fileURLWithPath: ledger))
+  let prekeys = fleet.file(DevelopmentFleet.prekeyDirectoryName)
+  let aside = fleet.root.file("prekeys-aside")
+  try FileManager.default.moveItem(atPath: prekeys, toPath: aside)
+
+  #expect(try fleet.receive([device.pending.envelope.encoded]).refused.map(\.reason) == ["prekey_not_held"])
+  #expect(try fleet.storedRefusals() == 0)
+  try FileManager.default.removeItem(atPath: prekeys)
+  try FileManager.default.moveItem(atPath: aside, toPath: prekeys)
+  let received = try fleet.receive([device.pending.envelope.encoded])
+  #expect(received.refused.isEmpty && received.pending.map(\.requestID) == [device.pending.requestID])
 }
 
 /// `enrollment pending` keeps at most `--refusals-max` refusals, from 16 to 16,384, and 1,024 by default.

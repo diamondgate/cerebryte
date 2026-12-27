@@ -341,6 +341,27 @@ extension AuthorityHarness {
   #expect(try harness.receive(pending).requestID == pending.requestID)
 }
 
+/// An authority that holds no prekey at all opens no request, so a refusal for a prekey not held is its own, whatever
+/// id the box names and whether or not the ledger notes it published: none is kept, and once the prekey is restored
+/// the request is opened.
+@Test(.timeLimit(.minutes(1))) func aRefusalWhileHoldingNoPrekeyIsNotKept() throws {
+  var harness = try AuthorityHarness()
+  let pending = try harness.device(harness.issue(), replyKey: PrekeyPrivateKey())
+  let prekeyID = try SignedObject(parsing: harness.prekeyObject).header.uniqueID.bytes
+  var patched = pending.envelope.encoded
+  let at = try #require(patched.firstRange(of: prekeyID)).lowerBound
+  patched[at] ^= 1
+  var unnoted = harness.authority.ledger
+  unnoted.publishedPrekeys = []
+  harness.authority = try harness.reloaded(unnoted)
+  #expect(harness.receiving(pending).refusal == .request(.box(.prekeyNotHeld)))
+  #expect(harness.receiving(patched).refusal == .request(.box(.prekeyNotHeld)))
+  #expect(harness.authority.ledger.refusals.isEmpty)
+
+  try harness.authority.restorePrekey(harness.prekey, published: harness.prekeyObject)
+  #expect(try harness.receive(pending).requestID == pending.requestID)
+}
+
 /// An envelope that does not parse, and one under a token the ledger does not hold, are kept for the longest
 /// lifetime a token has.
 @Test(.timeLimit(.minutes(1))) func aRefusalWithNoTokenIsKeptForATokensLifetime() throws {

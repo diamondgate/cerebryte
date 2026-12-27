@@ -354,7 +354,7 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
   /// authority's own state (``refusesTheAuthority(_:missingPrekey:)``) is not kept.
   ///
   /// Check ``holds(_:)`` first: a router offers a request it holds until its response is stored, and a request held
-  /// taken in again is refused `duplicate_request`, and that refusal kept.
+  /// taken in again is refused `token_used`, since taking it in spent its token, and that refusal kept.
   public func receive(
     _ encoded: Data, chain: [VerifiedRoster]
   ) throws(EnrollmentAuthorityError) -> PendingApproval {
@@ -369,9 +369,11 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
 
   /// Whether `refusal` comes from the authority's own state, not the request: its chain is not whole; its signer
   /// cannot be sealed to, which only a session certificate could be, and the initializer refuses one; or it does not
-  /// hold `missingPrekey`, the prekey the box names, which it published and which has not expired. Such a refusal
-  /// says nothing about the request, and a later authority with that state restored opens it. A box naming a prekey
-  /// the authority never published, or one past its expiry, is the request's: anyone can write any prekey id there.
+  /// hold `missingPrekey`, the prekey the box names, because it holds no prekey at all, or because that one is a
+  /// prekey it published which has not expired. Such a refusal says nothing about the request, and a later authority
+  /// with that state restored opens it. While it holds a prekey, a box naming one it never published, or one past its
+  /// expiry, is the request's: anyone can write any prekey id there. Holding none, it opens no request, so a box
+  /// naming any id gains nothing by not being kept.
   private func refusesTheAuthority(_ refusal: EnrollmentAuthorityError, missingPrekey: UUID?) -> Bool {
     switch refusal {
     case .chainNotHeld, .signerNotAuthority:
@@ -380,7 +382,8 @@ public final class EnrollmentAuthority: Sendable, CustomStringConvertible, Custo
       guard let missingPrekey else { return false }
       let now = now
       return state.withLock { state in
-        state.ledger.publishedPrekeys.contains { $0.id == missingPrekey && now <= $0.expiresAt }
+        !state.prekeys.values.contains { now <= $0.expiresAt }
+          || state.ledger.publishedPrekeys.contains { $0.id == missingPrekey && now <= $0.expiresAt }
       }
     default:
       return false
