@@ -856,6 +856,20 @@ func aCloseUnansweredAfterEveryRetryIsLoggedAndTheClientOpensAnyway(retries: Int
   #expect(connected.log.entries("session_close_unconfirmed").isEmpty)
 }
 
+/// A `close` lost as a session kept past the bound ends for its age is sent again too, for the same reason.
+@Test(.timeLimit(.minutes(1))) func aCloseLostAsASessionKeptPastTheBoundAgesIsSentAgain() async throws {
+  let connected = try Connected(staleRosterSessionMaximumAge: .seconds(300))
+  #expect(try await connected.client.send(listing).status == 200)
+  connected.scene.clock.advance(by: TimeInterval(RosterStaleness.otherWorkBound + 1))
+  connected.monotonic.advance(by: .seconds(301))
+  connected.coordinator.state.withLock { $0.closesLost = 1 }
+  await #expect(throws: ClientFailure.rosterStale) { try await connected.client.send(listing) }
+  #expect(connected.coordinator.state.withLock { $0.closesLost } == 0)
+  #expect(connected.coordinator.closes == 1)
+  #expect(connected.log.entries("session_close_unconfirmed").isEmpty)
+  #expect(connected.log.entries("session_closed").map { $0.metadata["reason"] } == ["client_session_aged"])
+}
+
 /// Every attempt at a `close` before a hello, the retries included, fits in one deadline, the library carrier's limit
 /// on one request: a close whose answer never comes is given up on once that has passed on the client's monotonic
 /// clock, with no retry after, and the client opens the next session all the same.
