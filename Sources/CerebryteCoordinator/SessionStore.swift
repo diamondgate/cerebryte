@@ -912,6 +912,9 @@ extension SessionRejection {
     case .signersNotAuthorized, .body, .responderMismatch, .invalidPublicKey, .initiatorMismatch,
       .transcriptMismatch, .keyGenerationFailed, .signingFailed, .sealingFailed:
       true
+    // No coordinator of this release refuses a hello as `responder_not_serving`: the initiator does. The routing
+    // change, whose coordinator refuses a routed hello so once its signatures verified (docs/spec/session.md,
+    // "Routed sessions"), must make this true for it, and add it to followsRecording.
     case .frame, .pendingEnded, .invalidEncapsulation, .suiteMismatch, .responderNotRouting,
       .responderNotServing:
       false
@@ -921,6 +924,8 @@ extension SessionRejection {
   /// Whether the responder refuses a hello for this reason only once it has recorded it against replay: it could not
   /// make Kr, sign its accept or set up its sending context.
   fileprivate var followsRecording: Bool {
+    // The routing change must add `responderNotServing`: its coordinator records a routed hello against replay
+    // before it checks the responder (docs/spec/session.md, "Routed sessions").
     [.keyGenerationFailed, .signingFailed, .sealingFailed].contains(self)
   }
 }
