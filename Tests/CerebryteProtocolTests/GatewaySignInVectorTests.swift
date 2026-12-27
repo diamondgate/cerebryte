@@ -33,8 +33,8 @@ import Testing
 /// Every rejection: each signed-object and body reason, each denial the serving permission can meet, and each other
 /// case once. `node.model.serve` has no floor, scope or condition, and the signer passed the signed-object checks of
 /// its standing, so of the evaluator's denials only these two remain. `ordinal` is an exhaustive switch, so a case
-/// added to ``GatewaySignInRejection`` stops the build until it has the next ordinal, and the test below fails until
-/// it is listed here.
+/// added to ``GatewaySignInRejection`` stops the build until it has an ordinal. Give it the next one and widen the
+/// range the test below expects, and that test fails until the case is listed here.
 let everyGatewaySignInRejection: [GatewaySignInRejection] =
   SignedObjectRejection.allCases.map(GatewaySignInRejection.object)
   + StrictJSONBodyError.allCases.map(GatewaySignInRejection.body) + [

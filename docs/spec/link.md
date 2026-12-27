@@ -154,7 +154,7 @@ The gateway opens the link with a signed `gateway-sign-in`, in the manner of the
 
 The listener checks a sign-in against its current roster in this order, and stops at the first failure. After the signed-object checks, the cheap checks that do not depend on the signer come before the roster lookups:
 
-1. Every signed-object check ([signed-object.md](signed-object.md#verification)): signatures, fleet, audience, `stale_epoch`, the lifetime, `not_yet_valid`, `expired`, replay, then the signer's standing. The expected object type is `gateway-sign-in`.
+1. Every signed-object check, in the order of [signed-object.md](signed-object.md#verification). First the structure: the framing, the protocol version and the suite; the object type, which must be `gateway-sign-in` (`unexpected_object_type`); a presence signer other than the signer (`presence_signer_mismatch`); the signer's key (`unsupported_signer_reference`, `development_signer_not_accepted`, `roster_stale` or `unknown_signer`); the signatures (`invalid_signature`); and the body's digest (`body_digest_mismatch`). Then freshness: fleet, audience, `stale_epoch`, the lifetime, `not_yet_valid`, `expired` and replay. Then the signer in the roster: a newer roster version than the listener holds (`roster_stale`), and the signer's standing (`signer_not_active`, `signer_expired`).
 2. It carries no presence signature (`signers_not_authorized`), as for a session hello.
 3. The body: its size, strict I-JSON, then `service`.
 4. The signer is a `node` (`wrong_identity_kind`).

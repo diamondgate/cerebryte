@@ -56,8 +56,8 @@ import Testing
   }
 }
 
-/// An exhaustive switch: a case added to ``LinkMessageError`` stops the build until it has the next ordinal, and the
-/// coverage test fails until a vector reaches it.
+/// An exhaustive switch: a case added to ``LinkMessageError`` stops the build until it has an ordinal. Give it the
+/// next one and widen the range the coverage test expects, and that test fails until a vector reaches it.
 private func ordinal(_ error: LinkMessageError) -> Int {
   switch error {
   case .tooLarge: 0
