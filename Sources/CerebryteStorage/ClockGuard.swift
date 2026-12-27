@@ -209,6 +209,18 @@ public final class ClockGuard: Sendable {
     let monotonic: Duration
     /// How far the monotonic clock moved across the read.
     let spread: Duration
+    /// The boot clock, read inside the sample when asked for; nil otherwise, or when the machine does not say.
+    let boot: BootReading?
+  }
+
+  /// Which side of the system clock's read a sample reads the boot clock on, when it reads it: the side on which
+  /// what is left of a stall within the sample can only shorten the time a start within the boot takes to have
+  /// passed since the mark was written, so it shows a step as larger, never smaller.
+  private enum BootRead {
+    /// At a start: the boot clock is read early, so less time seems to have passed since the mark was written.
+    case beforeSystem
+    /// With a mark write: the boot clock is read late, so the next start in the boot measures from later.
+    case afterSystem
   }
 
   /// What one write stores.
@@ -295,12 +307,12 @@ public final class ClockGuard: Sendable {
     self.markWriteInterval = markWriteInterval
     var reads = ClockReads()
     let first = Self.sample(
-      system: system, monotonic: elapsed, spreadLimit: .milliseconds(settings.readSpreadMilliseconds),
-      noting: &reads)
+      system: system, monotonic: elapsed, boot: (boot, .beforeSystem),
+      spreadLimit: .milliseconds(settings.readSpreadMilliseconds), noting: &reads)
     held = Mutex(
       Held(
         reckoning: ClockReckoning(
-          stored: stored, system: first.system, boot: boot.now(), monotonic: first.monotonic,
+          stored: stored, system: first.system, boot: first.boot, monotonic: first.monotonic,
           settings: settings),
         writtenHighWater: stored?.highWater, writtenAt: nil, latestReset: latestReset, reads: reads))
   }
@@ -391,7 +403,7 @@ public final class ClockGuard: Sendable {
     try writing.withLock { _ throws(ClockResetRefusal) -> [ClockEvent] in
       let (applied, events, written) = try held.withLock {
         held throws(ClockResetRefusal) -> (AppliedReset, [ClockEvent], MarkReading) in
-        _ = observe(&held)
+        let sample = observe(&held, readingBoot: .afterSystem).sample
         let reckoning = held.reckoning
         guard reset.nodeID == nodeID else { throw .otherNode }
         guard !reckoning.quarantined else { throw .quarantinePending }
@@ -409,7 +421,7 @@ public final class ClockGuard: Sendable {
         let applied = AppliedReset(
           event: reckoning.resetEvent, replacedHighWater: reckoning.mark, object: reset.object.encoded,
           hash: reset.object.contentHash)
-        return (applied, events, reading(of: reckoning, fromFallingBehind: false))
+        return (applied, events, reading(of: reckoning, at: sample, fromFallingBehind: false))
       }
       do {
         try store.applyReset(applied, after: events, at: written)
@@ -438,13 +450,13 @@ public final class ClockGuard: Sendable {
   public func completeQuarantine() throws -> [ClockEvent] {
     try writing.withLock { _ -> [ClockEvent] in
       let write = held.withLock { held -> Write? in
-        let now = observe(&held).monotonic
+        let sample = observe(&held, readingBoot: .afterSystem).sample
         guard held.reckoning.quarantined else { return nil }
         let events = held.reckoning.pending
         held.reckoning.pending = []
         return Write(
           events: events + [held.reckoning.quarantineCompletion], highWater: held.reckoning.mark,
-          reading: reading(of: held.reckoning), monotonic: now)
+          reading: reading(of: held.reckoning, at: sample), monotonic: sample.monotonic)
       }
       guard let write else { return [] }
       do {
@@ -465,7 +477,8 @@ public final class ClockGuard: Sendable {
   private func write(ignoringInterval: Bool) throws -> [ClockEvent] {
     try writing.withLock { _ in
       let due = held.withLock { held -> Write? in
-        let now = observe(&held).monotonic
+        let sample = observe(&held, readingBoot: .afterSystem).sample
+        let now = sample.monotonic
         let mark = held.reckoning.mark
         let advanced = held.writtenHighWater.map { mark > $0 } ?? true
         let intervalPassed = ignoringInterval || held.writtenAt.map { now - $0 >= markWriteInterval } ?? true
@@ -473,7 +486,7 @@ public final class ClockGuard: Sendable {
         let events = held.reckoning.pending
         held.reckoning.pending = []
         return Write(
-          events: events, highWater: mark, reading: reading(of: held.reckoning), monotonic: now)
+          events: events, highWater: mark, reading: reading(of: held.reckoning, at: sample), monotonic: now)
       }
       guard let due else { return [] }
       do {
@@ -490,18 +503,19 @@ public final class ClockGuard: Sendable {
     }
   }
 
-  /// The time the node trusts at the latest reading, with the boot clock read now, as close to it as the lock
-  /// allows. While a step settles that is the old timeline, not the stepped system clock, so a restart within the
+  /// The time the node trusts at `sample`, the latest reading, with the boot clock read inside it. While a step settles that is the old timeline, not the stepped system clock, so a restart within the
   /// boot sees the step again rather than taking the stepped time as time that passed.
   ///
   /// While the node's count of a set back goes on, from when it fell behind for as long as that mark stands, unless
   /// `fromFallingBehind` is false, it is the system and boot clocks when it fell behind instead, so a restart within
   /// the boot still sees a set back since then. A restart takes that as the time the mark was written, and drains
   /// the drift bucket by the boot time since, so the bucket is written with what that drains added back.
-  private func reading(of reckoning: ClockReckoning, fromFallingBehind: Bool = true) -> MarkReading {
-    let now = boot.now()
+  private func reading(
+    of reckoning: ClockReckoning, at sample: Sample, fromFallingBehind: Bool = true
+  ) -> MarkReading {
+    let now = sample.boot
     if fromFallingBehind, let since = reckoning.behindSince?.clocks, let now {
-      let sinceBehind = monotonic() - since.monotonic
+      let sinceBehind = sample.monotonic - since.monotonic
       let then = now.elapsed - sinceBehind
       if then >= .zero {
         let drained =
@@ -515,27 +529,34 @@ public final class ClockGuard: Sendable {
       system: min(reckoning.systemTime, reckoning.highWater), boot: now, drift: reckoning.drift)
   }
 
-  /// Takes one sample of the clocks and observes it; returns guarded time and the sample's monotonic time.
-  private func observe(_ held: inout Held) -> (guarded: TimeInterval, monotonic: Duration) {
-    let reading = Self.sample(
-      system: system, monotonic: monotonic, spreadLimit: .milliseconds(settings.readSpreadMilliseconds),
-      noting: &held.reads)
-    return (held.reckoning.observe(system: reading.system, monotonic: reading.monotonic), reading.monotonic)
+  /// Takes one sample of the clocks, the boot clock in it when `readingBoot` says where, and observes it; returns
+  /// guarded time and the sample.
+  private func observe(
+    _ held: inout Held, readingBoot: BootRead? = nil
+  ) -> (guarded: TimeInterval, sample: Sample) {
+    let sample = Self.sample(
+      system: system, monotonic: monotonic, boot: readingBoot.map { (boot, $0) },
+      spreadLimit: .milliseconds(settings.readSpreadMilliseconds), noting: &held.reads)
+    return (held.reckoning.observe(system: sample.system, monotonic: sample.monotonic), sample)
   }
 
   /// One sample of the system clock against the monotonic clock (docs/spec/time.md, "One sample"): the monotonic
   /// clock, the system clock, then the monotonic clock again. A stall between the reads, such as the process being
   /// descheduled, would otherwise be taken for a step of the system clock, so a sample whose monotonic reads are
   /// further apart than `spreadLimit` is taken again, up to ``readTries`` samples in all. Past that the tightest is
-  /// used as it is, and judged as any reading is: a step it shows is a step.
+  /// used as it is, and judged as any reading is: a step it shows is a step. A boot clock asked for is read inside
+  /// each sample, so a stall before it reads is caught as one before the system clock's read is.
   private static func sample(
-    system: any WallClock, monotonic: () -> Duration, spreadLimit: Duration, noting reads: inout ClockReads
+    system: any WallClock, monotonic: () -> Duration, boot: (clock: any BootClock, read: BootRead)? = nil,
+    spreadLimit: Duration, noting reads: inout ClockReads
   ) -> Sample {
     func take() -> Sample {
       let before = monotonic()
+      let early = boot?.read == .beforeSystem ? boot?.clock.now() : nil
       let time = system.now().timeIntervalSince1970
+      let late = boot?.read == .afterSystem ? boot?.clock.now() : nil
       let spread = monotonic() - before
-      return Sample(system: time, monotonic: before + spread / 2, spread: spread)
+      return Sample(system: time, monotonic: before + spread / 2, spread: spread, boot: early ?? late)
     }
     var tightest = take()
     for _ in 1..<readTries where tightest.spread > spreadLimit {

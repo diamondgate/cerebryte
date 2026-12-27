@@ -2,6 +2,7 @@ import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteTestSupport
 import Foundation
+import Synchronization
 import Testing
 
 @_spi(Testing) @testable import CerebryteStorage
@@ -164,5 +165,89 @@ func aReadingWhoseEverySampleStallsIsJudgedAsItIs(
   #expect(line?.metadata["readings"] == "2")
   #expect(line?.metadata["max_spread_milliseconds"] == "11")
   #expect(report.report(ClockReads(retries: 2)) == nil)
+}
+
+// MARK: - The boot clock
+
+/// A boot clock whose armed reads stall before they read, as a process descheduled there is: time passes on every
+/// clock the test moves.
+private final class StallingBootClock: BootClock {
+  private let clock: ManualBootClock
+  private let passing: @Sendable (Duration) -> Void
+  private let armed = Mutex<[Duration]>([])
+
+  init(_ clock: ManualBootClock, passing: @escaping @Sendable (Duration) -> Void) {
+    self.clock = clock
+    self.passing = passing
+  }
+
+  func stall(_ stalls: [Duration]) { armed.withLock { $0.append(contentsOf: stalls) } }
+
+  func now() -> BootReading? {
+    if let stall = armed.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) { passing(stall) }
+    return clock.now()
+  }
+}
+
+/// A step made while the node was stopped is seen at its start within the boot, though the start's read of the boot
+/// clock stalls: that read is in the start's sample, so the stall is taken again rather than for time that passed.
+@Test(.timeLimit(.minutes(1)), arguments: [0, 3] as [Int64])
+func aStepWhileStoppedIsSeenThoughTheStartsBootReadStalls(stallSeconds: Int64) throws {
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  let boot = ManualBootClock()
+  do {
+    let node = try GuardedNode(in: directory, system: system, boot: boot)
+    node.pass(10)
+    _ = try node.clockGuard.flush()
+  }
+  // Stopped for 60 s, its system clock stepped 6 s forward meanwhile: past the 5 s limit.
+  system.advance(by: 66)
+  boot.advance(by: .seconds(60))
+  let monotonic = ManualSleepClock()
+  let stalling = StallingBootClock(boot) { stall in
+    system.advance(by: stall)
+    boot.advance(by: stall)
+    monotonic.advance(by: stall)
+  }
+  stalling.stall([.seconds(stallSeconds)])
+  let database = try StateDatabase.open(clockNodeKind, in: directory.path, at: system.unixSeconds)
+  let clockGuard = try ClockGuard(
+    store: ClockMarkStore(database: database), system: system, monotonic: monotonic, boot: stalling,
+    markWriteInterval: ClockGuard.workerMarkWriteInterval)
+  #expect(clockGuard.takeReads() == ClockReads(retries: stallSeconds > 0 ? 1 : 0))
+  #expect(clockGuard.status.state == .unconfirmed)
+  #expect(try clockGuard.checkpoint().map(\.kind) == [.started, .steppedForward])
+}
+
+/// A stall at a mark write's read of the boot clock is not taken for a step at the next start within the boot: the
+/// write reads the boot clock in its sample, so the system and boot clocks it writes were read together.
+@Test(.timeLimit(.minutes(1))) func aStallAtAMarkWritesBootReadIsNotTakenForAStepAtTheNextStart() throws {
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  let boot = ManualBootClock()
+  do {
+    let monotonic = ManualSleepClock()
+    let stalling = StallingBootClock(boot) { stall in
+      system.advance(by: stall)
+      boot.advance(by: stall)
+      monotonic.advance(by: stall)
+    }
+    let database = try StateDatabase.open(clockNodeKind, in: directory.path, at: system.unixSeconds)
+    let clockGuard = try ClockGuard(
+      store: ClockMarkStore(database: database), system: system, monotonic: monotonic, boot: stalling,
+      markWriteInterval: ClockGuard.workerMarkWriteInterval)
+    system.advance(by: 10)
+    boot.advance(by: .seconds(10))
+    monotonic.advance(by: .seconds(10))
+    stalling.stall([.seconds(30)])
+    _ = try clockGuard.flush()
+    #expect(clockGuard.takeReads() == ClockReads(retries: 1))
+  }
+  system.advance(by: 60)
+  boot.advance(by: .seconds(60))
+  let node = try GuardedNode(in: directory, system: system, boot: boot)
+  #expect(node.state == .ok)
+  #expect(try node.clockGuard.checkpoint().map(\.kind) == [.started])
 }
 
