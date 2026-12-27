@@ -54,6 +54,7 @@ struct MetricLabelTieTests {
       "EnrollmentRequestRejection": everyEnrollmentRequestRejection.map(\.reason),
       "PayloadSealRejection": everyPayloadSealRejection.map(\.reason),
       "SessionRejection": everySessionRejection.map(\.reason),
+      "ModelRequestRejection": everyModelRequestRejection.map(\.reason),
     ]
     for (source, tokens) in sources {
       let unmapped = Set(tokens.filter { Reason(rawValue: $0).map { $0 == .other || $0 == .none } ?? true })
@@ -80,6 +81,7 @@ struct MetricLabelTieTests {
     #expect(Set(everyEnrollmentRequestRejection.map(caseName)).count == everyEnrollmentRequestRejection.count)
     #expect(Set(everyPayloadSealRejection.map(caseName)).count == everyPayloadSealRejection.count)
     #expect(Set(everySessionRejection.map(caseName)).count == everySessionRejection.count)
+    #expect(Set(everyModelRequestRejection.map(caseName)).count == everyModelRequestRejection.count)
   }
 
   @Test(.timeLimit(.minutes(1))) func transitionReasonsAreTheQueuesReasons() {

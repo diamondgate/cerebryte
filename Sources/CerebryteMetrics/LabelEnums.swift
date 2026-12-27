@@ -143,6 +143,7 @@ public enum Reason: String, MetricLabelEnum {
   case invalidEngineVersion = "invalid_engine_version"
   case engineTooOld = "engine_too_old"
   case duplicateName = "duplicate_name"
+  case reservedName = "reserved_name"
   case rosterNotCurrent = "roster_not_current"
   case rosterMismatch = "roster_mismatch"
   // A relay admission's own refusals (CerebryteProtocol's `RelayAdmissionRejection`), and a stored one whose columns
@@ -155,6 +156,10 @@ public enum Reason: String, MetricLabelEnum {
   case admissionConflict = "admission_conflict"
   case staleAdmission = "stale_admission"
   case storedColumnsDisagree = "stored_columns_disagree"
+  // A model gateway's refusals of a start's model request (CerebryteProtocol's `ModelRequestRejection`).
+  case requestDigestMismatch = "request_digest_mismatch"
+  case signerNotPeer = "signer_not_peer"
+  case maxCostExceeded = "max_cost_exceeded"
   case invalidRosterHash = "invalid_roster_hash"
   case invalidConsole = "invalid_console"
   case authorityKeyMismatch = "authority_key_mismatch"
@@ -293,6 +298,7 @@ public enum ObjectTypeLabel: String, MetricLabelEnum {
   case jobCancel = "job-cancel"
   case jobClaim = "job-claim"
   case jobSpec = "job-spec"
+  case modelRequest = "model-request"
   case clockReset = "clock-reset"
   case nodeMetrics = "node-metrics"
   case prekey
