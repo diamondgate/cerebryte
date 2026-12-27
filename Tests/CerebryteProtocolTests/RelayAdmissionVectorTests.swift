@@ -579,9 +579,9 @@ struct RelayAdmissionVectorGenerator {
     }
     let byVault1 = [ObjectSigner.identity(.rosterKey("vault-1"), serving.vaultNode)]
     let listed = RelayAdmission.projection(of: second, at: now).identities
-    func listing(_ identities: [RelayAdmission.Entry]) throws -> Data {
+    func listing(_ identities: [RelayAdmission.Entry], signers: [ObjectSigner]? = nil) throws -> Data {
       try signed(
-        second, signers: byVault1,
+        second, signers: signers ?? byVault1,
         identities: identities.sorted { $0.id.utf8.lexicographicallyPrecedes($1.id.utf8) }
       ).encoded
     }
@@ -593,6 +593,8 @@ struct RelayAdmissionVectorGenerator {
         steps: [try objects.step("serving-\(name)", object, expect, alert: alert)])
     }
     let gatewayKey = gateway.publicKey.rawRepresentation
+    let serveOnly = listed + [RelayAdmission.Entry(id: "gateway-1", identityKey: gatewayKey, uses: [.serve])]
+    let tampered = try listing(serveOnly)
     let cases = [
       try single(
         "projection-without-serve",
@@ -608,15 +610,23 @@ struct RelayAdmissionVectorGenerator {
           }), "invalid_relay_use", alert: true),
       try single(
         "serve-only-entry", "The projection, with gateway-1 listed as serve.",
-        try listing(
-          listed + [RelayAdmission.Entry(id: "gateway-1", identityKey: gatewayKey, uses: [.serve])]),
-        "invalid_relay_use", alert: true),
+        try listing(serveOnly), "invalid_relay_use", alert: true),
       try single(
         "serve-only-as-route",
         "The projection, with gateway-1, which is marked serve alone, listed as route: not the projection.",
         try listing(
           listed + [RelayAdmission.Entry(id: "gateway-1", identityKey: gatewayKey, uses: [.route])]),
         "admission_mismatch", alert: true),
+      try single(
+        "serve-entry-other-key",
+        "gateway-1 listed as serve, signed as vault-1 with a key the roster does not hold: the signature is checked "
+          + "before the entries, so it raises no alert.",
+        try listing(serveOnly, signers: [.identity(.rosterKey("vault-1"), stranger)]), "invalid_signature",
+        alert: false),
+      try single(
+        "serve-entry-tampered",
+        "gateway-1 listed as serve by vault-1, with the signature's last byte changed.",
+        flipping(tampered, at: tampered.count - 1), "invalid_signature", alert: false),
     ]
     return RelayAdmissionVectorGroup(
       name: "serve",
