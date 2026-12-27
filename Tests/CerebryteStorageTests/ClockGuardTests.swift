@@ -551,6 +551,113 @@ func aForwardStepIsAdoptedOnlyAfterSettling(settle: Int64) throws {
   #expect(furthestAhead <= 4)
 }
 
+/// A step past the limit undone only in part adopts the rest, which the bucket is charged as a creeping step of that
+/// size would be. With no time passing, cycles of a `forward` step and a `back` one are caught at the undo whose
+/// charges, `forward - back` each, reach the limit: the `caughtAt`th, `ceil(limit / (forward - back))`. Guarded time
+/// leads true time by the charges adopted before it, under the limit, and no further while the cycles go on.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (ClockGuardSettings.defaults, 10.0, 6.0, 2),
+    (ClockGuardSettings.defaults, 6.0, 5.4, 9),
+    (clockSettings(limit: 1, settle: 120, spread: 250), 1.5, 1.2, 4),
+    (clockSettings(limit: 1, settle: 120, spread: 250), 2.0, 1.25, 2),
+  ] as [(ClockGuardSettings, TimeInterval, TimeInterval, Int)])
+func cyclesOfAStepUndoneInPartAreCaughtAsCreepingSteps(
+  settings: ClockGuardSettings, forward: TimeInterval, back: TimeInterval, caughtAt: Int
+) throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start), settings: settings)
+  node.pass(10)
+  _ = try node.clockGuard.checkpoint()
+  let limit = TimeInterval(settings.backwardsLimitSeconds)
+  let charge = forward - back
+  var furthestAhead: TimeInterval = 0
+  for cycle in 1...(caughtAt + 3) {
+    node.step(seconds: forward)
+    furthestAhead = max(furthestAhead, guardedSeconds(node) - 10)
+    node.step(seconds: -back)
+    furthestAhead = max(furthestAhead, guardedSeconds(node) - 10)
+    #expect(node.state == (cycle < caughtAt ? .ok : .unconfirmed), "cycle \(cycle)")
+    let detected = try node.clockGuard.checkpoint().contains { $0.kind == .driftDetected }
+    #expect(detected == (cycle == caughtAt), "cycle \(cycle)")
+  }
+  #expect(furthestAhead < limit)
+  #expect(abs(furthestAhead - TimeInterval(caughtAt - 1) * charge) < 0.001)
+  #expect(abs(guardedSeconds(node) - 10 - TimeInterval(caughtAt - 1) * charge) < 0.001)
+}
+
+/// Twenty-five cycles of a 10 s step and a 6 s undo, which once walked guarded time 100 s ahead of true time with the
+/// node `ok`, are caught at the second undo: guarded time holds at the first cycle's 4 s lead until true time catches
+/// up, and the node stays `unconfirmed` while the cycles go on.
+@Test(.timeLimit(.minutes(1))) func twentyFiveCyclesOfAStepAndAPartialUndoDoNotWalkGuardedTimeAhead() throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  node.pass(10)
+  for _ in 0..<25 {
+    node.step(10)
+    node.step(-6)
+  }
+  node.pass(1)
+  #expect(node.state == .unconfirmed)
+  #expect(node.now == Fleet.start + 14)
+  #expect(try node.clockGuard.flush().filter { $0.kind == .driftDetected }.count == 1)
+}
+
+/// The charge outlives a restart within one boot, whether the node stops after an undo or while the next step
+/// settles: the cycle after it is caught at its undo, and guarded time leads by the first cycle's 4 s.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func cyclesOfAStepUndoneInPartAreCaughtAcrossARestart(whileSettling: Bool) throws {
+  let directory = try TemporaryDirectory()
+  let system = ManualClock(Fleet.start)
+  let boot = ManualBootClock()
+  do {
+    let node = try GuardedNode(in: directory, system: system, boot: boot)
+    node.pass(10)
+    node.step(10)
+    node.step(-6)
+    #expect(node.state == .ok)
+    if whileSettling { node.step(10) }
+    _ = try node.clockGuard.flush()
+  }
+  system.advance(by: 10)
+  boot.advance(by: .seconds(10))
+  let node = try GuardedNode(in: directory, system: system, boot: boot)
+  #expect(node.state == (whileSettling ? .unconfirmed : .ok))
+  if !whileSettling { node.step(10) }
+  node.step(-6)
+  #expect(node.state == .unconfirmed)
+  #expect(try node.clockGuard.flush().contains { $0.kind == .driftDetected })
+  #expect(node.now == Fleet.start + 24)
+}
+
+/// A step undone in full charges the bucket at most what its readings may mismeasure, under one spread: a creeping
+/// step that leaves the bucket under the limit after it is not caught.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (ClockGuardSettings.defaults, nil, 4.9),
+    (clockSettings(limit: 1, settle: 120, spread: 250), StallingClock.Point.beforeReading, 0.7),
+    (clockSettings(limit: 1, settle: 120, spread: 250), StallingClock.Point.afterReading, 0.7),
+  ] as [(ClockGuardSettings, StallingClock.Point?, TimeInterval)])
+func aStepUndoneInFullChargesTheBucketNoMoreThanItsReadingsMismeasure(
+  settings: ClockGuardSettings, stall: StallingClock.Point?, creep: TimeInterval
+) throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start), settings: settings)
+  node.pass(10)
+  node.step(3600)
+  #expect(node.state == .unconfirmed)
+  node.pass(60)
+  if let stall { node.reads.stall([.milliseconds(settings.readSpreadMilliseconds)], stall) }
+  node.step(-3600)
+  #expect(node.state == .ok)
+  node.pass(10)
+  node.step(seconds: creep)
+  #expect(node.state == .ok)
+  #expect(try node.clockGuard.flush().allSatisfy { $0.kind != .driftDetected })
+}
+
 /// Steps of exactly the limit, back to back, are caught at the first: 720 of them, an hour, never move the mark.
 @Test(.timeLimit(.minutes(1))) func backToBackStepsOfTheLimitNeverMoveTheMark() throws {
   let directory = try TemporaryDirectory()
