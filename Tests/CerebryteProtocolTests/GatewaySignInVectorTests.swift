@@ -113,21 +113,62 @@ struct GatewaySignInVectorFile: VectorDocument {
         let encoded = try object(step.object)
         let result: String
         var contentHash: String?
+        var servesUntil: VectorServesUntil?
         do {
           let checked = try coordinator.check(
             encoded, current: current, highestEpochSeen: current.document.epoch)
-          _ = try coordinator.commit(checked)
+          let verified = try coordinator.commit(checked)
           result = "accepted"
           contentHash = checked.object.contentHash.hex
+          servesUntil = VectorServesUntil(verified.servesUntil)
         } catch {
           result = error.reason
         }
-        if result != step.expect || contentHash != step.contentHash {
-          found.append("\(vectorCase.name) step \(index): expected \(step.expect), got \(result)")
+        if result != step.expect || contentHash != step.contentHash || servesUntil != step.servesUntil {
+          found.append(
+            "\(vectorCase.name) step \(index): expected \(step.expect) \(String(describing: step.servesUntil)), "
+              + "got \(result) \(String(describing: servesUntil))")
         }
       }
     }
     return found
+  }
+}
+
+/// An accepted step's `serves_until`: Unix seconds, or `null` for a signer that serves without a limit. A refused
+/// step has none.
+enum VectorServesUntil: Codable, Equatable, CustomStringConvertible {
+  case never
+  case at(Int64)
+
+  init(_ seconds: Int64?) { self = seconds.map(Self.at) ?? .never }
+
+  init(from decoder: any Decoder) throws {
+    let container = try decoder.singleValueContainer()
+    self = container.decodeNil() ? .never : .at(try container.decode(Int64.self))
+  }
+
+  func encode(to encoder: any Encoder) throws {
+    var container = encoder.singleValueContainer()
+    switch self {
+    case .never: try container.encodeNil()
+    case .at(let seconds): try container.encode(seconds)
+    }
+  }
+
+  var description: String {
+    switch self {
+    case .never: "serving without a limit"
+    case .at(let seconds): "serving until \(seconds)"
+    }
+  }
+}
+
+extension KeyedDecodingContainer {
+  /// A `serves_until` of `null` is ``VectorServesUntil/never``, not a missing member: the decoding that
+  /// `VectorStep` derives takes this overload, so an accepted step without the member fails to match.
+  func decodeIfPresent(_ type: VectorServesUntil.Type, forKey key: Key) throws -> VectorServesUntil? {
+    contains(key) ? try decode(type, forKey: key) : nil
   }
 }
 
@@ -167,6 +208,8 @@ struct GatewaySignInVectorGenerator {
   let expiredKey: SoftwareCompositeSigningKey
   let lapsedKey: SoftwareCompositeSigningKey
   let stranger: SoftwareCompositeSigningKey
+  /// One for each of ``servingTimes``, in order.
+  let servingKeys: [SoftwareCompositeSigningKey]
   let now = Fixture.now
 
   init() throws {
@@ -177,11 +220,70 @@ struct GatewaySignInVectorGenerator {
     expiredKey = try SoftwareCompositeSigningKey()
     lapsedKey = try SoftwareCompositeSigningKey()
     stranger = try SoftwareCompositeSigningKey()
+    servingKeys = try Self.servingTimes.map { _ in try SoftwareCompositeSigningKey() }
   }
 
-  /// The fixture's genesis with the built-in gateway role; gateway-1 bound to it, with a presence key; and three
-  /// nodes bound to it that cannot sign in: one suspended, one that expired 30 seconds before now, and one whose
-  /// binding did.
+  /// A gateway whose sign-in passes, and the last second it serves, written out rather than computed: the latest
+  /// expiry of its bindings to a role granting node.model.serve, capped by its own expiry.
+  struct ServingTime {
+    var id: String
+    var description: String
+    /// Role and expiry. `model-gateway` and `model-standby` grant node.model.serve; `worker` does not.
+    var bindings: [(role: String, expires: Int64?)]
+    var expires: Int64?
+    var servesUntil: Int64?
+  }
+
+  static var servingTimes: [ServingTime] {
+    let now = Fixture.now
+    return [
+      ServingTime(
+        id: "gateway-binding-expires", description: "Its serving binding expires in 600 seconds.",
+        bindings: [("model-gateway", now + 600)], servesUntil: now + 600),
+      ServingTime(
+        id: "gateway-signer-first",
+        description:
+          "Its serving binding expires in 600 seconds, and it itself in 300: its own expiry caps it.",
+        bindings: [("model-gateway", now + 600)], expires: now + 300, servesUntil: now + 300),
+      ServingTime(
+        id: "gateway-signer-only",
+        description: "Its serving binding never expires, and it itself expires in 300 seconds.",
+        bindings: [("model-gateway", nil)], expires: now + 300, servesUntil: now + 300),
+      ServingTime(
+        id: "gateway-same-expiry",
+        description: "Its serving binding and it itself both expire in 600 seconds.",
+        bindings: [("model-gateway", now + 600)], expires: now + 600, servesUntil: now + 600),
+      ServingTime(
+        id: "gateway-latest-binding",
+        description: "Serving bindings that expire in 300 and in 900 seconds: the later counts.",
+        bindings: [("model-gateway", now + 300), ("model-standby", now + 900)], servesUntil: now + 900),
+      ServingTime(
+        id: "gateway-latest-capped",
+        description: "Serving bindings that expire in 300 and in 900 seconds, and it itself in 600.",
+        bindings: [("model-gateway", now + 300), ("model-standby", now + 900)], expires: now + 600,
+        servesUntil: now + 600),
+      ServingTime(
+        id: "gateway-unlimited-binding",
+        description: "A serving binding that expires in 300 seconds, and one that never expires.",
+        bindings: [("model-gateway", now + 300), ("model-standby", nil)], servesUntil: nil),
+      ServingTime(
+        id: "gateway-other-role",
+        description:
+          "A serving binding that expires in 300 seconds, and a worker binding that never expires, which serves "
+          + "nothing.",
+        bindings: [("model-gateway", now + 300), ("worker", nil)], servesUntil: now + 300),
+      ServingTime(
+        id: "gateway-other-role-expires",
+        description:
+          "A serving binding that never expires, and a worker binding that expires in 300 seconds.",
+        bindings: [("model-gateway", nil), ("worker", now + 300)], servesUntil: nil),
+    ]
+  }
+
+  /// The fixture's genesis with the built-in gateway role and a model-standby role that also grants
+  /// node.model.serve; gateway-1 bound to the first, with a presence key; three nodes bound to it that cannot sign
+  /// in: one suspended, one that expired 30 seconds before now, and one whose binding did; and the gateways of
+  /// ``servingTimes``.
   func roster() throws -> RosterDocument {
     var roster = withGateway(try fleet.genesis(), key: gatewayKey)
     let hardware = KeyProtection(mldsa: .hardware, ecdsa: .hardware)
@@ -207,6 +309,15 @@ struct GatewaySignInVectorGenerator {
       gateway("gateway-expired", expiredKey, expires: now - 30),
       gateway("gateway-lapsed", lapsedKey, bindingExpires: now - 30),
     ]
+    roster.roles.append(
+      RosterRole(
+        name: "model-standby", builtin: false,
+        grants: [Grant(permission: "node.model.serve", scope: GrantScope(), condition: .none)]))
+    for (time, key) in zip(Self.servingTimes, servingKeys) {
+      var serving = gateway(time.id, key, expires: time.expires)
+      serving.bindings = time.bindings.map { RoleBinding(role: $0.role, scope: nil, expires: $0.expires) }
+      roster.identities.append(serving)
+    }
     return roster
   }
 
@@ -235,9 +346,20 @@ struct GatewaySignInVectorGenerator {
       try signIn(signers: [.identity(.rosterKey(id), key)], body: body).encoded
     }
     func withBody(_ body: String) throws -> Data { try signIn(body: body).encoded }
-    func single(_ name: String, _ description: String, _ encoded: Data, _ expect: String) throws -> VectorCase
+    /// An accepted step gives the last second its signer serves: gateway-1 serves without a limit.
+    func step(_ name: String, _ encoded: Data, _ expect: String, until servesUntil: Int64? = nil) throws
+      -> VectorStep
     {
-      VectorCase(name: name, description: description, steps: [try objects.step(name, encoded, expect)])
+      var step = try objects.step(name, encoded, expect)
+      if expect == "accepted" { step.servesUntil = VectorServesUntil(servesUntil) }
+      return step
+    }
+    func single(
+      _ name: String, _ description: String, _ encoded: Data, _ expect: String,
+      until servesUntil: Int64? = nil
+    ) throws -> VectorCase {
+      VectorCase(
+        name: name, description: description, steps: [try step(name, encoded, expect, until: servesUntil)])
     }
     func padded(to size: Int) -> String {
       #"{"service":"model""# + String(repeating: " ", count: size - Self.modelBody.utf8.count) + "}"
@@ -264,7 +386,7 @@ struct GatewaySignInVectorGenerator {
         name: "replayed",
         description: "The same sign-in twice: the copy is refused, never answered as a repeat.",
         steps: [
-          try objects.step("accepted", valid, "accepted"), try objects.step("accepted", valid, "replayed"),
+          try step("accepted", valid, "accepted"), try step("accepted", valid, "replayed"),
         ]
       ),
       VectorCase(
@@ -272,14 +394,13 @@ struct GatewaySignInVectorGenerator {
         description:
           "The sign-in, then with its ECDSA half mirrored: a copy, since signature bytes are never compared.",
         steps: [
-          try objects.step("accepted", valid, "accepted"), try objects.step("mirrored", mirrored, "replayed"),
+          try step("accepted", valid, "accepted"), try step("mirrored", mirrored, "replayed"),
         ]),
       VectorCase(
         name: "another-sign-in",
         description: "The sign-in, then another gateway-1 signed with a fresh unique id: both pass.",
         steps: [
-          try objects.step("accepted", valid, "accepted"),
-          try objects.step("another", try signIn().encoded, "accepted"),
+          try step("accepted", valid, "accepted"), try step("another", try signIn().encoded, "accepted"),
         ]),
       try single(
         "presence-signed", "By gateway-1's identity key and its presence key.",
@@ -413,9 +534,15 @@ struct GatewaySignInVectorGenerator {
         "By worker-1, a node without node.model.serve, with service vault: the body comes before the permission.",
         try by("worker-1", fleet.worker, body: #"{"service":"vault"}"#), "invalid_body"),
       try single(
-        "body-over-1-kib-not-json", "A body of 1025 bytes that is not JSON: its size comes before parsing it.",
+        "body-over-1-kib-not-json",
+        "A body of 1025 bytes that is not JSON: its size comes before parsing it.",
         try withBody(String(repeating: "x", count: 1_025)), "body_too_large"),
     ]
+    let servingCases = try zip(Self.servingTimes, servingKeys).map { time, key in
+      try single(
+        "serves-until-" + time.id.dropFirst("gateway-".count), "By \(time.id). \(time.description)",
+        try by(time.id, key), "accepted", until: time.servesUntil)
+    }
     var named = objects.byName
     named["roster-1"] = rosterObject.base64EncodedString()
     return GatewaySignInVectorFile(
@@ -423,8 +550,9 @@ struct GatewaySignInVectorGenerator {
         "Gateway sign-in vectors (docs/spec/link.md). The rosters in the verifier block are accepted in order",
         "against its genesis anchor at now; the last is current, and its epoch is the highest seen. Each case",
         "runs at now with a fresh replay store. Each step names a base64 sign-in in objects, checked by a",
-        "coordinator and, when it passes, recorded against replay: accepted, with its content_hash. Anything",
-        "else is the reason it is refused for. Keys are throwaway; only public keys are included.",
+        "coordinator and, when it passes, recorded against replay: accepted, with its content_hash and",
+        "serves_until, the last second its signer serves in Unix seconds, or null when it serves without a limit.",
+        "Anything else is the reason it is refused for. Keys are throwaway; only public keys are included.",
       ].joined(separator: " "),
       verifier: GatewaySignInVectorVerifier(
         fleetID: Fixture.fleet, audience: GatewaySignIn.audience, now: now,
@@ -436,7 +564,7 @@ struct GatewaySignInVectorGenerator {
           console: "console-1",
           consolePresenceKey: fleet.consolePresence.publicKey.rawRepresentation.base64EncodedString()),
         rosters: ["roster-1"]),
-      objects: named, cases: cases)
+      objects: named, cases: cases + servingCases)
   }
 }
 
