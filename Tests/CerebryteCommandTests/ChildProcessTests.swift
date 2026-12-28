@@ -382,6 +382,63 @@ import Testing
   #expect(await isGone(printing, within: .seconds(20)))
 }
 
+/// A child that is only stopped has not exited, though the system's wait for exits reports it, so its run goes on
+/// to its deadline and kills it, rather than give the stop as its answer, 128 plus the signal. Here the first look
+/// for the exit is held until the test has stopped the child: with `SIGSTOP`, or with `SIGTTIN`, as reading the
+/// terminal from outside its foreground group would.
+@Test(.timeLimit(.minutes(1)), arguments: [SIGSTOP, SIGTTIN])
+func stoppedChildIsNotTakenForOneThatExited(signal: Int32) async throws {
+  let first = Atomic(true)
+  let stopped = Mutex<pid_t?>(nil)
+  let reading = ChildReading(exitGrace: ChildReading.standard.exitGrace) { pid in
+    guard first.exchange(false, ordering: .relaxed) else { return }
+    stopped.withLock { $0 = pid }
+    _ = kill(pid, signal)
+    let deadline = ContinuousClock.now + .seconds(45)
+    while !isStopped(pid), ContinuousClock.now < deadline { usleep(1_000) }
+  }
+  let groups = ChildGroups()
+  defer { groups.killAll() }
+
+  await #expect(throws: ChildProcessFailure.timedOut) {
+    try await ChildProcess.run(
+      "/bin/sleep", ["30"], environment: [:], timeout: .seconds(2), groups: groups, reading: reading)
+  }
+
+  let pid = try #require(stopped.withLock { $0 })
+  #expect(await isGone(pid, within: .seconds(30)))
+}
+
+/// A child its run kills is waited for until it has exited, not only stopped, as the kill stops it first: here the
+/// kill's `SIGKILL` reaches the child a second after its `SIGSTOP`, so a run that took the stop for the exit would
+/// end with the child still stopped. Only the child itself is signaled.
+@Test(.timeLimit(.minutes(1))) func killedChildIsWaitedForPastItsStop() async throws {
+  let signals = ProcessSignals(
+    process: { pid, signal in
+      guard signal == SIGKILL else {
+        _ = kill(pid, signal)
+        return
+      }
+      DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(1)) { _ = kill(pid, SIGKILL) }
+    },
+    group: { _, _ in false },
+    members: { _ in 0 })
+  let groups = ChildGroups(signals: signals)
+  defer { groups.killAll() }
+  let child = Mutex<pid_t?>(nil)
+  let reading = ChildReading(exitGrace: ChildReading.standard.exitGrace) { pid in
+    child.withLock { $0 = pid }
+  }
+
+  await #expect(throws: ChildProcessFailure.timedOut) {
+    try await ChildProcess.run(
+      "/bin/sleep", ["30"], environment: [:], timeout: .milliseconds(200), groups: groups, reading: reading)
+  }
+
+  let pid = try #require(child.withLock { $0 })
+  #expect(hasExited(pid))
+}
+
 /// A child seen to exit only once the deadline has passed, as after a stall, exited on its own and gives its answer:
 /// the run looks at the exit before the deadline. The first look is held until the child has exited and the deadline
 /// has passed: the deadline is the timeout after the run began, which is before that look.
@@ -2176,10 +2233,23 @@ private func isChild(of parent: pid_t, _ pid: pid_t) -> Bool {
   return pid_t(info.pbi_ppid) == parent
 }
 
-/// Whether `pid`, a child of this process, has exited and is not yet reaped. It is not reaped here.
+/// Whether `pid`, a child of this process, has exited and is not yet reaped. It is not reaped here. The system's
+/// wait for exits reports a child that is only stopped too, which has not exited.
 private func isUnreaped(_ pid: pid_t) -> Bool {
   var info = siginfo_t()
-  return waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT | WNOHANG) == 0 && info.si_pid == pid
+  return waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT | WNOHANG) == 0 && reportsAnExit(info, of: pid)
+}
+
+/// Whether `pid`, a child of this process, has exited, reaped since or not: neither running nor only stopped.
+private func hasExited(_ pid: pid_t) -> Bool {
+  var info = siginfo_t()
+  guard waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT | WNOHANG) == 0 else { return errno == ECHILD }
+  return reportsAnExit(info, of: pid)
+}
+
+/// Whether `info`, from a wait for `pid`, tells of its exit, not of a stop.
+private func reportsAnExit(_ info: siginfo_t, of pid: pid_t) -> Bool {
+  info.si_pid == pid && [CLD_EXITED, CLD_KILLED, CLD_DUMPED].contains(info.si_code)
 }
 
 /// Waits, blocking, until `pid`, a child of this process, has exited, without reaping it: at most 45 s. Whether it
@@ -2368,7 +2438,7 @@ private func killAndReap(_ pid: pid_t) {
 }
 
 /// Whether `pid` is stopped now.
-private func isStopped(_ pid: pid_t) -> Bool {
+func isStopped(_ pid: pid_t) -> Bool {
   var info = proc_bsdinfo()
   let size = Int32(MemoryLayout<proc_bsdinfo>.size)
   return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size && info.pbi_status == SSTOP

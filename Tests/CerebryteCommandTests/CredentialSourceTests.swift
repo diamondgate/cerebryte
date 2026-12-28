@@ -388,6 +388,32 @@ func antKilledWhileItForksLeavesNothingRunning(interrupted: Bool) async throws {
   #expect(log.lines("tui_ant_left_running").isEmpty)
 }
 
+/// An `ant` stopped by `SIGTTIN`, as reading the terminal from outside its foreground group stops it, has not exited:
+/// the lookup does not take the stop for its answer, 128 plus the signal, but waits on, and an interrupt then kills
+/// it with everything in its group, and it is reaped. The interrupt comes later than the read would have gone on
+/// after an exit, so that a lookup that took the stop for one would have ended first.
+@Test(.timeLimit(.minutes(1))) func antStoppedByTheTerminalIsKilledWhenInterrupted() async throws {
+  let ant = try FakeAnt(prints: "", hangs: true)
+  defer { ant.killLeftovers() }
+  let groups = ChildGroups()
+  defer { groups.killAll() }
+  let source = AntSource(
+    variables: ["PATH": ant.directory.path], timeout: .seconds(60), logger: CapturedLog().logger,
+    groups: groups)
+  let asking = Task { try await source.credential(for: "anthropic") }
+  // Long, as a spawn waits behind the rest of the suite under load.
+  let child = try await ant.pid(1, within: .seconds(45))
+  _ = kill(child, SIGTTIN)
+  try #require(await eventually { isStopped(child) })
+  try await Task.sleep(for: ChildReading.standard.exitGrace * 4)
+
+  asking.cancel()
+
+  await #expect(throws: CancellationError.self) { try await asking.value }
+  #expect(await isGone(child, within: .seconds(45)))
+  #expect(shellsAndSleepers(in: child).isEmpty)
+}
+
 /// The sleepers and shells running in process group `group`, as the forking fake `ant` starts.
 private func shellsAndSleepers(in group: pid_t) -> [pid_t] {
   groupMembers(group).filter { pid in

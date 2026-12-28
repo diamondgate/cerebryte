@@ -264,7 +264,8 @@ enum ChildProcess {
   }
 
   /// Kills the child and waits for it to exit, unless it has been seen to exit already or a wait for it failed: its
-  /// pid may be another process's then, even another child's, whose wait this would take.
+  /// pid may be another process's then, even another child's, whose wait this would take. The kill stops the child
+  /// before it kills it, so the wait looks again, a pause apart, while it is only stopped, until it has exited.
   private static func killAndAwaitExit(_ pid: pid_t, _ child: RunningChild) {
     guard !child.isForgotten else { return }
     child.kill()
@@ -275,18 +276,31 @@ enum ChildProcess {
   /// exit, so that a cancel never signals its pid, and left unreaped, so that its group's id can be no other's: for
   /// the sweep to finish off what is left in its group, when the run killed it, or for the client's ending to kill
   /// what it left there, when it exited on its own (``RunningChild/finished()``). A wait that fails forgets it too,
-  /// without a signal, as it may have been reaped elsewhere.
+  /// without a signal, as it may have been reaped elsewhere. A child that is only stopped has not exited, so while
+  /// `waiting`, it is looked at again, ``KillTimer/system``'s pause apart, until it has.
   private static func reaped(_ pid: pid_t, _ child: RunningChild, waiting: Bool) throws(ChildProcessFailure)
     -> Int32?
   {
-    var info = siginfo_t()
-    let options = WEXITED | WNOWAIT | (waiting ? 0 : WNOHANG)
-    while waitid(P_PID, id_t(pid), &info, options) != 0 {
-      guard errno == EINTR else { throw forgotten(child, after: errno) }
+    while true {
+      var info = siginfo_t()
+      while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT | WNOHANG) != 0 {
+        guard errno == EINTR else { throw forgotten(child, after: errno) }
+      }
+      if info.si_pid == pid, isExit(info.si_code) {
+        child.exited()
+        return decoded(info)
+      }
+      guard waiting else { return nil }
+      KillTimer.system.pause()
     }
-    guard info.si_pid == pid else { return nil }
-    child.exited()
-    return decoded(info)
+  }
+
+  /// Whether `code`, a `waitid` report's, tells of an exit. `waitid` asked for exits only, with `WEXITED` and not
+  /// `WSTOPPED`, reports a child that is only stopped too, as `CLD_STOPPED`: it did so for 200 of 200 children
+  /// stopped with `SIGSTOP`, with `WNOHANG`, and 50 of 50 without it, on macOS. A stop, as the kill's own `SIGSTOP`
+  /// or a `SIGTTIN` from reading the terminal, is not an exit, and neither is a trap or a continue.
+  private static func isExit(_ code: Int32) -> Bool {
+    code == CLD_EXITED || code == CLD_KILLED || code == CLD_DUMPED
   }
 
   /// Reaps `leader`, a child of this process that has been seen to exit, unless it is one no child can be. The wait
