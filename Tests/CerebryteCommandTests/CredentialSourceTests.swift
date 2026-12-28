@@ -277,7 +277,7 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
         _ = killpg(group, signal)
         return true
       }),
-    endingLimit: .milliseconds(20), groupKillLimit: .milliseconds(20))
+    groupKillLimit: .milliseconds(20))
   defer { groups.killAll() }
   let log = CapturedLog()
   let source = AntSource(
