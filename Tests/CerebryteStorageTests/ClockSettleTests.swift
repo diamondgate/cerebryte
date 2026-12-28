@@ -226,6 +226,57 @@ func aStepSettlesWhileTheClockIsSlewedAt5000PPM(settings: ClockGuardSettings) th
   #expect(try node.events() == [.started, .steppedForward, .stateChanged, .stateChanged])
 }
 
+/// A step back of the limit while a step settles starts the settle's time again, silently, but not where the clock
+/// held: creep within the drain's allowance that the step back left standing still counts from where, and since
+/// when, it held. After cycles of a long hold, that creep, and a step back, the step is adopted with all the creep
+/// since it held in the bucket, drained over the whole settle, and guarded time never leads past the bound once the
+/// bucket is filled. A step back once moved where the clock held to where it landed, so each cycle spent the
+/// allowance twice: on a 3600 s settle, and at the default settle while a worker is unsure of its measure, guarded
+/// time led 1.7 s further past the bound each cycle.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [(3600, nil), (120, .unsure)] as [(Int64, ClockAgreement?)])
+func aStepBackWhileSettlingNeverMovesWhereItHeldForward(settle: Int64, measure: ClockAgreement?) throws {
+  let directory = try TemporaryDirectory()
+  let settings = clockSettings(limit: 5, settle: settle, spread: 10)
+  let node = try TimedNode(directory, settings: settings)
+  var bound = LeadBound(settings)
+  func act(_ action: (TimedNode) -> Void) throws -> [ClockEvent.Kind] {
+    let wasSettling = node.node.state == .unconfirmed
+    action(node)
+    return try bound.note(node, wasSettling: wasSettling)
+  }
+  /// Holds for `seconds`, read each minute, then creeps to 10 ms inside what the drain allows over the hold, in two
+  /// readings.
+  func holdAndCreep(_ seconds: Int64) throws -> [ClockEvent.Kind] {
+    for passed in stride(from: 0, to: seconds, by: 60) { _ = try act { $0.pass(min(60, seconds - passed)) } }
+    let creep = node.limit + node.drainRate * TimeInterval(seconds) - 0.01
+    return try act { $0.step(creep / 2) } + act { $0.step(creep / 2) }
+  }
+  _ = try act { $0.pass(10) }
+  _ = try act { $0.step(100) }
+  if let measure { node.node.clockGuard.observeAgreement(measure) }
+  let hold = measure == nil ? settle - 10 : 3600
+  for _ in 0..<3 {
+    #expect(try holdAndCreep(hold).allSatisfy { $0 != .driftDetected })
+    #expect(try act { $0.step(-node.limit) } == [])
+    #expect(node.node.state == .unconfirmed)
+  }
+  if measure != nil { node.node.clockGuard.observeAgreement(.agrees) }
+  _ = try holdAndCreep(settle - 10)
+  for _ in 0..<(settle / 10 + 1) where node.node.state == .unconfirmed { _ = try act { $0.pass(10) } }
+  #expect(node.node.state == .ok)
+  let crept = node.offset - 100
+  #expect(abs(try node.storedBucket() - max(0, crept - node.drainRate * (node.elapsed - 10))) <= 0.002)
+  var room = node.limit - (try node.storedBucket()) - 0.02
+  while room > 0 {
+    let creep = min(room, 0.5)
+    _ = try act { $0.step(creep) }
+    room -= creep
+  }
+  #expect(bound.worst < 0)
+}
+
 /// The movement is judged with both readings' uncertainty: 0.8 s of creep in two readings at the least limit, each
 /// alone well under it, with the reading the clock held at and the latest each off by up to 125 ms, starts the
 /// settle again and is logged as creep that added up to the limit.
@@ -479,10 +530,13 @@ private struct LeadBound {
     }
   }
 
-  /// Notes the reading `node` just took, and checks it if the node takes work.
-  mutating func note(_ node: TimedNode, wasSettling: Bool) throws {
-    try note(try node.events(), offset: node.offset, wasSettling: wasSettling) { try node.storedBucket() }
+  /// Notes the reading `node` just took, and checks it if the node takes work. Returns the reading's events.
+  @discardableResult
+  mutating func note(_ node: TimedNode, wasSettling: Bool) throws -> [ClockEvent.Kind] {
+    let events = try node.events()
+    try note(events, offset: node.offset, wasSettling: wasSettling) { try node.storedBucket() }
     if !node.node.state.refusesWork { check(lead: node.lead, elapsed: node.elapsed, starts: 0) }
+    return events
   }
 
   /// Checks a reading at which the node takes work, `lead` ahead of true time after `elapsed` of it.

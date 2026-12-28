@@ -155,7 +155,7 @@ struct ClockReckoning: Sendable {
     /// was taken from.
     let uncertainty: TimeInterval
     /// Where the system clock holds: its offset from the old timeline at the reading that began the settle or last
-    /// began it again, that reading's monotonic clock, and its uncertainty.
+    /// moved it, that reading's monotonic clock, and its uncertainty.
     private(set) var held: TimeInterval
     private(set) var heldAt: Duration
     private(set) var heldUncertainty: TimeInterval
@@ -179,10 +179,14 @@ struct ClockReckoning: Sendable {
       self.carried = carried
     }
 
-    /// Begins the settle again at `reading`, where the system clock is `offset` ahead of the old timeline.
-    mutating func begin(at reading: Reading, offset: TimeInterval) {
+    /// Begins the settle again at `reading`, where the system clock is `offset` ahead of the old timeline. Where it
+    /// holds moves there only if the reading is logged as moving forward, or the clock is not ahead of it: a step
+    /// back that leaves creep standing begins only the settle's time again, so the creep still counts from where,
+    /// and since when, the clock held, and nothing it is not logged for moves where it holds ahead.
+    mutating func begin(at reading: Reading, offset: TimeInterval, forward: Bool) {
       since = reading.monotonic
       vetoed = false
+      guard forward || offset <= held else { return }
       held = offset
       heldAt = reading.monotonic
       heldUncertainty = reading.uncertainty
@@ -525,13 +529,14 @@ struct ClockReckoning: Sendable {
         abs(movement) + settling.heldUncertainty + reading.uncertainty + Self.roundingAllowance
         >= limit + drainRate * Self.seconds(monotonic - settling.heldAt)
       if step + uncertainty >= limit || step <= -limit || moved {
+        let forward = step + uncertainty >= limit || (moved && movement > 0)
         if step + uncertainty >= limit {
           pending.append(event(.steppedForward, seconds: whole(step + uncertainty)))
-        } else if moved, movement > 0 {
+        } else if forward {
           pending.append(
             event(.driftDetected, seconds: whole(movement + settling.heldUncertainty + reading.uncertainty)))
         }
-        settling.begin(at: reading, offset: offset)
+        settling.begin(at: reading, offset: offset, forward: forward)
       }
       var settled = monotonic - settling.since >= settle
       if settled, agreement.map({ $0 != .agrees }) ?? false, !settling.vetoed {
@@ -546,7 +551,7 @@ struct ClockReckoning: Sendable {
         by: drainRate * Self.seconds(monotonic - settling.timelineMonotonic))
       if settled, !settling.vetoed, level >= limit {
         pending.append(event(.driftDetected, seconds: whole(level)))
-        settling.begin(at: reading, offset: offset)
+        settling.begin(at: reading, offset: offset, forward: true)
         settled = false
       }
       if !settled || settling.vetoed {
