@@ -434,14 +434,21 @@ enum ChildProcess {
     }
   }
 
-  /// How many processes in group `group` the system describes as not exited now. Allocates nothing, as the ending
-  /// counts with it.
-  static func runningMembers(of group: pid_t) -> Int {
-    withUnsafeTemporaryAllocation(of: pid_t.self, capacity: listedMembersLimit) { pids in
+  /// How many processes in group `group` the system describes as not exited now: past ``listedMembersLimit``, at
+  /// least that many. Allocates nothing, as the ending counts with it. Tests stand in for the system's list of the
+  /// group's members, which `listing` writes and gives the count of, and its description of each.
+  static func runningMembers(
+    of group: pid_t,
+    listing: (pid_t, UnsafeMutableBufferPointer<pid_t>) -> Int = { group, pids in
       let bytes = UnsafeMutableRawBufferPointer(pids)
-      let count = Int(proc_listpgrppids(group, bytes.baseAddress, Int32(bytes.count)))
+      return Int(proc_listpgrppids(group, bytes.baseAddress, Int32(bytes.count)))
+    },
+    notExited: (pid_t) -> Bool = hasNotExited
+  ) -> Int {
+    withUnsafeTemporaryAllocation(of: pid_t.self, capacity: listedMembersLimit) { pids in
+      let count = listing(group, pids)
       guard count > 0 else { return 0 }
-      let running = pids.prefix(count).count(where: hasNotExited)
+      let running = pids.prefix(count).count(where: notExited)
       // A full list may have left some out: one more is counted for them, so that the kill goes on.
       return count < listedMembersLimit ? running : running + 1
     }
@@ -612,10 +619,7 @@ final class ChildGroups: Sendable {
   static let running: ChildGroups = {
     // Swift's `main` ends through `exit`, which runs this; neither a SIGKILL, a SIGQUIT nor a crash does.
     _ = atexit { _ = ChildGroups.running.killAll() }
-    return ChildGroups(leftRunning: { members in
-      warnLeftRunning(
-        members, restoring: StandardTerminalDevice.restoreTheOpenTerminal, to: StandardTerminal())
-    })
+    return ChildGroups(leftRunning: warnOfLeftRunning)
   }()
   /// The most children held at once, running or parked.
   static let capacity = Slots.count
@@ -729,13 +733,24 @@ final class ChildGroups: Sendable {
     return left
   }
 
-  /// Warns, as the client's log lines on standard error read, that an ending left `members` processes running in
-  /// the helpers' groups: once `restore` has put the terminal back, so that it is never written over the TUI in raw
-  /// mode.
-  static func warnLeftRunning(_ members: Int, restoring restore: () -> Void, to terminal: any Terminal) {
+  /// Warns on standard error, as ``warnLeftRunning(_:restoring:writing:)`` does, once the open terminal, if there
+  /// is one, is put back. The warning is written without waiting on a standard error that has stopped reading, as a
+  /// stalled connection's has, and dropped when it cannot be written, so that it neither holds up the client's end
+  /// nor stops it: what it cannot write in 100 ms is dropped.
+  static func warnOfLeftRunning(_ members: Int) {
+    warnLeftRunning(members, restoring: StandardTerminalDevice.restoreTheOpenTerminal) {
+      writeBriefly($0, to: STDERR_FILENO)
+    }
+  }
+
+  /// Warns, with the line the client's log lines on standard error read as, that an ending left `members` processes
+  /// running in the helpers' groups: once `restore` has put the terminal back, so that it is never written over the
+  /// TUI in raw mode.
+  static func warnLeftRunning(
+    _ members: Int, restoring restore: () -> Void, writing write: (String) -> Void
+  ) {
     restore()
-    Logger(label: "cerebryte") { _ in TerminalLogHandler(terminal: terminal, logLevel: .warning) }
-      .warning("tui_quit_left_running", metadata: ["members": "\(members)"])
+    write(TerminalLogHandler.line(.warning, "tui_quit_left_running", ["members": "\(members)"]))
   }
 
   /// Marks the client as ending, and gives when the ending's repeated kills stop, in nanoseconds by ``timer``:

@@ -91,12 +91,20 @@ public final class RawMode: Sendable {
   }
 }
 
-/// Writes what the descriptor takes of `text` within 100 ms and drops the rest.
-private func writeBriefly(_ text: String, to descriptor: Int32) {
+/// Writes what the descriptor takes of `text` within 100 ms and drops the rest, failing quietly: on a descriptor
+/// that is closed, or, on macOS, a pipe whose reader is gone, it writes nothing and does not end the process.
+package func writeBriefly(_ text: String, to descriptor: Int32) {
   // The flag is shared with whoever else holds the terminal, such as the shell, so it is put back.
   let flags = fcntl(descriptor, F_GETFL)
   guard flags != -1, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) != -1 else { return }
   defer { _ = fcntl(descriptor, F_SETFL, flags) }
+  #if canImport(Darwin)
+    // A write to a pipe whose reader is gone raises SIGPIPE at the process, which would end it: so the descriptor
+    // raises none while this writes, and is put back after, as its flags are.
+    let raises = fcntl(descriptor, F_GETNOSIGPIPE)
+    guard raises != -1, fcntl(descriptor, F_SETNOSIGPIPE, 1) != -1 else { return }
+    defer { _ = fcntl(descriptor, F_SETNOSIGPIPE, raises) }
+  #endif
 
   let deadline = ContinuousClock.now + .milliseconds(100)
   var rest = Array(text.utf8)[...]

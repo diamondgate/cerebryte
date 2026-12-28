@@ -105,10 +105,15 @@ struct TerminalLogHandler: LogHandler {
 
   func log(event: LogEvent) {
     let fields = metadata.merging(event.metadata ?? [:]) { $1 }
-      .sorted { $0.key < $1.key }
+    terminal.write(Self.line(event.level, event.message.description, fields), to: .error)
+  }
+
+  /// One log line as this handler writes it, for a line the client writes to standard error some other way.
+  static func line(_ level: Logger.Level, _ message: String, _ metadata: Logger.Metadata) -> String {
+    let fields = metadata.sorted { $0.key < $1.key }
       .map { " \(Text.printable($0.key))=\(Text.printable("\($0.value)"))" }
       .joined()
-    terminal.write("\(event.level) \(Text.printable(event.message.description))\(fields)\n", to: .error)
+    return "\(level) \(Text.printable(message))\(fields)\n"
   }
 }
 

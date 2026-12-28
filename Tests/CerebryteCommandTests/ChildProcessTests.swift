@@ -1084,11 +1084,129 @@ func endingStopsRepeatingAtItsLimit(step: Duration, expected: Int) throws {
 /// The warning of what the ending left running is one log line on standard error, as the client's others are,
 /// written only once the terminal is restored, so never over the TUI's screen in raw mode.
 @Test(.timeLimit(.minutes(1))) func leftRunningIsWarnedOnceTheTerminalIsRestored() {
-  let terminal = EventTerminal()
+  let events = Mutex<[String]>([])
 
-  ChildGroups.warnLeftRunning(3, restoring: { terminal.note("restored") }, to: terminal)
+  ChildGroups.warnLeftRunning(
+    3, restoring: { events.withLock { $0.append("restored") } },
+    writing: { line in events.withLock { $0.append(line) } })
 
-  #expect(terminal.events == ["restored", "error: warning tui_quit_left_running members=3\n"])
+  #expect(events.withLock { $0 } == ["restored", "warning tui_quit_left_running members=3\n"])
+}
+
+/// The client's warning of what its ending left running does not wait on a standard error that has stopped
+/// reading, as a stalled connection's has, and leaves its flags as they were. The client is an exit test's process,
+/// whose standard error is a pipe filled to the brim that nothing reads; an alarm ends it, failed, if it waits. It
+/// exits itself, as the client does, before the test's own process would write to that standard error.
+@Test(.timeLimit(.minutes(1))) func leftRunningWarningDoesNotWaitOnAFullStandardError() async {
+  await #expect(processExitsWith: .success) {
+    _ = alarm(20)
+    let flags = try fillAPipeOntoStandardError()
+
+    ChildGroups.warnOfLeftRunning(3)
+
+    try #require(fcntl(STDERR_FILENO, F_GETFL) == flags)
+    exit(EXIT_SUCCESS)
+  }
+}
+
+/// The client's warning of what its ending left running neither ends the client nor stops its exit when standard
+/// error is closed: the exit handlers after it still run. The client is an exit test's process, which exits as the
+/// client does, and whose last exit handler tells it ran.
+@Test(.timeLimit(.minutes(1))) func leftRunningWarningSurvivesAClosedStandardError() async throws {
+  let client = try #require(
+    await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
+      tellWhenTheExitHandlersRan()
+      try #require(close(STDERR_FILENO) == 0)
+
+      ChildGroups.warnOfLeftRunning(3)
+      exit(EXIT_SUCCESS)
+    })
+
+  #expect(String(decoding: client.standardOutputContent, as: UTF8.self).contains("\nexit handlers ran\n"))
+}
+
+/// Nor when standard error is a pipe whose reader is gone, where a write raises SIGPIPE, which would end the client.
+/// The signal goes to the writing thread, which may be one that holds it off, so the client lets this one take it,
+/// as the main thread, which runs the exit handlers, does.
+@Test(.timeLimit(.minutes(1))) func leftRunningWarningSurvivesAStandardErrorWithNoReader() async throws {
+  let client = try #require(
+    await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
+      tellWhenTheExitHandlersRan()
+      var ends: [Int32] = [0, 0]
+      try #require(pipe(&ends) == 0 && close(ends[0]) == 0 && dup2(ends[1], STDERR_FILENO) != -1)
+      _ = signal(SIGPIPE, SIG_DFL)
+      var brokenPipe = sigset_t()
+      sigemptyset(&brokenPipe)
+      sigaddset(&brokenPipe, SIGPIPE)
+      try #require(pthread_sigmask(SIG_UNBLOCK, &brokenPipe, nil) == 0)
+
+      ChildGroups.warnOfLeftRunning(3)
+      exit(EXIT_SUCCESS)
+    })
+
+  #expect(String(decoding: client.standardOutputContent, as: UTF8.self).contains("\nexit handlers ran\n"))
+}
+
+/// A round is one that reaches a process when any of its groups' kills does, whichever group comes last: here the
+/// first of two groups is reached in the first two rounds only, the second never, and the count finds nothing left,
+/// so the kill ends after two more rounds.
+@Test(.timeLimit(.minutes(1))) func killReachesAProcessWhenAnyGroupsKillDoes() {
+  let clock = SteppedClock(step: .milliseconds(1))
+  let firstKills = KillCount()
+  let signals = ProcessSignals(
+    process: { _, _ in },
+    group: { group, _ in
+      guard group == leaders[0] else { return false }
+      return firstKills.count.add(1, ordering: .relaxed).newValue <= 2
+    },
+    members: { _ in 0 })
+
+  let left = ChildProcess.killedUntilEmpty(
+    signals: signals, timer: clock.timer, until: .seconds(30)
+  ) { visit in
+    visit(leaders[0])
+    visit(leaders[1])
+  }
+
+  #expect(left == 0)
+  #expect(firstKills.count.load(ordering: .relaxed) == 4)
+}
+
+/// A kill whose thread is held up past the deadline in its second round, as on a busy Mac, is followed by one more
+/// round: the deadline is read before each kill, so the last kill comes after it. Here every kill reaches a process,
+/// by a clock that moves only as the kill pauses, and as the second kill is sent.
+@Test(.timeLimit(.minutes(1))) func killHeldUpInALaterRoundKillsOnceMoreAfterTheDeadline() {
+  let clock = SteppedClock(step: .milliseconds(1))
+  let kills = KillCount()
+  let signals = ProcessSignals(
+    process: { _, _ in },
+    group: { _, _ in
+      if kills.count.add(1, ordering: .relaxed).newValue == 2 { clock.advance(by: .seconds(1)) }
+      return true
+    },
+    members: { _ in 1 })
+
+  let left = ChildProcess.killedUntilEmpty(
+    signals: signals, timer: clock.timer, until: .milliseconds(200)
+  ) { visit in visit(leaders[0]) }
+
+  #expect(left == 1)
+  #expect(kills.count.load(ordering: .relaxed) == 3)
+}
+
+/// A group whose members fill the list the count reads is counted as one more, as some may have been left out: so
+/// the kill goes on rather than end on a count that is short.
+@Test(.timeLimit(.minutes(1)), arguments: [(511, 511), (512, 513)])
+func countOfAFullListIsOneMore(listed: Int, counted: Int) {
+  let members = ChildProcess.runningMembers(
+    of: leaders[0],
+    listing: { _, pids in
+      for index in 0..<min(listed, pids.count) { pids[index] = pid_t(index + 2) }
+      return min(listed, pids.count)
+    },
+    notExited: { _ in true })
+
+  #expect(members == counted)
 }
 
 /// A group held once the shared limit has passed is still killed: the first kill and its one repeat, even past it.
@@ -1621,19 +1739,28 @@ private final class SignalRecorder: Sendable {
   }
 }
 
-/// A terminal that notes each write, with its stream, among its `events`, as a test notes others.
-private final class EventTerminal: Terminal {
-  private let noted = Mutex<[String]>([])
-
-  var events: [String] { noted.withLock { $0 } }
-
-  func note(_ event: String) { noted.withLock { $0.append(event) } }
-
-  func write(_ text: String, to stream: cerebryte.Stream) {
-    note("\(stream == .error ? "error" : "output"): \(text)")
+/// Has the process's first exit handler, the last to run, write that it ran on standard output.
+private func tellWhenTheExitHandlersRan() {
+  _ = atexit {
+    let ran = Array("\nexit handlers ran\n".utf8)
+    _ = write(STDOUT_FILENO, ran, ran.count)
   }
+}
 
-  func readLine() -> String? { nil }
+/// Makes standard error a pipe that nothing reads, filled so that it takes no more, and gives its flags.
+private func fillAPipeOntoStandardError() throws -> Int32 {
+  var ends: [Int32] = [0, 0]
+  try #require(pipe(&ends) == 0)
+  let flags = fcntl(ends[1], F_GETFL)
+  try #require(flags != -1 && fcntl(ends[1], F_SETFL, flags | O_NONBLOCK) != -1)
+  // In large writes, then one byte at a time, as a write too large for the room left takes none of it.
+  for size in [4096, 1] {
+    let chunk = [UInt8](repeating: 0x2E, count: size)
+    while write(ends[1], chunk, chunk.count) > 0 {}
+  }
+  try #require(errno == EAGAIN)
+  try #require(fcntl(ends[1], F_SETFL, flags) != -1 && dup2(ends[1], STDERR_FILENO) != -1)
+  return fcntl(STDERR_FILENO, F_GETFL)
 }
 
 /// What one ending sends groups with nothing left in them, as a kill only recorded finds: the two rounds that find
