@@ -884,8 +884,8 @@ func aCaughtCreepTurnedBackIsNotCaughtAgain(settings: ClockGuardSettings, creep:
 }
 
 /// The bucket is under the limit after every reading, whatever the clock does: what fills it to the limit is caught,
-/// not adopted, and so not kept. Creeps, a creep caught and turned back, steps undone in part and in full, and a
-/// restart within the boot, at the defaults and at the least limit.
+/// not adopted, and so not kept. Creeps, a creep caught and turned back, steps undone in part and in full, creep
+/// while a step settles, and a restart within the boot, at the defaults and at the least limit.
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [ClockGuardSettings.defaults, clockSettings(limit: 1, settle: 120, spread: 250)])
@@ -895,7 +895,8 @@ func theBucketIsUnderTheLimitAfterEveryReading(settings: ClockGuardSettings) thr
   let boot = ManualBootClock()
   let limit = TimeInterval(settings.backwardsLimitSeconds)
   let moves: [TimeInterval] = [
-    0.6, 0.6, -1.2, 0.9, 0.3, 2, -1.7, 0.9, 0.9, 0.9, -2.5, 2, -1.2, 2, -2, 0.5, 0.95, -0.4,
+    0.6, 0.6, -1.2, 0.9, 0.3, 2, -1.7, 0.9, 0.9, 0.9, -2.5, 2, -1.2, 2, -2, 0.5, 0.95, -0.4, 2, 0.45, 0.45,
+    0.45,
   ].map { $0 * limit }
   for restart in [false, true] {
     let node = try GuardedNode(in: directory, system: system, boot: boot, settings: settings)
