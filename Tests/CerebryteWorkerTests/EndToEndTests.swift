@@ -283,6 +283,22 @@ private final class EndToEnd {
     queue = nil
   }
 
+  /// Stops the coordinator with a second descriptor of its listener open, as a program being started as it closes
+  /// would hold one, and closes that descriptor 200 ms after; answers what is set just before it is closed.
+  func stopCoordinatorKeepingItsListenerOpen() async throws -> Flag {
+    let listener = try #require(try listeningDescriptors(on: port).first)
+    let kept = dup(listener)
+    try #require(kept >= 0)
+    let closed = Flag()
+    Task {
+      try? await Task.sleep(for: .milliseconds(200))
+      closed.set()
+      close(kept)
+    }
+    await stopCoordinator()
+    return closed
+  }
+
   /// Opens the worker as `run` does, once a worker stopped before has let go of the database.
   func startWorker() async throws {
     portGiven = true
@@ -954,6 +970,54 @@ private func holdLoopbackPort(_ port: Int) throws -> Int32 {
   return descriptor
 }
 
+/// A socket bound to `port` on the loopback, as ``holdLoopbackPort(_:)`` answers it, once nothing else holds the
+/// port, tried every millisecond for 5 s at most. A socket this process closes can keep its port a moment longer: a
+/// program being started as it closes can keep it open until the program's exec closes it.
+private func holdLoopbackPort(onceFree port: Int) async throws -> Int32 {
+  let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+  var attempts = 0
+  while true {
+    attempts += 1
+    if let held = try? holdLoopbackPort(port) { return held }
+    guard ContinuousClock.now < deadline else { throw CoordinatorPortHeld(port: port, attempts: attempts) }
+    try await Task.sleep(for: .milliseconds(1))
+  }
+}
+
+/// The descriptors of this process bound to `port` of 127.0.0.1 with no peer, as its listener there is.
+private func listeningDescriptors(on port: Int) throws -> [Int32] {
+  let needed = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, nil, 0)
+  guard needed > 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+  // Room for descriptors opened since it was asked.
+  var descriptors = [proc_fdinfo](
+    repeating: proc_fdinfo(), count: 2 * Int(needed) / MemoryLayout<proc_fdinfo>.size)
+  let listed = descriptors.withUnsafeMutableBytes { buffer in
+    proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, buffer.baseAddress, Int32(buffer.count))
+  }
+  guard listed > 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+  return descriptors.prefix(Int(listed) / MemoryLayout<proc_fdinfo>.size)
+    .filter { $0.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) }.map(\.proc_fd).filter { descriptor in
+      var address = sockaddr_in()
+      var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+      let named = withUnsafeMutablePointer(to: &address) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+          getsockname(descriptor, $0, &length) == 0
+        }
+      }
+      // A listener has no peer; a connection to the port, or from it, has one.
+      var peer = sockaddr_storage()
+      var peerLength = socklen_t(MemoryLayout<sockaddr_storage>.size)
+      let connected = withUnsafeMutablePointer(to: &peer) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+          getpeername(descriptor, $0, &peerLength) == 0
+        }
+      }
+      return named && !connected && address.sin_family == sa_family_t(AF_INET)
+        && address.sin_addr.s_addr == inet_addr("127.0.0.1")
+        && Int(UInt16(bigEndian: address.sin_port)) == port
+    }
+}
+
 /// Set once, from any task.
 private final class Flag: Sendable {
   private let value = Mutex(false)
@@ -1487,13 +1551,35 @@ private let restartEnds: Set<String> = ["session_unknown", "unreachable"]
 @Test(.timeLimit(.minutes(1))) func aRestartWaitsOutAHolderOfItsPort() async throws {
   try await EndToEnd.scenario { pair in
     await pair.stopCoordinator()
-    let held = try holdLoopbackPort(pair.port)
+    let held = try await holdLoopbackPort(onceFree: pair.port)
     let release = Task {
       try await Task.sleep(for: .milliseconds(300))
       close(held)
     }
     try await pair.startCoordinator()
     try await release.value
+    try await pair.until { await pair.engine?.heldRosterVersion == pair.rosterVersion }
+  }
+}
+
+/// A listener the stopped coordinator closed, kept open by a program being started until its exec closes it, is
+/// waited out by the restart: here a second descriptor of it, closed a moment after the stop, stands for that program.
+@Test(.timeLimit(.minutes(1))) func aRestartWaitsOutItsListenerKeptOpenByAProgramBeingStarted() async throws {
+  try await EndToEnd.scenario { pair in
+    let closed = try await pair.stopCoordinatorKeepingItsListenerOpen()
+    try await pair.startCoordinator()
+    #expect(closed.isSet)
+    try await pair.until { await pair.engine?.heldRosterVersion == pair.rosterVersion }
+  }
+}
+
+/// A port held for a restart test is taken once the stopped coordinator's listener, kept open as above, is closed.
+@Test(.timeLimit(.minutes(1))) func aHoldOfTheStoppedCoordinatorsPortWaitsOutItsListener() async throws {
+  try await EndToEnd.scenario { pair in
+    let closed = try await pair.stopCoordinatorKeepingItsListenerOpen()
+    close(try await holdLoopbackPort(onceFree: pair.port))
+    #expect(closed.isSet)
+    try await pair.startCoordinator()
     try await pair.until { await pair.engine?.heldRosterVersion == pair.rosterVersion }
   }
 }
