@@ -986,7 +986,8 @@ private let leaders: [pid_t] = [pid_t.max - 1, pid_t.max - 2]
 /// lands between the kill's listing of the group and its signaling of the forking parent, is killed too: the ending
 /// counts what is left in the group and ends only after two rounds in a row find nothing. Nothing else signals the
 /// joiner before the test reaps it, so its SIGKILL is the ending's. Both are children of this process, so the test
-/// reaps them, whatever its outcome.
+/// reaps them, whatever its outcome. The limit is far longer than the killed leader takes to exit on a busy Mac,
+/// so that the kills reach nothing before it passes.
 @Test(.timeLimit(.minutes(1))) func endingKillsWhatJoinsAGroupAfterAKillReachedNothing() throws {
   let leader = try spawnChild(["/bin/sleep", "120"], inGroup: 0)
   defer { killAndReap(leader) }
@@ -1003,7 +1004,8 @@ private let leaders: [pid_t] = [pid_t.max - 1, pid_t.max - 2]
           }
         }
         return reached
-      }))
+      }),
+    groupKillLimit: .seconds(30))
   let slot = try #require(groups.reserve())
   groups.hold(leader, in: slot)
 
