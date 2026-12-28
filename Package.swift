@@ -382,7 +382,7 @@ var targets: [Target] = [
         "CerebryteDeviceEnrollment", "CerebryteEnrollment",
         "CerebryteJobs", "CerebryteMetrics", "CerebryteProtocol", "CerebryteQueue", "CerebryteSession",
         "CerebryteSessionClient",
-        "CerebryteStorage", "CerebryteTerminal", "CerebryteTestSupport",
+        "CerebryteStorage", "CerebryteTerminal", "CerebryteTestSupport", "cerebryte-own-group",
         .product(name: "HTTPTypes", package: "swift-http-types"),
         .product(name: "HummingbirdTesting", package: "hummingbird"),
         .product(name: "Logging", package: "swift-log"),
@@ -421,6 +421,9 @@ var targets: [Target] = [
       ],
       swiftSettings: strict
     ),
+    // Test tooling: built and tested, never a product. Runs a program in a process group of its own, for the
+    // child-process tests' sleepers.
+    .executableTarget(name: "cerebryte-own-group", swiftSettings: strict),
   ]
 #endif
 

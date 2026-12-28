@@ -748,17 +748,14 @@ private final class FakeAnt {
       ? "/bin/echo $$ >> '\(pids)'\n\(sleeping)\n/bin/echo done > '\(directory.file("finished"))'"
       : "exit \(exitStatus)"
     let holders = directory.file("holders")
-    let ownGroup = directory.file("holder.sh")
-    if case .inAGroupOfItsOwn = holder {
-      // Job control puts the sleeper in a group of its own, whose id is its pid.
-      try Data("set -m\n/bin/sleep 120 &\n/bin/echo \"$! $!\" >> '\(holders)'\n".utf8).write(
-        to: URL(fileURLWithPath: ownGroup))
-    }
     let leaving =
       switch holder {
       case .none: ""
       case .inItsGroup: "/bin/sleep 120 &\n/bin/echo \"$! $$\" >> '\(holders)'"
-      case .inAGroupOfItsOwn: "/bin/sh '\(ownGroup)'"
+      // In a group whose id is its pid.
+      case .inAGroupOfItsOwn:
+        "'\(try LaunchedExecutable.path(of: "cerebryte-own-group"))' /bin/sleep 120 &\n"
+          + "/bin/echo \"$! $!\" >> '\(holders)'"
       }
     let script = """
       #!/bin/sh

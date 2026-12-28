@@ -1589,7 +1589,7 @@ private func programPath(of pid: pid_t) -> String? {
 /// once, so that the sleeper's parent is gone, while the child sleeps with its output closed; that sleeper ignores
 /// SIGHUP, as a process that detached itself would, so that the hangup the system sends a
 /// group orphaned while it is stopped does not end it. One `sleeperInAGroupOfItsOwn` has the grandchild start the
-/// sleeper as a job, which job control puts in a process group of its own. One `thenPrinting` has the child, once the sleeper is left, print that and exit rather than
+/// sleeper through `cerebryte-own-group`, which puts it in a process group of its own as it execs. One `thenPrinting` has the child, once the sleeper is left, print that and exit rather than
 /// sleep, as a helper that answers does; it is for one `leavingTheSleeper`.
 private final class ForkingChild {
   let directory: TemporaryDirectory
@@ -1603,11 +1603,12 @@ private final class ForkingChild {
     directory = try TemporaryDirectory()
     self.sleeperInAGroupOfItsOwn = sleeperInAGroupOfItsOwn
     let grandchild = directory.file("grandchild.sh")
+    let ownGroup =
+      try sleeperInAGroupOfItsOwn ? "'\(LaunchedExecutable.path(of: "cerebryte-own-group"))' " : ""
     let script = """
-      \(sleeperInAGroupOfItsOwn ? "set -m" : "")
       \(leavingTheSleeper ? "trap '' HUP" : "")
       /bin/echo $$ > '\(directory.file("grandchild"))'
-      /bin/sleep 120 &
+      \(ownGroup)/bin/sleep 120 &
       /bin/echo $! > '\(directory.file("sleeper"))'
       \(leavingTheSleeper ? "exit 0" : "wait")
       /bin/echo done > '\(directory.file("finished"))'
@@ -1649,13 +1650,11 @@ private final class ForkingChild {
   }
 
   /// Kills the sleeper if a test left it running, still in the group it was started in, whatever became of the
-  /// test: the shells above it then end on their own. A job's sleeper may also be in the child's group, as job
-  /// control does not always move it out under load: the job's own `setpgid` can fail, with `EPERM`.
+  /// test: the shells above it then end on their own.
   func killLeftovers() {
     guard let sleeper = pid(in: "sleeper"), let child = pid(in: "child") else { return }
-    let groups = sleeperInAGroupOfItsOwn ? [sleeper, child] : [child]
-    if isRunning(sleeper, as: "/bin/sleep", waitingForItsExec: .seconds(5)), groups.contains(getpgid(sleeper))
-    {
+    let group = sleeperInAGroupOfItsOwn ? sleeper : child
+    if isRunning(sleeper, as: "/bin/sleep", waitingForItsExec: .seconds(5)), getpgid(sleeper) == group {
       _ = kill(sleeper, SIGKILL)
     }
   }
