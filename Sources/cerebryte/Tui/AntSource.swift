@@ -25,6 +25,7 @@ final class AntSource: CredentialSource {
   private let timeoutLogged = Atomic(false)
   private let heldLogged = Atomic(false)
   private let notStartedLogged = Atomic(false)
+  private let leftRunningLogged = Atomic(false)
 
   init(
     variables: [String: String], timeout: Duration = .seconds(10), logger: Logger,
@@ -46,7 +47,8 @@ final class AntSource: CredentialSource {
     let ran: (status: Int32, stdout: Data, outputHeld: Bool)
     do throws(ChildProcessFailure) {
       ran = try await ChildProcess.run(
-        ant, Self.arguments, environment: variables, timeout: timeout, groups: groups)
+        ant, Self.arguments, environment: variables, timeout: timeout, groups: groups,
+        leftRunning: { [self] members in logLeftRunning(members) })
     } catch {
       guard error != .canceled else { throw CancellationError() }
       // Every slot held, as by what earlier runs left still running, or no process to be had.
@@ -72,6 +74,12 @@ final class AntSource: CredentialSource {
     let credential = try Credential(kind: .bearer(String(decoding: printed, as: UTF8.self)), source: name)
     token.withLock { $0 = credential }
     return credential
+  }
+
+  /// Logs, once, that killing `ant` left `members` processes running in its group. Names nothing of them.
+  private func logLeftRunning(_ members: Int) {
+    guard !leftRunningLogged.exchange(true, ordering: .relaxed) else { return }
+    logger.warning("tui_ant_left_running", metadata: ["members": "\(members)"])
   }
 
   func invalidate(for provider: String) async {
