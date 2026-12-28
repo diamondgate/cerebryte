@@ -180,7 +180,7 @@ import Testing
     try await ChildProcess.run("/bin/sh", tree.arguments, environment: [:], timeout: .seconds(5))
   }
 
-  let pids = try #require(tree.pids)
+  let pids = try await tree.started(within: .seconds(45))
   #expect(isRunning(pids.sleeper, as: "/bin/sleep"))
   #expect(await isGone(pids.child, within: .seconds(20)))
 }
@@ -285,7 +285,7 @@ import Testing
   #expect(ran.status == 0)
   #expect(ran.stdout == Data(token.utf8))
   #expect(ran.outputHeld)
-  let pids = try #require(tree.pids)
+  let pids = try await tree.started(within: .seconds(45))
   #expect(getpgid(pids.sleeper) == pids.sleeper)
   #expect(isRunning(pids.sleeper, as: "/bin/sleep"))
 }
@@ -307,7 +307,7 @@ import Testing
 
   #expect(ran.status == 0)
   #expect(ran.stdout == Data(token.utf8))
-  let pids = try #require(tree.pids)
+  let pids = try await tree.started(within: .seconds(45))
   #expect(getpgid(pids.sleeper) == pids.child && isRunning(pids.sleeper, as: "/bin/sleep"))
   #expect(isUnreaped(pids.child))
   let lookup = try #require(groups.reserve())
@@ -352,7 +352,8 @@ import Testing
   try #require(pids.count == 2)
   let (child, sleeper) = (pids[0], pids[1])
   defer { if getpgid(sleeper) == child, isRunning(sleeper, as: "/bin/sleep") { _ = kill(sleeper, SIGKILL) } }
-  try #require(getpgid(sleeper) == child && isRunning(sleeper, as: "/bin/sleep"))
+  try await waitUntilRunning(sleeper, as: "/bin/sleep", within: .seconds(45))
+  try #require(getpgid(sleeper) == child)
 
   let kept = try #require(groups.reserve())
   groups.release(kept)
@@ -1546,11 +1547,35 @@ func groupMembers(_ group: pid_t) -> [pid_t] {
 
 /// Whether `pid` is a `program` that a test started and may kill: a pid is checked before it is killed, since once
 /// reaped it may be another process's.
-func isRunning(_ pid: pid_t, as program: String) -> Bool {
+func isRunning(_ pid: pid_t, as program: String) -> Bool { programPath(of: pid) == program }
+
+/// Waits until `pid` runs `program`, failing the test, with what it runs instead, if it does not within `limit`. A
+/// shell's `$!` is the pid of a fork that runs the shell, and joins a job's own group, until it execs the command,
+/// so a check made on that pid at once can come before it does.
+func waitUntilRunning(_ pid: pid_t, as program: String, within limit: Duration) async throws {
+  let deadline = ContinuousClock.now + limit
+  while !isRunning(pid, as: program), ContinuousClock.now < deadline {
+    try await Task.sleep(for: .milliseconds(5))
+  }
+  try #require(
+    isRunning(pid, as: program),
+    "\(pid) runs \(programPath(of: pid) ?? "nothing"), not \(program), after \(limit)")
+}
+
+/// Whether `pid` runs `program`, waiting up to `limit` while it runs another, as a fork does until it execs: so that
+/// a cleanup also kills what a test that failed early noted before its exec. A pid that is gone is not waited for.
+func isRunning(_ pid: pid_t, as program: String, waitingForItsExec limit: Duration) -> Bool {
+  let deadline = ContinuousClock.now + limit
+  while let path = programPath(of: pid), path != program, ContinuousClock.now < deadline { usleep(5_000) }
+  return isRunning(pid, as: program)
+}
+
+/// The path of the program `pid` runs, or nil once it is gone.
+private func programPath(of pid: pid_t) -> String? {
   var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
   let length = proc_pidpath(pid, &path, UInt32(path.count))
-  guard length > 0 else { return false }
-  return String(decoding: path.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self) == program
+  guard length > 0 else { return nil }
+  return String(decoding: path.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
 }
 
 /// A shell to run as a child, with what it starts, in a temporary directory. It notes its pid and starts a
@@ -1605,19 +1630,25 @@ private final class ForkingChild {
     return (child, grandchild, sleeper)
   }
 
-  /// The three pids, waiting for them to be noted.
+  /// The three pids, waiting for them to be noted and for the sleeper to run `/bin/sleep`.
   func started(within limit: Duration) async throws -> (child: pid_t, grandchild: pid_t, sleeper: pid_t) {
     let deadline = ContinuousClock.now + limit
     while pids == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-    return try #require(pids)
+    let pids = try #require(pids)
+    try await waitUntilRunning(pids.sleeper, as: "/bin/sleep", within: deadline - .now)
+    return pids
   }
 
   /// Kills the sleeper if a test left it running, still in the group it was started in, whatever became of the
-  /// test: the shells above it then end on their own.
+  /// test: the shells above it then end on their own. A job's sleeper may also be in the child's group, as job
+  /// control does not always move it out under load: the job's own `setpgid` can fail, with `EPERM`.
   func killLeftovers() {
     guard let sleeper = pid(in: "sleeper"), let child = pid(in: "child") else { return }
-    let group = sleeperInAGroupOfItsOwn ? sleeper : child
-    if getpgid(sleeper) == group, isRunning(sleeper, as: "/bin/sleep") { _ = kill(sleeper, SIGKILL) }
+    let groups = sleeperInAGroupOfItsOwn ? [sleeper, child] : [child]
+    if isRunning(sleeper, as: "/bin/sleep", waitingForItsExec: .seconds(5)), groups.contains(getpgid(sleeper))
+    {
+      _ = kill(sleeper, SIGKILL)
+    }
   }
 
   private func pid(in name: String) -> pid_t? {
