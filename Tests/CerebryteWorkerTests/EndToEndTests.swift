@@ -1772,10 +1772,13 @@ func aClaimSessionsLostCloseIsSentAgainSoTheControlSessionIsKept(lost: LostClose
     #expect(claimPath.requestFrames > claims)
     let reasons = try pair.reopenReasons()
     #expect(reasons.values.reduce(0, +) == 1 && reasons.keys.allSatisfy(restartEnds.contains), "\(reasons)")
-    // The claim session reopens once too, unless the roster went stale before the worker first claimed.
+    // The claim session reopens at most once, as the restart or the stale roster ended it: a claim the worker checked
+    // under the fresh roster that reaches its session only once a heartbeat has adopted the stale one is held back,
+    // and the session ends as `client_roster_stale` (docs/spec/worker.md, "Sessions").
     let claimReasons = try pair.reopenReasons(of: .claim)
     #expect(
-      claimReasons.values.reduce(0, +) <= 1 && claimReasons.keys.allSatisfy(restartEnds.contains),
+      claimReasons.values.reduce(0, +) <= 1
+        && claimReasons.keys.allSatisfy(restartEnds.union(["client_roster_stale"]).contains),
       "\(claimReasons)")
     #expect(try await pair.job(job).attempts.map(\.nodeID) == [pair.node])
   }
