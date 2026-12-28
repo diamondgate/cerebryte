@@ -81,7 +81,9 @@ struct TuiConversation: Command {
     let invocations = ToolInvocations(
       global: global, environment: toolEnvironment, logger: logger, stderrLines: inbox.notice)
     let signer = try await Self.signer(invocations)
-    let credentials = Self.credentials(in: environment, logger: logger)
+    let registry = MetricRegistry(
+      role: .client, nodeID: nil, startedAt: environment.wallClock.now().timeIntervalSince1970)
+    let credentials = Self.credentials(in: environment, logger: logger, registry: registry)
     let provider = try makeProvider(credentials)
     let files = try await Self.files(
       in: directory, providers: [provider.id], logger: logger, closeJournal: closeJournal)
@@ -91,8 +93,6 @@ struct TuiConversation: Command {
     } catch {
       throw .local("tui_models_unusable: \(Self.problem(error))")
     }
-    let registry = MetricRegistry(
-      role: .client, nodeID: nil, startedAt: environment.wallClock.now().timeIntervalSince1970)
     let maker = ConversationMaker(
       system: SystemPrompt.text(
         identity: (deviceID: signer.deviceID, kind: signer.kind), pending: ToolStates.pending()),
@@ -219,12 +219,18 @@ struct TuiConversation: Command {
   }
 
   /// The Keychain, then an `ant` sign-in, then `ANTHROPIC_API_KEY`, passing over any value a provider refused.
-  private static func credentials(in environment: Environment, logger: Logger) -> CredentialChain {
+  /// The client's credential chain, whose `ant` counts its events in `registry`.
+  static func credentials(
+    in environment: Environment, logger: Logger, registry: MetricRegistry
+  ) -> CredentialChain {
     var sources: [any CredentialSource] = []
     if let passwords = environment.genericPasswords, let account = KeychainSource.currentAccount() {
       sources.append(KeychainSource(passwords: passwords, account: account, logger: logger))
     }
-    sources.append(AntSource(variables: environment.variables, logger: logger))
+    sources.append(
+      AntSource(
+        variables: environment.variables, logger: logger,
+        counted: { registry.increment(MetricCatalog.tuiAntEventsTotal, labels: [LabelValue($0)]) }))
     sources.append(EnvironmentCredentialSource(variables: environment.variables))
     return RejectedCredentials(sources, logger: logger).chain
   }

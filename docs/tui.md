@@ -277,7 +277,7 @@ A missing settings or routes file means the defaults, and a missing permissions 
 
 ## Metrics
 
-The client counts its model requests, tokens, tool calls, approvals, turns, provider errors and audit write failures in the `tui_*` series, and its alerts ([operations.md](operations.md#the-conversational-client)). `/stats` shows them. They are not exported, and end with the process.
+The client counts its model requests, tokens, tool calls, approvals, turns, provider errors, audit write failures and the warnings of `ant`'s runs, every one, in the `tui_*` series, and its alerts ([operations.md](operations.md#the-conversational-client)). `/stats` shows them. They are not exported, and end with the process.
 
 ## Terminal limits
 

@@ -446,6 +446,10 @@ public enum MetricCatalog {
   public static let tuiAuditWriteFailuresTotal = MetricFamily(
     "tui_audit_write_failures_total", .counter, "Lines the audit journal could not be written, by line.",
     labels: [.enumeration("line", AuditLineLabel.self)])
+  public static let tuiAntEventsTotal = MetricFamily(
+    "tui_ant_events_total", .counter,
+    "Runs of the ant helper the client warns of, every one, by event; each event's log line is written once a run.",
+    labels: [.enumeration("event", AntEventLabel.self)])
 
   /// Every family, in the order above.
   public static let all: [MetricFamily] = [
@@ -488,7 +492,7 @@ public enum MetricCatalog {
     workerCoordinatorUnansweredSeconds, workerSessionsOpenedTotal, workerSessionReopensTotal,
     tuiModelRequestsTotal, tuiModelRequestSeconds, tuiToolCallSeconds, tuiTokensTotal, tuiToolCallsTotal,
     tuiApprovalsTotal, tuiTurnsTotal, tuiProviderErrorsTotal,
-    tuiAuditWriteFailuresTotal,
+    tuiAuditWriteFailuresTotal, tuiAntEventsTotal,
   ]
 
   /// The families a worker reports to the coordinator: the worker section.
