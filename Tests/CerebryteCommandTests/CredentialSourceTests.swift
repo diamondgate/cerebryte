@@ -263,6 +263,41 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
   #expect(await neverAppears(ant.directory.file("finished"), for: .seconds(2)))
 }
 
+/// A kill of `ant` that still reaches a process in its group once its repeats are over is logged, once, with how
+/// many are left, naming none of them. Here every kill of the group is taken to reach one, as a process that forked
+/// each time a kill reached it would; the kills are sent all the same, so `ant` is killed. The limits are short, so
+/// that the repeats leave the CPU to the rest of the suite. Two canceled lookups log one line.
+@Test(.timeLimit(.minutes(1))) func antLeftRunningByItsKillIsLoggedOnce() async throws {
+  let ant = try FakeAnt(prints: "", hangs: true)
+  defer { ant.killLeftovers() }
+  let groups = ChildGroups(
+    signals: ProcessSignals(
+      process: { _ = kill($0, $1) },
+      group: { group, signal in
+        _ = killpg(group, signal)
+        return true
+      }),
+    endingLimit: .milliseconds(20), groupKillLimit: .milliseconds(20))
+  defer { groups.killAll() }
+  let log = CapturedLog()
+  let source = AntSource(
+    variables: ["PATH": ant.directory.path], timeout: .seconds(60), logger: log.logger, groups: groups)
+
+  for run in 1...2 {
+    let asking = Task { try await source.credential(for: "anthropic") }
+    // Long, as a spawn waits behind the rest of the suite under load.
+    let child = try await ant.pid(run, within: .seconds(45))
+    asking.cancel()
+    await #expect(throws: CancellationError.self) { try await asking.value }
+    #expect(await isGone(child, within: .seconds(30)))
+  }
+
+  let lines = log.lines("tui_ant_left_running")
+  #expect(lines.count == 1)
+  let members = try #require(lines.first?["members"])
+  #expect((Int("\(members)") ?? 0) > 0)
+}
+
 /// An `ant` that exits with a token but leaves a process holding its output open gives that token. The process runs
 /// on until the client's ending kills it. The timeout is longer than the test's limit, so waiting for the end of the
 /// output, which comes only after the holder's 120 s sleep, would fail the test.
@@ -666,10 +701,13 @@ private final class FakeAnt {
   }
 
   /// The first hung run's pid, once it has noted it.
-  func firstPid(within limit: Duration) async throws -> pid_t {
+  func firstPid(within limit: Duration) async throws -> pid_t { try await pid(1, within: limit) }
+
+  /// The pid of hung run `run`, counting from 1, once it has noted it.
+  func pid(_ run: Int, within limit: Duration) async throws -> pid_t {
     let deadline = ContinuousClock.now + limit
-    while pids.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-    return try #require(pids.first)
+    while pids.count < run, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    return try #require(pids.dropFirst(run - 1).first)
   }
 
   /// Where a run leaves a holder of its output.

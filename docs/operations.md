@@ -959,6 +959,7 @@ The provider contacts only `https://api.anthropic.com`, with the credential in t
 | `tui_ant_timed_out` | warning | `timeout_milliseconds` | `ant` did not answer in time; once per run |
 | `tui_ant_output_held` | warning | none | `ant` exited, but a process it left still held its output open 250 ms later, so the client stopped reading and took what `ant` had printed; once per run |
 | `tui_ant_not_started` | warning | none | `ant` was not started: the client holds 64 of its process groups, still running what earlier runs left, or the system had no process to give; once per run |
+| `tui_ant_left_running` | warning | `members` (how many processes were left in `ant`'s group) | killing `ant` left processes in its group that had not exited after 500 ms of repeated kills and one more: one that cannot be signaled, such as another user's, one started again each time a kill reaches it, which both run on, or one killed but not yet exited on a busy Mac; once per run |
 | `tui_transcript_write_failed` | warning | `conversation`, `reason` | a transcript line could not be written; the conversation goes on unkept |
 | `tui_transcript_cut` | notice | `messages`, `changes_state` | a resumed transcript ended in calls with no results, and was cut back to before them |
 | `tui_transcripts_not_pruned` | warning | `reason` | old transcripts could not be deleted |
