@@ -849,8 +849,9 @@ final class ChildGroups: Sendable {
   /// tells `finishedOff` when its kills reached a process and the group then emptied, and `leftRunning` how many
   /// processes were left when they did not, leaving the group parked, for the client's ending or a later
   /// ``reserve(notReaped:)`` to let go of; and `notReaped` when it left the leader unreaped at the reap's limit.
-  /// Once the client is ending, the sweep stops and leaves its groups parked, for the ending to kill, telling none of
-  /// them. False when the slot holds no group, as once the ending has killed it, so that the caller reaps the leader
+  /// Once the client is ending, the sweep stops at its next round and leaves the groups it still holds parked, for
+  /// the ending to kill, telling none of them; those whose sweeps ended in the round under way as the ending began are
+  /// still told. False when the slot holds no group, as once the ending has killed it, so that the caller reaps the leader
   /// and frees the slot.
   func sweep(
     _ slot: Int, leftRunning: @escaping @Sendable (Int) -> Void, finishedOff: @escaping @Sendable () -> Void,
@@ -1095,8 +1096,9 @@ final class ChildGroups: Sendable {
   }
 
   /// Lets go of each parked group with no member left but its leader, which is reaped, as there is nothing left in
-  /// it to kill, telling `notReaped` of one left unreaped at the reap's limit. A group still with members stays
-  /// parked.
+  /// it to kill. A group still with members stays parked, and so does one whose leader is left unreaped at the
+  /// reap's limit, which is told to `notReaped`: that leader has not exited, so the client's ending must still kill
+  /// it.
   private func letGoOfEmptyGroups(notReaped: () -> Void) {
     for slot in slots.indices {
       let held = slots[slot].load(ordering: .sequentiallyConsistent)
@@ -1108,7 +1110,11 @@ final class ChildGroups: Sendable {
         slots[slot].store(held, ordering: .sequentiallyConsistent)
         continue
       }
-      if !ChildProcess.reapExited(leader) { notReaped() }
+      guard ChildProcess.reapExited(leader) else {
+        slots[slot].store(held, ordering: .sequentiallyConsistent)
+        notReaped()
+        continue
+      }
       slots[slot].store(Self.free, ordering: .sequentiallyConsistent)
     }
   }

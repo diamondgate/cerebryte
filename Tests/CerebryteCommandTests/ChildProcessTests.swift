@@ -2027,7 +2027,7 @@ func countOfAFullListIsOneMore(listed: Int, counted: Int) {
 /// A run's child left unreaped at the reap's limit is told of: here one that has not exited, though the run was
 /// told it had, whose group the client's ending killed before its run was over. The signals are only recorded.
 @Test(.timeLimit(.minutes(1))) func childLeftUnreapedIsToldOf() throws {
-  let groups = ChildGroups(signals: SignalRecorder().signals)
+  let groups = ChildGroups(signals: SignalRecorder().signals, endingKillLimit: .milliseconds(20))
   let told = KillCount()
   let notReaped: @Sendable () -> Void = { told.count.add(1, ordering: .relaxed) }
   let child = try #require(RunningChild(groups: groups, notReaped: notReaped))
@@ -2041,6 +2041,29 @@ func countOfAFullListIsOneMore(listed: Int, counted: Int) {
 
   #expect(told.count.load(ordering: .relaxed) == 1)
   #expect(kill(sleeper, 0) == 0)
+}
+
+/// A parked group whose leader is left unreaped as a slot is reserved stays parked, for the client's ending to kill,
+/// as that leader has not exited: here one the run was told had exited on its own, though it has not, and is its
+/// group's only member. The signals are only recorded.
+@Test(.timeLimit(.minutes(1))) func parkedGroupWhoseLeaderIsLeftUnreapedStaysParked() throws {
+  let recorder = SignalRecorder()
+  let groups = ChildGroups(signals: recorder.signals, endingKillLimit: .milliseconds(20))
+  let child = try #require(RunningChild(groups: groups))
+  let sleeper = try spawnChild(["/bin/sleep", "30"], inGroup: 0)
+  defer { killAndReap(sleeper) }
+  child.started(sleeper)
+  child.exited()
+  child.finished()
+  let told = KillCount()
+
+  let reserved = groups.reserve(notReaped: { told.count.add(1, ordering: .relaxed) })
+  if let reserved { groups.release(reserved) }
+  groups.killAll()
+
+  #expect(reserved != nil)
+  #expect(told.count.load(ordering: .relaxed) == 1)
+  #expect(recorder.sent.contains(.group(sleeper, SIGKILL)))
 }
 
 /// A group the ending has killed already is not parked, so that its leader is reaped by the run; nor is a slot that
