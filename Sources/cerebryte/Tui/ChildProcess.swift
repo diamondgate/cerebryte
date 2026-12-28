@@ -34,11 +34,15 @@ enum ChildProcess {
   static let outputLimit = 64 * 1024
   /// How long a read waits before looking again whether its run was canceled, or its child has exited.
   private static let cancelCheckInterval = Duration.milliseconds(50)
-  /// How long the kill of a child's group goes on being repeated while it still reaches a process: far longer than
-  /// a killed process takes to exit, or a fork under way as it was killed to finish, even on a busy Mac, and short
-  /// enough not to hold up a cancel for long. Only a process that does not die, or that forks again each time a
-  /// kill reaches it, keeps the kills going that long.
-  static let groupKillLimit = Duration.milliseconds(500)
+  /// How long the kill of a child's group goes on being repeated while it still reaches a process, unless a test
+  /// says otherwise: far longer than a killed process takes to exit, or a fork under way as it was killed to
+  /// finish, even on a busy Mac, and short enough not to hold up a cancel for long. Only a process that does not
+  /// die, or that forks again each time a kill reaches it, keeps the kills going that long.
+  static let standardGroupKillLimit = Duration.milliseconds(500)
+  /// How many rounds in a row the kill of a child's group must reach nothing, and find nothing left, before it
+  /// ends: one more than the round in which a fork's new process can join the group unseen
+  /// (``killedUntilEmpty(_:signals:limit:)``).
+  private static let quietRoundsToEnd = 2
 
   /// Runs the program at `path` with `arguments`, in `environment` less what a child is never given (``scrubbed``),
   /// until it exits or `timeout` passes. SIGINT, SIGTERM and SIGHUP are reset to their default action and no
@@ -52,14 +56,14 @@ enum ChildProcess {
   /// runs, for the client to kill as it ends (``ChildGroups/killAll()``); with every slot taken, by children
   /// running or by groups still holding what an exited child left, or once the client is ending, no child is
   /// started. Killing it kills what it started too: its group, and what left the group, found by following the
-  /// process tree down from it (``killTree(from:maximumPasses:signals:)``). A kill that leaves a process running in
-  /// the group is told to `leftRunning`, with how many are left. Once a child it killed has exited, and
-  /// before it is reaped, its group is killed again. A child that exits on its own is left unreaped, and its
-  /// group held, so that what it left in the group runs until the client ends and kills it, unless nothing is left
-  /// in it before then. A process that has left both its tree and its group, such as one in a group or session of
-  /// its own whose parent had exited already, is never found. Such a process may hold the child's output open, so
-  /// the output is not read past a kill, nor for more than ``ChildReading/exitGrace`` once the child has exited:
-  /// `outputHeld` says the output was still open when that ended the read.
+  /// process tree down from it (``killTree(from:maximumPasses:signals:groupKillLimit:)``). A kill that leaves a
+  /// process running in the group is told to `leftRunning`, with how many are left. Once a child it killed has
+  /// exited, and before it is reaped, its group is killed again. A child that exits on its own is left unreaped,
+  /// and its group held, so that what it left in the group runs until the client ends and kills it, unless nothing
+  /// is left in it before then. A process that has left both its tree and its group, such as one in a group or
+  /// session of its own whose parent had exited already, is never found. Such a process may hold the child's output
+  /// open, so the output is not read past a kill, nor for more than ``ChildReading/exitGrace`` once the child has
+  /// exited: `outputHeld` says the output was still open when that ended the read.
   static func run(
     _ path: String, _ arguments: [String], environment: [String: String], timeout: Duration,
     groups: ChildGroups = .running, reading: ChildReading = .standard,
@@ -308,15 +312,18 @@ enum ChildProcess {
   /// which frees the pid it reaped. The walk ends after two passes in a row, a few milliseconds apart, find no new
   /// process, or after `maximumPasses`, as when one refuses to stop and keeps forking; then what was found is
   /// killed. What the walk misses in the group is killed with it all the same, as the group's kill is repeated
-  /// until it reaches no process (`killedUntilEmpty`). Gives how many processes are left in the group once that
-  /// has gone on for ``groupKillLimit``, or 0 when none is.
+  /// until it reaches no process (``killedUntilEmpty(_:signals:limit:)``). Gives how many processes are left in the
+  /// group once that has gone on for `groupKillLimit`, or 0 when none is.
   ///
   /// No process in this process's own group is stopped, as one that has joined it may have: it is only
   /// killed. The system hangs up and continues every process in a group that is orphaned while one of its
   /// members is stopped. While `root` lives, its parent, this process, keeps its group from being orphaned,
   /// so `root` is killed last, once the rest of its group has been.
   @discardableResult
-  static func killTree(from root: pid_t, maximumPasses: Int = 32, signals: ProcessSignals = .system) -> Int {
+  static func killTree(
+    from root: pid_t, maximumPasses: Int = 32, signals: ProcessSignals = .system,
+    groupKillLimit: Duration = standardGroupKillLimit
+  ) -> Int {
     guard isKillable(root) else { return 0 }
     let group = group(ledBy: root)
     if let group { _ = signals.group(group, SIGSTOP) }
@@ -341,31 +348,46 @@ enum ChildProcess {
       quietPasses = grew ? 0 : quietPasses + 1
     }
     for pid in tree.dropFirst().reversed() { signals.process(pid, SIGKILL) }
-    let left = group.map { killedUntilEmpty($0, signals) } ?? 0
+    let left = group.map { killedUntilEmpty($0, signals: signals, limit: groupKillLimit) } ?? 0
     signals.process(root, SIGKILL)
     return left
   }
 
-  /// Kills process group `group` again until a kill reaches no process and the system describes none in it that
-  /// has not exited, and gives how many are left: 0 then, or, once ``groupKillLimit`` has passed, at least one if
-  /// the last kill, sent after it passed, still reached one. A process a kill reaches runs none of its own code
-  /// again, but a fork it had under way still completes: on macOS the new process joins the group after the kill
-  /// went through it, with no kill of its own, so the next kill is what reaches it. A kill reaches every member
-  /// that has not exited, those exiting too, so once one reaches none, none of them is forking, and nothing of the
-  /// group's own can join it after. The members still described then are those a kill cannot reach. One that
-  /// cannot be signaled is left at the limit, as is one started again each time a kill reaches it, or one that
-  /// has not yet exited, as on a Mac too busy to run it.
-  private static func killedUntilEmpty(_ group: pid_t, _ signals: ProcessSignals) -> Int {
-    let deadline = ContinuousClock.now + groupKillLimit
+  /// Kills process group `group` again until, ``quietRoundsToEnd`` rounds in a row, a kill reaches no process and
+  /// the system then describes none in the group that has not exited, and gives how many are left: 0 then, or,
+  /// once `limit` has passed, as many as are described, at least one if the last kill, sent after the limit
+  /// passed, still reached one. A process a kill reaches runs none of its own code again, but a fork it had under
+  /// way still completes: on macOS the new process joins the group after the kill went through it, with no kill of
+  /// its own, so a later kill is what reaches it.
+  ///
+  /// That narrows the window for a process to outlive the kill, but does not prove it closed, as neither a kill nor
+  /// the count is one step. `killpg` lists the group, then signals each member it listed that is still there. A
+  /// member killed in an earlier round may be forking as the group is listed, and gone by the time it would be
+  /// signaled, so the kill reaches nothing while its new process, joined after the listing, runs on; the count
+  /// lists, then describes, in the same way. A fork completes before its process can exit, so that new process is
+  /// in the group by the end of the round, and the next round's kill reaches it: hence a second quiet round before
+  /// the kill ends. The members described then are those a kill cannot reach. One that cannot be signaled, as
+  /// another user's, is left at the limit, as is one started again each time a kill reaches it, or one that has
+  /// not yet exited, as on a Mac too busy to run it.
+  static func killedUntilEmpty(_ group: pid_t, signals: ProcessSignals, limit: Duration) -> Int {
+    let deadline = ContinuousClock.now + limit
+    var quietRounds = 0
     while true {
       // Read before the kill, so that the last kill comes after the limit, however long this thread waited to send
       // it: a process that joined the group while it waited is reached all the same.
       let pastLimit = ContinuousClock.now >= deadline
       if signals.group(group, SIGKILL) {
+        quietRounds = 0
         if pastLimit { return max(1, runningMembers(of: group)) }
       } else {
         let running = runningMembers(of: group)
-        if running == 0 || pastLimit { return running }
+        if running > 0 {
+          quietRounds = 0
+          if pastLimit { return running }
+        } else {
+          quietRounds += 1
+          if quietRounds == quietRoundsToEnd { return 0 }
+        }
       }
       // Back at once, so that a process just started in the group has no time to fork in turn, but letting those
       // killed run to their exit on a busy Mac.
@@ -385,11 +407,12 @@ enum ChildProcess {
     }
   }
 
-  /// Whether the system describes `pid` as a process that has not exited.
-  private static func hasNotExited(_ pid: pid_t) -> Bool {
-    var info = proc_bsdinfo()
-    let size = Int32(MemoryLayout<proc_bsdinfo>.size)
-    return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size && info.pbi_status != SZOMB
+  /// Whether the system describes `pid` as a process that has not exited. The short description is given for
+  /// another user's process too, as the full one is not.
+  static func hasNotExited(_ pid: pid_t) -> Bool {
+    var info = proc_bsdshortinfo()
+    let size = Int32(MemoryLayout<proc_bsdshortinfo>.size)
+    return proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, size) == size && info.pbsi_status != SZOMB
   }
 
   /// Whether `pid` may be stopped and killed as part of a tree: never launchd, this process, or a pid that `kill`
@@ -518,7 +541,8 @@ final class RunningChild: Sendable {
   private func killTree(_ state: inout State) {
     guard let pid = state.pid, !state.killed else { return }
     state.killed = true
-    let left = ChildProcess.killTree(from: pid, signals: groups.signals)
+    let left = ChildProcess.killTree(
+      from: pid, signals: groups.signals, groupKillLimit: groups.groupKillLimit)
     if left > 0 { leftRunning(left) }
   }
 }
@@ -576,15 +600,20 @@ final class ChildGroups: Sendable {
   let signals: ProcessSignals
   private let timer: EndingTimer
   private let endingLimit: Duration
+  /// How long the kill of a run's group is repeated
+  /// (``ChildProcess/killTree(from:maximumPasses:signals:groupKillLimit:)``).
+  let groupKillLimit: Duration
 
   init(
     signals: ProcessSignals = .system, timer: EndingTimer = .system,
-    endingLimit: Duration = ChildGroups.standardEndingLimit
+    endingLimit: Duration = ChildGroups.standardEndingLimit,
+    groupKillLimit: Duration = ChildProcess.standardGroupKillLimit
   ) {
     slots = Slots { _ in Atomic(Self.free) }
     self.signals = signals
     self.timer = timer
     self.endingLimit = endingLimit
+    self.groupKillLimit = groupKillLimit
   }
 
   /// A free slot, now reserved; nil when every one is taken, or once the client is ending. Parked groups with no

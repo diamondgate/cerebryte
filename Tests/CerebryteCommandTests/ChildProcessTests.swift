@@ -580,6 +580,7 @@ func childOutputIsReadThoughTheGraceHasPassed(leftHeld: Bool) async throws {
 /// that process: the group is killed once more after the limit. Nothing else signals it before the test reaps it,
 /// so its SIGKILL is the tree's. Both are children of this process, so the test reaps them, whatever its outcome.
 @Test(.timeLimit(.minutes(1))) func killTreeHeldUpPastItsLimitKillsWhatJoinedTheGroup() throws {
+  let limit = Duration.milliseconds(20)
   let root = try spawnChild(["/bin/sleep", "120"], inGroup: 0)
   defer { killAndReap(root) }
   let joined = Mutex<pid_t?>(nil)
@@ -594,13 +595,13 @@ func childOutputIsReadThoughTheGraceHasPassed(leftHeld: Bool) async throws {
           joiner = try? spawnChild(["/bin/sleep", "120"], inGroup: group)
           return true
         }
-        let heldUntil = ContinuousClock.now + ChildProcess.groupKillLimit + .milliseconds(100)
-        while joining, ContinuousClock.now < heldUntil { usleep(10_000) }
+        let heldUntil = ContinuousClock.now + limit + .milliseconds(50)
+        while joining, ContinuousClock.now < heldUntil { usleep(5_000) }
       }
       return reached
     })
 
-  ChildProcess.killTree(from: root, signals: signals)
+  ChildProcess.killTree(from: root, signals: signals, groupKillLimit: limit)
 
   let joiner = try #require(joined.withLock { $0 })
   var status: Int32 = 0
@@ -611,9 +612,8 @@ func childOutputIsReadThoughTheGraceHasPassed(leftHeld: Bool) async throws {
 
 /// A kill that leaves processes in the group gives how many, once it has repeated the group's kill for as long as
 /// it may: here none of its signals is sent, and the group's kill reaches nothing, as for processes that cannot be
-/// signaled, while the root and a process that joined its group run on. Each kill takes a millisecond, so that the
-/// repeats leave the CPU to the rest of the suite. Both are children of this process, so the test kills and reaps
-/// them, whatever its outcome.
+/// signaled, while the root and a process that joined its group run on. Both are children of this process, so the
+/// test kills and reaps them, whatever its outcome.
 @Test(.timeLimit(.minutes(1))) func killTreeCountsWhatItLeftRunningInTheGroup() throws {
   let root = try spawnChild(["/bin/sleep", "120"], inGroup: 0)
   defer { killAndReap(root) }
@@ -622,15 +622,94 @@ func childOutputIsReadThoughTheGraceHasPassed(leftHeld: Bool) async throws {
   try #require(groupMembers(root).sorted() == [root, joiner].sorted())
 
   let left = ChildProcess.killTree(
-    from: root,
-    signals: ProcessSignals(
-      process: { _, _ in },
-      group: { _, _ in
-        usleep(1_000)
-        return false
-      }))
+    from: root, signals: ProcessSignals(process: { _, _ in }, group: { _, _ in false }),
+    groupKillLimit: .milliseconds(20))
 
   #expect(left == 2)
+}
+
+/// The kill ends once its limit has passed even while every kill reaches a process, as when one is started again
+/// each time, and its last kill comes after the limit. Here none of its signals is sent, so the root and a process
+/// that joined its group run on, and it gives 2. Both are children of this process, so the test kills and reaps
+/// them, whatever its outcome.
+@Test(.timeLimit(.minutes(1))) func killTreeEndsAtItsLimitWithAKillSentAfterIt() throws {
+  let root = try spawnChild(["/bin/sleep", "120"], inGroup: 0)
+  defer { killAndReap(root) }
+  let joiner = try spawnChild(["/bin/sleep", "120"], inGroup: root)
+  defer { killAndReap(joiner) }
+  let kills = Mutex<[ContinuousClock.Instant]>([])
+  let signals = ProcessSignals(
+    process: { _, _ in },
+    group: { _, signal in
+      if signal == SIGKILL { kills.withLock { $0.append(.now) } }
+      return true
+    })
+  let limit = Duration.milliseconds(50)
+  let began = ContinuousClock.now
+
+  let left = ChildProcess.killTree(from: root, signals: signals, groupKillLimit: limit)
+
+  #expect(ContinuousClock.now - began >= limit)
+  let lastKill = try #require(kills.withLock { $0.last })
+  #expect(lastKill >= began + limit)
+  #expect(left == 2)
+}
+
+/// Processes that join the group after a round in which the kill reached nothing and none was left, as a fork's
+/// does when it lands between the kill's listing of the group and its signaling of the forking parent, are killed
+/// too: the kill ends only after two such rounds in a row, and counts them again from none once a kill reaches a
+/// process. Here one joins as the round after each of the first two such rounds begins. Nothing else signals them
+/// before the test reaps them, so their SIGKILL is the tree's. All are children of this process, so the test reaps
+/// them, whatever its outcome.
+@Test(.timeLimit(.minutes(1))) func killTreeKillsWhatJoinsTheGroupAfterAQuietRound() throws {
+  let root = try spawnChild(["/bin/sleep", "120"], inGroup: 0)
+  defer { killAndReap(root) }
+  struct Joining {
+    var afterQuiet = false
+    var joiners: [pid_t] = []
+  }
+  let joining = Mutex(Joining())
+  defer { for joiner in joining.withLock({ $0.joiners }) { killAndReap(joiner) } }
+  let signals = ProcessSignals(
+    process: { _ = kill($0, $1) },
+    group: { group, signal in
+      guard signal == SIGKILL else { return killpg(group, signal) == 0 }
+      joining.withLock { joining in
+        if joining.afterQuiet, joining.joiners.count < 2,
+          let joiner = try? spawnChild(["/bin/sleep", "120"], inGroup: group)
+        {
+          joining.joiners.append(joiner)
+        }
+      }
+      let reached = killpg(group, signal) == 0
+      joining.withLock { $0.afterQuiet = !reached }
+      return reached
+    })
+
+  ChildProcess.killTree(from: root, signals: signals, groupKillLimit: .seconds(30))
+
+  let joiners = joining.withLock { $0.joiners }
+  try #require(joiners.count == 2)
+  for joiner in joiners {
+    var status: Int32 = 0
+    let deadline = ContinuousClock.now + .seconds(20)
+    while waitpid(joiner, &status, WNOHANG) == 0, ContinuousClock.now < deadline { usleep(1_000) }
+    #expect(status & 0x7F == SIGKILL)
+  }
+}
+
+/// A process of another user, here launchd, is described as one that has not exited, though it may not be
+/// signaled: so the kill counts such a member as left, and does so without signaling it, as the test's kills of
+/// launchd's group are sent nowhere.
+@Test(.timeLimit(.minutes(1))) func killTreeCountsAMemberOfAnotherUserAsLeft() throws {
+  var info = proc_bsdshortinfo()
+  let size = Int32(MemoryLayout<proc_bsdshortinfo>.size)
+  try #require(proc_pidinfo(1, PROC_PIDT_SHORTBSDINFO, 0, &info, size) == size && info.pbsi_uid != getuid())
+
+  #expect(ChildProcess.hasNotExited(1))
+  let left = ChildProcess.killedUntilEmpty(
+    1, signals: ProcessSignals(process: { _, _ in }, group: { _, _ in false }), limit: .milliseconds(20))
+  #expect(left >= 1)
 }
 
 /// The tree's walk never stops or kills launchd or this process, whatever lists them.

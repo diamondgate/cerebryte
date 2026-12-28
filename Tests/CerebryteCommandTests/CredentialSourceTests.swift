@@ -265,8 +265,8 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
 
 /// A kill of `ant` that still reaches a process in its group once its repeats are over is logged, once, with how
 /// many are left, naming none of them. Here every kill of the group is taken to reach one, as a process that forked
-/// each time a kill reached it would; the kills are sent all the same, so `ant` is killed. Each takes a millisecond,
-/// so that the repeats leave the CPU to the rest of the suite. Two canceled lookups log one line.
+/// each time a kill reached it would; the kills are sent all the same, so `ant` is killed. The limits are short, so
+/// that the repeats leave the CPU to the rest of the suite. Two canceled lookups log one line.
 @Test(.timeLimit(.minutes(1))) func antLeftRunningByItsKillIsLoggedOnce() async throws {
   let ant = try FakeAnt(prints: "", hangs: true)
   defer { ant.killLeftovers() }
@@ -275,9 +275,9 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
       process: { _ = kill($0, $1) },
       group: { group, signal in
         _ = killpg(group, signal)
-        usleep(1_000)
         return true
-      }))
+      }),
+    endingLimit: .milliseconds(20), groupKillLimit: .milliseconds(20))
   defer { groups.killAll() }
   let log = CapturedLog()
   let source = AntSource(
