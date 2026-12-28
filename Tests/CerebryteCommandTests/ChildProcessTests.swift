@@ -1875,15 +1875,48 @@ func countOfAFullListIsOneMore(listed: Int, counted: Int) {
   #expect(!isUnreaped(leader))
 }
 
-/// A reap of a pid that is no child of this process, as one reaped elsewhere would be, returns at once though its
-/// wait blocks, as the system answers it with ECHILD: here this process's parent, and a pid no process has.
+/// A reap of a pid that is no child of this process, as one reaped elsewhere would be, returns at once, without
+/// trying again, as the system answers it with ECHILD: here this process's parent, and a pid no process has.
 @Test(.timeLimit(.minutes(1))) func reapOfAPidThatIsNoChildReturnsAtOnce() {
-  let reaped = inBackground {
-    ChildProcess.reapExited(getppid())
-    ChildProcess.reapExited(pid_t.max - 1)
-  }
+  let clock = SteppedClock(step: .milliseconds(1))
 
-  #expect(reaped.wait(timeout: .now() + .seconds(10)) == .success)
+  #expect(ChildProcess.reapExited(getppid(), timer: clock.timer))
+  #expect(ChildProcess.reapExited(pid_t.max - 1, timer: clock.timer))
+  #expect(clock.pauses.load(ordering: .relaxed) == 0)
+}
+
+/// A reap of a child that has not exited, which no caller should make, gives up once its limit has passed rather
+/// than wait for the child, and leaves it as it is: here a sleeper, by the system's clock.
+@Test(.timeLimit(.minutes(1))) func reapOfAChildStillRunningGivesUpAtItsLimit() throws {
+  let sleeper = try spawnInThisGroup(["/bin/sleep", "30"])
+  defer { killAndReap(sleeper) }
+  let began = ContinuousClock.now
+
+  let reaped = ChildProcess.reapExited(sleeper)
+
+  let took = ContinuousClock.now - began
+  #expect(!reaped)
+  #expect(took >= ChildProcess.reapLimit && took < .seconds(5))
+  #expect(kill(sleeper, 0) == 0 && !isUnreaped(sleeper))
+}
+
+/// A run's child left unreaped at the reap's limit is told of: here one that has not exited, though the run was
+/// told it had, whose group the client's ending killed before its run was over. The signals are only recorded.
+@Test(.timeLimit(.minutes(1))) func childLeftUnreapedIsToldOf() throws {
+  let groups = ChildGroups(signals: SignalRecorder().signals)
+  let told = KillCount()
+  let notReaped: @Sendable () -> Void = { told.count.add(1, ordering: .relaxed) }
+  let child = try #require(RunningChild(groups: groups, notReaped: notReaped))
+  let sleeper = try spawnChild(["/bin/sleep", "30"], inGroup: 0)
+  defer { killAndReap(sleeper) }
+  child.started(sleeper)
+
+  child.exited()
+  groups.killAll()
+  child.finished()
+
+  #expect(told.count.load(ordering: .relaxed) == 1)
+  #expect(kill(sleeper, 0) == 0)
 }
 
 /// A group the ending has killed already is not parked, so that its leader is reaped by the run; nor is a slot that
