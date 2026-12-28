@@ -166,8 +166,9 @@ func inARelayedSessionEachOperationARelayMayNotCarryIsRefusedAndTheSessionGoesOn
           method: route.method.rawValue, path: path(route.path),
           contentType: route.method == .get ? nil : signedObjectMediaType,
           body: route.method == .get ? Data() : try scene.fleet.directoryRequest(rosterVersion: 2))
-        let response = try #require(
-          try await arriving(on: origin) { try await client.send(request, in: session) }, "\(rule.operation)")
+        // Outside #require: Swift 6.4 otherwise fails to compile the read below (#284).
+        let sent = try await arriving(on: origin) { try await client.send(request, in: session) }
+        let response = try #require(sent, "\(rule.operation)")
         #expect(response.status == 400, "\(origin) \(rule.operation)")
         switch (origin, rule.use) {
         case (.relay, _):
