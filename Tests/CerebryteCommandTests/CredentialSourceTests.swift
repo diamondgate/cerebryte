@@ -372,7 +372,8 @@ func antKilledLeavingNothingCountsNothingLeftRunning(canceled: Bool) async throw
 /// falls while one is being started. The client is the exit test's process, which holds them in the client's
 /// own registry, and tells each group and its fake's directory on its standard output. Every sleep is 120 s,
 /// longer than the test's limit, so only that kill empties a group in time. The kill must empty them itself, so it
-/// warns of nothing it left.
+/// warns of nothing it left, though the client sends itself SIGINT as it kills, as a Ctrl-C once the terminal is let
+/// go would.
 @Test(.timeLimit(.minutes(1))) func quittingKillsTheCredentialHelpersGroups() async throws {
   let client = try #require(
     await #expect(
@@ -406,7 +407,8 @@ private final class AntEvents: Sendable {
 }
 
 /// The client of ``quittingKillsTheCredentialHelpersGroups()``: it looks up a credential through each fake as the
-/// TUI does, then exits while one helper's leftover and another helper still run.
+/// TUI does, then exits while one helper's leftover and another helper still run, sending itself SIGINT once its
+/// exit handler's ending has begun, which it tells by a slot no longer being given.
 private func holdHelpersThenQuit() async throws {
   func tell(_ group: pid_t, _ ant: FakeAnt) throws {
     try #require(!groupMembers(group).isEmpty)
@@ -427,6 +429,13 @@ private func holdHelpersThenQuit() async throws {
   // Once its first sleeper runs, it is still starting the rest.
   try #require(await eventually { groupMembers(running).contains { isRunning($0, as: "/bin/sleep") } })
   try tell(running, hung)
+  Thread.detachNewThread {
+    while let slot = ChildGroups.running.reserve() {
+      ChildGroups.running.release(slot)
+      usleep(100)
+    }
+    _ = kill(getpid(), SIGINT)
+  }
   withExtendedLifetime(asking) { exit(EXIT_SUCCESS) }
 }
 

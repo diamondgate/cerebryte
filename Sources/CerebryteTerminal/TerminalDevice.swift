@@ -50,6 +50,23 @@ public final class StandardTerminalDevice: TerminalDevice {
     _ = atexit { StandardTerminalDevice.restoreTheOpenTerminal() }
   }()
 
+  /// Whether the process is exiting (``beginExiting()``): under a lock that putting the terminating signals back
+  /// takes too, so that neither undoes the other.
+  private static let exiting = Mutex(false)
+
+  /// Marks the process as exiting, as its exit handlers begin: from now on `SIGINT`, `SIGTERM` and `SIGHUP` are
+  /// ignored, a device released leaves them so, and one that arrives while a device is open runs what that device
+  /// was opened with, but does not end the process. So no signal cuts the exit handlers' work short, as a Ctrl-C
+  /// or the terminal closing would, and the process must exit once it is done. Allocates nothing.
+  public static func beginExiting() {
+    exiting.withLock { exiting in
+      exiting = true
+      _ = signal(SIGINT, SIG_IGN)
+      _ = signal(SIGTERM, SIG_IGN)
+      _ = signal(SIGHUP, SIG_IGN)
+    }
+  }
+
   /// Puts the terminal of the open device, if there is one, back as it was, as its release would; it stays taken
   /// over until then. Nothing more is done when it was already put back.
   package static func restoreTheOpenTerminal() {
@@ -119,23 +136,30 @@ public final class StandardTerminalDevice: TerminalDevice {
     rawMode.restore()
     FatalSignals.handBack()
     signalSources.forEach { $0.cancel() }
-    for (number, disposition) in previousDispositions {
-      _ = signal(number, disposition)
+    Self.exiting.withLock { exiting in
+      guard !exiting else { return }
+      for (number, disposition) in previousDispositions {
+        _ = signal(number, disposition)
+      }
     }
     resizeContinuation.finish()
     // Last, so that another device cannot take the signals over before they are put back.
     Self.openMode.withLock { $0 = nil }
   }
 
-  /// Restores the terminal and runs `beforeEnding`, then lets the signal do what it does by default. Tests pass
-  /// `restoringOnly`, which stops short of that last step.
+  /// Restores the terminal and runs `beforeEnding`, then lets the signal do what it does by default, unless the
+  /// process is exiting (``beginExiting()``). Tests pass `restoringOnly`, which stops short of that last step.
   func handleTerminatingSignal(_ number: Int32 = SIGTERM, restoringOnly: Bool = false) {
     rawMode.restore()
     beforeEnding()
     guard !restoringOnly else { return }
-    _ = signal(number, SIG_DFL)
-    // To the process, not `raise`: the thread running this handler is a dispatch worker, which takes no signals.
-    _ = kill(getpid(), number)
+    // A process exiting ends once its exit handlers are done, which the signal would cut short.
+    Self.exiting.withLock { exiting in
+      guard !exiting else { return }
+      _ = signal(number, SIG_DFL)
+      // To the process, not `raise`: the thread running this handler is a dispatch worker, which takes no signals.
+      _ = kill(getpid(), number)
+    }
   }
 
   public func write(_ text: String) throws(TerminalError) {

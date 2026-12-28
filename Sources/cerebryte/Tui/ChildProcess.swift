@@ -622,13 +622,12 @@ final class ChildGroups: Sendable {
     return ofTheClient()
   }()
 
-  /// The exit handler's ending of `groups`: from now on SIGINT, SIGTERM and SIGHUP are ignored, as the process is
-  /// exiting, so that a Ctrl-C, or the terminal closing, once the terminal is let go, cannot end it before the kills
-  /// are over and what they left is told. A terminating signal's ending is not this one: that signal ends it.
+  /// The exit handler's ending of `groups`: the process is marked as exiting first
+  /// (``StandardTerminalDevice/beginExiting()``), so that no SIGINT, SIGTERM or SIGHUP, as a Ctrl-C or the terminal
+  /// closing sends, ends it before the kills are over and what they left is told, whether or not the terminal is
+  /// still open, or let go meanwhile. A terminating signal's ending is not this one: that signal ends it.
   static func endAtExit(_ groups: ChildGroups) {
-    _ = signal(SIGINT, SIG_IGN)
-    _ = signal(SIGTERM, SIG_IGN)
-    _ = signal(SIGHUP, SIG_IGN)
+    StandardTerminalDevice.beginExiting()
     groups.killAll()
   }
 

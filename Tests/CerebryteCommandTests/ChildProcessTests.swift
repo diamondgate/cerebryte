@@ -1247,22 +1247,55 @@ func endingStopsRepeatingAtItsLimit(step: Duration, expected: Int) throws {
 }
 
 /// Any other ending leaves the terminating signals as they were: tests end the groups they make in this process,
-/// and a terminating signal's ending is ended by that signal.
-@Test(.timeLimit(.minutes(1))) func endingLeavesTheTerminatingSignalsAsTheyWere() throws {
-  func dispositions() -> [Int] {
-    [SIGINT, SIGTERM, SIGHUP].map { signal in
-      var action = sigaction()
-      _ = sigaction(signal, nil, &action)
-      return unsafeBitCast(action.__sigaction_u.__sa_handler, to: Int.self)
+/// and a terminating signal's ending is ended by that signal. The ending is an exit test's process's, as opening a
+/// terminal in this one changes them too.
+@Test(.timeLimit(.minutes(1))) func endingLeavesTheTerminatingSignalsAsTheyWere() async {
+  await #expect(processExitsWith: .success) {
+    func dispositions() -> [Int] {
+      [SIGINT, SIGTERM, SIGHUP].map { signal in
+        var action = sigaction()
+        _ = sigaction(signal, nil, &action)
+        return unsafeBitCast(action.__sigaction_u.__sa_handler, to: Int.self)
+      }
     }
+    let before = dispositions()
+    let groups = ChildGroups(signals: SignalRecorder().signals)
+    guard let slot = groups.reserve() else { exit(EXIT_FAILURE) }
+    groups.hold(leaders[0], in: slot)
+
+    groups.killAll()
+
+    exit(dispositions() == before ? EXIT_SUCCESS : EXIT_FAILURE)
   }
-  let before = dispositions()
-  let groups = ChildGroups(signals: SignalRecorder().signals)
-  groups.hold(leaders[0], in: try #require(groups.reserve()))
+}
 
-  groups.killAll()
+/// The exit handler's ending is not cut short by a terminating signal while the terminal is still open, as when
+/// what reads it has yet to let it go: the signal's own ending waits for the kills, and the process exits once the
+/// exit handler's are over, having warned of what they left. Here the client sends itself SIGINT as the first kill
+/// is sent (``endAtExitSignalingItself(lettingGoOfTheTerminal:)``).
+@Test(.timeLimit(.minutes(1))) func exitEndingIsNotCutShortByASignalWithTheTerminalOpen() async throws {
+  let client = try #require(
+    await #expect(
+      processExitsWith: .success, observing: [\.standardOutputContent, \.standardErrorContent]
+    ) {
+      try endAtExitSignalingItself(lettingGoOfTheTerminal: false)
+    })
 
-  #expect(dispositions() == before)
+  try await expectEndedAtExit(client)
+}
+
+/// The exit handler's ending is not cut short by a terminating signal once the terminal is let go during it, as
+/// the last reference to it can be: the terminal leaves the signals ignored. Here the client lets go of it, then
+/// sends itself SIGINT, as the first kill is sent (``endAtExitSignalingItself(lettingGoOfTheTerminal:)``).
+@Test(.timeLimit(.minutes(1))) func exitEndingIsNotCutShortByASignalAsTheTerminalIsLetGo() async throws {
+  let client = try #require(
+    await #expect(
+      processExitsWith: .success, observing: [\.standardOutputContent, \.standardErrorContent]
+    ) {
+      try endAtExitSignalingItself(lettingGoOfTheTerminal: true)
+    })
+
+  try await expectEndedAtExit(client)
 }
 
 /// The client's ending backs off for 10 ms once its kills reach nothing while members are left, so that counting a
@@ -2081,6 +2114,72 @@ private func fillAPipeOntoStandardError() throws -> Int32 {
 /// nothing left.
 private func endingKills(of groups: [pid_t]) -> [SignalRecorder.Sent] {
   Array(repeating: groups.map { .group($0, SIGKILL) }, count: 2).flatMap { $0 }
+}
+
+/// The client of the tests of an exit handler's ending that a signal is sent during: with a terminal open on a
+/// pseudo-terminal, as the TUI's is, it holds the group of a sleeper of its own, and one whose kills reach nothing
+/// while two members are counted in it, tells the sleeper on its standard output, then ends as its exit handler
+/// does. As the first kill of the second group is sent, it lets go of the terminal if `lettingGo`, then sends
+/// itself SIGINT. Its pseudo-terminal's master is closed before it exits, so that nothing waits on what the terminal
+/// was sent.
+private func endAtExitSignalingItself(lettingGoOfTheTerminal lettingGo: Bool) throws -> Never {
+  var master: Int32 = -1
+  var slave: Int32 = -1
+  try #require(openpty(&master, &slave, nil, nil, nil) == 0)
+  let sleeper = try spawnChild(["/bin/sleep", "120"], inGroup: 0)
+  let terminal = HeldTerminal()
+  let kills = KillCount()
+  let groups = ChildGroups.ofTheClient(
+    signals: ProcessSignals(
+      process: { _ = kill($0, $1) },
+      group: { group, signal in
+        guard group == leaders[0] else { return killpg(group, signal) == 0 }
+        if kills.count.add(1, ordering: .relaxed).newValue == 1 {
+          if lettingGo { terminal.device.withLock { $0 = nil } }
+          _ = kill(getpid(), SIGINT)
+        }
+        return false
+      },
+      members: { $0 == leaders[0] ? 2 : ChildProcess.runningMembers(of: $0) }))
+  try terminal.open(on: slave) { groups.killAll() }
+  for leader in [sleeper, leaders[0]] {
+    guard let slot = groups.reserve() else { exit(EXIT_FAILURE) }
+    groups.hold(leader, in: slot)
+  }
+  try FileHandle.standardOutput.write(contentsOf: Data("\nsleeper \(sleeper)\n".utf8))
+
+  ChildGroups.endAtExit(groups)
+  close(master)
+  exit(EXIT_SUCCESS)
+}
+
+/// Expects the client of ``endAtExitSignalingItself(lettingGoOfTheTerminal:)`` to have warned of the two members it
+/// counted, and its sleeper's group to be empty, killing the sleeper if it is not.
+private func expectEndedAtExit(_ client: ExitTest.Result) async throws {
+  let told = String(decoding: client.standardOutputContent, as: UTF8.self).firstMatch(of: /\nsleeper (\d+)\n/)
+  let sleeper = try #require(told.flatMap { pid_t($0.1) })
+  defer {
+    // Only a group that still holds the sleeper: an emptied group's id may be another's by now.
+    if groupMembers(sleeper).contains(where: { isRunning($0, as: "/bin/sleep") }) {
+      _ = killpg(sleeper, SIGKILL)
+    }
+  }
+
+  #expect(
+    String(decoding: client.standardErrorContent, as: UTF8.self).contains(
+      "warning tui_quit_left_running members=2\n"))
+  #expect(await eventually { groupMembers(sleeper).isEmpty })
+}
+
+/// A terminal held only here, so that a test can let go of it from a kill.
+private final class HeldTerminal: Sendable {
+  let device = Mutex<StandardTerminalDevice?>(nil)
+
+  func open(on descriptor: Int32, beforeEnding: @escaping @Sendable () -> Void) throws {
+    let opened = try StandardTerminalDevice.open(
+      input: descriptor, output: descriptor, beforeEnding: beforeEnding)
+    device.withLock { $0 = opened }
+  }
 }
 
 /// Signals that are never sent, each to a group counted in `kills` and taken to have reached a process.
