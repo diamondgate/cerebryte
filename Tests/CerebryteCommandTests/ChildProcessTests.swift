@@ -1599,6 +1599,29 @@ func countOfAFullListIsOneMore(listed: Int, counted: Int) {
   #expect(clock.now >= .milliseconds(200))
 }
 
+/// The sweep's watch goes round at the pause, not the back-off, once its rounds are quiet: a process that joins the
+/// group then has a pause to fork or leave the group in before it is killed. Here the first kill reaches one, and
+/// then none does, by a clock that moves as the sweep pauses, within a window of 200 ms.
+@Test(.timeLimit(.minutes(1))) func sweepWatchesAtThePause() throws {
+  let clock = SteppedClock(step: .milliseconds(1), backOff: .milliseconds(10))
+  let reached = Atomic(false)
+  let groups = ChildGroups(
+    signals: ProcessSignals(
+      process: { _, _ in },
+      group: { _, _ in !reached.exchange(true, ordering: .relaxed) },
+      members: { _ in 0 }),
+    timer: clock.timer, sweepWatch: .milliseconds(200))
+  let slot = try #require(groups.reserve())
+  groups.hold(leaders[0], in: slot)
+  let told = SweepOutcomes()
+
+  try #require(groups.sweep(slot, leftRunning: told.leftRunning, finishedOff: told.finishedOff))
+
+  try #require(told.arrived(within: .seconds(45)))
+  #expect(clock.backOffs.load(ordering: .relaxed) == 0)
+  #expect(clock.now >= .milliseconds(200) && clock.now <= .milliseconds(201))
+}
+
 /// A group whose kills still reach a process once the sweep's 3 s are over is warned of, with how many are left,
 /// and stays parked, for the client's ending to kill: here every kill reaches one, by a clock that moves as the
 /// sweep, and then the ending, pause.

@@ -424,7 +424,8 @@ enum ChildProcess {
   /// The state of a kill repeated round after round, as ``killedUntilEmpty(signals:timer:until:eachGroup:)``
   /// repeats it, one round at a time, so that the client's sweep can repeat the kills of several groups, each to a
   /// deadline of its own, in rounds together. Once the rounds are quiet, the kill ends only once `notBefore` has
-  /// passed too, backing off till then, so that a process a fork still under way adds to the group is killed.
+  /// passed too, pausing till then, not backing off, so that a process a fork still under way adds to the group
+  /// runs for about a pause, not a back-off, before a kill reaches it.
   struct RepeatedKill {
     /// What comes after a round: a pause, a back-off, or the end, with how many processes were left.
     enum Next: Equatable {
@@ -477,7 +478,7 @@ enum ChildProcess {
         quietRounds += 1
         unreachedRounds = 0
         guard quietRounds >= quietRoundsToEnd else { return .pause }
-        return (now ?? timer.now()) >= notBefore ? .ended(0) : .backOff
+        return (now ?? timer.now()) >= notBefore ? .ended(0) : .pause
       }
       quietRounds = 0
       unreachedRounds += 1
