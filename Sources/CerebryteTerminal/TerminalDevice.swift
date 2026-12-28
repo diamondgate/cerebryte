@@ -47,10 +47,14 @@ public final class StandardTerminalDevice: TerminalDevice {
   /// The mode of the open device, to be restored if the process exits.
   private static let openMode = Mutex<RawMode?>(nil)
   private static let restoresAtExit: Void = {
-    _ = atexit {
-      StandardTerminalDevice.openMode.withLock { $0?.restore() }
-    }
+    _ = atexit { StandardTerminalDevice.restoreTheOpenTerminal() }
   }()
+
+  /// Puts the terminal of the open device, if there is one, back as it was, as its release would; it stays taken
+  /// over until then. Nothing more is done when it was already put back.
+  public static func restoreTheOpenTerminal() {
+    openMode.withLock { $0?.restore() }
+  }
 
   public let colorAllowed: Bool
 

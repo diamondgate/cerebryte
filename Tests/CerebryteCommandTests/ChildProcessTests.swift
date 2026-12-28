@@ -1049,6 +1049,62 @@ func endingStopsRepeatingAtItsLimit(step: Duration, expected: Int) throws {
   #expect(groups.killAll() == 4)
 }
 
+/// An ending whose kills left processes in the groups it took tells how many, once: a second ending takes none of
+/// those groups again, so it tells nothing. Here the kills reach nothing and the count finds two members in each of
+/// two groups, by a clock that moves only as the ending pauses.
+@Test(.timeLimit(.minutes(1))) func endingTellsOnceWhatItLeftRunning() throws {
+  let clock = SteppedClock(step: .milliseconds(30))
+  let told = Mutex<[Int]>([])
+  let groups = ChildGroups(
+    signals: ProcessSignals(process: { _, _ in }, group: { _, _ in false }, members: { _ in 2 }),
+    timer: clock.timer, groupKillLimit: .milliseconds(200),
+    leftRunning: { members in told.withLock { $0.append(members) } })
+  for leader in leaders { groups.hold(leader, in: try #require(groups.reserve())) }
+
+  groups.killAll()
+  #expect(told.withLock { $0 } == [4])
+  groups.killAll()
+  #expect(told.withLock { $0 } == [4])
+}
+
+/// An ending that leaves nothing running tells nothing.
+@Test(.timeLimit(.minutes(1))) func endingThatLeavesNothingTellsNothing() throws {
+  let recorder = SignalRecorder()
+  let told = Mutex<[Int]>([])
+  let groups = ChildGroups(
+    signals: recorder.signals, leftRunning: { members in told.withLock { $0.append(members) } })
+  groups.hold(leaders[0], in: try #require(groups.reserve()))
+
+  groups.killAll()
+
+  #expect(recorder.sent == endingKills(of: [leaders[0]]))
+  #expect(told.withLock { $0 }.isEmpty)
+}
+
+/// The warning of what the ending left running is one log line on standard error, as the client's others are,
+/// written only once the terminal is restored, so never over the TUI's screen in raw mode.
+@Test(.timeLimit(.minutes(1))) func leftRunningIsWarnedOnceTheTerminalIsRestored() {
+  let terminal = EventTerminal()
+
+  ChildGroups.warnLeftRunning(3, restoring: { terminal.note("restored") }, to: terminal)
+
+  #expect(terminal.events == ["restored", "error: warning tui_quit_left_running members=3\n"])
+}
+
+/// A group held once the shared limit has passed is still killed: the first kill and its one repeat, even past it.
+@Test(.timeLimit(.minutes(1))) func endingKillsAGroupHeldPastItsLimit() throws {
+  let clock = SteppedClock(step: .milliseconds(30))
+  let recorder = SignalRecorder()
+  let groups = ChildGroups(signals: recorder.signals, timer: clock.timer, groupKillLimit: .milliseconds(200))
+  let slot = try #require(groups.reserve())
+
+  groups.killAll()
+  clock.advance(by: .milliseconds(300))
+  groups.hold(leaders[0], in: slot)
+
+  #expect(recorder.sent == endingKills(of: [leaders[0]]))
+}
+
 /// The limit runs from the first ending: neither a second ending nor a group held afterward starts its own.
 @Test(.timeLimit(.minutes(1))) func endingRepeatsShareOneLimit() throws {
   let clock = SteppedClock(step: .milliseconds(30))
@@ -1563,6 +1619,21 @@ private final class SignalRecorder: Sendable {
     case .group(let group, let number): killpg(group, number) == 0
     }
   }
+}
+
+/// A terminal that notes each write, with its stream, among its `events`, as a test notes others.
+private final class EventTerminal: Terminal {
+  private let noted = Mutex<[String]>([])
+
+  var events: [String] { noted.withLock { $0 } }
+
+  func note(_ event: String) { noted.withLock { $0.append(event) } }
+
+  func write(_ text: String, to stream: cerebryte.Stream) {
+    note("\(stream == .error ? "error" : "output"): \(text)")
+  }
+
+  func readLine() -> String? { nil }
 }
 
 /// What one ending sends groups with nothing left in them, as a kill only recorded finds: the two rounds that find

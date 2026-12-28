@@ -1,5 +1,7 @@
+import CerebryteTerminal
 import Darwin
 import Foundation
+import Logging
 import Synchronization
 
 /// Why a child process gave no answer. It holds nothing the child printed.
@@ -606,10 +608,14 @@ final class ChildGroups: Sendable {
   /// ends it through the terminal's ending hook. Making the environment of any command run with a terminal on its
   /// standard input and output makes this, for that hook, and so registers the kill at exit; for every command
   /// but `tui`, it is a ``killAll()`` over empty slots.
+  /// What its endings left running is warned of on standard error.
   static let running: ChildGroups = {
     // Swift's `main` ends through `exit`, which runs this; neither a SIGKILL, a SIGQUIT nor a crash does.
     _ = atexit { _ = ChildGroups.running.killAll() }
-    return ChildGroups()
+    return ChildGroups(leftRunning: { members in
+      warnLeftRunning(
+        members, restoring: StandardTerminalDevice.restoreTheOpenTerminal, to: StandardTerminal())
+    })
   }()
   /// The most children held at once, running or parked.
   static let capacity = Slots.count
@@ -639,15 +645,19 @@ final class ChildGroups: Sendable {
   /// (``ChildProcess/killTree(from:maximumPasses:signals:groupKillLimit:)``), and by the ending, over all groups and
   /// endings together, from the first ending.
   let groupKillLimit: Duration
+  /// Told how many processes an ending's kills left in the groups it took, when they left any.
+  private let leftRunning: @Sendable (Int) -> Void
 
   init(
     signals: ProcessSignals = .system, timer: KillTimer = .system,
-    groupKillLimit: Duration = ChildProcess.standardGroupKillLimit
+    groupKillLimit: Duration = ChildProcess.standardGroupKillLimit,
+    leftRunning: @escaping @Sendable (Int) -> Void = { _ in }
   ) {
     slots = Slots { _ in Atomic(Self.free) }
     self.signals = signals
     self.timer = timer
     self.groupKillLimit = groupKillLimit
+    self.leftRunning = leftRunning
   }
 
   /// A free slot, now reserved; nil when every one is taken, or once the client is ending. Parked groups with no
@@ -705,14 +715,28 @@ final class ChildGroups: Sendable {
   }
 
   /// Kills every group held, parked ones too, and from now on every group as it is held, and refuses new
-  /// children, and gives how many processes were left in them. The groups are killed together, as a run kills its
+  /// children, and gives how many processes were left in them, telling `leftRunning` when any were. The groups are killed together, as a run kills its
   /// child's (``ChildProcess/killedUntilEmpty(signals:timer:until:eachGroup:)``), until ``groupKillLimit`` after
   /// the first ending began, a limit that every ending and every group held after it share: so an ending takes at
   /// most about that long, however many groups it kills. What left a child's group is not reached. Two endings may
   /// run at once, as two terminating signals can: a group the other is signaling is waited for, so that neither
-  /// ends the process before it is killed.
+  /// ends the process before it is killed. Each ending tells only of the groups it took, which no other ending
+  /// takes, so a second one tells nothing of the first's; nor is a group killed as it is held told of.
   @discardableResult
-  func killAll() -> Int { kill(slots.indices, repeatingUntil: beginEnding()) }
+  func killAll() -> Int {
+    let left = kill(slots.indices, repeatingUntil: beginEnding())
+    if left > 0 { leftRunning(left) }
+    return left
+  }
+
+  /// Warns, as the client's log lines on standard error read, that an ending left `members` processes running in
+  /// the helpers' groups: once `restore` has put the terminal back, so that it is never written over the TUI in raw
+  /// mode.
+  static func warnLeftRunning(_ members: Int, restoring restore: () -> Void, to terminal: any Terminal) {
+    restore()
+    Logger(label: "cerebryte") { _ in TerminalLogHandler(terminal: terminal, logLevel: .warning) }
+      .warning("tui_quit_left_running", metadata: ["members": "\(members)"])
+  }
 
   /// Marks the client as ending, and gives when the ending's repeated kills stop, in nanoseconds by ``timer``:
   /// ``groupKillLimit`` after the first call, which every later call is given too.
