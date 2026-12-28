@@ -838,14 +838,37 @@ private func launchdIsDescribedAsAnotherUsers() -> Bool {
   #expect(!isChildOfThisProcess(1))
 }
 
+/// A grace that outlasts a copy of the output held by a child another test is spawning, which keeps it until it
+/// execs: under load that spawn has taken over a second, past the standard grace.
+private let graceOutlastingSpawnsElsewhere = ChildReading(exitGrace: .seconds(5)) { _ in }
+
+/// A child that leaves nothing running gives its status and what it printed, and the read ends at the end of its
+/// output, so it is not said held. The grace outlasts copies held by spawns elsewhere in this process; a process left
+/// holding the output stays past it (`childOutputHeldPastTheLongerGraceIsSaidHeld`).
 @Test(.timeLimit(.minutes(1))) func childStatusAndOutputAreReported() async throws {
   let ran = try await ChildProcess.run(
-    "/bin/sh", ["-c", "printf 'out'; printf 'err' >&2; exit 7"], environment: [:], timeout: .seconds(10))
+    "/bin/sh", ["-c", "printf 'out'; printf 'err' >&2; exit 7"], environment: [:], timeout: .seconds(20),
+    reading: graceOutlastingSpawnsElsewhere)
 
   #expect(ran.status == 7)
   #expect(ran.stdout == Data("out".utf8))
-  // Nothing else held the output, so the read ended at its end.
   #expect(!ran.outputHeld)
+}
+
+/// The longer grace still says a held output is held: here by a sleeper the child left, in a group of its own, for
+/// 120 s.
+@Test(.timeLimit(.minutes(1))) func childOutputHeldPastTheLongerGraceIsSaidHeld() async throws {
+  let tree = try ForkingChild(
+    leavingTheSleeper: true, sleeperInAGroupOfItsOwn: true, thenPrinting: "fake-token")
+  defer { tree.killLeftovers() }
+
+  let ran = try await ChildProcess.run(
+    "/bin/sh", tree.arguments, environment: [:], timeout: .seconds(50),
+    reading: graceOutlastingSpawnsElsewhere)
+
+  #expect(ran.status == 0)
+  #expect(ran.stdout == Data("fake-token".utf8))
+  #expect(ran.outputHeld)
 }
 
 @Test(.timeLimit(.minutes(1))) func childReadsNothing() async throws {
