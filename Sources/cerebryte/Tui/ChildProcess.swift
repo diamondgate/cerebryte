@@ -58,7 +58,8 @@ enum ChildProcess {
   /// until it exits or `timeout` passes. SIGINT, SIGTERM and SIGHUP are reset to their default action and no
   /// signal is blocked in the child, whatever this process ignores or blocks. The status is the exit code, or 128
   /// plus the signal that ended it. A child still running at the deadline, or printing more than ``outputLimit``,
-  /// is killed and reaped, and so is one whose task is canceled, at once.
+  /// is killed, and so is one whose task is canceled, at once; it is reaped once the sweep has finished off its
+  /// group.
   ///
   /// The child leads a process group of its own, so that stopping it to kill it never stops a process in this
   /// process's group. It is not the terminal's foreground group: a Ctrl-C or a closed terminal does not reach it, and
@@ -379,9 +380,11 @@ enum ChildProcess {
   /// Kills process group `group` again as ``killedUntilEmpty(signals:timer:until:eachGroup:)`` does, for at most
   /// `limit`, with the rounds ``KillTimer/system``'s pause or back-off apart, as the client's ending's are. The
   /// tree was stopped before it was killed: a process that was stopped, or that a kill reached, runs none of its own
-  /// code again, so it starts no fork, and only the new process of a fork already under way can run between two
-  /// rounds, unstopped. The next round reaches it, so a pause lets such a chain grow by at most one process a round,
-  /// as going round again at once does, without keeping a CPU from the processes the kills wait on to exit.
+  /// code again, so it starts no fork. Only the new process of a fork already under way runs between two rounds,
+  /// unstopped, for about a pause, and in that time it may fork more than once. The next round reaches what it
+  /// started in the group, but one that leaves the group in that window escapes the group's kill: a window the
+  /// pause narrows, not closes. Going round again at once would keep a CPU from the processes the kills wait on to
+  /// exit.
   static func killedUntilEmpty(_ group: pid_t, signals: ProcessSignals, limit: Duration) -> Int {
     killedUntilEmpty(signals: signals, timer: .system, until: KillTimer.system.now() + limit) { visit in
       visit(group)
@@ -556,9 +559,9 @@ struct ChildReading: Sendable {
 
 /// The child a run started, so that canceling the run kills it at once. Its pid, and its group in a slot of
 /// `groups`, are held only until it is seen to exit, or a wait for it fails, and it is killed, with what it
-/// started, at most once while it runs. Once the run has killed it, its group is killed again as it is seen to
-/// exit, and it is reaped. One that exits on its own is left unreaped, and its group held, for the client's
-/// ending to kill what it left there (``finished()``).
+/// started, at most once while it runs. Once the run has killed it and seen it exit, its group is handed, with it
+/// unreaped, to the sweep, which finishes off the group and then reaps it. One that exits on its own is left
+/// unreaped, and its group held, for the client's ending to kill what it left there (``finished()``).
 final class RunningChild: Sendable {
   private struct State {
     var pid: pid_t?
