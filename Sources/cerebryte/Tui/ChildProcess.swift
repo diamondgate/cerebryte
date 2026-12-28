@@ -34,15 +34,20 @@ enum ChildProcess {
   static let outputLimit = 64 * 1024
   /// How long a read waits before looking again whether its run was canceled, or its child has exited.
   private static let cancelCheckInterval = Duration.milliseconds(50)
-  /// How long the kill of a child's group goes on being repeated while it still reaches a process, unless a test
-  /// says otherwise: far longer than a killed process takes to exit, or a fork under way as it was killed to
-  /// finish, even on a busy Mac, and short enough not to hold up a cancel for long. Only a process that does not
-  /// die, or that forks again each time a kill reaches it, keeps the kills going that long.
+  /// How long the kill of a child's group goes on being repeated while it still reaches a process, or finds one
+  /// left, unless a test says otherwise: far longer than a killed process takes to exit, or a fork under way as it
+  /// was killed to finish, even on a busy Mac, and short enough not to hold up a cancel, or the client's quit, for
+  /// long. Only a process that does not die, cannot be signaled, or forks again each time a kill reaches it, keeps
+  /// the kills going that long.
   static let standardGroupKillLimit = Duration.milliseconds(500)
   /// How many rounds in a row the kill of a child's group must reach nothing, and find nothing left, before it
   /// ends: one more than the round in which a fork's new process can join the group unseen
-  /// (``killedUntilEmpty(_:signals:limit:)``).
+  /// (``killedUntilEmpty(signals:timer:until:eachGroup:)``).
   private static let quietRoundsToEnd = 2
+  /// How many rounds in a row a kill may reach nothing while members are left, as another user's process is, before
+  /// the rounds are spaced out by ``KillTimer/backOff``: past a few, such a member is not one a fork left unseen,
+  /// and counting it back to back would only keep the system's process list busy until the limit.
+  private static let unreachedRoundsBeforeBackOff = 3
 
   /// Runs the program at `path` with `arguments`, in `environment` less what a child is never given (``scrubbed``),
   /// until it exits or `timeout` passes. SIGINT, SIGTERM and SIGHUP are reset to their default action and no
@@ -353,59 +358,95 @@ enum ChildProcess {
     return left
   }
 
-  /// Kills process group `group` again until, ``quietRoundsToEnd`` rounds in a row, a kill reaches no process and
-  /// the system then describes none in the group that has not exited, and gives how many are left: 0 then, or,
-  /// once `limit` has passed, as many as are described, at least one if the last kill, sent after the limit
-  /// passed, still reached one. A process a kill reaches runs none of its own code again, but a fork it had under
-  /// way still completes: on macOS the new process joins the group after the kill went through it, with no kill of
-  /// its own, so a later kill is what reaches it.
-  ///
-  /// That narrows the window for a process to outlive the kill, but does not prove it closed, as neither a kill nor
-  /// the count is one step. `killpg` lists the group, then signals each member it listed that is still there. A
-  /// member killed in an earlier round may be forking as the group is listed, and gone by the time it would be
-  /// signaled, so the kill reaches nothing while its new process, joined after the listing, runs on; the count
-  /// lists, then describes, in the same way. A fork completes before its process can exit, so that new process is
-  /// in the group by the end of the round, and the next round's kill reaches it: hence a second quiet round before
-  /// the kill ends. The members described then are those a kill cannot reach. One that cannot be signaled, as
-  /// another user's, is left at the limit, as is one started again each time a kill reaches it, or one that has
-  /// not yet exited, as on a Mac too busy to run it.
+  /// Kills process group `group` again as ``killedUntilEmpty(signals:timer:until:eachGroup:)`` does, for at most
+  /// `limit`, a round apart as soon as the system lets this thread run again.
   static func killedUntilEmpty(_ group: pid_t, signals: ProcessSignals, limit: Duration) -> Int {
-    let deadline = ContinuousClock.now + limit
-    var quietRounds = 0
-    while true {
-      // Read before the kill, so that the last kill comes after the limit, however long this thread waited to send
-      // it: a process that joined the group while it waited is reached all the same.
-      let pastLimit = ContinuousClock.now >= deadline
-      if signals.group(group, SIGKILL) {
-        quietRounds = 0
-        if pastLimit { return max(1, runningMembers(of: group)) }
-      } else {
-        let running = runningMembers(of: group)
-        if running > 0 {
-          quietRounds = 0
-          if pastLimit { return running }
-        } else {
-          quietRounds += 1
-          if quietRounds == quietRoundsToEnd { return 0 }
-        }
-      }
-      // Back at once, so that a process just started in the group has no time to fork in turn, but letting those
-      // killed run to their exit on a busy Mac.
-      sched_yield()
+    killedUntilEmpty(signals: signals, timer: .yielding, until: KillTimer.yielding.now() + limit) { visit in
+      visit(group)
     }
   }
 
-  /// How many processes in group `group` the system describes as not exited now.
-  private static func runningMembers(of group: pid_t) -> Int {
-    var pids = [pid_t](repeating: 0, count: 64)
+  /// Kills each process group `eachGroup` visits, round after round, until, ``quietRoundsToEnd`` rounds in a row,
+  /// a kill reaches no process and `signals` then counts none in any group that has not exited, and gives how many
+  /// are left: 0 then, or, once `deadline` by `timer` has passed, as many as are counted, at least one if the last
+  /// kill, sent after the deadline passed, still reached one; 0 at once when it visits none. The first round is
+  /// always repeated once, even past the deadline, as it may have taken that long. Rounds are `timer`'s pause apart,
+  /// or its back-off once kills have reached nothing while members were left a few rounds in a row. A process a
+  /// kill reaches runs none of its own code again, but a fork it had under way still completes: on macOS the new
+  /// process joins the group after the kill went through it, with no kill of its own, so a later kill is what
+  /// reaches it.
+  ///
+  /// That narrows the window for a process to outlive the kill, but does not prove it closed, as neither a kill nor
+  /// the count is one step. `killpg` lists the group, then signals each member it listed that is still there. A
+  /// member killed in an earlier round, or one exiting on its own, may be forking as the group is listed, and gone
+  /// by the time it would be signaled, so the kill reaches nothing while its new process, joined after the listing,
+  /// runs on; the count lists, then describes, in the same way. A fork completes before its process can exit, so
+  /// that new process is in the group by the end of the round, and the next round's kill reaches it unless it forks
+  /// and exits across that kill too: hence a second quiet round before the kill ends. The members counted then are
+  /// those a kill cannot reach. One that cannot be signaled, as another user's, is left at the deadline, as is one
+  /// started again each time a kill reaches it, or one that has not yet exited, as on a Mac too busy to run it.
+  static func killedUntilEmpty(
+    signals: ProcessSignals, timer: KillTimer, until deadline: Duration,
+    eachGroup: (_ visit: (pid_t) -> Void) -> Void
+  ) -> Int {
+    var rounds = 0
+    var quietRounds = 0
+    var unreachedRounds = 0
+    func left() -> Int {
+      var left = 0
+      eachGroup { left += signals.members($0) }
+      return left
+    }
     while true {
-      let count = pids.withUnsafeMutableBytes { proc_listpgrppids(group, $0.baseAddress, Int32($0.count)) }
-      guard count > 0 else { return 0 }
-      // A full buffer may have left some out.
-      if Int(count) < pids.count { return pids[..<Int(count)].filter(hasNotExited).count }
-      pids = [pid_t](repeating: 0, count: pids.count * 2)
+      // Read before the kill, so that the last kill comes after the deadline, however long this thread waited to
+      // send it: a process that joined a group while it waited is reached all the same.
+      let pastDeadline = rounds > 0 && timer.now() >= deadline
+      rounds += 1
+      var groups = 0
+      var reached = false
+      eachGroup {
+        groups += 1
+        if signals.group($0, SIGKILL) { reached = true }
+      }
+      // As when the ending holds no group: nothing to wait on.
+      guard groups > 0 else { return 0 }
+      if reached {
+        quietRounds = 0
+        unreachedRounds = 0
+        if pastDeadline { return max(1, left()) }
+        timer.pause()
+        continue
+      }
+      let running = left()
+      if running == 0 {
+        quietRounds += 1
+        unreachedRounds = 0
+        if quietRounds == quietRoundsToEnd { return 0 }
+        timer.pause()
+      } else {
+        quietRounds = 0
+        unreachedRounds += 1
+        if pastDeadline { return running }
+        if unreachedRounds > unreachedRoundsBeforeBackOff { timer.backOff() } else { timer.pause() }
+      }
     }
   }
+
+  /// How many processes in group `group` the system describes as not exited now. Allocates nothing, as the ending
+  /// counts with it.
+  static func runningMembers(of group: pid_t) -> Int {
+    withUnsafeTemporaryAllocation(of: pid_t.self, capacity: listedMembersLimit) { pids in
+      let bytes = UnsafeMutableRawBufferPointer(pids)
+      let count = Int(proc_listpgrppids(group, bytes.baseAddress, Int32(bytes.count)))
+      guard count > 0 else { return 0 }
+      let running = pids.prefix(count).count(where: hasNotExited)
+      // A full list may have left some out: one more is counted for them, so that the kill goes on.
+      return count < listedMembersLimit ? running : running + 1
+    }
+  }
+
+  /// The most members of a group listed at once to be counted: far more than a helper starts.
+  private static let listedMembersLimit = 512
 
   /// Whether the system describes `pid` as a process that has not exited. The short description is given for
   /// another user's process too, as the full one is not.
@@ -567,17 +608,12 @@ final class ChildGroups: Sendable {
   /// but `tui`, it is a ``killAll()`` over empty slots.
   static let running: ChildGroups = {
     // Swift's `main` ends through `exit`, which runs this; neither a SIGKILL, a SIGQUIT nor a crash does.
-    _ = atexit { ChildGroups.running.killAll() }
+    _ = atexit { _ = ChildGroups.running.killAll() }
     return ChildGroups()
   }()
   /// The most children held at once, running or parked.
   static let capacity = Slots.count
 
-  /// How long the ending goes on repeating its kills, over all groups and callers together, unless a test
-  /// says otherwise. A process still being started as its group is killed can miss that kill, and is in the
-  /// group within moments, so the next one reaches it. The bound is far longer than starting a process takes,
-  /// even on a busy Mac, and short enough not to be felt as the client quits.
-  static let standardEndingLimit = Duration.milliseconds(200)
   /// The wait before looking again at a slot found busy, in microseconds: a slot stays busy while its group's kill
   /// is repeated.
   private static let busyPause: useconds_t = 50
@@ -598,21 +634,19 @@ final class ChildGroups: Sendable {
   private let endingDeadline = Atomic(ChildGroups.notEnding)
   /// How its kills send their signals, and those of the child's tree that its run kills (``RunningChild``).
   let signals: ProcessSignals
-  private let timer: EndingTimer
-  private let endingLimit: Duration
-  /// How long the kill of a run's group is repeated
-  /// (``ChildProcess/killTree(from:maximumPasses:signals:groupKillLimit:)``).
+  private let timer: KillTimer
+  /// How long a group's kill is repeated: by a run, each time it kills its child's group
+  /// (``ChildProcess/killTree(from:maximumPasses:signals:groupKillLimit:)``), and by the ending, over all groups and
+  /// endings together, from the first ending.
   let groupKillLimit: Duration
 
   init(
-    signals: ProcessSignals = .system, timer: EndingTimer = .system,
-    endingLimit: Duration = ChildGroups.standardEndingLimit,
+    signals: ProcessSignals = .system, timer: KillTimer = .system,
     groupKillLimit: Duration = ChildProcess.standardGroupKillLimit
   ) {
     slots = Slots { _ in Atomic(Self.free) }
     self.signals = signals
     self.timer = timer
-    self.endingLimit = endingLimit
     self.groupKillLimit = groupKillLimit
   }
 
@@ -634,7 +668,7 @@ final class ChildGroups: Sendable {
     // Sequentially consistent with the ending's, so that one of the two sees the other.
     slots[slot].store(Int(group), ordering: .sequentiallyConsistent)
     let deadline = endingDeadline.load(ordering: .sequentiallyConsistent)
-    if deadline != Self.notEnding { kill(slot..<slot + 1, repeatingUntil: deadline) }
+    if deadline != Self.notEnding { _ = kill(slot..<slot + 1, repeatingUntil: deadline) }
   }
 
   /// Parks the group held in `slot`, whose leader has exited on its own and is not reaped, and gives the slot up:
@@ -671,48 +705,52 @@ final class ChildGroups: Sendable {
   }
 
   /// Kills every group held, parked ones too, and from now on every group as it is held, and refuses new
-  /// children. The kill of a group is repeated until it reaches no process, until ``endingLimit`` after the first
-  /// ending began, a limit that every ending and every group held after it share.
-  /// What left a child's group is not reached. Two endings may run at once, as two terminating signals can: a
-  /// group the other is signaling is waited for, so that neither ends the process before it is killed.
-  func killAll() { kill(slots.indices, repeatingUntil: beginEnding()) }
+  /// children, and gives how many processes were left in them. The groups are killed together, as a run kills its
+  /// child's (``ChildProcess/killedUntilEmpty(signals:timer:until:eachGroup:)``), until ``groupKillLimit`` after
+  /// the first ending began, a limit that every ending and every group held after it share: so an ending takes at
+  /// most about that long, however many groups it kills. What left a child's group is not reached. Two endings may
+  /// run at once, as two terminating signals can: a group the other is signaling is waited for, so that neither
+  /// ends the process before it is killed.
+  @discardableResult
+  func killAll() -> Int { kill(slots.indices, repeatingUntil: beginEnding()) }
 
   /// Marks the client as ending, and gives when the ending's repeated kills stop, in nanoseconds by ``timer``:
-  /// ``endingLimit`` after the first call, which every later call is given too.
+  /// ``groupKillLimit`` after the first call, which every later call is given too.
   func beginEnding() -> Int {
-    let limit = (timer.now() + endingLimit).wholeNanoseconds
+    let limit = (timer.now() + groupKillLimit).wholeNanoseconds
     let (first, earlier) = endingDeadline.compareExchange(
       expected: Self.notEnding, desired: limit, ordering: .sequentiallyConsistent)
     return first ? limit : earlier
   }
 
   /// Kills the group held in `slot` once and forgets it, as `kill(_:repeatingUntil:)` does.
-  func killAndForget(_ slot: Int) { kill(slot..<slot + 1, repeatingUntil: nil) }
+  func killAndForget(_ slot: Int) { _ = kill(slot..<slot + 1, repeatingUntil: nil) }
 
   /// Kills the groups held in `range` and forgets them, waiting out a signal to one under way; a slot that
   /// holds none, as when its group was killed already, is left alone. Each leader must not yet be reaped,
   /// though it may have exited: until it is reaped its pid is no other process's, so no other group can have
   /// that id. So each slot stays busy, which keeps its leader from being reaped, until the last signal is
-  /// sent. While a signal reaches a process in any of them, all are signaled again, until `deadline` when
-  /// there is one: at least once, even past it, as the first round may have taken that long. A group with
-  /// only zombies left, as its unreaped leader is, is reached by none. The leader of a parked group is reaped
-  /// at the end, and its slot freed, as no run holds either.
-  private func kill(_ range: Range<Int>, repeatingUntil deadline: Int?) {
+  /// sent. When there is a `deadline`, the groups are killed together until nothing is left in them, or the
+  /// deadline passes (``ChildProcess/killedUntilEmpty(signals:timer:until:eachGroup:)``), and how many processes
+  /// were left is given; without one, each is killed once, and 0 is given. A group with only zombies left, as its
+  /// unreaped leader is, is reached by none. The leader of a parked group is reaped at the end, and its slot freed,
+  /// as no run holds either.
+  private func kill(_ range: Range<Int>, repeatingUntil deadline: Int?) -> Int {
     // What each slot held as it was taken, or `free`: a fixed array, as the ending allocates nothing.
     var taken = PerSlot<Int>(repeating: Self.free)
-    var reached = false
     for slot in range {
       guard let held = take(slot) else { continue }
       taken[slot] = held
-      if signals.group(pid_t(held % Self.parked), SIGKILL) { reached = true }
     }
-    while reached, let deadline {
-      timer.pause()
-      reached = false
-      for slot in range where taken[slot] != Self.free {
-        if signals.group(pid_t(taken[slot] % Self.parked), SIGKILL) { reached = true }
-      }
-      if timer.now().wholeNanoseconds >= deadline { break }
+    func eachGroup(_ visit: (pid_t) -> Void) {
+      for slot in range where taken[slot] != Self.free { visit(pid_t(taken[slot] % Self.parked)) }
+    }
+    var left = 0
+    if let deadline {
+      left = ChildProcess.killedUntilEmpty(
+        signals: signals, timer: timer, until: .nanoseconds(deadline), eachGroup: eachGroup)
+    } else {
+      eachGroup { _ = signals.group($0, SIGKILL) }
     }
     for slot in range where taken[slot] != Self.free {
       guard taken[slot] > Self.parked else {
@@ -722,6 +760,7 @@ final class ChildGroups: Sendable {
       ChildProcess.reapExited(pid_t(taken[slot] - Self.parked))
       slots[slot].store(Self.free, ordering: .sequentiallyConsistent)
     }
+    return left
   }
 
   /// Marks `slot` busy and gives what it held, waiting while it is busy already; nil when it holds no group.
@@ -768,21 +807,31 @@ struct ProcessSignals: Sendable {
   /// Sends a signal to every process in a group, and gives whether it reached one: not when the group is gone,
   /// nor, on macOS, when only zombies are left in it.
   var group: @Sendable (pid_t, Int32) -> Bool
+  /// Counts the processes in a group that have not exited, after a kill of it reached none.
+  var members: @Sendable (pid_t) -> Int = { ChildProcess.runningMembers(of: $0) }
 
   static let system = ProcessSignals(process: { _ = kill($0, $1) }, group: { killpg($0, $1) == 0 })
 }
 
-/// The time the ending's repeated kills are bounded by, and the pause between two rounds of them: the system's, or a
+/// The time a group's repeated kills are bounded by, and the waits between two rounds of them: the system's, or a
 /// test's own.
-struct EndingTimer: Sendable {
+struct KillTimer: Sendable {
   /// The time passed since a fixed instant.
   var now: @Sendable () -> Duration
+  /// The wait between two rounds.
   var pause: @Sendable () -> Void
+  /// The wait between two rounds once kills have reached nothing while members were left, a few rounds in a row.
+  var backOff: @Sendable () -> Void
 
-  static let system: EndingTimer = {
-    let start = ContinuousClock.now
-    return EndingTimer(now: { ContinuousClock.now - start }, pause: { _ = usleep(1_000) })
-  }()
+  /// The ending's, a millisecond between rounds, so that the processes it kills get the CPU as it quits.
+  static let system = KillTimer(now: elapsed, pause: millisecond, backOff: millisecond)
+  /// A run's, back at once, so that a process just started in the group has no time to fork in turn, while letting
+  /// those killed run to their exit on a busy Mac.
+  static let yielding = KillTimer(now: elapsed, pause: { _ = sched_yield() }, backOff: millisecond)
+
+  private static let start = ContinuousClock.now
+  private static let elapsed: @Sendable () -> Duration = { ContinuousClock.now - start }
+  private static let millisecond: @Sendable () -> Void = { _ = usleep(1_000) }
 }
 
 extension Duration {

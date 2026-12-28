@@ -322,7 +322,8 @@ import Testing
 }
 
 /// A child that exits on its own has its group neither signaled nor let go when its run is over: the child stays
-/// unreaped, its group held. The client's ending kills the group, once, and reaps the child.
+/// unreaped, its group held. The client's ending kills the group, in the two rounds that find nothing left in it,
+/// and reaps the child.
 @Test(.timeLimit(.minutes(1))) func childThatExitsIsKeptUnreapedForTheEnding() async throws {
   let recorder = SignalRecorder()
   let groups = ChildGroups(signals: recorder.signals)
@@ -334,7 +335,7 @@ import Testing
   #expect(recorder.sent.isEmpty)
   #expect(isUnreaped(child))
   groups.killAll()
-  #expect(recorder.sent == [.group(child, SIGKILL)])
+  #expect(recorder.sent == endingKills(of: [child]))
   #expect(!isUnreaped(child))
 }
 
@@ -700,16 +701,63 @@ func childOutputIsReadThoughTheGraceHasPassed(leftHeld: Bool) async throws {
 
 /// A process of another user, here launchd, is described as one that has not exited, though it may not be
 /// signaled: so the kill counts such a member as left, and does so without signaling it, as the test's kills of
-/// launchd's group are sent nowhere.
-@Test(.timeLimit(.minutes(1))) func killTreeCountsAMemberOfAnotherUserAsLeft() throws {
-  var info = proc_bsdshortinfo()
-  let size = Int32(MemoryLayout<proc_bsdshortinfo>.size)
-  try #require(proc_pidinfo(1, PROC_PIDT_SHORTBSDINFO, 0, &info, size) == size && info.pbsi_uid != getuid())
-
+/// launchd's group are sent nowhere. Not run where launchd is not described at all, as in a sandbox, or is this
+/// user's, as when the tests run as root.
+@Test(.timeLimit(.minutes(1)), .enabled(if: launchdIsDescribedAsAnotherUsers()))
+func killTreeCountsAMemberOfAnotherUserAsLeft() throws {
   #expect(ChildProcess.hasNotExited(1))
   let left = ChildProcess.killedUntilEmpty(
     1, signals: ProcessSignals(process: { _, _ in }, group: { _, _ in false }), limit: .milliseconds(20))
   #expect(left >= 1)
+}
+
+/// Whether launchd's short description can be read, and names another user than this process's.
+private func launchdIsDescribedAsAnotherUsers() -> Bool {
+  var info = proc_bsdshortinfo()
+  let size = Int32(MemoryLayout<proc_bsdshortinfo>.size)
+  return proc_pidinfo(1, PROC_PIDT_SHORTBSDINFO, 0, &info, size) == size && info.pbsi_uid != getuid()
+}
+
+/// A round whose kill reaches nothing but whose count finds a member left, as a fork's new process the kill missed,
+/// starts the count of quiet rounds again: the kill ends only after two more in a row find nothing. Here the kills
+/// are sent nowhere, and the count is scripted.
+@Test(.timeLimit(.minutes(1))) func killTreeCountsQuietRoundsAgainAfterOneFindsAMemberLeft() {
+  let kills = KillCount()
+  let counts = Mutex([0, 1, 0, 0])
+  let signals = ProcessSignals(
+    process: { _, _ in },
+    group: { _, _ in
+      kills.count.add(1, ordering: .relaxed)
+      return false
+    },
+    members: { _ in counts.withLock { $0.isEmpty ? 0 : $0.removeFirst() } })
+
+  let left = ChildProcess.killedUntilEmpty(leaders[0], signals: signals, limit: .seconds(30))
+
+  #expect(left == 0)
+  #expect(kills.count.load(ordering: .relaxed) == 4)
+}
+
+/// A member that kills reach nothing of, but that is counted as left, as another user's process is, is counted only
+/// a few rounds back to back: the rounds after are a millisecond apart, until the limit. Here the kills are sent
+/// nowhere, and every count finds one member.
+@Test(.timeLimit(.minutes(1))) func killTreeSpacesOutItsCountsOfAMemberItCannotReach() {
+  let counts = KillCount()
+  let signals = ProcessSignals(
+    process: { _, _ in }, group: { _, _ in false },
+    members: { _ in
+      counts.count.add(1, ordering: .relaxed)
+      return 1
+    })
+  let limit = Duration.milliseconds(50)
+  let began = ContinuousClock.now
+
+  let left = ChildProcess.killedUntilEmpty(leaders[0], signals: signals, limit: limit)
+
+  #expect(ContinuousClock.now - began >= limit)
+  #expect(left == 1)
+  // At most a few back to back, then one each millisecond or more.
+  #expect(counts.count.load(ordering: .relaxed) <= 4 + 50 + 1)
 }
 
 /// The tree's walk never stops or kills launchd or this process, whatever lists them.
@@ -874,7 +922,8 @@ func childOutputIsReadThoughTheGraceHasPassed(leftHeld: Bool) async throws {
 /// Groups of no process: the signals sent to them are only recorded, never sent.
 private let leaders: [pid_t] = [pid_t.max - 1, pid_t.max - 2]
 
-/// A group forgotten before its leader is reaped is never signaled, and one still held is.
+/// A group forgotten before its leader is reaped is never signaled, and one still held is: in the two rounds that find
+/// nothing left in it, as a kill only recorded reaches nothing.
 @Test(.timeLimit(.minutes(1))) func endingKillsOnlyTheGroupsStillHeld() throws {
   let recorder = SignalRecorder()
   let groups = ChildGroups(signals: recorder.signals)
@@ -886,7 +935,7 @@ private let leaders: [pid_t] = [pid_t.max - 1, pid_t.max - 2]
 
   groups.killAll()
 
-  #expect(recorder.sent == [.group(leaders[1], SIGKILL)])
+  #expect(recorder.sent == endingKills(of: [leaders[1]]))
 }
 
 /// Once the client is ending, a child spawned before the ending looked at its slot is killed as its group is held,
@@ -900,13 +949,13 @@ private let leaders: [pid_t] = [pid_t.max - 1, pid_t.max - 2]
   #expect(recorder.sent.isEmpty)
   groups.hold(leaders[0], in: slot)
 
-  #expect(recorder.sent == [.group(leaders[0], SIGKILL)])
+  #expect(recorder.sent == endingKills(of: [leaders[0]]))
   #expect(groups.reserve() == nil)
 }
 
 /// The ending repeats the kill of a group while it reaches a process, as one being started as its group was killed
-/// is reached only by a later one, and stops once it reaches none. The leader is not reaped meanwhile, so that the
-/// group's id stays its own.
+/// is reached only by a later one, and stops once two in a row reach none and find nothing left. The leader is not
+/// reaped meanwhile, so that the group's id stays its own.
 @Test(.timeLimit(.minutes(1))) func endingRepeatsTheKillWhileItReachesAProcess() throws {
   let leader = try spawnInThisGroup(["/usr/bin/true"])
   defer { killAndReap(leader) }
@@ -922,15 +971,49 @@ private let leaders: [pid_t] = [pid_t.max - 1, pid_t.max - 2]
           $0.append(isUnreaped(leader))
           return $0.count < 3
         }
-      }), endingLimit: .seconds(50))
+      }), groupKillLimit: .seconds(50))
   let slot = try #require(groups.reserve())
   groups.hold(leader, in: slot)
   try #require(groups.park(slot))
 
   groups.killAll()
 
-  #expect(unreapedAtEachKill.withLock { $0 } == [true, true, true])
+  #expect(unreapedAtEachKill.withLock { $0 } == [true, true, true, true])
   #expect(!isUnreaped(leader))
+}
+
+/// A process that joins a group the ending holds just after a kill of it reached nothing, as a fork's does when it
+/// lands between the kill's listing of the group and its signaling of the forking parent, is killed too: the ending
+/// counts what is left in the group and ends only after two rounds in a row find nothing. Nothing else signals the
+/// joiner before the test reaps it, so its SIGKILL is the ending's. Both are children of this process, so the test
+/// reaps them, whatever its outcome.
+@Test(.timeLimit(.minutes(1))) func endingKillsWhatJoinsAGroupAfterAKillReachedNothing() throws {
+  let leader = try spawnChild(["/bin/sleep", "120"], inGroup: 0)
+  defer { killAndReap(leader) }
+  let joined = Mutex<pid_t?>(nil)
+  defer { if let joiner = joined.withLock({ $0 }) { killAndReap(joiner) } }
+  let groups = ChildGroups(
+    signals: ProcessSignals(
+      process: { _ = kill($0, $1) },
+      group: { group, signal in
+        let reached = killpg(group, signal) == 0
+        if !reached {
+          joined.withLock { joiner in
+            if joiner == nil { joiner = try? spawnChild(["/bin/sleep", "120"], inGroup: group) }
+          }
+        }
+        return reached
+      }))
+  let slot = try #require(groups.reserve())
+  groups.hold(leader, in: slot)
+
+  groups.killAll()
+
+  let joiner = try #require(joined.withLock { $0 })
+  var status: Int32 = 0
+  let deadline = ContinuousClock.now + .seconds(20)
+  while waitpid(joiner, &status, WNOHANG) == 0, ContinuousClock.now < deadline { usleep(1_000) }
+  #expect(status & 0x7F == SIGKILL)
 }
 
 /// A group that every kill still reaches, as one with a process that cannot end, is killed until the first round
@@ -942,7 +1025,7 @@ func endingStopsRepeatingAtItsLimit(step: Duration, expected: Int) throws {
   let clock = SteppedClock(step: step)
   let kills = KillCount()
   let groups = ChildGroups(
-    signals: reachingEveryTime(kills), timer: clock.timer, endingLimit: .milliseconds(200))
+    signals: reachingEveryTime(kills), timer: clock.timer, groupKillLimit: .milliseconds(200))
   let slot = try #require(groups.reserve())
   groups.hold(leaders[0], in: slot)
 
@@ -951,12 +1034,25 @@ func endingStopsRepeatingAtItsLimit(step: Duration, expected: Int) throws {
   #expect(kills.count.load(ordering: .relaxed) == expected)
 }
 
+/// The ending gives how many processes were left in the groups it killed once its limit passed: here two groups,
+/// whose kills reach nothing and in each of which the count finds two members, by a clock that moves only as the
+/// ending pauses.
+@Test(.timeLimit(.minutes(1))) func endingGivesHowManyWereLeft() throws {
+  let clock = SteppedClock(step: .milliseconds(30))
+  let groups = ChildGroups(
+    signals: ProcessSignals(process: { _, _ in }, group: { _, _ in false }, members: { _ in 2 }),
+    timer: clock.timer, groupKillLimit: .milliseconds(200))
+  for leader in leaders { groups.hold(leader, in: try #require(groups.reserve())) }
+
+  #expect(groups.killAll() == 4)
+}
+
 /// The limit runs from the first ending: neither a second ending nor a group held afterward starts its own.
 @Test(.timeLimit(.minutes(1))) func endingRepeatsShareOneLimit() throws {
   let clock = SteppedClock(step: .milliseconds(30))
   let kills = KillCount()
   let groups = ChildGroups(
-    signals: reachingEveryTime(kills), timer: clock.timer, endingLimit: .milliseconds(200))
+    signals: reachingEveryTime(kills), timer: clock.timer, groupKillLimit: .milliseconds(200))
   let within = try #require(groups.reserve())
   let past = try #require(groups.reserve())
 
@@ -1011,7 +1107,7 @@ func endingStopsRepeatingAtItsLimit(step: Duration, expected: Int) throws {
   #expect(recorder.sent.isEmpty)
   groups.killAll()
 
-  #expect(recorder.sent == [.group(leaders[0], SIGKILL), .group(leaders[1], SIGKILL)])
+  #expect(recorder.sent == endingKills(of: [leaders[0], leaders[1]]))
 }
 
 /// A child that exits on its own, whose group the client's ending kills before its run is over, is reaped as the run
@@ -1029,7 +1125,7 @@ func endingStopsRepeatingAtItsLimit(step: Duration, expected: Int) throws {
   groups.killAll()
   child.finished()
 
-  #expect(recorder.sent == [.group(leader, SIGKILL)])
+  #expect(recorder.sent == endingKills(of: [leader]))
   #expect(!isUnreaped(leader))
 }
 
@@ -1069,7 +1165,7 @@ enum ExitAndEnding: CaseIterable, Sendable {
   case endingBeforeTheHold, endingBeforeTheExit, endingBeforeTheRunIsOver, endingAfterTheRun
 }
 
-/// A child's group is killed once by the client's ending, however its exit falls; the exit signals nothing, and nor
+/// A child's group is killed by one ending of the client, however its exit falls; the exit signals nothing, and nor
 /// does a second ending, as when the client exits after a terminating signal.
 @Test(.timeLimit(.minutes(1)), arguments: ExitAndEnding.allCases)
 func exitAndEndingKillAGroupOnce(_ order: ExitAndEnding) throws {
@@ -1101,7 +1197,7 @@ func exitAndEndingKillAGroupOnce(_ order: ExitAndEnding) throws {
   }
   groups.killAll()
 
-  #expect(recorder.sent == [.group(leaders[0], SIGKILL)])
+  #expect(recorder.sent == endingKills(of: [leaders[0]]))
 }
 
 /// A child's exit never signals a group that must not be signaled, nor reaps for it: launchd's, this process's
@@ -1146,7 +1242,7 @@ func exitAndEndingKillAGroupOnce(_ order: ExitAndEnding) throws {
   #expect(taken.input == 0 && taken.output == 1)
   #expect(recorder.sent.isEmpty)
   taken.beforeEnding()
-  #expect(recorder.sent == [.group(leaders[0], SIGKILL)])
+  #expect(recorder.sent == endingKills(of: [leaders[0]]))
 }
 
 /// Of two endings at once, as two terminating signals can start, the second waits for the group the first is
@@ -1167,7 +1263,7 @@ func exitAndEndingKillAGroupOnce(_ order: ExitAndEnding) throws {
   recorder.releaseTheFirst()
   #expect(second.wait(timeout: .now() + .seconds(45)) == .success)
   #expect(first.wait(timeout: .now() + .seconds(45)) == .success)
-  #expect(recorder.sent == [.group(leaders[0], SIGKILL)])
+  #expect(recorder.sent == endingKills(of: [leaders[0]]))
 }
 
 /// Whether `pid` is gone, polled for at most `limit`.
@@ -1467,6 +1563,12 @@ private final class SignalRecorder: Sendable {
   }
 }
 
+/// What one ending sends groups with nothing left in them, as a kill only recorded finds: the two rounds that find
+/// nothing left.
+private func endingKills(of groups: [pid_t]) -> [SignalRecorder.Sent] {
+  Array(repeating: groups.map { .group($0, SIGKILL) }, count: 2).flatMap { $0 }
+}
+
 /// Signals that are never sent, each to a group counted in `kills` and taken to have reached a process.
 private func reachingEveryTime(_ kills: KillCount) -> ProcessSignals {
   ProcessSignals(
@@ -1488,8 +1590,10 @@ private final class SteppedClock: Sendable {
 
   init(step: Duration) { self.step = step }
 
-  var timer: EndingTimer {
-    EndingTimer(now: { [self] in elapsed.withLock { $0 } }, pause: { [self] in advance(by: step) })
+  var timer: KillTimer {
+    KillTimer(
+      now: { [self] in elapsed.withLock { $0 } }, pause: { [self] in advance(by: step) },
+      backOff: { [self] in advance(by: step) })
   }
 
   func advance(by duration: Duration) { elapsed.withLock { $0 += duration } }
