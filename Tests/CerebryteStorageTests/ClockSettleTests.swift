@@ -552,9 +552,11 @@ private struct LeadBound {
 }
 
 /// A seeded run of steps past the limit, partial and full undos, creeps, holds past the settle, slews at up to
-/// 50 000 ppm, disputes and their end, restarts within the boot and after a reboot, each reading's system clock off
-/// its monotonic midpoint by up to half the spread limit. Returns the most guarded time led true time past the bound
-/// while the node took work, and how many settles ended with the node taking work.
+/// 50 000 ppm, creep to just within what the drain allows while a step settles and a step back of the limit after
+/// it, creep that fills the bucket to just under the limit, disputes and their end, restarts within the boot and
+/// after a reboot, each reading's system clock off its monotonic midpoint by up to half the spread limit. Returns the
+/// most guarded time led true time past the bound while the node took work, and how many settles ended with the node
+/// taking work.
 func leadBoundExcess(settings: ClockGuardSettings, seed: UInt64, actions: Int) throws -> (
   excess: TimeInterval, settlesEnded: Int
 ) {
@@ -569,9 +571,21 @@ func leadBoundExcess(settings: ClockGuardSettings, seed: UInt64, actions: Int) t
   var starts = 0
   var settlesEnded = 0
   var measure: ClockAgreement?
+  // Where, and when in true time, the system clock last held: a settle's start or a move the node logged, or a
+  // step back below it.
+  var held: (offset: TimeInterval, at: TimeInterval) = (0, 0)
   let limit = TimeInterval(settings.backwardsLimitSeconds)
   let spread = Duration.milliseconds(settings.readSpreadMilliseconds)
+  let spreadSeconds = TimeInterval(settings.readSpreadMilliseconds) / 1000
+  let drainRate = TimeInterval(settings.driftDrainPPM) / 1_000_000
   let settle = TimeInterval(settings.stepSettleSeconds)
+  /// True time now, past `Fleet.start`.
+  func now() -> TimeInterval { system.now().timeIntervalSince1970 - offset - TimeInterval(Fleet.start) }
+  func noteHeld(_ events: [ClockEvent.Kind]) {
+    if events.contains(where: { [.steppedForward, .startUnconfirmed, .driftDetected].contains($0) }) {
+      held = (offset, now())
+    }
+  }
   func read(_ node: GuardedNode, wasSettling: Bool) throws {
     var stalledAfter: TimeInterval = 0
     if random.unit() < 0.7 {
@@ -587,7 +601,9 @@ func leadBoundExcess(settings: ClockGuardSettings, seed: UInt64, actions: Int) t
     let guarded = node.clockGuard.clock.now().timeIntervalSince1970
     // True time when the system clock was read, past `Fleet.start`.
     let elapsed = node.system.now().timeIntervalSince1970 - stalledAfter - offset - TimeInterval(Fleet.start)
-    try bound.note(try node.clockGuard.checkpoint().map(\.kind), offset: offset, wasSettling: wasSettling) {
+    let events = try node.clockGuard.checkpoint().map(\.kind)
+    noteHeld(events)
+    try bound.note(events, offset: offset, wasSettling: wasSettling) {
       TimeInterval(try node.storedBucketMilliseconds()) / 1000
     }
     if !node.state.refusesWork {
@@ -616,7 +632,9 @@ func leadBoundExcess(settings: ClockGuardSettings, seed: UInt64, actions: Int) t
       if let measure { restarted.clockGuard.observeAgreement(measure) }
       starts += 1
       node = restarted
-      try bound.note(try restarted.clockGuard.checkpoint().map(\.kind), offset: offset, wasSettling: false) {
+      let events = try restarted.clockGuard.checkpoint().map(\.kind)
+      noteHeld(events)
+      try bound.note(events, offset: offset, wasSettling: false) {
         TimeInterval(try restarted.storedBucketMilliseconds()) / 1000
       }
       try read(restarted, wasSettling: restarted.state == .unconfirmed)
@@ -628,10 +646,43 @@ func leadBoundExcess(settings: ClockGuardSettings, seed: UInt64, actions: Int) t
       move(current, system: limit * (1 + 2 * random.unit()))
     } else if choice < 0.26 {
       move(current, system: -2 * limit * random.unit())
-    } else if choice < 0.5 {
+    } else if choice < 0.44 {
       move(current, system: 0.6 * limit * random.unit())
-    } else if choice < 0.7 {
+    } else if choice < 0.5 {
+      // While a step settles: hold, creep to just within what the drain allows since the clock held, in readings
+      // under the limit, then step back the limit, the spread's worth more so no stall measures it short. A disputed
+      // settle holds longer, so the drain allows more than the readings' uncertainty at the widest spread.
+      if wasSettling {
+        let holds = measure == .disputes ? 12 * settle : 0.9 * settle
+        move(current, system: 0, passing: (holds * random.unit()).rounded())
+        try read(current, wasSettling: true)
+        let allowed = limit + drainRate * (now() - held.at) - spreadSeconds - 0.003
+        let creep = allowed - (offset - held.offset)
+        if creep > 0, creep < 3 * limit {
+          for _ in 0..<3 {
+            let settling = current.state == .unconfirmed
+            move(current, system: creep / 3)
+            try read(current, wasSettling: settling)
+          }
+        }
+        let settling = current.state == .unconfirmed
+        move(current, system: -limit - spreadSeconds)
+        if settling, offset < held.offset { held = (offset, now()) }
+        try read(current, wasSettling: settling)
+        continue
+      }
+      move(current, system: 0.6 * limit * random.unit())
+    } else if choice < 0.65 {
       move(current, system: 0, passing: (1 + 10 * random.unit()).rounded())
+    } else if choice < 0.7 {
+      // While the node takes work: fill the bucket to just under the limit, a spread short so no stall catches it,
+      // so guarded time leads as far as the bound lets it.
+      let room = limit - TimeInterval(try current.storedBucketMilliseconds()) / 1000 - spreadSeconds - 0.002
+      if !current.state.refusesWork, room > 0 {
+        move(current, system: room)
+      } else {
+        move(current, system: 0, passing: 1)
+      }
     } else if choice < 0.8 {
       let hold = (settle * (0.9 + 0.3 * random.unit())).rounded()
       move(current, system: hold * 0.005 * random.unit(), passing: hold)
