@@ -284,18 +284,21 @@ private final class EndToEnd {
   }
 
   /// Stops the coordinator with a second descriptor of its listener open, as a program being started as it closes
-  /// would hold one, and closes that descriptor 200 ms after; answers what is set just before it is closed.
+  /// would hold one, requires that descriptor to be its only listener left on the port once the stop returns, and
+  /// closes it 200 ms after that; answers what is set just before it is closed.
   func stopCoordinatorKeepingItsListenerOpen() async throws -> Flag {
     let listener = try #require(try listeningDescriptors(on: port).first)
     let kept = dup(listener)
     try #require(kept >= 0)
+    await stopCoordinator()
+    let left = try? listeningDescriptors(on: port)
     let closed = Flag()
     Task {
       try? await Task.sleep(for: .milliseconds(200))
       closed.set()
       close(kept)
     }
-    await stopCoordinator()
+    try #require(left == [kept], "listening on the port once the coordinator stopped: \(left ?? [])")
     return closed
   }
 
