@@ -1691,7 +1691,6 @@ func countOfAFullListIsOneMore(listed: Int, counted: Int) {
   defer { killAndReap(leader) }
   try #require(waitUntilExited(leader))
   let gate = KillGate()
-  defer { gate.open() }
   let endingKills = KillCount()
   let groups = ChildGroups(
     signals: ProcessSignals(
@@ -1707,6 +1706,12 @@ func countOfAFullListIsOneMore(listed: Int, counted: Int) {
   groups.hold(leader, in: slot)
   let told = SweepOutcomes()
   try #require(groups.sweep(slot, leftRunning: told.leftRunning, finishedOff: told.finishedOff))
+  // Before the leader's own reap: the ending stops the sweep, which never reaps a group it leaves members in, and
+  // reaps the leader itself.
+  defer {
+    gate.open()
+    groups.killAll()
+  }
   try #require(gate.reached(within: .seconds(45)))
 
   let ending = inBackground { groups.killAll() }
@@ -1888,7 +1893,6 @@ func countOfAFullListIsOneMore(listed: Int, counted: Int) {
 /// group: here once its first kill, held until the run is over, has gone through. The signals are only recorded.
 @Test(.timeLimit(.minutes(1))) func killedChildIsReapedByTheSweep() async throws {
   let gate = KillGate()
-  defer { gate.open() }
   let recorder = SignalRecorder()
   let groups = ChildGroups(
     signals: ProcessSignals(
@@ -1908,6 +1912,11 @@ func countOfAFullListIsOneMore(listed: Int, counted: Int) {
 
   child.exited()
   child.finished()
+  // Before the leader's own reap, so that the sweep cannot reap a pid that reap freed.
+  defer {
+    gate.open()
+    waitUntilReaped(leader)
+  }
   try #require(gate.reached(within: .seconds(45)))
 
   #expect(isUnreaped(leader))
@@ -2179,6 +2188,18 @@ private func waitUntilExited(_ pid: pid_t) -> Bool {
   let deadline = ContinuousClock.now + .seconds(45)
   while !isUnreaped(pid), ContinuousClock.now < deadline { usleep(1_000) }
   return isUnreaped(pid)
+}
+
+/// Waits until `pid`, once a child of this process, has been reaped, as by the sweep: at most 45 s. Whether it has.
+@discardableResult
+private func waitUntilReaped(_ pid: pid_t) -> Bool {
+  func reaped() -> Bool {
+    var info = siginfo_t()
+    return waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT | WNOHANG) != 0 && errno == ECHILD
+  }
+  let deadline = ContinuousClock.now + .seconds(45)
+  while !reaped(), ContinuousClock.now < deadline { usleep(1_000) }
+  return reaped()
 }
 
 /// The processes in process group `group` now, as the system lists them.
