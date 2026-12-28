@@ -1622,6 +1622,41 @@ func countOfAFullListIsOneMore(listed: Int, counted: Int) {
   #expect(clock.now >= .milliseconds(200) && clock.now <= .milliseconds(201))
 }
 
+/// The sweep tells what became of the groups whose sweeps ended in a round only once it has let go of all their
+/// slots, so that none is still held while it reaps their leaders and tells: here two groups whose sweeps end in the
+/// same round, as the first kill of each reaches a process and none after it does, each telling whether every slot
+/// was free as it was told. The second is handed over while the first's kills still reach one, by a clock that
+/// moves as the sweep pauses.
+@Test(.timeLimit(.minutes(1))) func sweepTellsOnceItHasLetGoOfEveryGroupThatEndedInTheRound() throws {
+  let laterKilled = Atomic(false)
+  let groups = ChildGroups(
+    signals: ProcessSignals(
+      process: { _, _ in },
+      group: { group, _ in
+        guard group == leaders[1] else { return !laterKilled.load(ordering: .sequentiallyConsistent) }
+        return !laterKilled.exchange(true, ordering: .sequentiallyConsistent)
+      },
+      members: { _ in 0 }),
+    timer: SteppedClock(step: .milliseconds(1)).timer, sweepLimit: .seconds(3_600), sweepWatch: .zero)
+  let freeAsTold = Mutex<[Bool]>([])
+  let told = DispatchSemaphore(value: 0)
+  let finishedOff: @Sendable () -> Void = {
+    freeAsTold.withLock { $0.append(everySlotIsFree(in: groups)) }
+    told.signal()
+  }
+  let first = try #require(groups.reserve())
+  let second = try #require(groups.reserve())
+  groups.hold(leaders[0], in: first)
+  groups.hold(leaders[1], in: second)
+
+  let leftRunning: @Sendable (Int) -> Void = { _ in }
+  try #require(groups.sweep(first, leftRunning: leftRunning, finishedOff: finishedOff))
+  try #require(groups.sweep(second, leftRunning: leftRunning, finishedOff: finishedOff))
+
+  for _ in 0..<2 { try #require(told.wait(timeout: .now() + .seconds(45)) == .success) }
+  #expect(freeAsTold.withLock { $0 } == [true, true])
+}
+
 /// A group whose kills still reach a process once the sweep's 3 s are over is warned of, with how many are left,
 /// and stays parked, for the client's ending to kill: here every kill reaches one, by a clock that moves as the
 /// sweep, and then the ending, pause.

@@ -828,7 +828,7 @@ final class ChildGroups: Sendable {
 
   /// Hands the group held in `slot`, whose leader its run killed and has seen exit, unreaped, to the sweep, and gives
   /// the slot up: the sweep repeats the group's kills, as the ending does, until nothing is left in it and
-  /// ``standardSweepWatch`` has passed, or ``standardSweepLimit`` has, then reaps the leader and frees the slot. It
+  /// ``standardSweepWatch`` has passed, or ``standardSweepLimit`` has, then frees the slot and reaps the leader. It
   /// tells `finishedOff` when its kills reached a process and the group then emptied, and `leftRunning` how many
   /// processes were left when they did not, leaving the group parked, for the client's ending or a later
   /// ``reserve(notReaped:)`` to let go of; and `notReaped` when it left the leader unreaped at the reap's limit.
@@ -878,9 +878,11 @@ final class ChildGroups: Sendable {
   }
 
   /// Repeats the kills of every group handed to the sweep, in rounds together, each to its own watch and deadline,
-  /// taking each group handed over as a round begins and keeping its slot busy, so that its leader is reaped only
-  /// after its last signal, until none is left. Once the client is ending, it parks the groups it holds, for the
-  /// ending to kill, and stops.
+  /// taking each group handed over as a round begins, with whom to tell what becomes of it, and keeping its slot
+  /// busy until its last signal, until none is left. A round only signals: once it is over, the slots of the groups
+  /// whose sweeps ended in it are let go first, and only then are their leaders reaped and what became of them told,
+  /// so that an ending waiting on one of those slots does not wait on the reaps, or on those told. Once the client
+  /// is ending, it parks the groups it holds, for the ending to kill, and stops.
   private func sweepRounds() {
     var swept = PerSlot<Swept?>(repeating: nil)
     var active = 0
@@ -898,11 +900,13 @@ final class ChildGroups: Sendable {
         let kill = ChildProcess.RepeatedKill(
           until: .nanoseconds(sweepEnds[slot].load(ordering: .sequentiallyConsistent)),
           notBefore: .nanoseconds(sweepWatchEnds[slot].load(ordering: .sequentiallyConsistent)))
-        swept[slot] = Swept(group: pid_t(held % Self.parked), kill: kill)
+        let told = sweepTold.withLock { $0.removeValue(forKey: slot) }
+        swept[slot] = Swept(group: pid_t(held % Self.parked), kill: kill, told: told)
         active += 1
       }
       guard active > 0 else { return }
       var paused = false
+      var ended = PerSlot<(group: Swept, left: Int)?>(repeating: nil)
       for slot in slots.indices {
         guard var group = swept[slot] else { continue }
         switch group.kill.round(signals: signals, timer: timer, eachGroup: { $0(group.group) }) {
@@ -912,28 +916,35 @@ final class ChildGroups: Sendable {
         case .backOff:
           swept[slot] = group
         case .ended(let left):
-          endSweep(of: group, in: slot, leaving: left)
+          ended[slot] = (group, left)
           swept[slot] = nil
           active -= 1
         }
+      }
+      for slot in slots.indices {
+        guard let (group, left) = ended[slot] else { continue }
+        let letGo = left == 0 ? Self.free : Int(group.group) + Self.parked
+        slots[slot].store(letGo, ordering: .sequentiallyConsistent)
+      }
+      for slot in slots.indices {
+        guard let (group, left) = ended[slot] else { continue }
+        tellWhatBecameOf(group, leaving: left)
       }
       guard active > 0 else { continue }
       if paused { timer.pause() } else { timer.backOff() }
     }
   }
 
-  /// Ends the sweep of `group` in `slot`, which held it busy: reaps the leader and frees the slot when nothing was
-  /// left, or parks the group when `left` processes were, and tells which.
-  private func endSweep(of group: Swept, in slot: Int, leaving left: Int) {
-    let told = sweepTold.withLock { $0.removeValue(forKey: slot) }
+  /// Tells what became of `group`, whose sweep ended leaving `left` processes, once its slot has been let go: parked
+  /// when some were left, which is told, or freed when none were. Then the leader, which no slot names any longer
+  /// and nothing else reaps, is reaped, and whether the sweep's kills reached a process told.
+  private func tellWhatBecameOf(_ group: Swept, leaving left: Int) {
     guard left == 0 else {
-      slots[slot].store(Int(group.group) + Self.parked, ordering: .sequentiallyConsistent)
-      told?.leftRunning(left)
+      group.told?.leftRunning(left)
       return
     }
-    if !ChildProcess.reapExited(group.group) { told?.notReaped() }
-    slots[slot].store(Self.free, ordering: .sequentiallyConsistent)
-    if group.kill.reachedAny { told?.finishedOff() }
+    if !ChildProcess.reapExited(group.group) { group.told?.notReaped() }
+    if group.kill.reachedAny { group.told?.finishedOff() }
   }
 
   private func isForTheSweep(_ held: Int) -> Bool { held > Self.forTheSweep }
@@ -1143,4 +1154,5 @@ private struct SweepTold {
 private struct Swept {
   let group: pid_t
   var kill: ChildProcess.RepeatedKill
+  let told: SweepTold?
 }
