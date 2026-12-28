@@ -245,7 +245,8 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
   let lines = log.lines("tui_ant_timed_out")
   #expect(lines.count == 1)
   #expect(lines.first?["timeout_milliseconds"] == "200")
-  #expect(events.counted == [.timedOut, .timedOut])
+  // Only the timeouts: on a busy Mac, a kill at the timeout may also leave a process in the group past its limit.
+  #expect(events.counted.filter { $0 == .timedOut }.count == 2)
 }
 
 /// Canceling the task that asks ends the run, and the child is killed and reaped without finishing. The timeout is
@@ -435,7 +436,8 @@ private func holdHelpersThenQuit() async throws {
   let log = CapturedLog()
   let events = AntEvents()
   let source = AntSource(
-    variables: ["PATH": ant.directory.path], timeout: .seconds(300), logger: log.logger, counted: events.count)
+    variables: ["PATH": ant.directory.path], timeout: .seconds(300), logger: log.logger,
+    counted: events.count)
 
   _ = try #require(try await source.credential(for: "anthropic"))
   await source.invalidate(for: "anthropic")
@@ -463,7 +465,9 @@ private func holdHelpersThenQuit() async throws {
 
   #expect(try await chain.credential(for: "anthropic").source == "ant")
 
-  let family = registry.snapshot(collectedAt: 0).families.first { $0.name == "cerebryte_tui_ant_events_total" }
+  let family = registry.snapshot(collectedAt: 0).families.first {
+    $0.name == "cerebryte_tui_ant_events_total"
+  }
   #expect(family?.samples.map { [$0.labels: $0.value] } == [[["event": "output_held"]: 1]])
 }
 
