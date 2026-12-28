@@ -249,6 +249,43 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
   #expect(events.counted.filter { $0 == .timedOut }.count == 2)
 }
 
+/// A timeout or a cancel whose kill leaves nothing in `ant`'s group counts no process left running, and logs none.
+/// The kills are sent, so `ant` is killed, but each group kill is taken to reach nothing and the count after it to
+/// find nothing, whatever a busy Mac has yet to end.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func antKilledLeavingNothingCountsNothingLeftRunning(canceled: Bool) async throws {
+  let ant = try FakeAnt(prints: "", hangs: true)
+  defer { ant.killLeftovers() }
+  let groups = ChildGroups(
+    signals: ProcessSignals(
+      process: { _ = kill($0, $1) },
+      group: { group, signal in
+        _ = killpg(group, signal)
+        return false
+      },
+      members: { _ in 0 }))
+  defer { groups.killAll() }
+  let log = CapturedLog()
+  let events = AntEvents()
+  let source = AntSource(
+    variables: ["PATH": ant.directory.path], timeout: canceled ? .seconds(60) : .milliseconds(200),
+    logger: log.logger, groups: groups, counted: events.count)
+
+  if canceled {
+    let asking = Task { try await source.credential(for: "anthropic") }
+    // Long, as a spawn waits behind the rest of the suite under load.
+    let child = try await ant.firstPid(within: .seconds(45))
+    asking.cancel()
+    await #expect(throws: CancellationError.self) { try await asking.value }
+    #expect(await isGone(child, within: .seconds(30)))
+  } else {
+    #expect(try await source.credential(for: "anthropic") == nil)
+  }
+
+  #expect(events.counted == (canceled ? [] : [.timedOut]))
+  #expect(log.lines("tui_ant_left_running").isEmpty)
+}
+
 /// Canceling the task that asks ends the run, and the child is killed and reaped without finishing. The timeout is
 /// too long to end the run first: after a cancel that did nothing, the run would end only when the child's 30 s
 /// sleep does, with the child then finishing. Nothing here is bounded by elapsed time, which a loaded machine
