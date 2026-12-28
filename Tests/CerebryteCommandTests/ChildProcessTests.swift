@@ -789,7 +789,11 @@ private func launchdIsDescribedAsAnotherUsers() -> Bool {
 /// No process in this process's group is ever stopped: the system hangs up every process of a group that is
 /// orphaned while one of its members is stopped. A tree in this group, which a process the child started could
 /// have joined, is only killed, and a process started beside it is neither stopped nor killed. A walk that stopped
-/// them would hold them stopped for at least its two quiet passes, which the watcher's tight loop sees.
+/// them would hold them stopped for at least its two quiet passes, which the watcher's tight loop sees. The watcher
+/// looks at the three processes the test started, not at the whole group: the system's list of this group's
+/// members can name a process that leads a group of its own, such as one another test's kill has stopped. That
+/// hides no stop this kill sends: it finds only the root and what is below it, the sleeper, as the root leads no
+/// group, and a stop sent to this group as a whole reaches the bystander too.
 @Test(.timeLimit(.minutes(1))) func killTreeStopsNothingInThisProcessGroup() async throws {
   let directory = try TemporaryDirectory()
   let noted = directory.file("sleeper")
@@ -806,7 +810,7 @@ private func launchdIsDescribedAsAnotherUsers() -> Bool {
   let sleeper = try #require(noting)
   defer { if isRunning(sleeper, as: "/bin/sleep") { _ = kill(sleeper, SIGKILL) } }
   try #require([bystander, root, sleeper].allSatisfy { getpgid($0) == getpgrp() })
-  let watcher = StopWatcher(group: getpgrp())
+  let watcher = StopWatcher(watching: [bystander, root, sleeper])
   try #require(await watcher.started(within: .seconds(20)))
 
   ChildProcess.killTree(from: root)
@@ -1706,17 +1710,17 @@ private func isStopped(_ pid: pid_t) -> Bool {
   return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size && info.pbi_status == SSTOP
 }
 
-/// Looks, on a thread of its own and in a tight loop, for a stopped process in `group`, until `finish`.
+/// Looks, on a thread of its own and in a tight loop, for a stopped process among `pids`, until `finish`.
 private final class StopWatcher: Sendable {
   private let watching = Atomic(true)
   private let looks = Atomic(0)
   private let stopped = Mutex<Set<pid_t>>([])
   private let done = DispatchSemaphore(value: 0)
 
-  init(group: pid_t) {
+  init(watching pids: [pid_t]) {
     Thread.detachNewThread { [self] in
       while watching.load(ordering: .acquiring) {
-        let found = groupMembers(group).filter(isStopped)
+        let found = pids.filter(isStopped)
         stopped.withLock { $0.formUnion(found) }
         looks.add(1, ordering: .releasing)
       }
