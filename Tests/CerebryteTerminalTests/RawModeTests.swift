@@ -463,3 +463,29 @@ struct RawModeTests {
     #expect(StandardTerminalDevice.colorAllowed(environment: environment) == allowed)
   }
 }
+
+/// Two brief writes at once, as two endings of the client warning together make, leave the descriptor as it was
+/// found, though each changes it while it writes: neither puts back what the other had set.
+@Test(.timeLimit(.minutes(1))) func briefWritesAtOncePutTheDescriptorBackAsItWas() throws {
+  let descriptor = open("/dev/null", O_WRONLY)
+  try #require(descriptor != -1)
+  defer { close(descriptor) }
+  // Only the flag a brief write changes: the system marks a descriptor written to among its flags too.
+  let blocking = fcntl(descriptor, F_GETFL) & O_NONBLOCK
+  #if canImport(Darwin)
+    let raises = fcntl(descriptor, F_GETNOSIGPIPE)
+  #endif
+  let writers = DispatchGroup()
+
+  for _ in 0..<8 {
+    DispatchQueue.global().async(group: writers) {
+      for _ in 0..<20_000 { writeBriefly(".", to: descriptor) }
+    }
+  }
+  writers.wait()
+
+  #expect(fcntl(descriptor, F_GETFL) & O_NONBLOCK == blocking)
+  #if canImport(Darwin)
+    #expect(fcntl(descriptor, F_GETNOSIGPIPE) == raises)
+  #endif
+}
