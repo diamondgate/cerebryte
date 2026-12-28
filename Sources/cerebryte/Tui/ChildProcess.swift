@@ -36,11 +36,11 @@ enum ChildProcess {
   static let outputLimit = 64 * 1024
   /// How long a read waits before looking again whether its run was canceled, or its child has exited.
   private static let cancelCheckInterval = Duration.milliseconds(50)
-  /// How long the kill of a child's group goes on being repeated while it still reaches a process, or finds one
-  /// left, unless a test says otherwise: far longer than a killed process takes to exit, or a fork under way as it
-  /// was killed to finish, even on a busy Mac, and short enough not to hold up a cancel, or the client's quit, for
-  /// long. Only a process that does not die, cannot be signaled, or forks again each time a kill reaches it, keeps
-  /// the kills going that long.
+  /// How long a run's kill of its child's group goes on being repeated while it still reaches a process, or finds
+  /// one left, unless a test says otherwise: far longer than a killed process takes to exit, or a fork under way as
+  /// it was killed to finish, on a Mac that is not too busy, and short enough not to hold up a cancel for long. Only
+  /// a process that does not die, cannot be signaled, or forks again each time a kill reaches it, keeps the kills
+  /// going that long. The client's ending has a limit of its own (``ChildGroups/standardEndingKillLimit``).
   static let standardGroupKillLimit = Duration.milliseconds(500)
   /// How many rounds in a row the kill of a child's group must reach nothing, and find nothing left, before it
   /// ends: one more than the round in which a fork's new process can join the group unseen
@@ -618,15 +618,30 @@ final class ChildGroups: Sendable {
   /// What its endings left running is warned of on standard error.
   static let running: ChildGroups = {
     // Swift's `main` ends through `exit`, which runs this; neither a SIGKILL, a SIGQUIT nor a crash does.
-    _ = atexit { _ = ChildGroups.running.killAll() }
+    _ = atexit { ChildGroups.endAtExit(ChildGroups.running) }
     return ofTheClient()
   }()
+
+  /// The exit handler's ending of `groups`: the process is marked as exiting first
+  /// (``StandardTerminalDevice/beginExiting()``), so that no SIGINT, SIGTERM or SIGHUP, as a Ctrl-C or the terminal
+  /// closing sends, ends it before the kills are over and what they left is told, whether or not the terminal is
+  /// still open, or let go meanwhile. A terminating signal's ending is not this one: that signal ends it.
+  static func endAtExit(_ groups: ChildGroups) {
+    StandardTerminalDevice.beginExiting()
+    groups.killAll()
+  }
 
   /// Groups as the client's own are made, warning of what their endings leave running, whose kills tests may stand
   /// in for.
   static func ofTheClient(signals: ProcessSignals = .system) -> ChildGroups {
     ChildGroups(signals: signals, leftRunning: warnOfLeftRunning)
   }
+  /// How long the client's ending goes on repeating its kills while they still reach a process, or find one left,
+  /// over all groups and endings together, from the first ending, unless a test says otherwise: long enough for
+  /// the processes killed to exit, and forks under way as they were killed to land and be killed, on a Mac busy
+  /// enough to hold the ending's thread up for a second, and short enough not to hold the quit up for long. Only a
+  /// group that does not empty keeps the kills going that long.
+  static let standardEndingKillLimit = Duration.seconds(3)
   /// The most children held at once, running or parked.
   static let capacity = Slots.count
 
@@ -651,22 +666,25 @@ final class ChildGroups: Sendable {
   /// How its kills send their signals, and those of the child's tree that its run kills (``RunningChild``).
   let signals: ProcessSignals
   private let timer: KillTimer
-  /// How long a group's kill is repeated: by a run, each time it kills its child's group
-  /// (``ChildProcess/killTree(from:maximumPasses:signals:groupKillLimit:)``), and by the ending, over all groups and
-  /// endings together, from the first ending.
+  /// How long a run's kill of its child's group is repeated, each time it kills it
+  /// (``ChildProcess/killTree(from:maximumPasses:signals:groupKillLimit:)``).
   let groupKillLimit: Duration
+  /// How long the ending's kills are repeated, over all groups and endings together, from the first ending.
+  private let endingKillLimit: Duration
   /// Told how many processes an ending's kills left in the groups it took, when they left any.
   private let leftRunning: @Sendable (Int) -> Void
 
   init(
     signals: ProcessSignals = .system, timer: KillTimer = .system,
     groupKillLimit: Duration = ChildProcess.standardGroupKillLimit,
+    endingKillLimit: Duration = ChildGroups.standardEndingKillLimit,
     leftRunning: @escaping @Sendable (Int) -> Void = { _ in }
   ) {
     slots = Slots { _ in Atomic(Self.free) }
     self.signals = signals
     self.timer = timer
     self.groupKillLimit = groupKillLimit
+    self.endingKillLimit = endingKillLimit
     self.leftRunning = leftRunning
   }
 
@@ -681,14 +699,17 @@ final class ChildGroups: Sendable {
 
   /// Holds the group `leader` leads in `slot`, unless no group may be signaled for it
   /// (``ChildProcess/group(ledBy:)``). Once the client is ending, the group is killed at once, as the ending may
-  /// have looked at the slot before it was held: on this thread, which the ending does not wait for, so that the
-  /// process can exit before those kills are over. `leader` must not yet be reaped.
+  /// have looked at the slot before it was held: on this thread, at the user-interactive quality of service as the
+  /// ending's kills are, within the ending's limit. An ending that comes to the slot while those kills are under way
+  /// waits for them; one that looked at it before it was held does not, so the process can exit before they are
+  /// over. `leader` must not yet be reaped.
   func hold(_ leader: pid_t, in slot: Int) {
     guard let group = ChildProcess.group(ledBy: leader) else { return }
     // Sequentially consistent with the ending's, so that one of the two sees the other.
     slots[slot].store(Int(group), ordering: .sequentiallyConsistent)
     let deadline = endingDeadline.load(ordering: .sequentiallyConsistent)
-    if deadline != Self.notEnding { _ = kill(slot..<slot + 1, repeatingUntil: deadline) }
+    guard deadline != Self.notEnding else { return }
+    _ = Self.atUserInteractiveQualityOfService { kill(slot..<slot + 1, repeatingUntil: deadline) }
   }
 
   /// Parks the group held in `slot`, whose leader has exited on its own and is not reaped, and gives the slot up:
@@ -725,18 +746,38 @@ final class ChildGroups: Sendable {
   }
 
   /// Kills every group held, parked ones too, and from now on every group as it is held, and refuses new
-  /// children, and gives how many processes were left in them, telling `leftRunning` when any were. The groups are killed together, as a run kills its
-  /// child's (``ChildProcess/killedUntilEmpty(signals:timer:until:eachGroup:)``), until ``groupKillLimit`` after
-  /// the first ending began, a limit that every ending and every group held after it share: so an ending takes at
-  /// most about that long, however many groups it kills. What left a child's group is not reached. Two endings may
-  /// run at once, as two terminating signals can: a group the other is signaling is waited for, so that neither
-  /// ends the process before it is killed. Each ending tells only of the groups it took, which no other ending
-  /// takes, so a second one tells nothing of the first's; nor is a group killed as it is held told of.
+  /// children, and gives how many processes were left in them, telling `leftRunning` when any were. The groups are
+  /// killed together, as a run kills its child's (``ChildProcess/killedUntilEmpty(signals:timer:until:eachGroup:)``),
+  /// repeated until nothing is left, for up to ``endingKillLimit`` after the first ending began, a limit that every
+  /// ending and every group held after it share: so an ending takes at most about that long, however many groups it
+  /// kills. What left a child's group is not reached. The kills run at the user-interactive quality of service
+  /// (``atUserInteractiveQualityOfService(_:)``). Two endings may run at once, as two terminating signals can: a
+  /// group the other is signaling is waited for, so that neither ends the process before it is killed. Each ending
+  /// tells only of the groups it took, which no other ending takes, so a second one tells nothing of the first's;
+  /// nor is a group killed as it is held told of.
   @discardableResult
   func killAll() -> Int {
-    let left = kill(slots.indices, repeatingUntil: beginEnding())
-    if left > 0 { leftRunning(left) }
-    return left
+    Self.atUserInteractiveQualityOfService {
+      let left = kill(slots.indices, repeatingUntil: beginEnding())
+      if left > 0 { leftRunning(left) }
+      return left
+    }
+  }
+
+  /// Runs `body`, the ending's kills, on this thread at the user-interactive quality of service, so that a busy Mac
+  /// runs them ahead of the work they kill, then puts the thread's own back. Allocates nothing.
+  private static func atUserInteractiveQualityOfService(_ body: () -> Int) -> Int {
+    var ownClass = QOS_CLASS_UNSPECIFIED
+    var ownPriority: Int32 = 0
+    _ = pthread_get_qos_class_np(pthread_self(), &ownClass, &ownPriority)
+    _ = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
+    // A thread with no class of its own cannot be given none back: it keeps the raised one, which is harmless, as
+    // both real endings, the exit handler and a terminating signal's, end the process straight after, and a lookup
+    // holds its group on a queue's thread, which has a class.
+    defer {
+      if ownClass != QOS_CLASS_UNSPECIFIED { _ = pthread_set_qos_class_self_np(ownClass, ownPriority) }
+    }
+    return body()
   }
 
   /// Warns on standard error, as ``warnLeftRunning(_:restoring:writing:)`` does, once the open terminal, if there
@@ -760,9 +801,9 @@ final class ChildGroups: Sendable {
   }
 
   /// Marks the client as ending, and gives when the ending's repeated kills stop, in nanoseconds by ``timer``:
-  /// ``groupKillLimit`` after the first call, which every later call is given too.
+  /// ``endingKillLimit`` after the first call, which every later call is given too.
   func beginEnding() -> Int {
-    let limit = (timer.now() + groupKillLimit).wholeNanoseconds
+    let limit = (timer.now() + endingKillLimit).wholeNanoseconds
     let (first, earlier) = endingDeadline.compareExchange(
       expected: Self.notEnding, desired: limit, ordering: .sequentiallyConsistent)
     return first ? limit : earlier
@@ -868,8 +909,10 @@ struct KillTimer: Sendable {
   /// The wait between two rounds once kills have reached nothing while members were left, a few rounds in a row.
   var backOff: @Sendable () -> Void
 
-  /// The ending's, a millisecond between rounds, so that the processes it kills get the CPU as it quits.
-  static let system = KillTimer(now: elapsed, pause: millisecond, backOff: millisecond)
+  /// The ending's, a millisecond between rounds, so that the processes it kills get the CPU as it quits, and 10 ms
+  /// once it backs off, so that counting a member it cannot kill does not keep the system's process list busy, at
+  /// the ending's quality of service, for its whole limit.
+  static let system = KillTimer(now: elapsed, pause: millisecond, backOff: { _ = usleep(10_000) })
   /// A run's, back at once, so that a process just started in the group has no time to fork in turn, while letting
   /// those killed run to their exit on a busy Mac.
   static let yielding = KillTimer(now: elapsed, pause: { _ = sched_yield() }, backOff: millisecond)

@@ -999,7 +999,7 @@ private let leaders: [pid_t] = [pid_t.max - 1, pid_t.max - 2]
           $0.append(isUnreaped(leader))
           return $0.count < 3
         }
-      }), groupKillLimit: .seconds(50))
+      }), endingKillLimit: .seconds(50))
   let slot = try #require(groups.reserve())
   groups.hold(leader, in: slot)
   try #require(groups.park(slot))
@@ -1033,7 +1033,7 @@ private let leaders: [pid_t] = [pid_t.max - 1, pid_t.max - 2]
         }
         return reached
       }),
-    groupKillLimit: .seconds(30))
+    endingKillLimit: .seconds(30))
   let slot = try #require(groups.reserve())
   groups.hold(leader, in: slot)
 
@@ -1055,13 +1055,270 @@ func endingStopsRepeatingAtItsLimit(step: Duration, expected: Int) throws {
   let clock = SteppedClock(step: step)
   let kills = KillCount()
   let groups = ChildGroups(
-    signals: reachingEveryTime(kills), timer: clock.timer, groupKillLimit: .milliseconds(200))
+    signals: reachingEveryTime(kills), timer: clock.timer, endingKillLimit: .milliseconds(200))
   let slot = try #require(groups.reserve())
   groups.hold(leaders[0], in: slot)
 
   groups.killAll()
 
   #expect(kills.count.load(ordering: .relaxed) == expected)
+}
+
+/// The client's ending repeats the kill of a group that every kill still reaches, as one forking again each time a
+/// kill reaches it, for 3 s from the first ending, unless a test says otherwise, then warns of what it left: here
+/// by a clock that moves only as the ending pauses, 100 ms each time, so the kill at 3 s is the last.
+@Test(.timeLimit(.minutes(1))) func endingRepeatsTheKillsOfAGroupForkingForeverForThreeSeconds() throws {
+  let clock = SteppedClock(step: .milliseconds(100))
+  let kills = KillCount()
+  let told = Mutex<[Int]>([])
+  let groups = ChildGroups(
+    signals: reachingEveryTime(kills), timer: clock.timer,
+    leftRunning: { members in told.withLock { $0.append(members) } })
+  groups.hold(leaders[0], in: try #require(groups.reserve()))
+
+  groups.killAll()
+
+  #expect(kills.count.load(ordering: .relaxed) == 31)
+  #expect(clock.now == .seconds(3))
+  #expect(told.withLock { $0 } == [1])
+}
+
+/// A group with nothing left in it ends the client's ending after the two rounds that find nothing, one pause
+/// apart, long before the limit, and tells nothing.
+@Test(.timeLimit(.minutes(1))) func endingOfAQuietGroupEndsAfterOnePause() throws {
+  let clock = SteppedClock(step: .milliseconds(1))
+  let recorder = SignalRecorder()
+  let told = Mutex<[Int]>([])
+  let groups = ChildGroups(
+    signals: recorder.signals, timer: clock.timer,
+    leftRunning: { members in told.withLock { $0.append(members) } })
+  groups.hold(leaders[0], in: try #require(groups.reserve()))
+
+  groups.killAll()
+
+  #expect(recorder.sent == endingKills(of: [leaders[0]]))
+  #expect(clock.now == .milliseconds(1))
+  #expect(told.withLock { $0 }.isEmpty)
+}
+
+/// Every group the ending holds is killed in the same rounds, within the one 3 s limit, not 3 s for each: here two
+/// groups that every kill reaches, by a clock that moves only as the ending pauses.
+@Test(.timeLimit(.minutes(1))) func endingKillsEveryGroupWithinOneLimit() throws {
+  let clock = SteppedClock(step: .milliseconds(100))
+  let kills = KillCount()
+  let groups = ChildGroups(signals: reachingEveryTime(kills), timer: clock.timer)
+  for leader in leaders { groups.hold(leader, in: try #require(groups.reserve())) }
+
+  groups.killAll()
+
+  #expect(kills.count.load(ordering: .relaxed) == 2 * 31)
+  #expect(clock.now == .seconds(3))
+}
+
+/// A group held as the client ends shares the 3 s of the ending that began first: here held 2.9 s after it, and
+/// reached by every kill, by a clock that moves 30 ms as each kill pauses, so it is killed at 2.9 s, 2.93 s, 2.96 s,
+/// 2.99 s and, past the limit, 3.02 s.
+@Test(.timeLimit(.minutes(1))) func groupHeldAsTheClientEndsSharesTheEndingsThreeSeconds() throws {
+  let clock = SteppedClock(step: .milliseconds(30))
+  let kills = KillCount()
+  let groups = ChildGroups(signals: reachingEveryTime(kills), timer: clock.timer)
+  let slot = try #require(groups.reserve())
+
+  groups.killAll()
+  clock.advance(by: .milliseconds(2_900))
+  groups.hold(leaders[0], in: slot)
+
+  #expect(kills.count.load(ordering: .relaxed) == 5)
+}
+
+/// A group whose kills reach nothing while members are counted in it, as with another user's process, is counted
+/// until the limit, with a wait before each round after the first: a few pauses, then back-offs. Here two members
+/// are counted, by a clock that moves 1 ms as the ending pauses and 10 ms as it backs off, so that its three pauses
+/// and 300 back-offs take it past 3 s.
+@Test(.timeLimit(.minutes(1))) func endingOfAGroupItCannotKillWaitsBeforeEachRoundUntilTheLimit() throws {
+  let clock = SteppedClock(step: .milliseconds(1), backOff: .milliseconds(10))
+  let kills = KillCount()
+  let told = Mutex<[Int]>([])
+  let groups = ChildGroups(
+    signals: ProcessSignals(
+      process: { _, _ in },
+      group: { _, _ in
+        kills.count.add(1, ordering: .relaxed)
+        return false
+      },
+      members: { _ in 2 }),
+    timer: clock.timer, leftRunning: { members in told.withLock { $0.append(members) } })
+  groups.hold(leaders[0], in: try #require(groups.reserve()))
+
+  #expect(groups.killAll() == 2)
+
+  let pauses = clock.pauses.load(ordering: .relaxed)
+  let backOffs = clock.backOffs.load(ordering: .relaxed)
+  #expect(kills.count.load(ordering: .relaxed) == pauses + backOffs + 1)
+  #expect(pauses == 3)
+  #expect(backOffs == 300)
+  #expect(clock.now == .milliseconds(3_003))
+  #expect(told.withLock { $0 } == [2])
+}
+
+/// The ending's kills run at the user-interactive quality of service, so that a busy Mac runs them ahead of the
+/// work it kills, and the thread's own is put back after: here a thread of the test's own, at the utility one.
+@Test(.timeLimit(.minutes(1))) func endingKillsAtTheUserInteractiveQualityOfServiceThenPutsItBack() throws {
+  let duringKill = Mutex<qos_class_t?>(nil)
+  let after = Mutex<qos_class_t?>(nil)
+  let groups = ChildGroups(
+    signals: ProcessSignals(
+      process: { _, _ in },
+      group: { _, _ in
+        duringKill.withLock { $0 = $0 ?? qos_class_self() }
+        return false
+      },
+      members: { _ in 0 }))
+  groups.hold(leaders[0], in: try #require(groups.reserve()))
+
+  let ending = inBackground {
+    guard pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0) == 0 else { return }
+    groups.killAll()
+    after.withLock { $0 = qos_class_self() }
+  }
+
+  try #require(ending.wait(timeout: .now() + .seconds(45)) == .success)
+  #expect(duringKill.withLock { $0 } == QOS_CLASS_USER_INTERACTIVE)
+  #expect(after.withLock { $0 } == QOS_CLASS_UTILITY)
+}
+
+/// A group held once the client is ending is killed on the thread holding it at the user-interactive quality of
+/// service too, so that an ending waiting for that kill does not wait on a slower thread, and the thread's own is
+/// put back after: here a queue's thread, at the utility one, as a lookup holds its group on a queue's thread.
+@Test(.timeLimit(.minutes(1))) func groupHeldAsTheClientEndsIsKilledAtTheUserInteractiveQuality() throws {
+  let duringKill = Mutex<qos_class_t?>(nil)
+  let after = Mutex<qos_class_t?>(nil)
+  let groups = ChildGroups(
+    signals: ProcessSignals(
+      process: { _, _ in },
+      group: { _, _ in
+        duringKill.withLock { $0 = $0 ?? qos_class_self() }
+        return false
+      },
+      members: { _ in 0 }))
+  let slot = try #require(groups.reserve())
+  groups.killAll()
+
+  let held = DispatchSemaphore(value: 0)
+  DispatchQueue(label: "test.utility", qos: .utility).async {
+    groups.hold(leaders[0], in: slot)
+    after.withLock { $0 = qos_class_self() }
+    held.signal()
+  }
+
+  try #require(held.wait(timeout: .now() + .seconds(45)) == .success)
+  #expect(duringKill.withLock { $0 } == QOS_CLASS_USER_INTERACTIVE)
+  #expect(after.withLock { $0 } == QOS_CLASS_UTILITY)
+}
+
+/// The exit handler's ending ignores SIGINT, SIGTERM and SIGHUP, as a Ctrl-C, the terminal closing or `kill` sends
+/// them once the terminal is let go, so that none of them ends the client before its kills are over. The client is
+/// an exit test's process, which sends itself each of them as the ending's first kill is sent, and tells how many
+/// kills it sent once the ending is over.
+@Test(.timeLimit(.minutes(1))) func exitHandlersEndingIsNotCutShortByATerminatingSignal() async throws {
+  let client = try #require(
+    await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
+      let kills = KillCount()
+      let groups = ChildGroups.ofTheClient(
+        signals: ProcessSignals(
+          process: { _, _ in },
+          group: { _, _ in
+            if kills.count.add(1, ordering: .relaxed).newValue == 1 {
+              for signal in [SIGINT, SIGTERM, SIGHUP] { _ = kill(getpid(), signal) }
+            }
+            return false
+          },
+          members: { _ in 0 }))
+      guard let slot = groups.reserve() else { exit(EXIT_FAILURE) }
+      groups.hold(leaders[0], in: slot)
+
+      ChildGroups.endAtExit(groups)
+      try FileHandle.standardOutput.write(
+        contentsOf: Data("\nkills \(kills.count.load(ordering: .relaxed))\n".utf8))
+      exit(EXIT_SUCCESS)
+    })
+
+  #expect(String(decoding: client.standardOutputContent, as: UTF8.self).contains("\nkills 2\n"))
+}
+
+/// Any other ending leaves the terminating signals as they were: tests end the groups they make in this process,
+/// and a terminating signal's ending is ended by that signal. The ending is an exit test's process's, as opening a
+/// terminal in this one changes them too.
+@Test(.timeLimit(.minutes(1))) func endingLeavesTheTerminatingSignalsAsTheyWere() async {
+  await #expect(processExitsWith: .success) {
+    func dispositions() -> [Int] {
+      [SIGINT, SIGTERM, SIGHUP].map { signal in
+        var action = sigaction()
+        _ = sigaction(signal, nil, &action)
+        return unsafeBitCast(action.__sigaction_u.__sa_handler, to: Int.self)
+      }
+    }
+    let before = dispositions()
+    let groups = ChildGroups(signals: SignalRecorder().signals)
+    guard let slot = groups.reserve() else { exit(EXIT_FAILURE) }
+    groups.hold(leaders[0], in: slot)
+
+    groups.killAll()
+
+    exit(dispositions() == before ? EXIT_SUCCESS : EXIT_FAILURE)
+  }
+}
+
+/// The exit handler's ending is not cut short by a terminating signal while the terminal is still open, as when
+/// what reads it has yet to let it go: the signal's own ending waits for the kills, and the process exits once the
+/// exit handler's are over, having warned of what they left. Here the client sends itself SIGINT as the first kill
+/// is sent (``endAtExitSignalingItself(lettingGoOfTheTerminal:)``).
+@Test(.timeLimit(.minutes(1))) func exitEndingIsNotCutShortByASignalWithTheTerminalOpen() async throws {
+  let client = try #require(
+    await #expect(
+      processExitsWith: .success, observing: [\.standardOutputContent, \.standardErrorContent]
+    ) {
+      try endAtExitSignalingItself(lettingGoOfTheTerminal: false)
+    })
+
+  try await expectEndedAtExit(client)
+}
+
+/// The exit handler's ending is not cut short by a terminating signal once the terminal is let go during it, as
+/// the last reference to it can be: the terminal leaves the signals ignored. Here the client lets go of it, then
+/// sends itself SIGINT, as the first kill is sent (``endAtExitSignalingItself(lettingGoOfTheTerminal:)``).
+@Test(.timeLimit(.minutes(1))) func exitEndingIsNotCutShortByASignalAsTheTerminalIsLetGo() async throws {
+  let client = try #require(
+    await #expect(
+      processExitsWith: .success, observing: [\.standardOutputContent, \.standardErrorContent]
+    ) {
+      try endAtExitSignalingItself(lettingGoOfTheTerminal: true)
+    })
+
+  try await expectEndedAtExit(client)
+}
+
+/// The client's ending backs off for 10 ms once its kills reach nothing while members are left, so that counting a
+/// member it cannot kill does not keep the system's process list busy for its 3 s, and pauses for less between
+/// other rounds: the fastest of a few pauses is shorter than any back-off.
+@Test(.timeLimit(.minutes(1))) func endingBacksOffLongerThanItPauses() throws {
+  let clock = ContinuousClock()
+  func took(_ wait: () -> Void) -> Duration {
+    let start = clock.now
+    wait()
+    return clock.now - start
+  }
+
+  #expect(took(KillTimer.system.backOff) >= .milliseconds(10))
+  let fastestPause = try #require((0..<20).map { _ in took(KillTimer.system.pause) }.min())
+  #expect(fastestPause < .milliseconds(10))
+}
+
+/// A run's own kill of its child's group keeps to half a second, as an interrupt waits for it, whatever the
+/// ending's limit.
+@Test(.timeLimit(.minutes(1))) func runsKillKeepsItsOwnLimit() {
+  #expect(ChildGroups().groupKillLimit == .milliseconds(500))
+  #expect(ChildGroups(endingKillLimit: .seconds(9)).groupKillLimit == .milliseconds(500))
 }
 
 /// The ending gives how many processes were left in the groups it killed once its limit passed: here two groups,
@@ -1071,7 +1328,7 @@ func endingStopsRepeatingAtItsLimit(step: Duration, expected: Int) throws {
   let clock = SteppedClock(step: .milliseconds(30))
   let groups = ChildGroups(
     signals: ProcessSignals(process: { _, _ in }, group: { _, _ in false }, members: { _ in 2 }),
-    timer: clock.timer, groupKillLimit: .milliseconds(200))
+    timer: clock.timer, endingKillLimit: .milliseconds(200))
   for leader in leaders { groups.hold(leader, in: try #require(groups.reserve())) }
 
   #expect(groups.killAll() == 4)
@@ -1085,7 +1342,7 @@ func endingStopsRepeatingAtItsLimit(step: Duration, expected: Int) throws {
   let told = Mutex<[Int]>([])
   let groups = ChildGroups(
     signals: ProcessSignals(process: { _, _ in }, group: { _, _ in false }, members: { _ in 2 }),
-    timer: clock.timer, groupKillLimit: .milliseconds(200),
+    timer: clock.timer, endingKillLimit: .milliseconds(200),
     leftRunning: { members in told.withLock { $0.append(members) } })
   for leader in leaders { groups.hold(leader, in: try #require(groups.reserve())) }
 
@@ -1269,7 +1526,7 @@ func countOfAFullListIsOneMore(listed: Int, counted: Int) {
 @Test(.timeLimit(.minutes(1))) func endingKillsAGroupHeldPastItsLimit() throws {
   let clock = SteppedClock(step: .milliseconds(30))
   let recorder = SignalRecorder()
-  let groups = ChildGroups(signals: recorder.signals, timer: clock.timer, groupKillLimit: .milliseconds(200))
+  let groups = ChildGroups(signals: recorder.signals, timer: clock.timer, endingKillLimit: .milliseconds(200))
   let slot = try #require(groups.reserve())
 
   groups.killAll()
@@ -1284,7 +1541,7 @@ func countOfAFullListIsOneMore(listed: Int, counted: Int) {
   let clock = SteppedClock(step: .milliseconds(30))
   let kills = KillCount()
   let groups = ChildGroups(
-    signals: reachingEveryTime(kills), timer: clock.timer, groupKillLimit: .milliseconds(200))
+    signals: reachingEveryTime(kills), timer: clock.timer, endingKillLimit: .milliseconds(200))
   let within = try #require(groups.reserve())
   let past = try #require(groups.reserve())
 
@@ -1859,6 +2116,72 @@ private func endingKills(of groups: [pid_t]) -> [SignalRecorder.Sent] {
   Array(repeating: groups.map { .group($0, SIGKILL) }, count: 2).flatMap { $0 }
 }
 
+/// The client of the tests of an exit handler's ending that a signal is sent during: with a terminal open on a
+/// pseudo-terminal, as the TUI's is, it holds the group of a sleeper of its own, and one whose kills reach nothing
+/// while two members are counted in it, tells the sleeper on its standard output, then ends as its exit handler
+/// does. As the first kill of the second group is sent, it lets go of the terminal if `lettingGo`, then sends
+/// itself SIGINT. Its pseudo-terminal's master is closed before it exits, so that nothing waits on what the terminal
+/// was sent.
+private func endAtExitSignalingItself(lettingGoOfTheTerminal lettingGo: Bool) throws -> Never {
+  var master: Int32 = -1
+  var slave: Int32 = -1
+  try #require(openpty(&master, &slave, nil, nil, nil) == 0)
+  let sleeper = try spawnChild(["/bin/sleep", "120"], inGroup: 0)
+  let terminal = HeldTerminal()
+  let kills = KillCount()
+  let groups = ChildGroups.ofTheClient(
+    signals: ProcessSignals(
+      process: { _ = kill($0, $1) },
+      group: { group, signal in
+        guard group == leaders[0] else { return killpg(group, signal) == 0 }
+        if kills.count.add(1, ordering: .relaxed).newValue == 1 {
+          if lettingGo { terminal.device.withLock { $0 = nil } }
+          _ = kill(getpid(), SIGINT)
+        }
+        return false
+      },
+      members: { $0 == leaders[0] ? 2 : ChildProcess.runningMembers(of: $0) }))
+  try terminal.open(on: slave) { groups.killAll() }
+  for leader in [sleeper, leaders[0]] {
+    guard let slot = groups.reserve() else { exit(EXIT_FAILURE) }
+    groups.hold(leader, in: slot)
+  }
+  try FileHandle.standardOutput.write(contentsOf: Data("\nsleeper \(sleeper)\n".utf8))
+
+  ChildGroups.endAtExit(groups)
+  close(master)
+  exit(EXIT_SUCCESS)
+}
+
+/// Expects the client of ``endAtExitSignalingItself(lettingGoOfTheTerminal:)`` to have warned of the two members it
+/// counted, and its sleeper's group to be empty, killing the sleeper if it is not.
+private func expectEndedAtExit(_ client: ExitTest.Result) async throws {
+  let told = String(decoding: client.standardOutputContent, as: UTF8.self).firstMatch(of: /\nsleeper (\d+)\n/)
+  let sleeper = try #require(told.flatMap { pid_t($0.1) })
+  defer {
+    // Only a group that still holds the sleeper: an emptied group's id may be another's by now.
+    if groupMembers(sleeper).contains(where: { isRunning($0, as: "/bin/sleep") }) {
+      _ = killpg(sleeper, SIGKILL)
+    }
+  }
+
+  #expect(
+    String(decoding: client.standardErrorContent, as: UTF8.self).contains(
+      "warning tui_quit_left_running members=2\n"))
+  #expect(await eventually { groupMembers(sleeper).isEmpty })
+}
+
+/// A terminal held only here, so that a test can let go of it from a kill.
+private final class HeldTerminal: Sendable {
+  let device = Mutex<StandardTerminalDevice?>(nil)
+
+  func open(on descriptor: Int32, beforeEnding: @escaping @Sendable () -> Void) throws {
+    let opened = try StandardTerminalDevice.open(
+      input: descriptor, output: descriptor, beforeEnding: beforeEnding)
+    device.withLock { $0 = opened }
+  }
+}
+
 /// Signals that are never sent, each to a group counted in `kills` and taken to have reached a process.
 private func reachingEveryTime(_ kills: KillCount) -> ProcessSignals {
   ProcessSignals(
@@ -1873,17 +2196,33 @@ private final class KillCount: Sendable {
   let count = Atomic(0)
 }
 
-/// A clock of a test's own for the ending's limit, which each of the ending's pauses moves on by `step`.
+/// A clock of a test's own for the ending's limit, which each of the ending's pauses moves on by `step`, and each of
+/// its back-offs by `backOff`, `step` unless given, counting each.
 private final class SteppedClock: Sendable {
   private let elapsed = Mutex(Duration.zero)
   private let step: Duration
+  private let backOffStep: Duration
+  let pauses = Atomic(0)
+  let backOffs = Atomic(0)
 
-  init(step: Duration) { self.step = step }
+  init(step: Duration, backOff: Duration? = nil) {
+    self.step = step
+    backOffStep = backOff ?? step
+  }
+
+  var now: Duration { elapsed.withLock { $0 } }
 
   var timer: KillTimer {
     KillTimer(
-      now: { [self] in elapsed.withLock { $0 } }, pause: { [self] in advance(by: step) },
-      backOff: { [self] in advance(by: step) })
+      now: { [self] in now },
+      pause: { [self] in
+        pauses.add(1, ordering: .relaxed)
+        advance(by: step)
+      },
+      backOff: { [self] in
+        backOffs.add(1, ordering: .relaxed)
+        advance(by: backOffStep)
+      })
   }
 
   func advance(by duration: Duration) { elapsed.withLock { $0 += duration } }
