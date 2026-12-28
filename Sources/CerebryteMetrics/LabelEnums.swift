@@ -649,10 +649,13 @@ public enum AuditLineLabel: String, MetricLabelEnum {
   case started, outcome
 }
 
-/// What happened to a run of the client's `ant` helper that the client warns of: each a `tui_ant_*` log token.
+/// What happened to a run of the client's `ant` helper that the client warns of, each a `tui_ant_*` log token, or
+/// `swept`: the client's background kills, after its run's kill, reached a process still in its group, and the group
+/// then emptied.
 public enum AntEventLabel: String, MetricLabelEnum {
   case timedOut = "timed_out"
   case outputHeld = "output_held"
   case notStarted = "not_started"
   case leftRunning = "left_running"
+  case swept
 }

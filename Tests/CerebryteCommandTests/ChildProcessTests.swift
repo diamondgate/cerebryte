@@ -657,6 +657,38 @@ func childOutputIsReadThoughTheGraceHasPassed(leftHeld: Bool) async throws {
   #expect(left == 2)
 }
 
+/// A run's kill of its child's group pauses between rounds as the client's ending does, a millisecond at least,
+/// rather than going round again at once, so that its kills leave the CPU to the processes they killed: here every
+/// kill is taken to reach a process, for a limit of 50 ms, so the kill can go round no more than about 50 times.
+@Test(.timeLimit(.minutes(1))) func runsKillPausesBetweenItsRounds() {
+  let kills = KillCount()
+
+  let left = ChildProcess.killedUntilEmpty(
+    leaders[0], signals: reachingEveryTime(kills), limit: .milliseconds(50))
+
+  #expect(left == 1)
+  #expect(kills.count.load(ordering: .relaxed) <= 52)
+}
+
+/// A run's kill backs off as the client's ending does, for 10 ms, once its kills reach nothing while members are
+/// left: here the count finds two members in a group no kill reaches, for a limit of 50 ms, so after its first few
+/// rounds, a millisecond apart, the kill goes round no more than about 5 times.
+@Test(.timeLimit(.minutes(1))) func runsKillBacksOffFromAGroupItCannotKill() {
+  let kills = KillCount()
+  let signals = ProcessSignals(
+    process: { _, _ in },
+    group: { _, _ in
+      kills.count.add(1, ordering: .relaxed)
+      return false
+    },
+    members: { _ in 2 })
+
+  let left = ChildProcess.killedUntilEmpty(leaders[0], signals: signals, limit: .milliseconds(50))
+
+  #expect(left == 2)
+  #expect(kills.count.load(ordering: .relaxed) <= 10)
+}
+
 /// Processes that join the group after a round in which the kill reached nothing and none was left, as a fork's
 /// does when it lands between the kill's listing of the group and its signaling of the forking parent, are killed
 /// too: the kill ends only after two such rounds in a row, and counts them again from none once a kill reaches a
@@ -1522,6 +1554,182 @@ func countOfAFullListIsOneMore(listed: Int, counted: Int) {
   #expect(members == counted)
 }
 
+/// The sweep finishes off a group a run killed whose kills still reach a process, as one forking again as it is
+/// killed: here for the first second of the sweep, by a clock that moves as the sweep pauses, so it tells that it
+/// finished the group off, and frees its slot, well before its limit.
+@Test(.timeLimit(.minutes(1))) func sweepFinishesOffAGroupThatKeepsForking() throws {
+  let clock = SteppedClock(step: .milliseconds(1), backOff: .milliseconds(10))
+  let groups = ChildGroups(
+    signals: ProcessSignals(
+      process: { _, _ in }, group: { _, _ in clock.now < .seconds(1) }, members: { _ in 0 }),
+    timer: clock.timer)
+  let slot = try #require(groups.reserve())
+  groups.hold(leaders[0], in: slot)
+  let told = SweepOutcomes()
+
+  try #require(groups.sweep(slot, leftRunning: told.leftRunning, finishedOff: told.finishedOff))
+
+  try #require(told.arrived(within: .seconds(45)))
+  #expect(told.finished == 1)
+  #expect(told.left.isEmpty)
+  #expect(clock.now >= .seconds(1) && clock.now < .seconds(2))
+  #expect(everySlotIsFree(in: groups))
+}
+
+/// The sweep watches a group a run killed for its window before it ends on rounds that find nothing, so that a
+/// process a fork still under way adds to the group is killed: here one is reached 150 ms into the sweep, by a clock
+/// that moves as the sweep pauses, within a window of 200 ms.
+@Test(.timeLimit(.minutes(1))) func sweepWatchesAGroupForAForkStillUnderWay() throws {
+  let clock = SteppedClock(step: .milliseconds(1), backOff: .milliseconds(10))
+  let joined = Atomic(false)
+  let groups = ChildGroups(
+    signals: ProcessSignals(
+      process: { _, _ in },
+      group: { _, _ in clock.now >= .milliseconds(150) && !joined.exchange(true, ordering: .relaxed) },
+      members: { _ in 0 }),
+    timer: clock.timer, sweepWatch: .milliseconds(200))
+  let slot = try #require(groups.reserve())
+  groups.hold(leaders[0], in: slot)
+  let told = SweepOutcomes()
+
+  try #require(groups.sweep(slot, leftRunning: told.leftRunning, finishedOff: told.finishedOff))
+
+  try #require(told.arrived(within: .seconds(45)))
+  #expect(told.finished == 1)
+  #expect(clock.now >= .milliseconds(200))
+}
+
+/// A group whose kills still reach a process once the sweep's 3 s are over is warned of, with how many are left,
+/// and stays parked, for the client's ending to kill: here every kill reaches one, by a clock that moves as the
+/// sweep, and then the ending, pause.
+@Test(.timeLimit(.minutes(1))) func sweepGivesUpAtItsLimitAndLeavesTheGroupParked() throws {
+  let clock = SteppedClock(step: .milliseconds(1), backOff: .milliseconds(10))
+  let kills = KillCount()
+  let groups = ChildGroups(
+    signals: reachingEveryTime(kills), timer: clock.timer, endingKillLimit: .milliseconds(20))
+  let slot = try #require(groups.reserve())
+  groups.hold(leaders[0], in: slot)
+  let told = SweepOutcomes()
+
+  try #require(groups.sweep(slot, leftRunning: told.leftRunning, finishedOff: told.finishedOff))
+
+  try #require(told.arrived(within: .seconds(45)))
+  #expect(told.left == [1])
+  #expect(told.finished == 0)
+  #expect(clock.now >= .seconds(3))
+  let swept = kills.count.load(ordering: .relaxed)
+  #expect(groups.killAll() == 1)
+  let ended = kills.count.load(ordering: .relaxed)
+  #expect(ended > swept)
+  #expect(groups.killAll() == 0)
+  #expect(kills.count.load(ordering: .relaxed) == ended)
+}
+
+/// A client that begins to end during a sweep takes the group being swept: the sweep stops at its next round and
+/// leaves the group parked, telling nothing, and the ending kills it and reaps its leader. Here the leader is a
+/// child of this process that has exited, and the sweep's first kill waits until the ending has begun.
+@Test(.timeLimit(.minutes(1))) func endingTakesTheGroupOfASweepUnderWay() throws {
+  let leader = try spawnInThisGroup(["/usr/bin/true"])
+  defer { killAndReap(leader) }
+  try #require(waitUntilExited(leader))
+  let gate = KillGate()
+  defer { gate.open() }
+  let endingKills = KillCount()
+  let groups = ChildGroups(
+    signals: ProcessSignals(
+      process: { _, _ in },
+      group: { _, _ in
+        if !gate.passThroughOnce() { endingKills.count.add(1, ordering: .relaxed) }
+        return true
+      },
+      members: { _ in 1 }),
+    timer: SteppedClock(step: .milliseconds(1), backOff: .milliseconds(10)).timer,
+    endingKillLimit: .milliseconds(20))
+  let slot = try #require(groups.reserve())
+  groups.hold(leader, in: slot)
+  let told = SweepOutcomes()
+  try #require(groups.sweep(slot, leftRunning: told.leftRunning, finishedOff: told.finishedOff))
+  try #require(gate.reached(within: .seconds(45)))
+
+  let ending = inBackground { groups.killAll() }
+  // The ending has begun once it refuses a slot.
+  let begun = ContinuousClock.now + .seconds(45)
+  while groups.reserve().map({ groups.release($0) }) != nil, ContinuousClock.now < begun { usleep(1_000) }
+  gate.open()
+
+  try #require(ending.wait(timeout: .now() + .seconds(45)) == .success)
+  #expect(!told.arrived(within: .milliseconds(100)))
+  #expect(endingKills.count.load(ordering: .relaxed) > 0)
+  #expect(!isUnreaped(leader))
+}
+
+/// While the sweep holds every slot, no run is started: the run fails as it would with no process to be had. Here
+/// the sweep's first kill waits until the run has failed.
+@Test(.timeLimit(.minutes(1))) func runIsRefusedWhileSweepsHoldEverySlot() async throws {
+  let gate = KillGate()
+  defer { gate.open() }
+  let groups = ChildGroups(
+    signals: ProcessSignals(
+      process: { _, _ in },
+      group: { _, _ in
+        _ = gate.passThroughOnce()
+        return false
+      },
+      members: { _ in 0 }),
+    sweepWatch: .zero)
+  let told = SweepOutcomes()
+  for index in 0..<ChildGroups.capacity {
+    let slot = try #require(groups.reserve())
+    groups.hold(pid_t.max - 1000 - pid_t(index), in: slot)
+    try #require(groups.sweep(slot, leftRunning: told.leftRunning, finishedOff: told.finishedOff))
+  }
+  try #require(gate.reached(within: .seconds(45)))
+
+  await #expect(throws: ChildProcessFailure.cannotStart(EAGAIN)) {
+    try await ChildProcess.run("/usr/bin/true", [], environment: [:], timeout: .seconds(10), groups: groups)
+  }
+  gate.open()
+}
+
+/// However many groups are being swept, one thread at a time sweeps them all: here 64, handed over at once from as
+/// many threads, each of whose first kill reaches a process, so that each is told finished off. Each kill lingers,
+/// so that two sent at once would be seen.
+@Test(.timeLimit(.minutes(1))) func oneThreadAtATimeSweepsEveryGroup() throws {
+  let killing = Atomic(0)
+  let mostKillingAtOnce = Atomic(0)
+  let reached = Mutex<Set<pid_t>>([])
+  let groups = ChildGroups(
+    signals: ProcessSignals(
+      process: { _, _ in },
+      group: { group, _ in
+        let now = killing.add(1, ordering: .sequentiallyConsistent).newValue
+        mostKillingAtOnce.max(now, ordering: .sequentiallyConsistent)
+        usleep(200)
+        killing.subtract(1, ordering: .sequentiallyConsistent)
+        return reached.withLock { $0.insert(group).inserted }
+      },
+      members: { _ in 0 }),
+    sweepWatch: .milliseconds(20))
+  let told = SweepOutcomes()
+  let slots = try (0..<ChildGroups.capacity).map { index in
+    let slot = try #require(groups.reserve())
+    groups.hold(pid_t.max - 1000 - pid_t(index), in: slot)
+    return slot
+  }
+  let handedOver = Atomic(0)
+  DispatchQueue.concurrentPerform(iterations: slots.count) { index in
+    if groups.sweep(slots[index], leftRunning: told.leftRunning, finishedOff: told.finishedOff) {
+      handedOver.add(1, ordering: .relaxed)
+    }
+  }
+  try #require(handedOver.load(ordering: .relaxed) == ChildGroups.capacity)
+
+  let deadline = ContinuousClock.now + .seconds(45)
+  while told.finished < ChildGroups.capacity, ContinuousClock.now < deadline { usleep(1_000) }
+  #expect(told.finished == ChildGroups.capacity)
+  #expect(mostKillingAtOnce.load(ordering: .sequentiallyConsistent) == 1)
+}
+
 /// A group held once the shared limit has passed is still killed: the first kill and its one repeat, even past it.
 @Test(.timeLimit(.minutes(1))) func endingKillsAGroupHeldPastItsLimit() throws {
   let clock = SteppedClock(step: .milliseconds(30))
@@ -1590,7 +1798,7 @@ func countOfAFullListIsOneMore(listed: Int, counted: Int) {
   exited.started(leaders[0])
   running.started(leaders[1])
 
-  #expect(!exited.exited())
+  exited.exited()
   #expect(exited.isForgotten)
   exited.finished()
   #expect(recorder.sent.isEmpty)
@@ -1610,11 +1818,60 @@ func countOfAFullListIsOneMore(listed: Int, counted: Int) {
   child.started(leader)
   try #require(waitUntilExited(leader))
 
-  #expect(!child.exited())
+  child.exited()
   groups.killAll()
   child.finished()
 
   #expect(recorder.sent == endingKills(of: [leader]))
+  #expect(!isUnreaped(leader))
+}
+
+/// A child its run killed is left unreaped as its run ends, for the sweep, which reaps it once it is done with its
+/// group: here once its first kill, held until the run is over, has gone through. The signals are only recorded.
+@Test(.timeLimit(.minutes(1))) func killedChildIsReapedByTheSweep() async throws {
+  let gate = KillGate()
+  defer { gate.open() }
+  let recorder = SignalRecorder()
+  let groups = ChildGroups(
+    signals: ProcessSignals(
+      process: recorder.signals.process,
+      group: { group, signal in
+        let ran = recorder.signals.group(group, signal)
+        if signal == SIGKILL, recorder.sent.contains(.process(group, SIGKILL)) { _ = gate.passThroughOnce() }
+        return ran
+      }),
+    sweepWatch: .zero)
+  let child = try #require(RunningChild(groups: groups))
+  let leader = try spawnInThisGroup(["/usr/bin/true"])
+  defer { killAndReap(leader) }
+  child.started(leader)
+  try #require(waitUntilExited(leader))
+  child.kill()
+
+  child.exited()
+  child.finished()
+  try #require(gate.reached(within: .seconds(45)))
+
+  #expect(isUnreaped(leader))
+  gate.open()
+  #expect(await isGone(leader, within: .seconds(45)))
+}
+
+/// A child its run killed, whose group the client's ending kills before its run is over, is reaped as its run ends,
+/// as its group can no longer be handed to the sweep. The signals are only recorded.
+@Test(.timeLimit(.minutes(1))) func killedChildWhoseGroupTheEndingKilledIsReapedAsItsRunEnds() throws {
+  let groups = ChildGroups(signals: SignalRecorder().signals)
+  let child = try #require(RunningChild(groups: groups))
+  let leader = try spawnInThisGroup(["/usr/bin/true"])
+  defer { killAndReap(leader) }
+  child.started(leader)
+  try #require(waitUntilExited(leader))
+  child.kill()
+
+  child.exited()
+  groups.killAll()
+  child.finished()
+
   #expect(!isUnreaped(leader))
 }
 
@@ -1677,21 +1934,21 @@ func exitAndEndingKillAGroupOnce(_ order: ExitAndEnding) throws {
   case .endingBeforeTheHold:
     groups.killAll()
     child.started(leaders[0])
-    _ = child.exited()
+    child.exited()
     child.finished()
   case .endingBeforeTheExit:
     child.started(leaders[0])
     groups.killAll()
-    _ = child.exited()
+    child.exited()
     child.finished()
   case .endingBeforeTheRunIsOver:
     child.started(leaders[0])
-    _ = child.exited()
+    child.exited()
     groups.killAll()
     child.finished()
   case .endingAfterTheRun:
     child.started(leaders[0])
-    _ = child.exited()
+    child.exited()
     child.finished()
     groups.killAll()
   }
@@ -1713,7 +1970,7 @@ func exitAndEndingKillAGroupOnce(_ order: ExitAndEnding) throws {
   for spared in [-1, 0, 1, getpid(), getpgrp()] {
     let child = try #require(RunningChild(groups: groups))
     child.started(spared)
-    #expect(!child.exited())
+    child.exited()
     child.finished()
   }
   groups.killAll()
@@ -2247,4 +2504,64 @@ private func inBackground(_ body: @escaping @Sendable () -> Void) -> DispatchSem
     done.signal()
   }
   return done
+}
+
+/// What the sweep told of the groups a test handed it.
+private final class SweepOutcomes: Sendable {
+  private let outcomes = Mutex<(left: [Int], finished: Int)>(([], 0))
+  private let told = DispatchSemaphore(value: 0)
+
+  var left: [Int] { outcomes.withLock { $0.left } }
+  var finished: Int { outcomes.withLock { $0.finished } }
+
+  var leftRunning: @Sendable (Int) -> Void {
+    { [self] members in
+      outcomes.withLock { $0.left.append(members) }
+      told.signal()
+    }
+  }
+
+  var finishedOff: @Sendable () -> Void {
+    { [self] in
+      outcomes.withLock { $0.finished += 1 }
+      told.signal()
+    }
+  }
+
+  /// Whether the sweep told of a group within `limit`.
+  func arrived(within limit: Duration) -> Bool {
+    told.wait(timeout: .now() + .nanoseconds(Int(limit / .nanoseconds(1)))) == .success
+  }
+}
+
+/// Holds the first kill sent through it until the test opens it, telling the test once that kill has arrived.
+private final class KillGate: Sendable {
+  private let first = Atomic(true)
+  private let arrived = DispatchSemaphore(value: 0)
+  private let opened = DispatchSemaphore(value: 0)
+  private let isOpen = Atomic(false)
+
+  /// Whether this was the first kill, which waits for the gate to open.
+  func passThroughOnce() -> Bool {
+    guard first.exchange(false, ordering: .sequentiallyConsistent) else { return false }
+    arrived.signal()
+    opened.wait()
+    return true
+  }
+
+  func reached(within limit: Duration) -> Bool {
+    arrived.wait(timeout: .now() + .nanoseconds(Int(limit / .nanoseconds(1)))) == .success
+  }
+
+  /// Opens the gate, once.
+  func open() {
+    if !isOpen.exchange(true, ordering: .sequentiallyConsistent) { opened.signal() }
+  }
+}
+
+/// Whether every slot of `groups` can be reserved, as when none holds a group; each is given back.
+private func everySlotIsFree(in groups: ChildGroups) -> Bool {
+  let reserved = (0..<ChildGroups.capacity).compactMap { _ in groups.reserve() }
+  reserved.forEach(groups.release)
+  return reserved.count == ChildGroups.capacity
 }

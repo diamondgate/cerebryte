@@ -52,7 +52,8 @@ final class AntSource: CredentialSource {
     do throws(ChildProcessFailure) {
       ran = try await ChildProcess.run(
         ant, Self.arguments, environment: variables, timeout: timeout, groups: groups,
-        leftRunning: { [self] members in logLeftRunning(members) })
+        leftRunning: { [self] members in logLeftRunning(members) },
+        finishedOff: { [counted] in counted(.swept) })
     } catch {
       guard error != .canceled else { throw CancellationError() }
       // Every slot held, as by what earlier runs left still running, or no process to be had.
@@ -83,8 +84,8 @@ final class AntSource: CredentialSource {
     return credential
   }
 
-  /// Counts that killing `ant` left `members` processes running in its group, and logs it, once. Names nothing of
-  /// them.
+  /// Counts that killing `ant`, and the sweep after it, left `members` processes running in its group, and logs it,
+  /// once. Names nothing of them.
   private func logLeftRunning(_ members: Int) {
     counted(.leftRunning)
     guard !leftRunningLogged.exchange(true, ordering: .relaxed) else { return }
