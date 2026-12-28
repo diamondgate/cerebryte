@@ -1897,10 +1897,17 @@ func aClaimSessionsLostCloseIsSentAgainSoTheControlSessionIsKept(lost: LostClose
       try await pair.quiescent(running: false)
     }
     try await pair.until { answers.answers(to: "heartbeat").last.map { $0 != .unreachable } ?? false }
+    // The engine measures an answer once it is handed over, after it is recorded here. The sample is waited for
+    // with no clock moved, so no heartbeat leaves that the worker would not send at once.
+    do {
+      try await eventually(timeout: .seconds(5)) { try pair.counted("clock_samples_total") > samples }
+    } catch is ConditionNotReached {
+      Issue.record(
+        "no clock sample was counted in 5 s; the heartbeats' answers: \(answers.answers(to: "heartbeat"))")
+    }
     let heartbeats = answers.answers(to: "heartbeat")
     #expect(!answers.answers.contains { ($0.answer.times?.receivedAt ?? 0) >= ahead })
     #expect(heartbeats.filter { $0 == .unreachable }.count == 2)
-    #expect(try pair.counted("clock_samples_total") > samples)
     let reopened = (
       unreachable: try pair.counted("worker_session_reopens_total", ["reason": "unreachable"]),
       unknown: try pair.counted("worker_session_reopens_total", ["reason": "session_unknown"])
