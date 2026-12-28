@@ -1634,12 +1634,17 @@ private final class ForkingChild {
     return (child, grandchild, sleeper)
   }
 
-  /// The three pids, waiting for them to be noted and for the sleeper to run `/bin/sleep`.
+  /// The three pids, waiting for them to be noted and for the sleeper to run `/bin/sleep`, by when one
+  /// `sleeperInAGroupOfItsOwn` is in it.
   func started(within limit: Duration) async throws -> (child: pid_t, grandchild: pid_t, sleeper: pid_t) {
     let deadline = ContinuousClock.now + limit
     while pids == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
     let pids = try #require(pids)
     try await waitUntilRunning(pids.sleeper, as: "/bin/sleep", within: deadline - .now)
+    if sleeperInAGroupOfItsOwn {
+      try #require(
+        getpgid(pids.sleeper) == pids.sleeper, "sleeper \(pids.sleeper) in group \(getpgid(pids.sleeper))")
+    }
     return pids
   }
 

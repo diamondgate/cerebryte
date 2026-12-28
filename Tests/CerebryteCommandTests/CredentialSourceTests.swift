@@ -361,9 +361,7 @@ func antKilledLeavingNothingCountsNothingLeftRunning(canceled: Bool) async throw
 
   guard case .bearer(let value) = credential.kind else { return #expect(Bool(false), "not a bearer token") }
   #expect(value == token)
-  let holder = try #require(ant.holders.first)
-  try await waitUntilRunning(holder.pid, as: "/bin/sleep", within: .seconds(45))
-  #expect(getpgid(holder.pid) == holder.group)
+  let holder = try #require(try await ant.runningHolders(within: .seconds(45)).first)
   groups.killAll()
   #expect(await isGone(holder.pid, within: .seconds(20)))
 }
@@ -413,9 +411,7 @@ private func holdHelpersThenQuit() async throws {
   let answered = try FakeAnt(prints: fakeToken() + "\n", leaving: .inItsGroup)
   let answering = AntSource(variables: ["PATH": answered.directory.path], logger: CapturedLog().logger)
   _ = try #require(try await answering.credential(for: "anthropic"))
-  let holder = try #require(answered.holders.first)
-  try await waitUntilRunning(holder.pid, as: "/bin/sleep", within: .seconds(45))
-  try #require(getpgid(holder.pid) == holder.group)
+  let holder = try #require(try await answered.runningHolders(within: .seconds(45)).first)
   try tell(holder.group, answered)
 
   let hung = try FakeAnt(prints: "", hangs: true, forking: true)
@@ -485,9 +481,9 @@ private func holdHelpersThenQuit() async throws {
   guard case .bearer(let value) = credential.kind else { return #expect(Bool(false), "not a bearer token") }
   #expect(value == token)
   #expect(ant.runs == 2)
-  try #require(ant.holders.count == 2)
-  for holder in ant.holders { try await waitUntilRunning(holder.pid, as: "/bin/sleep", within: .seconds(45)) }
-  #expect(ant.holders.allSatisfy { getpgid($0.pid) == $0.group && $0.group == $0.pid })
+  let holders = try await ant.runningHolders(within: .seconds(45))
+  try #require(holders.count == 2)
+  #expect(holders.allSatisfy { $0.group == $0.pid })
   #expect(log.lines("tui_ant_output_held").map(\.isEmpty) == [true])
   #expect(events.counted == [.outputHeld, .outputHeld])
 }
@@ -504,6 +500,7 @@ private func holdHelpersThenQuit() async throws {
   let chain = TuiConversation.credentials(in: environment, logger: CapturedLog().logger, registry: registry)
 
   #expect(try await chain.credential(for: "anthropic").source == "ant")
+  try #require(try await ant.runningHolders(within: .seconds(45)).count == 1)
 
   let family = registry.snapshot(collectedAt: 0).families.first {
     $0.name == "cerebryte_tui_ant_events_total"
@@ -806,6 +803,17 @@ private final class FakeAnt {
         let numbers = line.split(separator: " ").compactMap { pid_t($0) }
         return numbers.count == 2 ? (numbers[0], numbers[1]) : nil
       }
+  }
+
+  /// The holders noted so far, waiting for each to run `/bin/sleep`, by when it is in the group it was started in.
+  func runningHolders(within limit: Duration) async throws -> [(pid: pid_t, group: pid_t)] {
+    let deadline = ContinuousClock.now + limit
+    for holder in holders {
+      try await waitUntilRunning(holder.pid, as: "/bin/sleep", within: deadline - .now)
+      try #require(
+        getpgid(holder.pid) == holder.group, "holder \(holder.pid) in group \(getpgid(holder.pid))")
+    }
+    return holders
   }
 
   /// Kills any hung run still sleeping, and each holder still in the group it was started in, whatever became of
