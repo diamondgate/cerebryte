@@ -1187,6 +1187,100 @@ func endingStopsRepeatingAtItsLimit(step: Duration, expected: Int) throws {
   #expect(after.withLock { $0 } == QOS_CLASS_UTILITY)
 }
 
+/// A group held once the client is ending is killed on the thread holding it at the user-interactive quality of
+/// service too, so that an ending waiting for that kill does not wait on a slower thread, and the thread's own is
+/// put back after: here a queue's thread, at the utility one, as a lookup holds its group on a queue's thread.
+@Test(.timeLimit(.minutes(1))) func groupHeldAsTheClientEndsIsKilledAtTheUserInteractiveQuality() throws {
+  let duringKill = Mutex<qos_class_t?>(nil)
+  let after = Mutex<qos_class_t?>(nil)
+  let groups = ChildGroups(
+    signals: ProcessSignals(
+      process: { _, _ in },
+      group: { _, _ in
+        duringKill.withLock { $0 = $0 ?? qos_class_self() }
+        return false
+      },
+      members: { _ in 0 }))
+  let slot = try #require(groups.reserve())
+  groups.killAll()
+
+  let held = DispatchSemaphore(value: 0)
+  DispatchQueue(label: "test.utility", qos: .utility).async {
+    groups.hold(leaders[0], in: slot)
+    after.withLock { $0 = qos_class_self() }
+    held.signal()
+  }
+
+  try #require(held.wait(timeout: .now() + .seconds(45)) == .success)
+  #expect(duringKill.withLock { $0 } == QOS_CLASS_USER_INTERACTIVE)
+  #expect(after.withLock { $0 } == QOS_CLASS_UTILITY)
+}
+
+/// The exit handler's ending ignores SIGINT, SIGTERM and SIGHUP, as a Ctrl-C, the terminal closing or `kill` sends
+/// them once the terminal is let go, so that none of them ends the client before its kills are over. The client is
+/// an exit test's process, which sends itself each of them as the ending's first kill is sent, and tells how many
+/// kills it sent once the ending is over.
+@Test(.timeLimit(.minutes(1))) func exitHandlersEndingIsNotCutShortByATerminatingSignal() async throws {
+  let client = try #require(
+    await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
+      let kills = KillCount()
+      let groups = ChildGroups.ofTheClient(
+        signals: ProcessSignals(
+          process: { _, _ in },
+          group: { _, _ in
+            if kills.count.add(1, ordering: .relaxed).newValue == 1 {
+              for signal in [SIGINT, SIGTERM, SIGHUP] { _ = kill(getpid(), signal) }
+            }
+            return false
+          },
+          members: { _ in 0 }))
+      guard let slot = groups.reserve() else { exit(EXIT_FAILURE) }
+      groups.hold(leaders[0], in: slot)
+
+      ChildGroups.endAtExit(groups)
+      try FileHandle.standardOutput.write(
+        contentsOf: Data("\nkills \(kills.count.load(ordering: .relaxed))\n".utf8))
+      exit(EXIT_SUCCESS)
+    })
+
+  #expect(String(decoding: client.standardOutputContent, as: UTF8.self).contains("\nkills 2\n"))
+}
+
+/// Any other ending leaves the terminating signals as they were: tests end the groups they make in this process,
+/// and a terminating signal's ending is ended by that signal.
+@Test(.timeLimit(.minutes(1))) func endingLeavesTheTerminatingSignalsAsTheyWere() throws {
+  func dispositions() -> [Int] {
+    [SIGINT, SIGTERM, SIGHUP].map { signal in
+      var action = sigaction()
+      _ = sigaction(signal, nil, &action)
+      return unsafeBitCast(action.__sigaction_u.__sa_handler, to: Int.self)
+    }
+  }
+  let before = dispositions()
+  let groups = ChildGroups(signals: SignalRecorder().signals)
+  groups.hold(leaders[0], in: try #require(groups.reserve()))
+
+  groups.killAll()
+
+  #expect(dispositions() == before)
+}
+
+/// The client's ending backs off for 10 ms once its kills reach nothing while members are left, so that counting a
+/// member it cannot kill does not keep the system's process list busy for its 3 s, and pauses for less between
+/// other rounds: the fastest of a few pauses is shorter than any back-off.
+@Test(.timeLimit(.minutes(1))) func endingBacksOffLongerThanItPauses() throws {
+  let clock = ContinuousClock()
+  func took(_ wait: () -> Void) -> Duration {
+    let start = clock.now
+    wait()
+    return clock.now - start
+  }
+
+  #expect(took(KillTimer.system.backOff) >= .milliseconds(10))
+  let fastestPause = try #require((0..<20).map { _ in took(KillTimer.system.pause) }.min())
+  #expect(fastestPause < .milliseconds(10))
+}
+
 /// A run's own kill of its child's group keeps to half a second, as an interrupt waits for it, whatever the
 /// ending's limit.
 @Test(.timeLimit(.minutes(1))) func runsKillKeepsItsOwnLimit() {
