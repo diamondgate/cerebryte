@@ -362,7 +362,8 @@ func antKilledLeavingNothingCountsNothingLeftRunning(canceled: Bool) async throw
   guard case .bearer(let value) = credential.kind else { return #expect(Bool(false), "not a bearer token") }
   #expect(value == token)
   let holder = try #require(ant.holders.first)
-  #expect(getpgid(holder.pid) == holder.group && isRunning(holder.pid, as: "/bin/sleep"))
+  try await waitUntilRunning(holder.pid, as: "/bin/sleep", within: .seconds(45))
+  #expect(getpgid(holder.pid) == holder.group)
   groups.killAll()
   #expect(await isGone(holder.pid, within: .seconds(20)))
 }
@@ -413,7 +414,8 @@ private func holdHelpersThenQuit() async throws {
   let answering = AntSource(variables: ["PATH": answered.directory.path], logger: CapturedLog().logger)
   _ = try #require(try await answering.credential(for: "anthropic"))
   let holder = try #require(answered.holders.first)
-  try #require(getpgid(holder.pid) == holder.group && isRunning(holder.pid, as: "/bin/sleep"))
+  try await waitUntilRunning(holder.pid, as: "/bin/sleep", within: .seconds(45))
+  try #require(getpgid(holder.pid) == holder.group)
   try tell(holder.group, answered)
 
   let hung = try FakeAnt(prints: "", hangs: true, forking: true)
@@ -484,6 +486,7 @@ private func holdHelpersThenQuit() async throws {
   #expect(value == token)
   #expect(ant.runs == 2)
   try #require(ant.holders.count == 2)
+  for holder in ant.holders { try await waitUntilRunning(holder.pid, as: "/bin/sleep", within: .seconds(45)) }
   #expect(ant.holders.allSatisfy { getpgid($0.pid) == $0.group && $0.group == $0.pid })
   #expect(log.lines("tui_ant_output_held").map(\.isEmpty) == [true])
   #expect(events.counted == [.outputHeld, .outputHeld])
@@ -809,7 +812,9 @@ private final class FakeAnt {
   /// the test.
   func killLeftovers() {
     for pid in pids where isChildOfThisProcess(pid) { _ = kill(pid, SIGKILL) }
-    for holder in holders where getpgid(holder.pid) == holder.group && isRunning(holder.pid, as: "/bin/sleep")
+    for holder in holders
+    where isRunning(holder.pid, as: "/bin/sleep", waitingForItsExec: .seconds(5))
+      && getpgid(holder.pid) == holder.group
     {
       _ = kill(holder.pid, SIGKILL)
     }
