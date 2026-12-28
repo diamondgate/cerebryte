@@ -1101,10 +1101,12 @@ func endingStopsRepeatingAtItsLimit(step: Duration, expected: Int) throws {
   await #expect(processExitsWith: .success) {
     _ = alarm(20)
     let flags = try fillAPipeOntoStandardError()
+    let raises = fcntl(STDERR_FILENO, F_GETNOSIGPIPE)
 
     ChildGroups.warnOfLeftRunning(3)
 
     try #require(fcntl(STDERR_FILENO, F_GETFL) == flags)
+    try #require(fcntl(STDERR_FILENO, F_GETNOSIGPIPE) == raises)
     exit(EXIT_SUCCESS)
   }
 }
@@ -1126,25 +1128,51 @@ func endingStopsRepeatingAtItsLimit(step: Duration, expected: Int) throws {
 }
 
 /// Nor when standard error is a pipe whose reader is gone, where a write raises SIGPIPE, which would end the client.
-/// The signal goes to the writing thread, which may be one that holds it off, so the client lets this one take it,
-/// as the main thread, which runs the exit handlers, does.
+/// The system raises it at the process, where a thread that does not hold it off takes it: so the client lets this
+/// one take it, as the main thread, which runs the exit handlers, does. The pipe raises it until the warning turns
+/// that off, and the warning's write is the one that finds the reader gone.
 @Test(.timeLimit(.minutes(1))) func leftRunningWarningSurvivesAStandardErrorWithNoReader() async throws {
   let client = try #require(
     await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
       tellWhenTheExitHandlersRan()
       var ends: [Int32] = [0, 0]
       try #require(pipe(&ends) == 0 && close(ends[0]) == 0 && dup2(ends[1], STDERR_FILENO) != -1)
+      try #require(fcntl(STDERR_FILENO, F_GETNOSIGPIPE) == 0)
       _ = signal(SIGPIPE, SIG_DFL)
       var brokenPipe = sigset_t()
       sigemptyset(&brokenPipe)
       sigaddset(&brokenPipe, SIGPIPE)
       try #require(pthread_sigmask(SIG_UNBLOCK, &brokenPipe, nil) == 0)
+      errno = 0
 
       ChildGroups.warnOfLeftRunning(3)
+
+      // Nothing the warning calls after its write sets the error, as it succeeds.
+      try #require(errno == EPIPE)
+      try #require(fcntl(STDERR_FILENO, F_GETNOSIGPIPE) == 0)
       exit(EXIT_SUCCESS)
     })
 
   #expect(String(decoding: client.standardOutputContent, as: UTF8.self).contains("\nexit handlers ran\n"))
+}
+
+/// The client's own groups warn on standard error of what their ending left running. The client is an exit test's
+/// process, whose groups are made as the client's are, but with kills sent nowhere that each find two members.
+@Test(.timeLimit(.minutes(1))) func clientsGroupsWarnOfWhatTheirEndingLeftRunning() async throws {
+  let client = try #require(
+    await #expect(processExitsWith: .success, observing: [\.standardErrorContent]) {
+      let groups = ChildGroups.ofTheClient(
+        signals: ProcessSignals(process: { _, _ in }, group: { _, _ in false }, members: { _ in 2 }))
+      guard let slot = groups.reserve() else { exit(EXIT_FAILURE) }
+      groups.hold(leaders[0], in: slot)
+
+      groups.killAll()
+      exit(EXIT_SUCCESS)
+    })
+
+  #expect(
+    String(decoding: client.standardErrorContent, as: UTF8.self).contains(
+      "warning tui_quit_left_running members=2\n"))
 }
 
 /// A round is one that reaches a process when any of its groups' kills does, whichever group comes last: here the

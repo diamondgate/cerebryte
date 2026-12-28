@@ -648,3 +648,11 @@ public enum ProviderErrorLabel: String, MetricLabelEnum {
 public enum AuditLineLabel: String, MetricLabelEnum {
   case started, outcome
 }
+
+/// What happened to a run of the client's `ant` helper that the client warns of: each a `tui_ant_*` log token.
+public enum AntEventLabel: String, MetricLabelEnum {
+  case timedOut = "timed_out"
+  case outputHeld = "output_held"
+  case notStarted = "not_started"
+  case leftRunning = "left_running"
+}

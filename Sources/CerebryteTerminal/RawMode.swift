@@ -91,9 +91,21 @@ public final class RawMode: Sendable {
   }
 }
 
+/// Held by a brief write while it changes its descriptor and puts it back. The settings it changes belong to the open
+/// file, which other descriptors share, so two at once, as two endings of the client warning together make, could
+/// each put back what the other had set, and leave the shell's terminal not blocking after the client exits. No
+/// caller holds it while taking another lock, and none writes briefly from a signal handler.
+private let briefWrites = Mutex(())
+
 /// Writes what the descriptor takes of `text` within 100 ms and drops the rest, failing quietly: on a descriptor
-/// that is closed, or, on macOS, a pipe whose reader is gone, it writes nothing and does not end the process.
+/// that is closed, or, on macOS, a pipe whose reader is gone, it writes nothing and does not end the process. One at
+/// a time in the process: each waits out the writes ahead of it, at up to 100 ms each, as the lock is not fair and
+/// so does not bound the wait to one writer's.
 package func writeBriefly(_ text: String, to descriptor: Int32) {
+  briefWrites.withLock { _ in writeBrieflyAlone(text, to: descriptor) }
+}
+
+private func writeBrieflyAlone(_ text: String, to descriptor: Int32) {
   // The flag is shared with whoever else holds the terminal, such as the shell, so it is put back.
   let flags = fcntl(descriptor, F_GETFL)
   guard flags != -1, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) != -1 else { return }

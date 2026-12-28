@@ -1,4 +1,5 @@
 import CerebryteAgent
+import CerebryteMetrics
 import Darwin
 import Foundation
 import Logging
@@ -26,15 +27,18 @@ final class AntSource: CredentialSource {
   private let heldLogged = Atomic(false)
   private let notStartedLogged = Atomic(false)
   private let leftRunningLogged = Atomic(false)
+  /// Told of every event it warns of, though each is logged only the first time.
+  private let counted: @Sendable (AntEventLabel) -> Void
 
   init(
     variables: [String: String], timeout: Duration = .seconds(10), logger: Logger,
-    groups: ChildGroups = .running
+    groups: ChildGroups = .running, counted: @escaping @Sendable (AntEventLabel) -> Void = { _ in }
   ) {
     self.variables = variables.filter { Self.passedVariables.contains($0.key) }
     self.timeout = timeout
     self.logger = logger
     self.groups = groups
+    self.counted = counted
   }
 
   /// The token, from memory once `ant` has given one. `nil` when `ant` is not on `PATH`, exits non-zero printing
@@ -52,10 +56,12 @@ final class AntSource: CredentialSource {
     } catch {
       guard error != .canceled else { throw CancellationError() }
       // Every slot held, as by what earlier runs left still running, or no process to be had.
-      if error == .cannotStart(EAGAIN), !notStartedLogged.exchange(true, ordering: .relaxed) {
-        logger.warning("tui_ant_not_started")
+      if error == .cannotStart(EAGAIN) {
+        counted(.notStarted)
+        if !notStartedLogged.exchange(true, ordering: .relaxed) { logger.warning("tui_ant_not_started") }
       }
       guard error == .timedOut else { throw error }
+      counted(.timedOut)
       if !timeoutLogged.exchange(true, ordering: .relaxed) {
         logger.warning(
           "tui_ant_timed_out", metadata: ["timeout_milliseconds": "\(Int(timeout / .milliseconds(1)))"])
@@ -63,8 +69,9 @@ final class AntSource: CredentialSource {
       return nil
     }
     // Names nothing of the process left or what it printed.
-    if ran.outputHeld, !heldLogged.exchange(true, ordering: .relaxed) {
-      logger.warning("tui_ant_output_held")
+    if ran.outputHeld {
+      counted(.outputHeld)
+      if !heldLogged.exchange(true, ordering: .relaxed) { logger.warning("tui_ant_output_held") }
     }
     if ran.status != 0, ran.stdout.isEmpty { return nil }
     guard ran.status == 0 else { throw AntFailure.exited(ran.status) }
@@ -76,8 +83,10 @@ final class AntSource: CredentialSource {
     return credential
   }
 
-  /// Logs, once, that killing `ant` left `members` processes running in its group. Names nothing of them.
+  /// Counts that killing `ant` left `members` processes running in its group, and logs it, once. Names nothing of
+  /// them.
   private func logLeftRunning(_ members: Int) {
+    counted(.leftRunning)
     guard !leftRunningLogged.exchange(true, ordering: .relaxed) else { return }
     logger.warning("tui_ant_left_running", metadata: ["members": "\(members)"])
   }

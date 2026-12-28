@@ -1,5 +1,7 @@
 import CerebryteAgent
+import CerebryteMetrics
 import CerebryteProtocol
+import CerebryteSessionClient
 import CerebryteTestSupport
 import Foundation
 import Security
@@ -223,14 +225,16 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
   #expect(partial.keys.sorted() == ["PATH"])
 }
 
-/// A hung `ant` answers nil, so the chain moves on to the environment; the log says so once. Nothing here depends
-/// on how far the fake got before it was killed.
+/// A hung `ant` answers nil, so the chain moves on to the environment; the log says so once, and each time is
+/// counted. Nothing here depends on how far the fake got before it was killed.
 @Test(.timeLimit(.minutes(1))) func antTimedOutIsNilAndLogged() async throws {
   let ant = try FakeAnt(prints: "", hangs: true)
   defer { ant.killLeftovers() }
   let log = CapturedLog()
+  let events = AntEvents()
   let source = AntSource(
-    variables: ["PATH": ant.directory.path], timeout: .milliseconds(200), logger: log.logger)
+    variables: ["PATH": ant.directory.path], timeout: .milliseconds(200), logger: log.logger,
+    counted: events.count)
   let chain = CredentialChain([
     source, EnvironmentCredentialSource(variables: ["ANTHROPIC_API_KEY": fakeKey()]),
   ])
@@ -241,6 +245,45 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
   let lines = log.lines("tui_ant_timed_out")
   #expect(lines.count == 1)
   #expect(lines.first?["timeout_milliseconds"] == "200")
+  // Only the timeouts: on a busy Mac, a kill at the timeout may also leave a process in the group past its limit.
+  #expect(events.counted.filter { $0 == .timedOut }.count == 2)
+}
+
+/// A timeout or a cancel whose kill leaves nothing in `ant`'s group counts no process left running, and logs none.
+/// The kills are sent, so `ant` is killed, but each group kill is taken to reach nothing and the count after it to
+/// find nothing, whatever a busy Mac has yet to end.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func antKilledLeavingNothingCountsNothingLeftRunning(canceled: Bool) async throws {
+  let ant = try FakeAnt(prints: "", hangs: true)
+  defer { ant.killLeftovers() }
+  let groups = ChildGroups(
+    signals: ProcessSignals(
+      process: { _ = kill($0, $1) },
+      group: { group, signal in
+        _ = killpg(group, signal)
+        return false
+      },
+      members: { _ in 0 }))
+  defer { groups.killAll() }
+  let log = CapturedLog()
+  let events = AntEvents()
+  let source = AntSource(
+    variables: ["PATH": ant.directory.path], timeout: canceled ? .seconds(60) : .milliseconds(200),
+    logger: log.logger, groups: groups, counted: events.count)
+
+  if canceled {
+    let asking = Task { try await source.credential(for: "anthropic") }
+    // Long, as a spawn waits behind the rest of the suite under load.
+    let child = try await ant.firstPid(within: .seconds(45))
+    asking.cancel()
+    await #expect(throws: CancellationError.self) { try await asking.value }
+    #expect(await isGone(child, within: .seconds(30)))
+  } else {
+    #expect(try await source.credential(for: "anthropic") == nil)
+  }
+
+  #expect(events.counted == (canceled ? [] : [.timedOut]))
+  #expect(log.lines("tui_ant_left_running").isEmpty)
 }
 
 /// Canceling the task that asks ends the run, and the child is killed and reaped without finishing. The timeout is
@@ -266,7 +309,7 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
 /// A kill of `ant` that still reaches a process in its group once its repeats are over is logged, once, with how
 /// many are left, naming none of them. Here every kill of the group is taken to reach one, as a process that forked
 /// each time a kill reached it would; the kills are sent all the same, so `ant` is killed. The limits are short, so
-/// that the repeats leave the CPU to the rest of the suite. Two canceled lookups log one line.
+/// that the repeats leave the CPU to the rest of the suite. Two canceled lookups log one line, and count two.
 @Test(.timeLimit(.minutes(1))) func antLeftRunningByItsKillIsLoggedOnce() async throws {
   let ant = try FakeAnt(prints: "", hangs: true)
   defer { ant.killLeftovers() }
@@ -280,8 +323,10 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
     groupKillLimit: .milliseconds(20))
   defer { groups.killAll() }
   let log = CapturedLog()
+  let events = AntEvents()
   let source = AntSource(
-    variables: ["PATH": ant.directory.path], timeout: .seconds(60), logger: log.logger, groups: groups)
+    variables: ["PATH": ant.directory.path], timeout: .seconds(60), logger: log.logger, groups: groups,
+    counted: events.count)
 
   for run in 1...2 {
     let asking = Task { try await source.credential(for: "anthropic") }
@@ -296,6 +341,7 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
   #expect(lines.count == 1)
   let members = try #require(lines.first?["members"])
   #expect((Int("\(members)") ?? 0) > 0)
+  #expect(events.counted == [.leftRunning, .leftRunning])
 }
 
 /// An `ant` that exits with a token but leaves a process holding its output open gives that token. The process runs
@@ -346,6 +392,15 @@ func antGarbageThrows(_ garbage: AntGarbage) async throws {
   #expect(await eventually { groups.allSatisfy { groupMembers($0).isEmpty } })
 }
 
+/// The events of an `ant` a source counted, in order.
+private final class AntEvents: Sendable {
+  private let events = Mutex<[AntEventLabel]>([])
+
+  var counted: [AntEventLabel] { events.withLock { $0 } }
+
+  var count: @Sendable (AntEventLabel) -> Void { { [self] event in events.withLock { $0.append(event) } } }
+}
+
 /// The client of ``quittingKillsTheCredentialHelpersGroups()``: it looks up a credential through each fake as the
 /// TUI does, then exits while one helper's leftover and another helper still run.
 private func holdHelpersThenQuit() async throws {
@@ -392,7 +447,9 @@ private func holdHelpersThenQuit() async throws {
   try #require(sleepers.count == ChildGroups.capacity)
   let ant = try FakeAnt(prints: fakeToken() + "\n")
   let log = CapturedLog()
-  let source = AntSource(variables: ["PATH": ant.directory.path], logger: log.logger, groups: groups)
+  let events = AntEvents()
+  let source = AntSource(
+    variables: ["PATH": ant.directory.path], logger: log.logger, groups: groups, counted: events.count)
 
   for _ in 0..<2 {
     await #expect(throws: ChildProcessFailure.cannotStart(EAGAIN)) {
@@ -402,18 +459,22 @@ private func holdHelpersThenQuit() async throws {
 
   #expect(ant.runs == 0)
   #expect(log.lines("tui_ant_not_started").map(\.isEmpty) == [true])
+  #expect(events.counted == [.notStarted, .notStarted])
   groups.killAll()
   #expect(await areGone(sleepers, within: .seconds(20)))
 }
 
 /// An `ant` that leaves a process holding its output open, which nothing kills, is logged once, by a warning that
-/// names nothing of the process or what was printed; its token is used all the same.
+/// names nothing of the process or what was printed, and counted each time; its token is used all the same.
 @Test(.timeLimit(.minutes(1))) func antOutputHeldIsLoggedOnce() async throws {
   let token = fakeToken()
   let ant = try FakeAnt(prints: token + "\n", leaving: .inAGroupOfItsOwn)
   defer { ant.killLeftovers() }
   let log = CapturedLog()
-  let source = AntSource(variables: ["PATH": ant.directory.path], timeout: .seconds(300), logger: log.logger)
+  let events = AntEvents()
+  let source = AntSource(
+    variables: ["PATH": ant.directory.path], timeout: .seconds(300), logger: log.logger,
+    counted: events.count)
 
   _ = try #require(try await source.credential(for: "anthropic"))
   await source.invalidate(for: "anthropic")
@@ -425,6 +486,26 @@ private func holdHelpersThenQuit() async throws {
   try #require(ant.holders.count == 2)
   #expect(ant.holders.allSatisfy { getpgid($0.pid) == $0.group && $0.group == $0.pid })
   #expect(log.lines("tui_ant_output_held").map(\.isEmpty) == [true])
+  #expect(events.counted == [.outputHeld, .outputHeld])
+}
+
+/// The client's chain counts what its `ant` does in the registry `/stats` reads, by event.
+@Test(.timeLimit(.minutes(1))) func clientsChainCountsAntsEventsInItsRegistry() async throws {
+  let ant = try FakeAnt(prints: fakeToken() + "\n", leaving: .inAGroupOfItsOwn)
+  defer { ant.killLeftovers() }
+  let registry = MetricRegistry(role: .client, nodeID: nil, startedAt: 0)
+  let environment = cerebryte.Environment(
+    terminal: TestTerminal(), variables: ["PATH": ant.directory.path], homeDirectory: NSHomeDirectory(),
+    wallClock: UnguardedSystemClock(), sleeper: ContinuousClock(), pollInterval: .seconds(2),
+    connect: { address, logger in APICarrier(address: address, logger: logger) })
+  let chain = TuiConversation.credentials(in: environment, logger: CapturedLog().logger, registry: registry)
+
+  #expect(try await chain.credential(for: "anthropic").source == "ant")
+
+  let family = registry.snapshot(collectedAt: 0).families.first {
+    $0.name == "cerebryte_tui_ant_events_total"
+  }
+  #expect(family?.samples.map { [$0.labels: $0.value] } == [[["event": "output_held"]: 1]])
 }
 
 // MARK: cerebryte tui credentials

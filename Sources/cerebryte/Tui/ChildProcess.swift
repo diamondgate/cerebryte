@@ -619,8 +619,14 @@ final class ChildGroups: Sendable {
   static let running: ChildGroups = {
     // Swift's `main` ends through `exit`, which runs this; neither a SIGKILL, a SIGQUIT nor a crash does.
     _ = atexit { _ = ChildGroups.running.killAll() }
-    return ChildGroups(leftRunning: warnOfLeftRunning)
+    return ofTheClient()
   }()
+
+  /// Groups as the client's own are made, warning of what their endings leave running, whose kills tests may stand
+  /// in for.
+  static func ofTheClient(signals: ProcessSignals = .system) -> ChildGroups {
+    ChildGroups(signals: signals, leftRunning: warnOfLeftRunning)
+  }
   /// The most children held at once, running or parked.
   static let capacity = Slots.count
 
