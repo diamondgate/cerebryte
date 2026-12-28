@@ -967,6 +967,8 @@ The provider contacts only `https://api.anthropic.com`, with the credential in t
 
 `tui_audit_close_failed`, a warning that the journal file could not be closed after its line was written, is shown as a notice like the others.
 
+`tui_ant_left_running` is logged only when a lookup's own kill of `ant` leaves something. As the client quits, or a hangup, `SIGTERM` or `SIGINT` ends it, it kills every one of `ant`'s groups it still holds in the same way, for at most 500 ms in all plus one more round of kills ([tui.md](tui.md#ant)), so quitting can take up to about half a second when a group will not empty. What that leaves is not logged, as the conversation the log is shown in has ended.
+
 The `tui_..._unusable` reasons it stops with are listed in [tui.md](tui.md#files-in-the-state-directory).
 
 ### Refused transactions
