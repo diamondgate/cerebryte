@@ -99,7 +99,8 @@ private let briefWrites = Mutex(())
 
 /// Writes what the descriptor takes of `text` within 100 ms and drops the rest, failing quietly: on a descriptor
 /// that is closed, or, on macOS, a pipe whose reader is gone, it writes nothing and does not end the process. One at
-/// a time in the process, so a second waits out the first's 100 ms at most.
+/// a time in the process: each waits out the writes ahead of it, at up to 100 ms each, as the lock is not fair and
+/// so does not bound the wait to one writer's.
 package func writeBriefly(_ text: String, to descriptor: Int32) {
   briefWrites.withLock { _ in writeBrieflyAlone(text, to: descriptor) }
 }
