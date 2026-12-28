@@ -999,7 +999,7 @@ private let leaders: [pid_t] = [pid_t.max - 1, pid_t.max - 2]
           $0.append(isUnreaped(leader))
           return $0.count < 3
         }
-      }), groupKillLimit: .seconds(50))
+      }), endingKillLimit: .seconds(50))
   let slot = try #require(groups.reserve())
   groups.hold(leader, in: slot)
   try #require(groups.park(slot))
@@ -1033,7 +1033,7 @@ private let leaders: [pid_t] = [pid_t.max - 1, pid_t.max - 2]
         }
         return reached
       }),
-    groupKillLimit: .seconds(30))
+    endingKillLimit: .seconds(30))
   let slot = try #require(groups.reserve())
   groups.hold(leader, in: slot)
 
@@ -1055,13 +1055,143 @@ func endingStopsRepeatingAtItsLimit(step: Duration, expected: Int) throws {
   let clock = SteppedClock(step: step)
   let kills = KillCount()
   let groups = ChildGroups(
-    signals: reachingEveryTime(kills), timer: clock.timer, groupKillLimit: .milliseconds(200))
+    signals: reachingEveryTime(kills), timer: clock.timer, endingKillLimit: .milliseconds(200))
   let slot = try #require(groups.reserve())
   groups.hold(leaders[0], in: slot)
 
   groups.killAll()
 
   #expect(kills.count.load(ordering: .relaxed) == expected)
+}
+
+/// The client's ending repeats the kill of a group that every kill still reaches, as one forking again each time a
+/// kill reaches it, for 3 s from the first ending, unless a test says otherwise, then warns of what it left: here
+/// by a clock that moves only as the ending pauses, 100 ms each time, so the kill at 3 s is the last.
+@Test(.timeLimit(.minutes(1))) func endingRepeatsTheKillsOfAGroupForkingForeverForThreeSeconds() throws {
+  let clock = SteppedClock(step: .milliseconds(100))
+  let kills = KillCount()
+  let told = Mutex<[Int]>([])
+  let groups = ChildGroups(
+    signals: reachingEveryTime(kills), timer: clock.timer,
+    leftRunning: { members in told.withLock { $0.append(members) } })
+  groups.hold(leaders[0], in: try #require(groups.reserve()))
+
+  groups.killAll()
+
+  #expect(kills.count.load(ordering: .relaxed) == 31)
+  #expect(clock.now == .seconds(3))
+  #expect(told.withLock { $0 } == [1])
+}
+
+/// A group with nothing left in it ends the client's ending after the two rounds that find nothing, one pause
+/// apart, long before the limit, and tells nothing.
+@Test(.timeLimit(.minutes(1))) func endingOfAQuietGroupEndsAfterOnePause() throws {
+  let clock = SteppedClock(step: .milliseconds(1))
+  let recorder = SignalRecorder()
+  let told = Mutex<[Int]>([])
+  let groups = ChildGroups(
+    signals: recorder.signals, timer: clock.timer,
+    leftRunning: { members in told.withLock { $0.append(members) } })
+  groups.hold(leaders[0], in: try #require(groups.reserve()))
+
+  groups.killAll()
+
+  #expect(recorder.sent == endingKills(of: [leaders[0]]))
+  #expect(clock.now == .milliseconds(1))
+  #expect(told.withLock { $0 }.isEmpty)
+}
+
+/// Every group the ending holds is killed in the same rounds, within the one 3 s limit, not 3 s for each: here two
+/// groups that every kill reaches, by a clock that moves only as the ending pauses.
+@Test(.timeLimit(.minutes(1))) func endingKillsEveryGroupWithinOneLimit() throws {
+  let clock = SteppedClock(step: .milliseconds(100))
+  let kills = KillCount()
+  let groups = ChildGroups(signals: reachingEveryTime(kills), timer: clock.timer)
+  for leader in leaders { groups.hold(leader, in: try #require(groups.reserve())) }
+
+  groups.killAll()
+
+  #expect(kills.count.load(ordering: .relaxed) == 2 * 31)
+  #expect(clock.now == .seconds(3))
+}
+
+/// A group held as the client ends shares the 3 s of the ending that began first: here held 2.9 s after it, and
+/// reached by every kill, by a clock that moves 30 ms as each kill pauses, so it is killed at 2.9 s, 2.93 s, 2.96 s,
+/// 2.99 s and, past the limit, 3.02 s.
+@Test(.timeLimit(.minutes(1))) func groupHeldAsTheClientEndsSharesTheEndingsThreeSeconds() throws {
+  let clock = SteppedClock(step: .milliseconds(30))
+  let kills = KillCount()
+  let groups = ChildGroups(signals: reachingEveryTime(kills), timer: clock.timer)
+  let slot = try #require(groups.reserve())
+
+  groups.killAll()
+  clock.advance(by: .milliseconds(2_900))
+  groups.hold(leaders[0], in: slot)
+
+  #expect(kills.count.load(ordering: .relaxed) == 5)
+}
+
+/// A group whose kills reach nothing while members are counted in it, as with another user's process, is counted
+/// until the limit, with a wait before each round after the first: a few pauses, then back-offs. Here two members
+/// are counted, by a clock that moves 1 ms as the ending pauses and 10 ms as it backs off, so that its three pauses
+/// and 300 back-offs take it past 3 s.
+@Test(.timeLimit(.minutes(1))) func endingOfAGroupItCannotKillWaitsBeforeEachRoundUntilTheLimit() throws {
+  let clock = SteppedClock(step: .milliseconds(1), backOff: .milliseconds(10))
+  let kills = KillCount()
+  let told = Mutex<[Int]>([])
+  let groups = ChildGroups(
+    signals: ProcessSignals(
+      process: { _, _ in },
+      group: { _, _ in
+        kills.count.add(1, ordering: .relaxed)
+        return false
+      },
+      members: { _ in 2 }),
+    timer: clock.timer, leftRunning: { members in told.withLock { $0.append(members) } })
+  groups.hold(leaders[0], in: try #require(groups.reserve()))
+
+  #expect(groups.killAll() == 2)
+
+  let pauses = clock.pauses.load(ordering: .relaxed)
+  let backOffs = clock.backOffs.load(ordering: .relaxed)
+  #expect(kills.count.load(ordering: .relaxed) == pauses + backOffs + 1)
+  #expect(pauses == 3)
+  #expect(backOffs == 300)
+  #expect(clock.now == .milliseconds(3_003))
+  #expect(told.withLock { $0 } == [2])
+}
+
+/// The ending's kills run at the user-interactive quality of service, so that a busy Mac runs them ahead of the
+/// work it kills, and the thread's own is put back after: here a thread of the test's own, at the utility one.
+@Test(.timeLimit(.minutes(1))) func endingKillsAtTheUserInteractiveQualityOfServiceThenPutsItBack() throws {
+  let duringKill = Mutex<qos_class_t?>(nil)
+  let after = Mutex<qos_class_t?>(nil)
+  let groups = ChildGroups(
+    signals: ProcessSignals(
+      process: { _, _ in },
+      group: { _, _ in
+        duringKill.withLock { $0 = $0 ?? qos_class_self() }
+        return false
+      },
+      members: { _ in 0 }))
+  groups.hold(leaders[0], in: try #require(groups.reserve()))
+
+  let ending = inBackground {
+    guard pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0) == 0 else { return }
+    groups.killAll()
+    after.withLock { $0 = qos_class_self() }
+  }
+
+  try #require(ending.wait(timeout: .now() + .seconds(45)) == .success)
+  #expect(duringKill.withLock { $0 } == QOS_CLASS_USER_INTERACTIVE)
+  #expect(after.withLock { $0 } == QOS_CLASS_UTILITY)
+}
+
+/// A run's own kill of its child's group keeps to half a second, as an interrupt waits for it, whatever the
+/// ending's limit.
+@Test(.timeLimit(.minutes(1))) func runsKillKeepsItsOwnLimit() {
+  #expect(ChildGroups().groupKillLimit == .milliseconds(500))
+  #expect(ChildGroups(endingKillLimit: .seconds(9)).groupKillLimit == .milliseconds(500))
 }
 
 /// The ending gives how many processes were left in the groups it killed once its limit passed: here two groups,
@@ -1071,7 +1201,7 @@ func endingStopsRepeatingAtItsLimit(step: Duration, expected: Int) throws {
   let clock = SteppedClock(step: .milliseconds(30))
   let groups = ChildGroups(
     signals: ProcessSignals(process: { _, _ in }, group: { _, _ in false }, members: { _ in 2 }),
-    timer: clock.timer, groupKillLimit: .milliseconds(200))
+    timer: clock.timer, endingKillLimit: .milliseconds(200))
   for leader in leaders { groups.hold(leader, in: try #require(groups.reserve())) }
 
   #expect(groups.killAll() == 4)
@@ -1085,7 +1215,7 @@ func endingStopsRepeatingAtItsLimit(step: Duration, expected: Int) throws {
   let told = Mutex<[Int]>([])
   let groups = ChildGroups(
     signals: ProcessSignals(process: { _, _ in }, group: { _, _ in false }, members: { _ in 2 }),
-    timer: clock.timer, groupKillLimit: .milliseconds(200),
+    timer: clock.timer, endingKillLimit: .milliseconds(200),
     leftRunning: { members in told.withLock { $0.append(members) } })
   for leader in leaders { groups.hold(leader, in: try #require(groups.reserve())) }
 
@@ -1269,7 +1399,7 @@ func countOfAFullListIsOneMore(listed: Int, counted: Int) {
 @Test(.timeLimit(.minutes(1))) func endingKillsAGroupHeldPastItsLimit() throws {
   let clock = SteppedClock(step: .milliseconds(30))
   let recorder = SignalRecorder()
-  let groups = ChildGroups(signals: recorder.signals, timer: clock.timer, groupKillLimit: .milliseconds(200))
+  let groups = ChildGroups(signals: recorder.signals, timer: clock.timer, endingKillLimit: .milliseconds(200))
   let slot = try #require(groups.reserve())
 
   groups.killAll()
@@ -1284,7 +1414,7 @@ func countOfAFullListIsOneMore(listed: Int, counted: Int) {
   let clock = SteppedClock(step: .milliseconds(30))
   let kills = KillCount()
   let groups = ChildGroups(
-    signals: reachingEveryTime(kills), timer: clock.timer, groupKillLimit: .milliseconds(200))
+    signals: reachingEveryTime(kills), timer: clock.timer, endingKillLimit: .milliseconds(200))
   let within = try #require(groups.reserve())
   let past = try #require(groups.reserve())
 
@@ -1873,17 +2003,33 @@ private final class KillCount: Sendable {
   let count = Atomic(0)
 }
 
-/// A clock of a test's own for the ending's limit, which each of the ending's pauses moves on by `step`.
+/// A clock of a test's own for the ending's limit, which each of the ending's pauses moves on by `step`, and each of
+/// its back-offs by `backOff`, `step` unless given, counting each.
 private final class SteppedClock: Sendable {
   private let elapsed = Mutex(Duration.zero)
   private let step: Duration
+  private let backOffStep: Duration
+  let pauses = Atomic(0)
+  let backOffs = Atomic(0)
 
-  init(step: Duration) { self.step = step }
+  init(step: Duration, backOff: Duration? = nil) {
+    self.step = step
+    backOffStep = backOff ?? step
+  }
+
+  var now: Duration { elapsed.withLock { $0 } }
 
   var timer: KillTimer {
     KillTimer(
-      now: { [self] in elapsed.withLock { $0 } }, pause: { [self] in advance(by: step) },
-      backOff: { [self] in advance(by: step) })
+      now: { [self] in now },
+      pause: { [self] in
+        pauses.add(1, ordering: .relaxed)
+        advance(by: step)
+      },
+      backOff: { [self] in
+        backOffs.add(1, ordering: .relaxed)
+        advance(by: backOffStep)
+      })
   }
 
   func advance(by duration: Duration) { elapsed.withLock { $0 += duration } }

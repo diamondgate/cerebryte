@@ -308,8 +308,9 @@ func antKilledLeavingNothingCountsNothingLeftRunning(canceled: Bool) async throw
 
 /// A kill of `ant` that still reaches a process in its group once its repeats are over is logged, once, with how
 /// many are left, naming none of them. Here every kill of the group is taken to reach one, as a process that forked
-/// each time a kill reached it would; the kills are sent all the same, so `ant` is killed. The limits are short, so
-/// that the repeats leave the CPU to the rest of the suite. Two canceled lookups log one line, and count two.
+/// each time a kill reached it would; the kills are sent all the same, so `ant` is killed. The limits, the run's
+/// and the ending's, are short, so that the repeats leave the CPU to the rest of the suite. Two canceled lookups log
+/// one line, and count two.
 @Test(.timeLimit(.minutes(1))) func antLeftRunningByItsKillIsLoggedOnce() async throws {
   let ant = try FakeAnt(prints: "", hangs: true)
   defer { ant.killLeftovers() }
@@ -320,7 +321,7 @@ func antKilledLeavingNothingCountsNothingLeftRunning(canceled: Bool) async throw
         _ = killpg(group, signal)
         return true
       }),
-    groupKillLimit: .milliseconds(20))
+    groupKillLimit: .milliseconds(20), endingKillLimit: .milliseconds(20))
   defer { groups.killAll() }
   let log = CapturedLog()
   let events = AntEvents()
@@ -370,10 +371,13 @@ func antKilledLeavingNothingCountsNothingLeftRunning(canceled: Bool) async throw
 /// that answered and left a process in its group, and one still running and starting more, so that the kill
 /// falls while one is being started. The client is the exit test's process, which holds them in the client's
 /// own registry, and tells each group and its fake's directory on its standard output. Every sleep is 120 s,
-/// longer than the test's limit, so only that kill empties a group in time.
+/// longer than the test's limit, so only that kill empties a group in time. The kill must empty them itself, so it
+/// warns of nothing it left.
 @Test(.timeLimit(.minutes(1))) func quittingKillsTheCredentialHelpersGroups() async throws {
   let client = try #require(
-    await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
+    await #expect(
+      processExitsWith: .success, observing: [\.standardOutputContent, \.standardErrorContent]
+    ) {
       try await holdHelpersThenQuit()
     })
   let told = String(decoding: client.standardOutputContent, as: UTF8.self)
@@ -388,6 +392,7 @@ func antKilledLeavingNothingCountsNothingLeftRunning(canceled: Bool) async throw
   }
 
   try #require(groups.count == 2)
+  #expect(!String(decoding: client.standardErrorContent, as: UTF8.self).contains("tui_quit_left_running"))
   #expect(await eventually { groups.allSatisfy { groupMembers($0).isEmpty } })
 }
 
