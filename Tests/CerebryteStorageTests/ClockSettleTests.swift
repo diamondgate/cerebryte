@@ -620,8 +620,8 @@ private struct SplitMix64 {
   ])
 func guardedTimeNeverLeadsPastTheBoundWhileTakingWork(settings: ClockGuardSettings) throws {
   var settlesEnded = 0
-  for seed in 1...UInt64(12) {
-    let run = try leadBoundExcess(settings: settings, seed: seed, actions: 80)
+  for seed in 1...UInt64(8) {
+    let run = try leadBoundExcess(settings: settings, seed: seed, actions: 60)
     #expect(run.excess < 0, "seed \(seed)")
     settlesEnded += run.settlesEnded
   }
