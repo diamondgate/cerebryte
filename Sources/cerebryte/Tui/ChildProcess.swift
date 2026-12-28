@@ -284,11 +284,14 @@ enum ChildProcess {
     return status
   }
 
-  /// Reaps `leader`, a child of this process that has exited, unless it is one no child can be.
+  /// Reaps `leader`, a child of this process that has been seen to exit, unless it is one no child can be. The wait
+  /// blocks, and so returns as soon as the system lets the exit be reaped: under load, a wait that does not block
+  /// has been seen to find nothing to reap, long after the exit was seen, which left the leader a zombie. Only an
+  /// interrupted wait is tried again: one for a pid that is no child, as one reaped elsewhere, returns at once.
   static func reapExited(_ leader: pid_t) {
     guard isKillable(leader) else { return }
     var ignored: Int32 = 0
-    while waitpid(leader, &ignored, WNOHANG) < 0, errno == EINTR {}
+    while waitpid(leader, &ignored, 0) < 0, errno == EINTR {}
   }
 
   /// Whether the process group `leader` led, which it may still lead as a zombie, has no member but `leader`: then

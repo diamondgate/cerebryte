@@ -1618,6 +1618,17 @@ func countOfAFullListIsOneMore(listed: Int, counted: Int) {
   #expect(!isUnreaped(leader))
 }
 
+/// A reap of a pid that is no child of this process, as one reaped elsewhere would be, returns at once though its
+/// wait blocks, as the system answers it with ECHILD: here this process's parent, and a pid no process has.
+@Test(.timeLimit(.minutes(1))) func reapOfAPidThatIsNoChildReturnsAtOnce() {
+  let reaped = inBackground {
+    ChildProcess.reapExited(getppid())
+    ChildProcess.reapExited(pid_t.max - 1)
+  }
+
+  #expect(reaped.wait(timeout: .now() + .seconds(10)) == .success)
+}
+
 /// A group the ending has killed already is not parked, so that its leader is reaped by the run; nor is a slot that
 /// holds no group.
 @Test(.timeLimit(.minutes(1))) func onlyAHeldGroupIsParked() throws {
