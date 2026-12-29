@@ -48,6 +48,42 @@ import Testing
   #expect(restarted.verifier?.roster.contentHash == second.contentHash)
 }
 
+/// A roster already stored, as by another writer of the database, but newer than the one held, is held once a
+/// delivery repeats it, and the checkpoint naming it is then taken: the worker does not wait for a restart.
+@Test(.timeLimit(.minutes(1))) func aStoredRosterNewerThanTheOneHeldIsHeldOnItsRepeat() throws {
+  let fleet = try Fleet()
+  let second = try fleet.successor(of: fleet.roster) { $0.identities[0].labels = ["second"] }
+  let setup = try RosterSetup(fleet)
+  var roster = setup.roster()
+  try roster.load()
+  let first = roster.receive(
+    DeliveredRosters(rosters: [fleet.roster.encoded], rosterVersion: 1, checkpoint: nil))
+  #expect(first)
+  var other = setup.roster()
+  try other.load()
+  let storedByOther = other.receive(
+    DeliveredRosters(rosters: [second.encoded], rosterVersion: 2, checkpoint: nil))
+  #expect(storedByOther)
+  #expect(roster.held?.head.rosterVersion == 1)
+
+  let checkpoint = try fleet.checkpoint(of: second)
+  let moved = roster.receive(
+    DeliveredRosters(
+      rosters: [fleet.roster.encoded, second.encoded], rosterVersion: 2, checkpoint: checkpoint))
+  #expect(moved)
+  #expect(roster.held?.head.contentHash == second.contentHash)
+  #expect(roster.held?.checkpoint != nil)
+  #expect(roster.verifier?.roster.contentHash == second.contentHash)
+  let caughtUp = setup.log.entries("roster_adopted").filter { $0.metadata["source"] == "store" }
+  #expect(caughtUp.map { $0.metadata["version"]?.description } == ["2"])
+  // Once held, the same delivery changes nothing and reads the store no more.
+  let movedAgain = roster.receive(
+    DeliveredRosters(rosters: [second.encoded], rosterVersion: 2, checkpoint: checkpoint))
+  #expect(!movedAgain)
+  #expect(setup.log.entries("roster_adopted").filter { $0.metadata["source"] == "store" }.count == 1)
+  #expect(setup.alerts.all.isEmpty)
+}
+
 /// A reply carries at most a budget of rosters: the worker takes what it carries, and the checkpoint only once it
 /// holds the roster the checkpoint names.
 @Test(.timeLimit(.minutes(1))) func aPartialDeliveryIsKeptAndItsCheckpointWaits() throws {

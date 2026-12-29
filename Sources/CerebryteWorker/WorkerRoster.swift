@@ -76,12 +76,19 @@ struct WorkerRoster {
   /// holds the roster it names, each counted and logged under `source`. Whether the head moved.
   mutating func receive(_ delivery: DeliveredRosters, from source: WorkerRosterSource = .heartbeat) -> Bool {
     let before = held?.head.contentHash
+    var caughtUp = false
     for encoded in delivery.rosters {
       do {
         let adoption = try store.adopt(encoded, onto: held)
-        guard adoption.adopted, let adopted = adoption.held else { continue }
+        guard adoption.adopted, let adopted = adoption.held else {
+          // A repeat, which may be one another writer of the database stored past the roster held: caught up from
+          // the store, once a delivery, as reading it verifies the whole chain again.
+          if !caughtUp { catchUpFromStore() }
+          caughtUp = true
+          continue
+        }
         counters.adoptions[source, default: 0] += 1
-        logAdoption(of: adopted.head, from: source)
+        logAdoption(of: adopted.head, from: source.rawValue)
         hold(adopted)
       } catch .roster(let rejection) {
         refused(rejection, of: encoded, from: source)
@@ -164,12 +171,22 @@ struct WorkerRoster {
     }
   }
 
-  private func logAdoption(of roster: VerifiedRoster, from source: WorkerRosterSource) {
+  /// Holds the stored chain's head when it is newer than the roster held, logged as adopted from the store. A store
+  /// that can't be read leaves the roster held as it is, for the next delivery to try again.
+  private mutating func catchUpFromStore() {
+    guard let stored = try? store.load().held,
+      stored.head.rosterVersion > held?.head.rosterVersion ?? 0
+    else { return }
+    logAdoption(of: stored.head, from: "store")
+    hold(stored)
+  }
+
+  private func logAdoption(of roster: VerifiedRoster, from source: String) {
     logger.info(
       "roster_adopted",
       metadata: [
         "version": "\(roster.rosterVersion)", "epoch": "\(roster.document.epoch)",
-        "content_hash": "\(roster.contentHash.lowercaseHex)", "source": "\(source.rawValue)",
+        "content_hash": "\(roster.contentHash.lowercaseHex)", "source": "\(source)",
         "development": "\(roster.acceptedUnderDevelopmentKey)",
       ])
   }

@@ -1045,7 +1045,7 @@ The worker logs with a stable token as each line's message:
 | `worker_stopping` | info | `signal` |
 | `worker_recovery_failed` | error | `error`; the worker does not start. An `error` of `SQLite rolled_back` is a [refused transaction](#refused-transactions) |
 | `roster_load_failed` | error | `version`, `reason`; the worker does not start |
-| `roster_adopted` | info | `version`, `epoch`, `content_hash`, `source` (`heartbeat`, or `directory` before a session opens), `development` |
+| `roster_adopted` | info | `version`, `epoch`, `content_hash`, `source` (`heartbeat`, `directory` before a session opens, or `store` when a delivery repeats a roster already stored past the one held, which is then held from the store without a restart), `development` |
 | `roster_delivery_refused`, `roster_checkpoint_delivery_refused` | info | `reason`, `source`; a roster or checkpoint from a reply that is refused before its signatures verified, or is a copy, so it is no alert |
 | `roster_store_unavailable` | warning | `source`; the worker tries again with the next reply |
 | `heartbeat_refused`, `claim_refused` | warning | `reason`. A heartbeat refused as `stale_epoch` while the worker holds no roster yet is logged at info: a new worker's first heartbeat always is, and it catches up from the rosters the refusal carries. A claim refused as `signed_before_reset` is logged once until a claim is answered otherwise, since every claim is refused so until the worker's clock passes its floor ([time.md](spec/time.md#claims-and-heartbeats-signed-before-a-reset)); the coordinator counts each in `queue_rejections_total` |
