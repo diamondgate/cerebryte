@@ -61,7 +61,7 @@ import Testing
   }
   #expect(
     try Migrator.pending(clockNodeKind.migrations, in: connection).map { "\($0.component) \($0.version)" }
-      == ["clock 1", "clock 2"])
+      == ["clock 1", "clock 2", "clock 3"])
   #expect(
     try connection.row("SELECT count(*) FROM sqlite_schema WHERE name = 'clock_mark'") { try $0.integer(0) }
       == 0)
@@ -155,6 +155,8 @@ import Testing
     ("INSERT INTO clock_events (at, event, high_water) VALUES (0, 'step_vetoed', 0)", true),
     ("INSERT INTO clock_events (at, event, high_water, seconds) VALUES (0, 'drift_detected', 0, 5)", true),
     ("INSERT INTO clock_events (at, event, high_water) VALUES (0, 'drift_detected', 0)", false),
+    ("INSERT INTO clock_events (at, event, high_water, seconds) VALUES (0, 'step_adopted', 0, 1000)", true),
+    ("INSERT INTO clock_events (at, event, high_water) VALUES (0, 'step_adopted', 0)", false),
     ("INSERT INTO clock_events (at, event, high_water) VALUES (0, 'clock_moved', 0)", false),
     ("INSERT INTO clock_events (at, event, high_water) VALUES (0, 'started', 0)", false),
     ("INSERT INTO clock_events (at, event, high_water, to_state) VALUES (0, 'restored', 0, 'ok')", false),

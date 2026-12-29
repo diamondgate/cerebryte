@@ -69,6 +69,7 @@ private let requestID = UUID(
           && ![
             addedByReplaceRefusal, addedByRefusedSeconds, addedByClockMigration, addedByClockResets,
             addedByRequestFloors, addedByPartialReplaceGuards, addedByRelayAdmission, addedByClockSpells,
+            addedByStepAdopted,
           ].joined().contains($0)
       }
         == addedByCoordinatorIdentity)

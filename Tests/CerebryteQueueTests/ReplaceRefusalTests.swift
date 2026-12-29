@@ -381,6 +381,7 @@ private func seventhReleaseDatabase(in directory: String, fleet: Fleet) async th
           && !addedByClockMigration.contains($0) && !addedByClockResets.contains($0)
           && !addedByRequestFloors.contains($0) && !addedByPartialReplaceGuards.contains($0)
           && !addedByRelayAdmission.contains($0) && !addedByClockSpells.contains($0)
+          && !addedByStepAdopted.contains($0)
       }
         == addedByReplaceRefusal)
     #expect(migrated.rows == before.rows)

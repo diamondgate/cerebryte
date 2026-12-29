@@ -120,6 +120,79 @@ public struct ClockMarkStore: Sendable {
         WHEN EXISTS (SELECT 1 FROM clock_spell)
         BEGIN SELECT RAISE(ABORT, 'the open clock spell never goes back'); END;
         """),
+    // SQLite cannot change a CHECK, so the event log is rebuilt with `step_adopted` among its kinds, every row kept
+    // with its sequence. The two `clock_mark` triggers that read the log are dropped first and made again unchanged,
+    // so renaming the old table cannot rewrite them, whatever `legacy_alter_table` is; the log's own triggers go with
+    // the old table and are made again unchanged (docs/spec/time.md, "Event log").
+    Migration(
+      component: "clock", version: 3,
+      sql: """
+        DROP TRIGGER clock_mark_lowered_only_by_a_reset;
+        DROP TRIGGER clock_mark_quarantined_only_by_its_events;
+
+        ALTER TABLE clock_events RENAME TO clock_events_before_step_adopted;
+
+        CREATE TABLE clock_events (
+          sequence            INTEGER PRIMARY KEY CHECK (sequence > 0),
+          at                  INTEGER NOT NULL,
+          event               TEXT    NOT NULL CHECK (event IN ('started', 'state_changed', 'stepped_forward',
+                                'start_unconfirmed', 'reset_applied', 'quarantine_completed', 'restored',
+                                'step_vetoed', 'drift_detected', 'step_adopted')),
+          high_water          INTEGER NOT NULL,
+          from_state          TEXT    CHECK (from_state IN ('ok', 'holding', 'behind', 'unconfirmed', 'quarantined')),
+          to_state            TEXT    CHECK (to_state IN ('ok', 'holding', 'behind', 'unconfirmed', 'quarantined')),
+          seconds             INTEGER,
+          replaced_high_water INTEGER,
+          reset_object        BLOB,
+          reset_hash          BLOB    CHECK (reset_hash IS NULL OR length(reset_hash) = 32),
+          exhausted_readings  INTEGER
+            CHECK (exhausted_readings IS NULL OR (event = 'state_changed' AND exhausted_readings > 0)),
+          CHECK (event NOT IN ('started', 'state_changed', 'reset_applied', 'quarantine_completed')
+            OR to_state IS NOT NULL),
+          CHECK (event NOT IN ('state_changed', 'reset_applied', 'quarantine_completed') OR from_state IS NOT NULL),
+          CHECK (event NOT IN ('started', 'stepped_forward', 'start_unconfirmed', 'restored', 'drift_detected')
+            OR from_state IS NULL),
+          CHECK (event NOT IN ('stepped_forward', 'start_unconfirmed', 'restored', 'drift_detected')
+            OR (to_state IS NULL AND seconds IS NOT NULL)),
+          CHECK ((event = 'reset_applied') = (reset_object IS NOT NULL)),
+          CHECK ((reset_object IS NULL) = (reset_hash IS NULL)),
+          CHECK ((reset_object IS NULL) = (replaced_high_water IS NULL)),
+          CHECK (event <> 'step_adopted' OR (from_state IS NULL AND to_state IS NULL AND seconds IS NOT NULL))
+        ) STRICT;
+
+        INSERT INTO clock_events (sequence, at, event, high_water, from_state, to_state, seconds, replaced_high_water,
+          reset_object, reset_hash, exhausted_readings)
+        SELECT sequence, at, event, high_water, from_state, to_state, seconds, replaced_high_water, reset_object,
+          reset_hash, exhausted_readings
+        FROM clock_events_before_step_adopted ORDER BY sequence;
+
+        DROP TABLE clock_events_before_step_adopted;
+
+        CREATE TRIGGER clock_events_no_update BEFORE UPDATE ON clock_events
+        BEGIN SELECT RAISE(ABORT, 'clock_events is append-only'); END;
+
+        CREATE TRIGGER clock_events_no_delete BEFORE DELETE ON clock_events
+        BEGIN SELECT RAISE(ABORT, 'clock_events is append-only'); END;
+
+        CREATE TRIGGER clock_mark_lowered_only_by_a_reset BEFORE UPDATE OF high_water ON clock_mark
+        WHEN NEW.high_water < OLD.high_water AND NOT EXISTS (
+          SELECT 1 FROM clock_events
+          WHERE sequence = (SELECT max(sequence) FROM clock_events) AND event = 'reset_applied'
+            AND replaced_high_water = OLD.high_water AND high_water = NEW.high_water)
+        BEGIN SELECT RAISE(ABORT, 'the clock mark is lowered only by a reset'); END;
+
+        CREATE TRIGGER clock_mark_quarantined_only_by_its_events BEFORE UPDATE OF quarantined ON clock_mark
+        WHEN NEW.quarantined <> OLD.quarantined AND NOT EXISTS (
+          SELECT 1 FROM clock_events
+          WHERE sequence = (SELECT max(sequence) FROM clock_events)
+            AND CASE NEW.quarantined WHEN 1 THEN event IN ('reset_applied', 'restored')
+              ELSE event = 'quarantine_completed' END)
+        BEGIN SELECT RAISE(ABORT, 'a quarantine starts with a reset and ends with its completion'); END;
+
+        CREATE TRIGGER clock_events_no_replace BEFORE INSERT ON clock_events
+        WHEN EXISTS (SELECT 1 FROM clock_events WHERE sequence = NEW.sequence)
+        BEGIN SELECT RAISE(ABORT, 'clock_events is append-only'); END;
+        """),
   ]
 
   private let database: Database

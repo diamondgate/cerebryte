@@ -105,6 +105,11 @@ public struct ClockReport: Sendable {
           Line(
             token: "clock_step_vetoed", isWarning: true,
             metadata: ["step_seconds": "\(event.seconds ?? 0)", "high_water": "\(event.highWater)"]))
+      case .stepAdopted:
+        lines.append(
+          Line(
+            token: "clock_step_adopted", isWarning: false,
+            metadata: ["step_seconds": "\(event.seconds ?? 0)", "high_water": "\(event.highWater)"]))
       case .startUnconfirmed, .restored:
         // The start's own line says it began unconfirmed; a restore writes its event with the node stopped.
         break

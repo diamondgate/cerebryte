@@ -138,7 +138,7 @@ private func releaseBeforeClockSpellsDatabase(in directory: TemporaryDirectory) 
 
   let database = try StateDatabase.open(clockNodeKind, in: directory.path, at: Fleet.start + 100)
   #expect(try Snapshots.list(clockNodeKind, in: directory.path).count == 1)
-  #expect(try appliedClockMigrations(of: database) == [1, 2])
+  #expect(try appliedClockMigrations(of: database) == [1, 2, 3])
   #expect(try versionOneRows(of: database) == rows)
   let counted = try database.withConnection { connection in
     try connection.rows("SELECT quote(exhausted_readings) FROM clock_events ORDER BY sequence") {
@@ -147,14 +147,6 @@ private func releaseBeforeClockSpellsDatabase(in directory: TemporaryDirectory) 
   }
   #expect(counted == Array(repeating: "NULL", count: rows.count))
   #expect(try openSpell(of: database) == nil)
-}
-
-/// A new database gets both clock migrations, in order.
-@Test(.timeLimit(.minutes(1))) func aNewNodeDatabaseGetsBothClockMigrations() throws {
-  let directory = try TemporaryDirectory()
-  let database = try StateDatabase.open(clockNodeKind, in: directory.path, at: Fleet.start)
-  #expect(try appliedClockMigrations(of: database) == [1, 2])
-  #expect(try Snapshots.list(clockNodeKind, in: directory.path).isEmpty)
 }
 
 /// The release before refuses a database clock migration 2 has been applied to, as written by a newer engine, and
@@ -208,9 +200,11 @@ private func releaseBeforeClockSpellsDatabase(in directory: TemporaryDirectory) 
   #expect(try !tables(of: back).contains("clock_spell"))
 }
 
-/// After clock migration 2 every clock trigger but `clock_spell`'s own is exactly as clock migration 1 made it: the
-/// event log's, and the mark's that read the log. The log refuses every update, replace and delete, as before.
-/// `exhausted_readings` is only ever a positive count on a state change.
+/// After clock migrations 2 and 3, the second adding `clock_spell` and the third rebuilding the event log, every clock
+/// trigger but `clock_spell`'s own is exactly as clock migration 1 made it: the event log's, and the mark's that read
+/// the log. The log refuses every update, replace and delete, as before, a `step_adopted` row's included.
+/// `exhausted_readings` is only ever a positive count on a state change, and `step_adopted` carries its `seconds`
+/// and no state.
 @Test(.timeLimit(.minutes(1))) func theEventLogStaysAppendOnly() throws {
   let triggers = { (connection: Connection) in
     try connection.rows(
@@ -234,9 +228,16 @@ private func releaseBeforeClockSpellsDatabase(in directory: TemporaryDirectory) 
     INSERT INTO clock_events (at, event, high_water, to_state) VALUES (10, 'started', 10, 'ok');
     INSERT INTO clock_events (at, event, high_water, from_state, to_state, seconds, exhausted_readings)
       VALUES (20, 'state_changed', 20, 'ok', 'unconfirmed', 0, 1);
+    INSERT INTO clock_events (at, event, high_water, seconds) VALUES (30, 'step_adopted', 1030, 1000);
     """)
   let refused: [StaticString] = [
     "UPDATE clock_events SET exhausted_readings = 2 WHERE sequence = 2",
+    "UPDATE clock_events SET seconds = 1 WHERE sequence = 3",
+    "DELETE FROM clock_events WHERE sequence = 3",
+    "INSERT INTO clock_events (at, event, high_water) VALUES (40, 'step_adopted', 40)",
+    "INSERT INTO clock_events (at, event, high_water, to_state, seconds) VALUES (40, 'step_adopted', 40, 'ok', 1)",
+    "INSERT INTO clock_events (at, event, high_water, from_state, seconds) VALUES (40, 'step_adopted', 40, 'unconfirmed', 1)",
+    "INSERT INTO clock_events (at, event, high_water, seconds) VALUES (40, 'step_adopted_again', 40, 1)",
     "UPDATE clock_events SET at = 30",
     "UPDATE OR REPLACE clock_events SET sequence = 1 WHERE sequence = 2",
     "INSERT OR REPLACE INTO clock_events (sequence, at, event, high_water, to_state) VALUES (2, 0, 'started', 0, 'ok')",
@@ -250,7 +251,7 @@ private func releaseBeforeClockSpellsDatabase(in directory: TemporaryDirectory) 
   let rows = try connection.rows(
     "SELECT at || ' ' || event || ' ' || quote(exhausted_readings) FROM clock_events ORDER BY sequence"
   ) { try $0.text(0) }
-  #expect(rows == ["10 started NULL", "20 state_changed 1"])
+  #expect(rows == ["10 started NULL", "20 state_changed 1", "30 step_adopted NULL"])
 }
 
 /// `clock_spell` holds one open spell at most, and its first row, the state it began from, its time, mark and counts

@@ -147,7 +147,7 @@ func aStepThatHoldsStillSettlesOnceInTheSettleTime(settle: Int64) throws {
   node.pass(1)
   #expect(node.node.state == .ok)
   #expect(abs(node.lead - 10) < 0.001)
-  #expect(try node.events() == [.started, .steppedForward, .stateChanged, .stateChanged])
+  #expect(try node.events() == [.started, .steppedForward, .stateChanged, .stepAdopted, .stateChanged])
 }
 
 /// Darwin's kernel slews an `adjtime` correction at 5 000 ppm. A step settling meanwhile is not started again, at the
@@ -162,7 +162,7 @@ func aStepSettlesWhileTheClockIsSlewedAt5000PPM(settings: ClockGuardSettings) th
   #expect(node.node.state == .unconfirmed)
   node.pass(1, ppm: 5000)
   #expect(node.node.state == .ok)
-  #expect(try node.events() == [.started, .steppedForward, .stateChanged, .stateChanged])
+  #expect(try node.events() == [.started, .steppedForward, .stateChanged, .stepAdopted, .stateChanged])
 }
 
 /// A 7 s `adjtime` correction slewed at 5 000 ppm fills the bucket after about 1 100 s, and the slew goes on while
@@ -199,7 +199,7 @@ func aStepSettlesWhileTheClockIsSlewedAt5000PPM(settings: ClockGuardSettings) th
   #expect(node.node.state == .unconfirmed)
   node.pass(10, ppm: 500)
   #expect(node.node.state == .ok)
-  #expect(try node.events() == [.started, .steppedForward, .stateChanged, .stateChanged])
+  #expect(try node.events() == [.started, .steppedForward, .stateChanged, .stepAdopted, .stateChanged])
 }
 
 // MARK: - Which way it moved
@@ -223,7 +223,7 @@ func aStepSettlesWhileTheClockIsSlewedAt5000PPM(settings: ClockGuardSettings) th
   #expect(node.node.state == .ok)
   #expect(node.elapsed == restartedAt + 120)
   #expect(abs(node.lead - 14) < 0.001)
-  #expect(try node.events() == [.started, .steppedForward, .stateChanged, .stateChanged])
+  #expect(try node.events() == [.started, .steppedForward, .stateChanged, .stepAdopted, .stateChanged])
 }
 
 /// A step back of the limit while a step settles starts the settle's time again, silently, but not where the clock

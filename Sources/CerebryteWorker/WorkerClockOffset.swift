@@ -62,7 +62,9 @@ extension ClockEvent {
     case .stateChanged:
       ((from == .ok && (to == .holding || to == .behind)) || (from == .holding && to == .behind))
         && (seconds ?? 0) >= 2
-    case .started, .startUnconfirmed, .restored, .stepVetoed, .resetApplied, .quarantineCompleted: false
+    case .started, .startUnconfirmed, .restored, .stepVetoed, .stepAdopted, .resetApplied,
+      .quarantineCompleted:
+      false
     }
   }
 }
