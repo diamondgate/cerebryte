@@ -420,10 +420,11 @@ private final class SetOnATerminal {
     var mask = sigset_t()
     sigemptyset(&mask)
     posix_spawnattr_setsigmask(&attributes, &mask)
-    let arguments = [path, "credential", "set", "--state-dir", directory.path].map { strdup($0) }
+    let words = [path, "credential", "set", "--state-dir", directory.path]
+    let arguments: [UnsafeMutablePointer<CChar>?] = words.map { strdup($0) } + [nil]
     defer { arguments.forEach { free($0) } }
     var process: pid_t = 0
-    let spawned = posix_spawn(&process, path, &actions, &attributes, arguments + [nil], environ)
+    let spawned = posix_spawn(&process, path, &actions, &attributes, arguments, environ)
     guard spawned == 0 else { throw POSIXError(POSIXErrorCode(rawValue: spawned) ?? .EINVAL) }
     self.process = process
   }
