@@ -295,7 +295,7 @@ func aRoutesFileItCannotTakeRefusesTheRun(body: String?, reason: String) async t
 
 /// A terminal and the end a program reads and writes, opened in this process: what is written to `controller` is
 /// what was typed, and what is read from it is what the terminal shows.
-private final class Terminal {
+private final class Terminal: Sendable {
   let controller: Int32
   let device: Int32
 
@@ -335,18 +335,52 @@ private final class Terminal {
   }
 }
 
+/// `credential set`'s read of a line from a terminal, on a task of its own, whose result is waited for a while and
+/// no longer: a read still waiting then is let go, by reading what the terminal shows and typing a line for it, so a
+/// test of a read that waits fails rather than holding the run.
+private final class TerminalRead: Sendable {
+  /// The read's result once it ends: the line, or nil for none.
+  private final class Result: Sendable {
+    let value = Mutex<String??>(nil)
+  }
+
+  private let result = Result()
+  private let task: Task<Void, Never>
+
+  init(_ terminal: Terminal) {
+    let device = terminal.device
+    let result = result
+    task = Task.detached {
+      let value = SetCredential.readLine(from: device, promptingOn: device)?.headerValue
+      result.value.withLock { $0 = .some(value) }
+    }
+  }
+
+  /// The line read, nil for none, within 10 seconds; nil when the read was still waiting then.
+  func value(_ terminal: Terminal) async throws -> String?? {
+    let end = Date().addingTimeInterval(10)
+    while result.value.withLock({ $0 }) == nil, Date() < end { try await Task.sleep(for: .milliseconds(10)) }
+    let value = result.value.withLock { $0 }
+    while result.value.withLock({ $0 }) == nil {
+      _ = terminal.shown(within: 0.1)
+      terminal.type(Array("\n".utf8))
+    }
+    await task.value
+    return value
+  }
+}
+
 /// On a terminal, `credential set` prompts, reads the line with echo off, and gives the terminal back as it was: the
 /// value typed is never shown.
 @Test(.timeLimit(.minutes(1))) func aCredentialTypedAtATerminalIsNotShown() async throws {
   let terminal = try Terminal()
   #expect(terminal.echoes)
-  let device = terminal.device
-  let reading = Task.detached { SetCredential.readLine(from: device, promptingOn: device)?.headerValue }
+  let reading = TerminalRead(terminal)
   let prompt = terminal.shown(within: 10, until: "Credential: ")
   #expect(prompt.contains("Credential: "))
   #expect(!terminal.echoes)
   terminal.type(Array("test-credential-not-real\n".utf8))
-  #expect(await reading.value == "test-credential-not-real")
+  #expect(try await reading.value(terminal) == .some("test-credential-not-real"))
   let after = terminal.shown(within: 0.3)
   #expect(!(prompt + after).contains("test-credential"), "\(prompt + after)")
   #expect(terminal.echoes)
@@ -356,28 +390,14 @@ private final class Terminal {
 /// by its stop key, or one nobody reads, does not hold the command, with echo off, until it is.
 @Test(.timeLimit(.minutes(1))) func theTerminalIsGivenBackWithoutWaitingForItToBeRead() async throws {
   let terminal = try Terminal()
-  let device = terminal.device
-  let read = Mutex<String??>(nil)
-  let reading = Task.detached {
-    let value = SetCredential.readLine(from: device, promptingOn: device)?.headerValue
-    read.withLock { $0 = .some(value) }
-  }
+  let reading = TerminalRead(terminal)
   // The prompt is left unread on the terminal while the line is typed and read, once echo is off and what was
   // typed before is let go.
   let quiet = Date().addingTimeInterval(10)
   while terminal.echoes, Date() < quiet { try await Task.sleep(for: .milliseconds(5)) }
   try await Task.sleep(for: .milliseconds(100))
   terminal.type(Array("test-credential-not-real\n".utf8))
-  let end = Date().addingTimeInterval(10)
-  while read.withLock({ $0 }) == nil, Date() < end { try await Task.sleep(for: .milliseconds(10)) }
-  #expect(read.withLock { $0 } == .some("test-credential-not-real"), "the read waited for the terminal")
-  // Whatever happened, the reader is let go before the test ends: what the terminal shows is read, and a line
-  // typed for a read still waiting.
-  while read.withLock({ $0 }) == nil {
-    _ = terminal.shown(within: 0.1)
-    terminal.type(Array("\n".utf8))
-  }
-  await reading.value
+  #expect(try await reading.value(terminal) == .some("test-credential-not-real"), "the read waited")
   #expect(terminal.echoes)
 }
 
@@ -386,11 +406,10 @@ private final class Terminal {
 @Test(.timeLimit(.minutes(1)), arguments: [UInt8(0x03), 0x1C, 0x1A, 0x04])
 func aStoppingKeyEndsTheReadWithNothing(key: UInt8) async throws {
   let terminal = try Terminal()
-  let device = terminal.device
-  let reading = Task.detached { SetCredential.readLine(from: device, promptingOn: device) == nil }
+  let reading = TerminalRead(terminal)
   _ = terminal.shown(within: 10, until: "Credential: ")
   terminal.type(Array("test-cred".utf8) + [key])
-  #expect(await reading.value)
+  #expect(try await reading.value(terminal) == .some(nil))
   #expect(terminal.echoes)
   #expect(!terminal.shown(within: 0.3).contains("test-cred"))
 }
@@ -399,12 +418,11 @@ func aStoppingKeyEndsTheReadWithNothing(key: UInt8) async throws {
 /// carriage return ends the line.
 @Test(.timeLimit(.minutes(1))) func theEraseAndKillKeysEditTheLine() async throws {
   let terminal = try Terminal()
-  let device = terminal.device
-  let reading = Task.detached { SetCredential.readLine(from: device, promptingOn: device)?.headerValue }
+  let reading = TerminalRead(terminal)
   _ = terminal.shown(within: 10, until: "Credential: ")
   terminal.type(Array("wrong".utf8) + [0x15] + Array("test-credential-not-reax".utf8) + [0x7F, 0x08])
   terminal.type(Array("al\r".utf8))
-  #expect(await reading.value == "test-credential-not-real")
+  #expect(try await reading.value(terminal) == .some("test-credential-not-real"))
   #expect(terminal.echoes)
 }
 
