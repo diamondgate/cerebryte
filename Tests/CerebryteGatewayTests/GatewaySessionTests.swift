@@ -70,6 +70,44 @@ func aPeerWithoutTheGrantIsRefusedTheListing(peer: String) async throws {
   #expect(try await phone.listing() == .failure(ListingRefusal(403, "binding_expired")))
 }
 
+/// A listing keeps the routes file's order around the routes it leaves out: `claude-*` lists the first route and the
+/// last, not the one between.
+@Test(.timeLimit(.minutes(1))) func aListingKeepsTheFilesOrderAroundTheRoutesLeftOut() async throws {
+  let scene = try GatewayScene()
+  let claude = try scene.fleet.successor(of: scene.roster) { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.phone {
+      document.identities[index].bindings.removeAll { $0.role == "model-user" }
+      document.identities[index].bindings.append(GatewayScene.binding("model-user", routes: ["claude-*"]))
+    }
+  }
+  let chain = [scene.fleet.roster, scene.roster, claude]
+  let gateway = try scene.gateway(on: try scene.enrolled(chain: chain))
+  let phone = try scene.device(Fleet.phone, chain: chain, carrier: InProcessGatewayCarrier(gateway.sessions))
+  #expect(try await phone.listing() == .success(["claude-opus", "claude-haiku"]))
+}
+
+/// A device whose only `model.invoke` grant carries `condition: device` is refused 403 `presence_required`: a session
+/// carries no presence, so it holds no live grant whose condition a session meets. Decided once.
+@Test(.timeLimit(.minutes(1))) func aGrantThatNeedsPresenceIsRefusedForIt() async throws {
+  let scene = try GatewayScene()
+  let present = try scene.fleet.successor(of: scene.roster) { document in
+    document.roles.append(
+      RosterRole(
+        name: "model-user-present", builtin: false,
+        grants: [Grant(permission: "model.invoke", scope: GrantScope(), condition: .device)]))
+    for index in document.identities.indices where document.identities[index].id == Fleet.phone {
+      document.identities[index].bindings.removeAll { $0.role == "model-user" }
+      document.identities[index].bindings.append(GatewayScene.binding("model-user-present"))
+    }
+  }
+  let chain = [scene.fleet.roster, scene.roster, present]
+  let gateway = try scene.gateway(on: try scene.enrolled(chain: chain))
+  let phone = try scene.device(Fleet.phone, chain: chain, carrier: InProcessGatewayCarrier(gateway.sessions))
+  #expect(try await phone.listing() == .failure(ListingRefusal(403, "presence_required")))
+  #expect(
+    gateway.metrics.series(MetricCatalog.authzDecisionsTotal) == [decision("denied", "presence_required"): 1])
+}
+
 /// A frame over the largest a frame may be is refused 413 `body_too_large`, as the coordinator refuses it, before
 /// anything of it is read; one of the largest size is read, and refused for what it holds.
 @Test(.timeLimit(.minutes(1))) func aFrameOverTheLargestIsRefusedForItsSize() async throws {

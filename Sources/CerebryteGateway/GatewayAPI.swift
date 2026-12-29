@@ -13,7 +13,8 @@ struct GatewayAPI: APIProtocol {
 
   /// The routes the peer's `model.invoke` grants cover, in the routes file's order, each evaluated with its name as
   /// the request's route. 403 with the evaluator's reason, `permission_not_granted` for no binding at all, when the
-  /// peer holds no live grant of it whatever the route: checked once, with no route. An empty list when it holds
+  /// peer holds no live grant of it whose condition a session meets, whatever the route: checked once, with no route
+  /// and no evidence, so a grant that needs presence is `presence_required`. An empty list when it holds
   /// one that covers none of the routes. 503 `roster_stale` past the roster's bound. Each decision that settles the
   /// answer is counted: a refusal, and each route's.
   func listModelRoutes(

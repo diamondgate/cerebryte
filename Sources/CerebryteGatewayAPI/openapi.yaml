@@ -49,8 +49,11 @@ paths:
         `model.invoke` grant covers, evaluated with the route as the
         request's `model_routes` attribute (docs/spec/grants.md). An empty
         list when the peer holds `model.invoke` but covers none of them.
-        403 with the grant's reason, `permission_not_granted` among them,
-        when the peer holds no live `model.invoke` grant at all; 503
+        403 with the evaluator's reason, `permission_not_granted`,
+        `binding_expired` or `presence_required` among them, when the peer
+        holds no live `model.invoke` grant whose condition a session meets:
+        a session carries no presence, so a peer whose only such grant has
+        `condition: device` is refused `presence_required`; 503
         `roster_stale` while the gateway's roster is past its freshness
         bound. It takes no query and no body.
       x-cerebryte-authz:
