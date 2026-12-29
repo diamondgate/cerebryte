@@ -39,7 +39,8 @@ import Testing
   }
   #expect(gateway.roster.held.head.rosterVersion == 3)
   #expect(gateway.metrics.series(MetricCatalog.handshakesTotal)[["result": "opened"]] == nil)
-  #expect(gateway.metrics.series(MetricCatalog.handshakesTotal)[["result": "refused"]] == 1)
+  // Its session ended pending with every other, so the table counts it unfinished, once.
+  #expect(gateway.metrics.series(MetricCatalog.handshakesTotal) == [["result": "unfinished"]: 1])
   // The gateway's line, not the device's own, which names its service: logged as one refused after its
   // signatures, every time, so with no count of lines suppressed.
   let refusals = scene.log.entries("session_refused").filter { $0.metadata["service"] == nil }

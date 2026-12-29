@@ -65,8 +65,9 @@ final class GatewaySessions: Sendable {
   }
 
   /// Checks `hello`, which arrived on `origin`, and answers the accept; the session is `origin`'s. Every hello is
-  /// counted in `handshakes_total` once: one the gateway refuses, before the table takes it or just after, as
-  /// refused here; any other by the table, refused, or opened at its finish.
+  /// counted in `handshakes_total` once: one the gateway refuses before the table takes it, as refused here; any
+  /// other by the table, refused, opened at its finish, or unfinished, as one the gateway refuses just after the
+  /// table took it is, its session ending with every other.
   func open(_ hello: Data, from origin: RequestOrigin) throws(GatewayProblem) -> Data {
     if let reason = clock.refusalReason {
       store.refused(reason, afterSignature: false)
@@ -94,7 +95,7 @@ final class GatewaySessions: Sendable {
     return accept
   }
 
-  /// Logs `session_refused` for `hello`, every time, and counts a refused handshake.
+  /// Logs `session_refused` for `hello`, every time. The table counts it, as its session ended unfinished.
   private func refusedAfterSignatures(_ hello: Data) {
     let peer: String? =
       if let object = try? SignedObject(parsing: hello), case .rosterKey(let id) = object.header.signer {
@@ -103,7 +104,6 @@ final class GatewaySessions: Sendable {
         nil
       }
     store.refused(GatewayProblem.sessionUnavailable.reason, peer: peer, afterSignature: true)
-    countRefusedHandshake()
   }
 
   /// Counts a hello the gateway refused itself, which the table counts nothing for.

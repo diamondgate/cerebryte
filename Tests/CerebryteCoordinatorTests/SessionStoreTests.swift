@@ -971,6 +971,34 @@ extension CapturedLog {
   }
 }
 
+/// Every hello the table takes is counted once: opened at its finish, refused for a finish that fails, or unfinished
+/// when its session ends pending, at its finish past its wait, in a sweep, or as every session closes.
+@Test(.timeLimit(.minutes(1))) func everyHelloTheTableTakesIsCountedOnce() throws {
+  let scene = try SessionScene()
+  var settings = SessionSettings()
+  settings.pendingSeconds = 5
+  let sessions = store(scene, settings, log: CapturedLog())
+  func take(as id: String) throws -> Data {
+    let handshake = try scene.initiator(as: id)
+    return try handshake.accept(try sessions.open(handshake.hello, as: scene.identity, from: .direct)).1
+  }
+  _ = try sessions.receive(try take(as: Fleet.laptop), from: .direct)
+  var forged = try take(as: Fleet.agent)
+  forged[forged.count - 1] ^= 0x01
+  #expect(throws: SessionRefusal.self) { try sessions.receive(forged, from: .direct) }
+  let late = try take(as: Fleet.agent)
+  _ = try take(as: Fleet.phone)
+  scene.clock.advance(by: 6)
+  #expect(throws: SessionRefusal.unknown) { try sessions.receive(late, from: .direct) }
+  sessions.sweep()
+  _ = try take(as: Fleet.phone)
+  sessions.closeAll(.shutdown)
+  #expect(
+    sessions.metrics.series(MetricCatalog.handshakesTotal) == [
+      ["result": "opened"]: 1, ["result": "refused"]: 1, ["result": "unfinished"]: 3,
+    ])
+}
+
 @Test(.timeLimit(.minutes(1))) func handshakesAndRejectsAreCounted() throws {
   let scene = try SessionScene()
   let log = CapturedLog()

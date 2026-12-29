@@ -263,9 +263,12 @@ package final class SessionStore: Sendable {
     let since: Int64
     /// The request the session had in flight as it ended.
     let inFlight: Withdrawal?
+    /// Whether it ended pending, before a finish opened it.
+    let wasPending: Bool
 
     init(_ id: SessionID, _ pending: Pending, _ reason: SessionCloseReason) {
       self.id = id
+      wasPending = true
       peer = pending.peer.id
       self.reason = reason
       framesIn = 0
@@ -282,6 +285,7 @@ package final class SessionStore: Sendable {
       framesOut = open.framesOut + (closeSent ? 1 : 0)
       since = open.openedAt
       inFlight = open.inFlight
+      wasPending = false
     }
   }
 
@@ -883,12 +887,15 @@ package final class SessionStore: Sendable {
     state.withLock { metrics.set(MetricCatalog.sessionsActive, to: Double($0.open.count)) }
   }
 
-  /// Logs each session ended, withdrawing first the request it had in flight: every end of a session comes here.
+  /// Logs each session ended, withdrawing first the request it had in flight: every end of a session comes here. One
+  /// that ended pending is counted `unfinished`, so every hello the table takes is counted once: opened at its finish,
+  /// refused for a finish that fails, or unfinished.
   private func log(_ ended: [Ended]) {
     for session in ended { session.inFlight?.withdraw() }
     if !ended.isEmpty { publishActive() }
     let now = self.now
     for session in ended {
+      if session.wasPending { countHandshake(.unfinished) }
       logger.info(
         "session_closed",
         metadata: [
