@@ -178,37 +178,112 @@ struct SetCredential: ParsableCommand {
     commandName: "set",
     abstract: "Read the credential from standard input and seal it in place of any there.",
     discussion: """
-      Reads one line, without echoing it on a terminal; a credential is never an argument, since other users' \
-      process listings show those. It is 1 to 4096 bytes of printable ASCII, with no space. Start the gateway \
-      again for it to take effect.
+      Reads one line from standard input; on a terminal it prompts for it and the line is not echoed: the erase \
+      and kill keys edit it, and the interrupt key ends it with nothing set. A credential is never an argument, \
+      since other users' process listings show those. It is 1 to 4096 bytes of printable ASCII, with no space. \
+      The gateway must have made its key first: start `cerebryte-gateway run` on the state directory once. Start \
+      the gateway again for the credential to take effect.
       """)
 
   @OptionGroup var state: StateDirectoryOption
 
   func run() throws {
-    try run(reading: Self.readStandardInput)
+    try run(reading: { Self.readLine(from: STDIN_FILENO, promptingOn: STDERR_FILENO) })
   }
 
+  /// Turns core dumps off, so no dump of this process holds the value, and checks the key the value is sealed to,
+  /// before the value is read.
   func run(reading: () -> ModelCredential?) throws {
+    try GatewayStartup.disableCoreDumps()
+    _ = try CredentialFiles.recipient(in: state.stateDir)
     guard let credential = reading() else {
       throw ValidationError(
-        "the credential is refused: it must be one line of 1 to 4096 bytes of printable ASCII, with no space."
-      )
+        "no credential is set: give one line of 1 to 4096 bytes of printable ASCII, with no space.")
     }
     defer { credential.clear() }
     try CredentialFiles.write(credential, in: state.stateDir)
   }
 
-  /// One line from standard input, without echo when it is a terminal, read into a buffer cleared before it is let
-  /// go: nil for a line that is not a credential, or none. One byte longer than a credential may be, so that a
-  /// longer one is refused rather than cut short.
-  static func readStandardInput() -> ModelCredential? {
-    var buffer = [CChar](repeating: 0, count: ModelCredential.maximumCount + 2)
-    defer { buffer.withUnsafeMutableBytes { _ = memset_s($0.baseAddress, $0.count, 0, $0.count) } }
-    let prompt = isatty(STDIN_FILENO) == 1 ? "Credential: " : ""
-    guard readpassphrase(prompt, &buffer, buffer.count, RPP_STDIN) != nil else { return nil }
-    let count = strlen(buffer)
+  /// One line from `input`, read into a buffer cleared before it is let go: nil for a line that is not a
+  /// credential, or none. One byte longer than a credential may be, so that a longer one is refused rather than cut
+  /// short. When `input` is a terminal, `prompt` is written to `output` and the line is read a byte at a time with
+  /// echo off and the terminal's own line handling off: the erase key takes back a byte and the kill key the line,
+  /// and the interrupt, quit, suspend and end-of-file keys are read as bytes that end the read with nothing, so no
+  /// signal stops the command with the terminal left quiet, and it is always given back as it was.
+  static func readLine(from input: Int32, promptingOn output: Int32, prompt: String = "Credential: ")
+    -> ModelCredential?
+  {
+    var buffer = [UInt8](repeating: 0, count: ModelCredential.maximumCount + 1)
+    var byte: UInt8 = 0
+    defer {
+      byte = 0
+      buffer.withUnsafeMutableBytes { _ = memset_s($0.baseAddress, $0.count, 0, $0.count) }
+    }
+    var saved = termios()
+    let terminal = isatty(input) == 1 && tcgetattr(input, &saved) == 0
+    var keys = TerminalKeys()
+    if terminal {
+      var quiet = saved
+      quiet.c_lflag &= ~tcflag_t(ECHO | ECHONL | ICANON | ISIG | IEXTEN)
+      withUnsafeMutableBytes(of: &quiet.c_cc) {
+        $0[Int(VMIN)] = 1
+        $0[Int(VTIME)] = 0
+      }
+      guard tcsetattr(input, TCSAFLUSH, &quiet) == 0 else { return nil }
+      keys = TerminalKeys(saved)
+      _ = prompt.utf8CString.withUnsafeBytes { write(output, $0.baseAddress, $0.count - 1) }
+    }
+    defer {
+      if terminal {
+        _ = tcsetattr(input, TCSAFLUSH, &saved)
+        _ = write(output, "\n", 1)
+      }
+    }
+    var count = 0
+    while true {
+      let read = Darwin.read(input, &byte, 1)
+      if read < 0, errno == EINTR { continue }
+      guard read == 1 else { break }
+      if byte == UInt8(ascii: "\n") || (terminal && byte == UInt8(ascii: "\r")) { break }
+      if keys.ending.contains(byte) { return nil }
+      if keys.erase.contains(byte) {
+        if count > 0 {
+          count -= 1
+          buffer[count] = 0
+        }
+      } else if keys.kill == byte {
+        buffer.withUnsafeMutableBytes { _ = memset_s($0.baseAddress, $0.count, 0, $0.count) }
+        count = 0
+      } else if count < buffer.count {
+        buffer[count] = byte
+        count += 1
+      }
+    }
     return buffer.withUnsafeBytes { ModelCredential(UnsafeRawBufferPointer(rebasing: $0[..<count])) }
+  }
+}
+
+/// The keys a terminal's settings name for editing a line and for stopping, which
+/// ``SetCredential/readLine(from:promptingOn:prompt:)`` handles itself while the terminal's own handling is off.
+/// None for input that is no terminal.
+private struct TerminalKeys {
+  var erase: Set<UInt8> = []
+  var kill: UInt8?
+  var ending: Set<UInt8> = []
+
+  init() {}
+
+  /// The value of a key that is off: `_POSIX_VDISABLE` in `<sys/unistd.h>`, a macro Swift does not import.
+  private static let disabled: UInt8 = 0xFF
+
+  init(_ settings: termios) {
+    func key(_ index: Int32) -> UInt8? {
+      let value = withUnsafeBytes(of: settings.c_cc) { $0[Int(index)] }
+      return value == Self.disabled ? nil : value
+    }
+    erase = Set([key(VERASE), 0x7F, 0x08].compactMap { $0 })
+    kill = key(VKILL)
+    ending = Set([key(VINTR), key(VQUIT), key(VSUSP), key(VEOF)].compactMap { $0 })
   }
 }
 

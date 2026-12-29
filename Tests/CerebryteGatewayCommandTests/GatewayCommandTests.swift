@@ -271,8 +271,12 @@ func aRoutesFileItCannotTakeRefusesTheRun(body: String?, reason: String) async t
   #expect(command is SetCredential)
   let directory = try TemporaryDirectory()
   let set = try SetCredential.parse(["--state-dir", directory.path])
+  // The key is checked before the value is read: no value is asked for that could not be sealed.
   #expect(throws: CredentialFileError.noKey) {
-    try set.run { ModelCredential(Data("test-credential-not-real".utf8)) }
+    try set.run {
+      Issue.record("the value was read with no key to seal it to")
+      return nil
+    }
   }
   try CredentialKeyFile.write(
     blob: Data(repeating: 0x5A, count: 300), publicKey: P256.KeyAgreement.PrivateKey().publicKey,
@@ -287,4 +291,111 @@ func aRoutesFileItCannotTakeRefusesTheRun(body: String?, reason: String) async t
   #expect(try directory.mode(of: CredentialFiles.sealedPath(in: directory.path)) == 0o600)
   try RemoveCredential.parse(["--state-dir", directory.path]).run()
   #expect(try contents(ofDirectory: directory.path).isEmpty)
+}
+
+/// A terminal and the end a program reads and writes, opened in this process: what is written to `controller` is
+/// what was typed, and what is read from it is what the terminal shows.
+private final class Terminal {
+  let controller: Int32
+  let device: Int32
+
+  init() throws {
+    var controller: Int32 = -1
+    var device: Int32 = -1
+    guard openpty(&controller, &device, nil, nil, nil) == 0 else { throw POSIXError(.ENXIO) }
+    (self.controller, self.device) = (controller, device)
+  }
+
+  deinit {
+    close(controller)
+    close(device)
+  }
+
+  /// Everything the terminal shows within `seconds`, until `stop` is seen in it.
+  func shown(within seconds: Double, until stop: String? = nil) -> String {
+    var shown = [UInt8]()
+    let end = Date().addingTimeInterval(seconds)
+    var buffer = [UInt8](repeating: 0, count: 256)
+    while Date() < end {
+      var wait = pollfd(fd: controller, events: Int16(POLLIN), revents: 0)
+      guard poll(&wait, 1, 20) > 0 else { continue }
+      let count = read(controller, &buffer, buffer.count)
+      guard count > 0 else { break }
+      shown += buffer[0..<count]
+      if let stop, String(decoding: shown, as: UTF8.self).contains(stop) { break }
+    }
+    return String(decoding: shown, as: UTF8.self)
+  }
+
+  func type(_ text: [UInt8]) { _ = text.withUnsafeBytes { write(controller, $0.baseAddress, $0.count) } }
+
+  var echoes: Bool {
+    var settings = termios()
+    return tcgetattr(device, &settings) == 0 && settings.c_lflag & tcflag_t(ECHO) != 0
+  }
+}
+
+/// On a terminal, `credential set` prompts, reads the line with echo off, and gives the terminal back as it was: the
+/// value typed is never shown.
+@Test(.timeLimit(.minutes(1))) func aCredentialTypedAtATerminalIsNotShown() async throws {
+  let terminal = try Terminal()
+  #expect(terminal.echoes)
+  let device = terminal.device
+  let reading = Task.detached { SetCredential.readLine(from: device, promptingOn: device)?.headerValue }
+  let prompt = terminal.shown(within: 10, until: "Credential: ")
+  #expect(prompt.contains("Credential: "))
+  #expect(!terminal.echoes)
+  terminal.type(Array("test-credential-not-real\n".utf8))
+  #expect(await reading.value == "test-credential-not-real")
+  let after = terminal.shown(within: 0.3)
+  #expect(!(prompt + after).contains("test-credential"), "\(prompt + after)")
+  #expect(terminal.echoes)
+}
+
+/// The interrupt, quit, suspend and end-of-file keys end the read with nothing at once, mid-line, and the terminal
+/// is given back as it was.
+@Test(.timeLimit(.minutes(1)), arguments: [UInt8(0x03), 0x1C, 0x1A, 0x04])
+func aStoppingKeyEndsTheReadWithNothing(key: UInt8) async throws {
+  let terminal = try Terminal()
+  let device = terminal.device
+  let reading = Task.detached { SetCredential.readLine(from: device, promptingOn: device) == nil }
+  _ = terminal.shown(within: 10, until: "Credential: ")
+  terminal.type(Array("test-cred".utf8) + [key])
+  #expect(await reading.value)
+  #expect(terminal.echoes)
+  #expect(!terminal.shown(within: 0.3).contains("test-cred"))
+}
+
+/// The erase key takes back a byte and the kill key the whole line, as the terminal's own line handling would; a
+/// carriage return ends the line.
+@Test(.timeLimit(.minutes(1))) func theEraseAndKillKeysEditTheLine() async throws {
+  let terminal = try Terminal()
+  let device = terminal.device
+  let reading = Task.detached { SetCredential.readLine(from: device, promptingOn: device)?.headerValue }
+  _ = terminal.shown(within: 10, until: "Credential: ")
+  terminal.type(Array("wrong".utf8) + [0x15] + Array("test-credential-not-reax".utf8) + [0x7F, 0x08])
+  terminal.type(Array("al\r".utf8))
+  #expect(await reading.value == "test-credential-not-real")
+  #expect(terminal.echoes)
+}
+
+/// Input that is no terminal is read as it comes, with no prompt; a line longer than a credential is refused.
+@Test(.timeLimit(.minutes(1))) func aLineFromAPipeIsReadWithNoPrompt() throws {
+  for (line, expected) in [
+    ("test-credential-not-real\nmore", "test-credential-not-real"),
+    ("test-credential-not-real", "test-credential-not-real"),
+    (String(repeating: "a", count: 4097) + "\n", nil), ("a b\n", nil), ("\n", nil),
+  ] {
+    var ends: [Int32] = [-1, -1]
+    #expect(pipe(&ends) == 0)
+    let output = Pipe()
+    let bytes = Array(line.utf8)
+    _ = bytes.withUnsafeBytes { write(ends[1], $0.baseAddress, $0.count) }
+    close(ends[1])
+    let read = SetCredential.readLine(from: ends[0], promptingOn: output.fileHandleForWriting.fileDescriptor)
+    close(ends[0])
+    try output.fileHandleForWriting.close()
+    #expect(read?.headerValue == expected)
+    #expect(try output.fileHandleForReading.readToEnd() == nil)
+  }
 }
