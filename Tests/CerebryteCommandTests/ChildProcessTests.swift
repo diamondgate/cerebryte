@@ -82,9 +82,12 @@ import Testing
   let sleeping = "/bin/echo $$ > '\(noted)'; /bin/sleep 30 >/dev/null 2>&1; /bin/echo done > '\(finished)'"
   defer { killLeftover(pidFile: noted) }
 
-  // Long enough that the child has noted its pid before it is killed, even on a loaded machine.
   await #expect(throws: ChildProcessFailure.timedOut) {
-    try await ChildProcess.run("/bin/sh", ["-c", sleeping], environment: [:], timeout: .seconds(2))
+    try await ChildProcess.run(
+      "/bin/sh", ["-c", sleeping], environment: [:], timeout: .seconds(2),
+      reading: heldUntil {
+        (try? String(contentsOfFile: noted, encoding: .utf8)).flatMap { pid_t($0.dropLast()) } != nil
+      })
   }
 
   let pid = try #require(
@@ -97,10 +100,9 @@ import Testing
   let tree = try ForkingChild()
   defer { tree.killLeftovers() }
 
-  // Long enough that the whole tree has started before it is killed, even on a loaded machine: it starts within
-  // 64 ms here while three test shards run beside it.
   await #expect(throws: ChildProcessFailure.timedOut) {
-    try await ChildProcess.run("/bin/sh", tree.arguments, environment: [:], timeout: .seconds(5))
+    try await ChildProcess.run(
+      "/bin/sh", tree.arguments, environment: [:], timeout: .seconds(5), reading: heldUntil(tree.hasStarted))
   }
 
   let pids = try #require(tree.pids)
@@ -175,9 +177,9 @@ import Testing
   let tree = try ForkingChild(leavingTheSleeper: true, sleeperInAGroupOfItsOwn: true)
   defer { tree.killLeftovers() }
 
-  // Long enough that the sleeper is left before the timeout, even on a loaded machine.
   await #expect(throws: ChildProcessFailure.timedOut) {
-    try await ChildProcess.run("/bin/sh", tree.arguments, environment: [:], timeout: .seconds(5))
+    try await ChildProcess.run(
+      "/bin/sh", tree.arguments, environment: [:], timeout: .seconds(5), reading: heldUntil(tree.hasStarted))
   }
 
   let pids = try await tree.started(within: .seconds(45))
@@ -375,7 +377,9 @@ import Testing
   let child = "/bin/echo $$ > '\(noted)'; /usr/bin/printf fake-token; exec /bin/sleep 120"
 
   await #expect(throws: ChildProcessFailure.timedOut) {
-    try await ChildProcess.run("/bin/sh", ["-c", child], environment: [:], timeout: .seconds(2))
+    try await ChildProcess.run(
+      "/bin/sh", ["-c", child], environment: [:], timeout: .seconds(2),
+      reading: heldUntil { pid(notedIn: noted).map { isRunning($0, as: "/bin/sleep") } ?? false })
   }
 
   let printing = try #require(pid(notedIn: noted))
@@ -2592,6 +2596,18 @@ private func pid(notedIn path: String) -> pid_t? {
   (try? String(contentsOfFile: path, encoding: .utf8)).flatMap { pid_t($0.dropLast()) }
 }
 
+/// A reading that holds a run's first look at whether its child has exited until `ready`, polled for at most 45 s.
+/// A run's timeout ends it only after that look, so it never comes before the child has started what a test is
+/// about: its clock starts before the spawn, and a busy Mac can take longer than the timeout to run the child at all.
+private func heldUntil(_ ready: @escaping @Sendable () -> Bool) -> ChildReading {
+  let first = Atomic(true)
+  return ChildReading(exitGrace: ChildReading.standard.exitGrace) { _ in
+    guard first.exchange(false, ordering: .relaxed) else { return }
+    let deadline = ContinuousClock.now + .seconds(45)
+    while !ready(), ContinuousClock.now < deadline { usleep(10_000) }
+  }
+}
+
 /// Kills the child whose pid `pidFile` holds if a test left it running, whatever became of the test.
 func killLeftover(pidFile: String) {
   if let pid = (try? String(contentsOfFile: pidFile, encoding: .utf8)).flatMap({ pid_t($0.dropLast()) }),
@@ -2704,6 +2720,7 @@ private func programPath(of pid: pid_t) -> String? {
 private final class ForkingChild {
   let directory: TemporaryDirectory
   let arguments: [String]
+  private let leavingTheSleeper: Bool
   private let sleeperInAGroupOfItsOwn: Bool
 
   init(
@@ -2711,6 +2728,7 @@ private final class ForkingChild {
     thenPrinting output: String? = nil
   ) throws {
     directory = try TemporaryDirectory()
+    self.leavingTheSleeper = leavingTheSleeper
     self.sleeperInAGroupOfItsOwn = sleeperInAGroupOfItsOwn
     let grandchild = directory.file("grandchild.sh")
     let ownGroup =
@@ -2736,6 +2754,20 @@ private final class ForkingChild {
   }
 
   var finished: String { directory.file("finished") }
+
+  /// Whether all three have noted their pids and the sleeper runs `/bin/sleep`, in a group of its own if it is to be,
+  /// with the grandchild exited if it is to leave the sleeper: a look a run's reading can take on its own thread.
+  var hasStarted: @Sendable () -> Bool {
+    let files = ["child", "grandchild", "sleeper"].map { directory.file($0) }
+    let (leaving, ownGroup) = (leavingTheSleeper, sleeperInAGroupOfItsOwn)
+    return {
+      let pids = files.compactMap {
+        (try? String(contentsOfFile: $0, encoding: .utf8)).flatMap { pid_t($0.dropLast()) }
+      }
+      guard pids.count == 3, isRunning(pids[2], as: "/bin/sleep") else { return false }
+      return (!ownGroup || getpgid(pids[2]) == pids[2]) && (!leaving || !ChildProcess.hasNotExited(pids[1]))
+    }
+  }
 
   /// The three pids, once all are noted.
   var pids: (child: pid_t, grandchild: pid_t, sleeper: pid_t)? {
