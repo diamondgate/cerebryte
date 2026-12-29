@@ -593,7 +593,7 @@ A start refuses to run, logging `gateway_start_refused` with its `reason`, one o
 | `unlisted_operation` | An operation was registered that the gateway's table does not list: a defect of the build |
 | `reserved_id`, `not_in_roster`, `not_active`, `key_rotated`, `node_model_serve_not_held`, `node_route_held`, `node_jobs_run_held` | The stored roster does not let the gateway serve: its standing ([gateway.md](spec/gateway.md#the-gateway-node)) |
 
-A gateway stopped while it waits to enroll logs none: its next start resumes the enrollment. Enrollment refuses the same standings, and production trust, as `enrollment_failed` with the token as its `reason` ([Enrollment](#enrollment)). None of these reasons is ever answered to a request.
+A start refused for its standing judges the roster it stored, and reads no newer one, since the gateway reads the directory only once it serves: a gateway refused `node_model_serve_not_held`, say, is still refused once the roster grants `node.model.serve` again. To bring it back, enroll it again on a new state directory. A gateway stopped while it waits to enroll logs none: its next start resumes the enrollment. Enrollment refuses the same standings, and production trust, as `enrollment_failed` with the token as its `reason` ([Enrollment](#enrollment)). None of these reasons is ever answered to a request.
 
 ### Gateway settings
 
@@ -799,7 +799,7 @@ The coordinator keeps its metrics in one registry, made at start and shared by t
 | `node_heartbeats_credited_total` | `node`, `basis` | refused heartbeats each counted toward the node's liveness alone ([job-queue.md](spec/job-queue.md#node-liveness)), by what earned the credit: `mark`, refused `stale_heartbeat` with a signed `clock` showing the node set back, `holding` or `behind` a mark at or past its last heartbeat taken; or `session`, refused `expired` or `not_yet_valid` in a recent frame of the node's own session |
 | `node_heartbeat_credit_failures_total` | `node` | such heartbeats whose credit could not be recorded, as when the store fails; each still refused as it was |
 | `node_liveness_credited_nodes` | | nodes raised as `node_liveness_credited`: silent past `node_lost_after_seconds` since their last heartbeat taken, and not lost only because refused heartbeats were counted toward their liveness ([Nodes alive on credits](#nodes-alive-on-credits)); 0 from the start |
-| `authz_decisions_total` | `verifier`, `permission`, `result`, `reason` | every grant decision the coordinator made |
+| `authz_decisions_total` | `verifier`, `permission`, `result`, `reason` | every grant decision made, by the verifier that made it |
 | `relay_admission_rejections_total` | `source`, `reason` | relay admission records refused: `publish`, or `load` for the record held dropped at start ([relay.md](spec/relay.md#admission)) |
 | `relay_admission_kept_total` | none | relay admission records kept, each replacing the one held; a repeat counts nothing |
 | `relay_admission_age_seconds` | none | the time since the record held was issued, at each sweep; absent when none is held |
