@@ -158,25 +158,27 @@ struct GatewayScene {
   var clocks: NodeClocks { .following(clock, markWriteInterval: ClockGuard.workerMarkWriteInterval) }
 
   /// The enrolled gateway composed on `database`, as a start composes it.
-  func gateway(on database: Database, settings: GatewaySettings = GatewaySettings()) throws -> ComposedGateway
-  {
+  func gateway(
+    on database: Database, settings: GatewaySettings = GatewaySettings(),
+    interleaving: GatewaySessions.Interleaving = GatewaySessions.Interleaving()
+  ) throws -> ComposedGateway {
     let clockGuard = try clocks.clockGuard(on: database)
-    let metrics = MetricRegistry(role: .client, nodeID: nil, startedAt: 0)
+    let metrics = MetricRegistry(role: .gateway, nodeID: nil, startedAt: 0)
     let alerts = AlertSink(metrics: metrics, clock: clockGuard.clock, logger: log.logger)
     let clock = GatewayClock(clockGuard: clockGuard, alerts: alerts, metrics: metrics, logger: log.logger)
     let gateway = try Gateway(
       stateDirectory: directory.path, database: database, clock: clock, routes: Self.routes,
-      settings: settings,
-      metrics: metrics, alerts: alerts, logger: log.logger)
+      settings: settings, metrics: metrics, alerts: alerts, logger: log.logger, interleaving: interleaving)
     return ComposedGateway(gateway: gateway, metrics: metrics, database: database)
   }
 
   /// A device's session client with the gateway, as `id`, holding `chain`, by default versions 1 and 2, with a
-  /// checkpoint of its head issued now, over `carrier`.
+  /// checkpoint of its head issued now, over `carrier`, judging time by `clock`, by default the fleet's.
   func device(
     _ id: String, key: (any CompositeSigningKey)? = nil, chain: [VerifiedRoster]? = nil,
-    carrier: any SessionCarrier
+    carrier: any SessionCarrier, clock deviceClock: ManualClock? = nil
   ) throws -> DeviceSession {
+    let clock = deviceClock ?? clock
     let chain = chain ?? [fleet.roster, roster]
     let directory = try TemporaryDirectory()
     let database = try StateDatabase.open(GatewayDatabase.kind, in: directory.path, at: clock.unixSeconds)

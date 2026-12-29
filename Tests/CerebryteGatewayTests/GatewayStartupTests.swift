@@ -98,14 +98,10 @@ func aRosterThatDoesNotLetTheGatewayServeRefusesTheStart(
   #expect(scene.log.entries("roster_delivery_refused").count == 1)
 }
 
-/// The gateway runs until canceled: it starts, serves its table, and as it stops ends every session and writes its
-/// clock's mark.
-@Test(.timeLimit(.minutes(1))) func aGatewayRunsUntilCanceled() async throws {
-  let scene = try GatewayScene()
-  try scene.enrolled()
-  let coordinator = FakeCoordinator(
-    scene, chain: [scene.fleet.roster, scene.roster], checkpoint: try scene.fleet.checkpoint(of: scene.roster)
-  )
+/// The gateway run against `coordinator` until the test cancels it, and the gateway once it serves.
+private func running(_ scene: GatewayScene, against coordinator: FakeCoordinator) async throws -> (
+  gateway: Gateway, run: Task<Void, any Error>
+) {
   let served = Mutex<Gateway?>(nil)
   let routes = try GatewayScene.routes
   let (directory, clocks, logger) = (scene.directory.path, scene.clocks, scene.log.logger)
@@ -115,23 +111,47 @@ func aRosterThatDoesNotLetTheGatewayServeRefusesTheStart(
       settings: GatewaySettings(), clocks: clocks, logger: logger, sleeper: ContinuousClock(),
       serving: { gateway in served.withLock { $0 = gateway } })
   }
+  var gateway: Gateway?
+  for _ in 0..<500 where gateway == nil {
+    try await Task.sleep(for: .milliseconds(10))
+    gateway = served.withLock { $0.take() }
+  }
+  return (try #require(gateway), run)
+}
+
+/// The gateway runs until canceled: it starts, catches its roster up before it serves, serves its table with its
+/// registry as a gateway's, and as it stops ends every session and writes its clock's mark.
+@Test(.timeLimit(.minutes(1))) func aGatewayRunsUntilCanceled() async throws {
+  let scene = try GatewayScene()
+  try scene.enrolled()
+  let next = try scene.fleet.successor(of: scene.roster) { _ in }
+  let coordinator = FakeCoordinator(
+    scene, chain: [scene.fleet.roster, scene.roster, next], checkpoint: try scene.fleet.checkpoint(of: next))
+  let run: Task<Void, any Error>
   do {
-    var gateway: Gateway?
-    for _ in 0..<500 where gateway == nil {
-      try await Task.sleep(for: .milliseconds(10))
-      gateway = served.withLock { $0.take() }
-    }
+    let (gateway, started) = try await running(scene, against: coordinator)
+    run = started
+    #expect(gateway.roster.held.head.rosterVersion == 3)
+    #expect(coordinator.reads.inside == 1)
+    #expect(gateway.metrics.snapshot(collectedAt: 0).process.role == .gateway)
     let phone = try scene.device(
-      Fleet.phone, carrier: InProcessGatewayCarrier(try #require(gateway).sessions))
+      Fleet.phone, chain: [scene.fleet.roster, scene.roster, next],
+      carrier: InProcessGatewayCarrier(gateway.sessions))
     #expect(try await phone.listing() == .success(["claude-opus", "local-small"]))
   }
   run.cancel()
   try await run.value
   let started = try #require(scene.log.entries("gateway_started").first)
   #expect(started.metadata["node_id"]?.description == GatewayScene.gateway)
+  #expect(started.metadata["roster_version"]?.description == "3")
   #expect(started.metadata["routes"]?.description == "3")
+  #expect(scene.log.entries("roster_refresh_failed").isEmpty)
   #expect(scene.log.entries("gateway_stopped").count == 1)
-  #expect(scene.log.entries("session_closed").map { $0.metadata["reason"]?.description } == ["shutdown"])
+  // The table's lines, not the session client's with the coordinator, which carry the service.
+  #expect(
+    scene.log.entries("session_closed").filter { $0.metadata["service"] == nil }
+      .map { $0.metadata["reason"]?.description } == ["shutdown"])
+  let directory = scene.directory.path
   let database = try StateDatabase.open(GatewayDatabase.kind, in: directory, at: scene.clock.unixSeconds)
   let events = try database.withConnection { connection in
     try connection.row("SELECT count(*) FROM clock_events") { try $0.integer(0) }
@@ -139,7 +159,22 @@ func aRosterThatDoesNotLetTheGatewayServeRefusesTheStart(
   #expect(events ?? 0 > 0)
 }
 
-/// A setting outside its range refuses the run before anything is opened.
+/// A first read that gets no roster is logged, and the gateway serves on the roster it stored, within its bound.
+@Test(.timeLimit(.minutes(1))) func aFirstReadThatFailsServesTheStoredRoster() async throws {
+  let scene = try GatewayScene()
+  try scene.enrolled()
+  let coordinator = FakeCoordinator(scene, chain: [scene.fleet.roster, scene.roster], checkpoint: nil)
+  coordinator.becomeUnreachable()
+  let (gateway, run) = try await running(scene, against: coordinator)
+  #expect(gateway.roster.held.head.rosterVersion == 2)
+  #expect(scene.log.entries("roster_refresh_failed").count == 1)
+  let phone = try scene.device(Fleet.phone, carrier: InProcessGatewayCarrier(gateway.sessions))
+  #expect(try await phone.listing() == .success(["claude-opus", "local-small"]))
+  run.cancel()
+  try await run.value
+}
+
+/// A setting out of range refuses the run before anything is opened.
 @Test(.timeLimit(.minutes(1))) func aSettingOutOfRangeRefusesTheRun() async throws {
   let scene = try GatewayScene()
   var settings = GatewaySettings()

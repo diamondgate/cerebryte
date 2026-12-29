@@ -44,8 +44,7 @@ public enum GatewayServer {
     }
     let (database, clockGuard) = try GatewayStartup.open(stateDirectory: stateDirectory, clocks: clocks)
     let metrics = MetricRegistry(
-      // Nothing exports the gateway's registry yet: it stays in its process, as a client's does.
-      role: .client, nodeID: nil, startedAt: clocks.system.now().timeIntervalSince1970)
+      role: .gateway, nodeID: nil, startedAt: clocks.system.now().timeIntervalSince1970)
     let alerts = AlertSink(metrics: metrics, clock: clockGuard.clock, logger: logger)
     let clock = GatewayClock(clockGuard: clockGuard, alerts: alerts, metrics: metrics, logger: logger)
     if try GatewayEnrollment.isNeeded(stateDirectory: stateDirectory, database: database) {
@@ -64,6 +63,9 @@ public enum GatewayServer {
       identity: identity, roster: roster, carrier: carrier, clock: clockGuard.clock,
       signingClock: clockGuard.rawClock, logger: logger)
     let directory = coordinatorDirectory(in: coordinator, serverURL: serverURL, logger: logger)
+    // Caught up once before it serves, so a restarted gateway does not answer on its stored roster for a whole
+    // interval; one it cannot read keeps the stored roster, while that is within its bound.
+    await refresh(roster, through: directory, logger: logger)
     let head = roster.held.head
     logger.info(
       "gateway_started",
@@ -83,11 +85,7 @@ public enum GatewayServer {
       }
       group.addTask {
         while (try? await sleeper.sleep(for: .seconds(settings.rosterRefreshSeconds))) != nil {
-          do throws(ClientFailure) {
-            try await roster.refresh(through: directory)
-          } catch {
-            logger.warning("roster_refresh_failed", metadata: ["reason": "\(error.reason)"])
-          }
+          await refresh(roster, through: directory, logger: logger)
         }
       }
     }
@@ -96,22 +94,34 @@ public enum GatewayServer {
     clock.flush()
     logger.info("gateway_stopped")
   }
+
+  /// Reads the directory in the gateway's session with the coordinator, logging a read that got no roster.
+  private static func refresh(
+    _ roster: GatewayRoster, through directory: any DirectoryCarrier, logger: Logger
+  ) async {
+    do throws(ClientFailure) {
+      try await roster.refresh(through: directory)
+    } catch {
+      logger.warning("roster_refresh_failed", metadata: ["reason": "\(error.reason)"])
+    }
+  }
 }
 
-/// An enrolled gateway, composed: its identity, its roster, its clock and its session table, answering its API's
-/// operations for the routes it serves.
+/// An enrolled gateway, composed: its identity, its roster, its clock, its metrics and its session table, answering
+/// its API's operations for the routes it serves.
 struct Gateway: Sendable {
   let identity: GatewayIdentity
   let roster: GatewayRoster
   let clock: GatewayClock
+  let metrics: MetricRegistry
   let sessions: GatewaySessions
 
   /// Loads the identity and roster `stateDirectory` holds (``GatewayStartup/load(stateDirectory:database:clockGuard:metrics:logger:)``)
   /// and composes the table over them. Each roster adoption sweeps the table.
   init(
     stateDirectory: String, database: Database, clock: GatewayClock, routes: ModelRoutes,
-    settings: GatewaySettings,
-    metrics: MetricRegistry, alerts: AlertSink, logger: Logger
+    settings: GatewaySettings, metrics: MetricRegistry, alerts: AlertSink, logger: Logger,
+    interleaving: GatewaySessions.Interleaving = GatewaySessions.Interleaving()
   ) throws(GatewayStartupError) {
     let clockGuard = clock.clockGuard
     let loaded = try GatewayStartup.load(
@@ -127,12 +137,13 @@ struct Gateway: Sendable {
     let sessions = GatewaySessions(
       identity: loaded.identity.session, roster: loaded.roster, clock: clock, database: database,
       settings: settings, handlers: handlers, metrics: metrics, alerts: alerts, logger: logger,
-      standing: loaded.standing)
+      standing: loaded.standing, interleaving: interleaving)
     // Weakly: the table holds the roster, so the roster holding the table would keep both, and the database, alive.
     loaded.roster.onAdoption { [weak sessions] _ in sessions?.sweep() }
     identity = loaded.identity
     roster = loaded.roster
     self.clock = clock
+    self.metrics = metrics
     self.sessions = sessions
   }
 }

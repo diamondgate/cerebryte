@@ -126,6 +126,12 @@ func aCoordinatorThatIsNotAnAddressIsRefused(address: String) {
   #expect(throws: (any Error).self) {
     try Enroll.parse(["--state-dir", "/private/tmp/gateway", "--bundle", "-", "--node-id", "gateway 1"])
   }
+  // The coordinator's own id, refused before anything is read or sent.
+  #expect {
+    try Enroll.parse(["--state-dir", "/private/tmp/gateway", "--bundle", "-", "--node-id", "coordinator"])
+  } throws: { error in
+    Enroll.message(for: error) == "--node-id cannot be coordinator: it is the coordinator's own id."
+  }
   let plain = try Enroll.parse([
     "--state-dir", "/private/tmp/gateway", "--bundle", "-", "--node-id", "gateway-1",
   ])

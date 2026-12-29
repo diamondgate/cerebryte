@@ -40,3 +40,14 @@ func aRoutesFileOutsideItsFormatIsRefused(file: String, refusal: ModelRoutesErro
   try Data(GatewayScene.routesFile.utf8).write(to: URL(fileURLWithPath: directory.file("routes.json")))
   #expect(try ModelRoutes.load(from: directory.file("routes.json")) == GatewayScene.routes)
 }
+
+/// At most 64 routes: one more is refused, so a listing and the decisions it counts stay bounded.
+@Test(.timeLimit(.minutes(1))) func aRoutesFileOfMoreThanItsMaximumIsRefused() throws {
+  func file(_ count: Int) -> Data {
+    let routes = (0..<count).map { #"{"name":"route-\#($0)","dialect":"anthropic-messages"}"# }
+    return Data(#"{"routes":[\#(routes.joined(separator: ","))]}"#.utf8)
+  }
+  #expect(try ModelRoutes(parsing: file(ModelRoutes.maximumCount)).routes.count == 64)
+  #expect(throws: ModelRoutesError.tooMany) { try ModelRoutes(parsing: file(ModelRoutes.maximumCount + 1)) }
+  #expect(ModelRoutesError.tooMany.reason == "too_many_routes")
+}

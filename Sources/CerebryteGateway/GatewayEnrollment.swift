@@ -124,7 +124,8 @@ struct GatewayPin: EnrollmentPin {
       head.entry(for: .rosterKey(adopted.nodeID))?.identityKey?.rawRepresentation
         == key.publicKey.rawRepresentation
     else { throw .local(.adoption("the node key is not the key the roster lists for \(adopted.nodeID)")) }
-    let standing = GatewayStanding(of: adopted.nodeID, in: head, at: now)
+    let standing = GatewayStanding(
+      of: adopted.nodeID, key: key.publicKey.rawRepresentation, in: head, at: now)
     guard standing == .serving else { throw .refused(reason: standing.rawValue) }
     let rosters: [VerifiedRoster]
     do {

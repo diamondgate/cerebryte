@@ -94,7 +94,7 @@ A worker:
 
 A model gateway, which runs the guard as they do on its own state database ([gateway.md](gateway.md#clock)):
 
-- refuses every hello and every request in a session with 503, the reason and `Retry-After`, before anything of either is checked or recorded;
+- refuses every hello with 503, the reason and `Retry-After`, before anything of it is checked or recorded, and every request in a session with 503 and the reason, once its frame has opened and the request is charged to its peer's budget, as the coordinator does; the response carries no `Retry-After`, as no response in a session does;
 - like the coordinator, feeds its guard no measure, and takes a forward step once it has settled. No reset is delivered to it yet.
 
 All three take new work again by themselves once the state allows it, with nothing done by hand.

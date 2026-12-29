@@ -574,7 +574,26 @@ A model gateway ([gateway.md](spec/gateway.md)) is built as a library, `Cerebryt
 
 The gateway is also given a routes file, which it reads at start and does not change: strict I-JSON `{"routes": [{"name", "dialect"}]}` ([gateway.md](spec/gateway.md#operations)). It holds route names only, never a credential.
 
-A start refuses to run, logging `gateway_start_refused` with its `reason`, for: `routes_refused`, a routes file that cannot be read or breaks a rule, with the rule as `detail`; `production_trust`, a trust file or held roster that is not a development fleet's; `not_enrolled`, no node id pinned; `key_not_pinned`, the key file not the key pinned; `roster_unverified`, a stored chain that fails re-verification; `setting_out_of_range`; and the standing's token when the stored roster does not let it serve: `reserved_id`, `not_in_roster`, `not_active`, `node_model_serve_not_held`, `node_route_held` or `node_jobs_run_held` ([gateway.md](spec/gateway.md#the-gateway-node)). Enrollment refuses the same standings, and production trust, as `enrollment_failed` with the token as its `reason` ([Enrollment](#enrollment)). None of these reasons is ever answered to a request.
+A start refuses to run, logging `gateway_start_refused` with its `reason`, one of:
+
+| Start refusal | Refused when |
+|---|---|
+| `routes_refused` | The routes file cannot be read, breaks a rule, or lists more than 64 routes; the rule is the line's `detail` |
+| `setting_out_of_range` | A setting is outside its range |
+| `production_trust` | The trust file, or the roster held, is not a development fleet's |
+| `trust_unreadable` | The trust file cannot be read |
+| `storage_unavailable` | The state directory or `gateway.sqlite` cannot be used |
+| `clock_unavailable` | The clock guard cannot be built on the database |
+| `enrollment_unreadable` | An enrollment file cannot be used |
+| `adoption_failed` | The chain an enrollment adopted cannot be stored; the next start tries again |
+| `not_enrolled` | The trust file is there, but no node id is pinned |
+| `key_not_pinned` | The key file is not the key pinned with the id |
+| `key_unreadable` | The key file cannot be read or used |
+| `roster_unverified` | The stored chain fails re-verification, or cannot be read |
+| `unlisted_operation` | An operation was registered that the gateway's table does not list: a defect of the build |
+| `reserved_id`, `not_in_roster`, `not_active`, `key_rotated`, `node_model_serve_not_held`, `node_route_held`, `node_jobs_run_held` | The stored roster does not let the gateway serve: its standing ([gateway.md](spec/gateway.md#the-gateway-node)) |
+
+A gateway stopped while it waits to enroll logs none: its next start resumes the enrollment. Enrollment refuses the same standings, and production trust, as `enrollment_failed` with the token as its `reason` ([Enrollment](#enrollment)). None of these reasons is ever answered to a request.
 
 ### Gateway settings
 
@@ -1240,16 +1259,16 @@ The gateway logs as the coordinator does, never a key, a frame's plaintext, a bu
 | Token | Level | Metadata |
 |---|---|---|
 | `gateway_started` | info | `node_id`, `roster_version`, `epoch`, `development` (`true`), `routes` (how many it serves) |
-| `gateway_standing_changed` | warning, or info back to `serving` | `standing`, `previous`, `roster_version`: the gateway's standing under the roster it holds changed ([gateway.md](spec/gateway.md#the-gateway-node)) |
+| `gateway_standing_changed` | warning, or info back to `serving` | `standing`, `previous`, `roster_version`, `content_hash` (the roster's it was judged under): the gateway's standing under the roster it holds changed ([gateway.md](spec/gateway.md#the-gateway-node)) |
 | `gateway_not_serving` | warning (alert) | `standing`, `roster_version`; raised once each time the standing moves out of `serving`, as every session ends |
 | `gateway_setting_changed` | warning | `setting`, `value`, `default` |
 | `gateway_start_refused` | error | `reason`, and `detail` for `routes_refused` ([Model gateway state](#model-gateway-state)) |
 | `gateway_stopping` | info | `signal`; SIGINT or SIGTERM was received, and the gateway stops |
 | `gateway_stopped` | info | none; every session ended and the clock's mark written |
-| `roster_refresh_failed` | warning | `reason`; a directory read in its session with the coordinator got no roster, and the next interval tries again |
+| `roster_refresh_failed` | warning | `reason`; a directory read in its session with the coordinator got no roster: the one at start, before it serves, or one of each interval. It keeps the roster it holds, and serves on it while it is within its bound; the next interval tries again |
 | `session_read` | info | `session_id`, `peer`, `operation`, `status`, and `reason` for a refusal: each request for an operation of its document that a session carried to it |
 
-It also logs the session table's lines as the coordinator does ([Sessions](#sessions)), for the sessions it answers; the session client's `session_opened` and `session_closed` for its own session with the coordinator, with `service` `coordinator`; `roster_adopted`, `roster_delivery_refused`, `roster_checkpoint_delivery_refused`, `roster_checkpoint_refused` and `roster_fork_detected` as a client does ([Client log](#client-log)); the clock guard's `clock_*` lines, the same as the coordinator's ([Time sync](#time-sync)); and, while it enrolls, the worker's enrollment tokens ([Enrollment](#enrollment)).
+It also logs the session table's lines as the coordinator does ([Sessions](#sessions)), for the sessions it answers; the session client's `session_opened` and `session_closed` for its own session with the coordinator, with `service` `coordinator`; `roster_adopted`, `roster_delivery_refused`, `roster_checkpoint_delivery_refused`, `roster_checkpoint_refused` and `roster_fork_detected` as a client does ([Client log](#client-log)); the clock guard's `clock_*` lines, the same as the coordinator's ([Time sync](#time-sync)); and, while it enrolls, the worker's enrollment tokens ([Enrollment](#enrollment)), except that `enrollment_completed` has `node_id`, `request_id` and `roster_version` only, with no `relay`, and is recorded as no event.
 
 ## Environment hardening
 

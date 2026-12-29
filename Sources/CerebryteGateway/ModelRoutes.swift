@@ -19,10 +19,13 @@ public struct ModelRoute: Equatable, Sendable {
 }
 
 /// The routes the gateway serves, in the order its routes file lists them: strict I-JSON `{"routes": [{"name",
-/// "dialect"}]}`, at least one route, each name a token without `*` and listed once, each dialect one the gateway
+/// "dialect"}]}`, from one to ``maximumCount`` routes, each name a token without `*` and listed once, each dialect one the gateway
 /// knows, and no member the file format does not define, so a later field is added on purpose, never ignored.
 public struct ModelRoutes: Equatable, Sendable {
   public let routes: [ModelRoute]
+
+  /// The most routes a gateway serves, which bounds each listing and the decisions it counts.
+  public static let maximumCount = 64
 
   public init(parsing data: Data) throws(ModelRoutesError) {
     let file: RoutesFile
@@ -32,6 +35,7 @@ public struct ModelRoutes: Equatable, Sendable {
       throw .body(error)
     }
     guard !file.routes.isEmpty else { throw .empty }
+    guard file.routes.count <= Self.maximumCount else { throw .tooMany }
     var names: Set<String> = []
     var routes: [ModelRoute] = []
     for route in file.routes {
@@ -71,6 +75,8 @@ public enum ModelRoutesError: Error, Equatable, Sendable {
   case body(StrictJSONBodyError)
   /// It lists no route.
   case empty
+  /// It lists more than ``ModelRoutes/maximumCount`` routes.
+  case tooMany
   /// A name that is not a token, or holds `*`, which only a grant's pattern may.
   case invalidName
   case duplicateName
@@ -81,6 +87,7 @@ public enum ModelRoutesError: Error, Equatable, Sendable {
     case .unreadable: "unreadable"
     case .body(let error): error.rawValue
     case .empty: "empty"
+    case .tooMany: "too_many_routes"
     case .invalidName: "invalid_name"
     case .duplicateName: "duplicate_name"
     case .unknownDialect: "unknown_dialect"

@@ -18,11 +18,15 @@ info:
     the gateway evaluates the peer's grants under the roster it holds.
 
     Refusals. Every refusal is a `Problem` with a stable `reason`. Inside a
-    session, a request for no operation of this document is 404
-    `not_found`; one over its peer's request budget is 429 `rate_limited`;
-    a response too large for a frame is 500 `response_too_large`. While the
-    gateway's clock refuses new work, every request is 503 with the clock's
-    reason: `clock_behind`, `clock_unconfirmed` or `clock_quarantined`.
+    session, each request is checked in this order once its frame opens:
+    one over its peer's request budget, which it is charged to, is 429
+    `rate_limited`; while the gateway's clock refuses new work, 503 with
+    the clock's reason, `clock_behind`, `clock_unconfirmed` or
+    `clock_quarantined`; while the gateway is not serving, 503
+    `session_unavailable`, after which the session ends; a request for no
+    operation of this document is 404 `not_found`; and a response too
+    large for a frame is 500 `response_too_large`. A response in a session
+    carries no `Retry-After`.
 
     Compatibility. Responses may gain members: a client ignores members it
     does not know.

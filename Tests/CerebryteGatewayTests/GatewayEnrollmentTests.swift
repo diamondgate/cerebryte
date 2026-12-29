@@ -95,7 +95,7 @@ private struct Enrolling {
   }
 
   func enrollment() -> GatewayEnrollment {
-    let metrics = MetricRegistry(role: .client, nodeID: nil, startedAt: 0)
+    let metrics = MetricRegistry(role: .gateway, nodeID: nil, startedAt: 0)
     return GatewayEnrollment(
       stateDirectory: directory.path, database: database, transport: coordinator, clockGuard: clockGuard,
       clockOffsetRefuseMilliseconds: GatewayServer.clockOffsetRefuseMilliseconds,

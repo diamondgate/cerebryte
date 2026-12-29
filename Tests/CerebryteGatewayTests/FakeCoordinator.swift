@@ -22,6 +22,8 @@ final class FakeCoordinator: SessionCarrier, EnrollmentTransport {
     var checkpoint: Data?
     var readsOutside = 0
     var readsInside = 0
+    /// Whether it answers nothing, as a coordinator that cannot be reached.
+    var unreachable = false
   }
 
   /// What the coordinator holds, shared with its session table.
@@ -62,6 +64,13 @@ final class FakeCoordinator: SessionCarrier, EnrollmentTransport {
     }
   }
 
+  /// Answers nothing from now on, as a coordinator that cannot be reached.
+  func becomeUnreachable() { published.state.withLock { $0.unreachable = true } }
+
+  private func reachable() throws {
+    if published.state.withLock({ $0.unreachable }) { throw NotCarried() }
+  }
+
   private func delivered(after request: Data) -> DeliveredRosters {
     let after = (try? SignedObject(parsing: request).header.rosterVersion) ?? 0
     return published.state.withLock { state in
@@ -72,6 +81,7 @@ final class FakeCoordinator: SessionCarrier, EnrollmentTransport {
   }
 
   func directory(_ request: Data) async throws -> CarrierAnswer<DeliveredRosters> {
+    try reachable()
     published.state.withLock { $0.readsOutside += 1 }
     return .answer(delivered(after: request))
   }
@@ -79,6 +89,7 @@ final class FakeCoordinator: SessionCarrier, EnrollmentTransport {
   func responder() async throws -> CarrierAnswer<ResponderHint> { .answer(ResponderHint(id: identity.id)) }
 
   func open(_ hello: Data) async throws -> CarrierAnswer<Data> {
+    try reachable()
     do {
       return .answer(try store.open(hello, as: identity, from: .direct))
     } catch {

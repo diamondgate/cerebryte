@@ -138,8 +138,12 @@ enum GatewayStartup {
       database: database, trust: trust, identity: identity.session, clock: clockGuard.clock,
       signingClock: clockGuard.rawClock, metrics: metrics, logger: logger)
     let head = roster.held.head
+    // Defence in depth: the trust file is a development fleet's, checked above, and its verifier accepts every roster
+    // of the chain under the development key, so this cannot fire under the current verifier.
     guard head.acceptedUnderDevelopmentKey else { throw .productionTrust }
-    let standing = GatewayStanding(of: identity.nodeID, in: head, at: wholeSeconds(clockGuard.clock.now()))
+    let standing = GatewayStanding(
+      of: identity.nodeID, key: identity.signingKey.publicKey.rawRepresentation, in: head,
+      at: wholeSeconds(clockGuard.clock.now()))
     guard standing == .serving else { throw .standing(standing) }
     return Loaded(identity: identity, roster: roster, standing: standing)
   }

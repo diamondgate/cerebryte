@@ -85,6 +85,11 @@ struct Enroll: AsyncParsableCommand {
 
   func validate() throws {
     guard Token.isValid(nodeID) else { throw ValidationError("--node-id must be a roster name.") }
+    // The coordinator's own audience: a hello to a gateway of that id could never reach it, so none enrolls as one.
+    guard nodeID != GatewayStanding.coordinatorID else {
+      throw ValidationError(
+        "--node-id cannot be \(GatewayStanding.coordinatorID): it is the coordinator's own id.")
+    }
     guard waitSeconds > 0 else { throw ValidationError("--wait-seconds must be positive.") }
   }
 
@@ -299,21 +304,21 @@ struct Run: AsyncParsableCommand {
     get throws { try CoordinatorAddress(coordinator) }
   }
 
-  /// The machine's clocks, the guard on them made with the clock settings as given, its mark written with the
-  /// gateway's sweep. A clock offset is refused here, before anything is opened, unless the state directory trusts
-  /// a development fleet.
+  /// The machine's clocks, the guard on them made with the clock settings as given, its advancing mark written as a
+  /// worker's is, every 15 s, by the first sweep due. A clock offset is refused here, before anything is opened, unless
+  /// the state directory trusts a development fleet.
   var clocks: NodeClocks {
     get throws {
       #if DEBUG
         do {
           return try .machine(
-            settings: clockGuard.settings, markWriteInterval: ClockGuard.coordinatorMarkWriteInterval,
+            settings: clockGuard.settings, markWriteInterval: ClockGuard.workerMarkWriteInterval,
             systemClockOffsetSeconds: clockGuard.systemClockOffsetSeconds, inStateDirectory: state.stateDir)
         } catch {
           throw ValidationError(error.description)
         }
       #else
-        .machine(settings: clockGuard.settings, markWriteInterval: ClockGuard.coordinatorMarkWriteInterval)
+        .machine(settings: clockGuard.settings, markWriteInterval: ClockGuard.workerMarkWriteInterval)
       #endif
     }
   }

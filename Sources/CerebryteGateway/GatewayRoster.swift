@@ -16,7 +16,8 @@ import Synchronization
 /// workers apply to work without secrets, as clients hold themselves to: past it, the gateway opens no session with the
 /// coordinator, answers no hello and lists no route.
 final class GatewayRoster: SessionRoster {
-  /// The work whose staleness bound the gateway holds itself to.
+  /// The work whose staleness bound the gateway holds itself to: that of work without secrets, for now, decided again
+  /// before the gateway answers model requests.
   static let boundingWork = WorkKind.other
   /// How long each directory request stays valid, as for every request answered at once.
   static let directoryRequestLifetime: Int64 = 120
