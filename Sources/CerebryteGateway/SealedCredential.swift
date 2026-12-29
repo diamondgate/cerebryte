@@ -262,9 +262,10 @@ package enum CredentialFiles {
   }
 
   /// Removes the sealed credential and the key that opens it, from an owner-only state directory, each only when it
-  /// is a regular file of this user, whatever its mode, so a file a start refused for its mode can be removed. A
-  /// symbolic link is refused, never followed. Either missing is no error.
-  package static func remove(in stateDirectory: String) throws(CredentialFileError) {
+  /// is a regular file of `owner`, this user, whatever its mode, so a file a start refused for its mode can be
+  /// removed. A symbolic link is refused, never followed. Either missing is no error.
+  package static func remove(in stateDirectory: String, owner: uid_t = geteuid()) throws(CredentialFileError)
+  {
     do {
       try OwnerOnlyPath.checkDirectory(stateDirectory)
     } catch {
@@ -281,7 +282,7 @@ package enum CredentialFiles {
       case S_IFLNK: throw .storage(.symbolicLinkInPath(path: path))
       default: throw .storage(.notARegularFile(path: path))
       }
-      guard info.st_uid == geteuid() else { throw .storage(.wrongOwner(path: path)) }
+      guard info.st_uid == owner else { throw .storage(.wrongOwner(path: path)) }
       guard unlink(path) == 0 || errno == ENOENT else { throw .storage(.io(path: path, errno: errno)) }
     }
   }
