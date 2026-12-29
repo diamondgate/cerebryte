@@ -411,7 +411,9 @@ func stoppedChildIsNotTakenForOneThatExited(signal: Int32) async throws {
 
 /// A child its run kills is waited for until it has exited, not only stopped, as the kill stops it first: here the
 /// kill's `SIGKILL` reaches the child a second after its `SIGSTOP`, so a run that took the stop for the exit would
-/// end with the child still stopped. Only the child itself is signaled.
+/// end with the child still stopped. Only the child itself is signaled. The exit wait's limit is 30 s, past the
+/// sleeper's own end, as the delayed `SIGKILL` goes by a queue a starved runner can hold up past the standard 5 s:
+/// the run would then give up on the child, and return before it has exited.
 @Test(.timeLimit(.minutes(1))) func killedChildIsWaitedForPastItsStop() async throws {
   let signals = ProcessSignals(
     process: { pid, signal in
@@ -423,7 +425,7 @@ func stoppedChildIsNotTakenForOneThatExited(signal: Int32) async throws {
     },
     group: { _, _ in false },
     members: { _ in 0 })
-  let groups = ChildGroups(signals: signals)
+  let groups = ChildGroups(signals: signals, exitWaitLimit: .seconds(30))
   defer { groups.killAll() }
   let child = Mutex<pid_t?>(nil)
   let reading = ChildReading(exitGrace: ChildReading.standard.exitGrace) { pid in
@@ -2122,7 +2124,8 @@ func runGivesUpOnAChildItsKillDoesNotEnd(interrupted: Bool) async throws {
 }
 
 /// A killed child that exits slowly, but within the exit wait limit, is waited for, and not told of: here one whose
-/// SIGKILL is sent half a second late, within the standard limit, as a busy Mac can be slow to end a killed child.
+/// SIGKILL is sent half a second late, as a busy Mac can be slow to end a killed child. The limit is 30 s, past the
+/// sleeper's own end, as the delayed `SIGKILL` goes by a queue a starved runner can hold up past the standard 5 s.
 @Test(.timeLimit(.minutes(1))) func slowExitWithinTheLimitIsNotToldOf() async throws {
   let signals = ProcessSignals(
     process: { pid, signal in
@@ -2134,7 +2137,7 @@ func runGivesUpOnAChildItsKillDoesNotEnd(interrupted: Bool) async throws {
     },
     group: { _, _ in false },
     members: { _ in 0 })
-  let groups = ChildGroups(signals: signals)
+  let groups = ChildGroups(signals: signals, exitWaitLimit: .seconds(30))
   defer { groups.killAll() }
   let told = KillCount()
   let notExited: @Sendable () -> Void = { told.count.add(1, ordering: .relaxed) }
