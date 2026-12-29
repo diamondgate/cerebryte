@@ -603,6 +603,7 @@ A start refused for its standing judges the roster it stored, and reads no newer
 | `rate_limit_requests_per_minute`, `rate_limit_handshakes_per_minute`, `verifications_max` | as the coordinator's | as the coordinator's | each identity's request and handshake budgets, and the cap on checks of hellos ([Rate limits](#rate-limits)) |
 | `clock_backwards_limit_seconds`, `clock_step_settle_seconds`, `clock_drift_drain_ppm`, `clock_read_spread_milliseconds` | as the coordinator's | as the coordinator's | the clock guard ([time.md](spec/time.md#settings)) |
 | `roster_refresh_seconds` | 300 | 30 to 3,600 | how often the gateway reads the directory in its session with the coordinator |
+| `model_reply_max_bytes` | 33,554,432 (32 MiB) | 1,048,576 (1 MiB) to 134,217,728 (128 MiB) | the most of a provider's reply the gateway holds in memory for one model request; past it the gateway cuts the reply, which ends `reply_too_large` ([gateway.md](spec/gateway.md#the-reply)) |
 
 Each is given to `cerebryte-gateway run` as an option of the same name, with dashes, such as `--roster-refresh-seconds`. Each setting not at its default is logged at start as `gateway_setting_changed` (warning), with `setting`, `value` and `default`; one out of its range stops the start.
 

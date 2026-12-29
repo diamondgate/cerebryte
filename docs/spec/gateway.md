@@ -192,6 +192,28 @@ A `detail` that names what it found, a member or a type, is the rule's token, a 
 
 An assistant turn holds what the provider wrote earlier in the conversation, sent back to it. The provider checks that history against what it wrote, so a block of it the gateway refused for a member it does not know would end the conversation at the provider's next change, and one the gateway rewrote would fail that check. So the gateway checks only that each block is of a type the provider writes and a client may send back; it never reads the rest. A type the provider adds later is refused, by its name, until the gateway allows it.
 
+## The reply
+
+The gateway holds each model request's reply in memory only, in a log of its own, by the peer that sent the request and the request's id: the bytes of the provider's reply in the order they arrived, never parsed or changed; the provider's status and four of its headers, `content-type`, `retry-after`, `x-should-retry` and `request-id`, by their lowercase names, once they are known, and no other header; and the request's end, once it ended. The first end stands. A log holds at most `model_reply_max_bytes` of reply, 32 MiB by default ([operations.md](../operations.md#gateway-settings)): a chunk that would take it past them is not kept, the gateway stops reading the provider, and the end is `reply_too_large`.
+
+A read of a log is at most a given number of bytes from an offset into it, with the head once known, and the end only with the last byte held, so a reader that has the end has every byte. An offset past the bytes held is refused. A read is a function of what the log holds; the operation that answers reads is still to come.
+
+The end is an open set: a reader takes a value it does not know as an end all the same.
+
+| End | When |
+|---|---|
+| `completed` | The provider's reply came to its end, whatever its status |
+| `canceled` | The request was stopped before its reply ended |
+| `abandoned` | No one read the reply for too long, and the gateway stopped it |
+| `upstream_unreachable` | No reply came: the provider could not be reached, or the connection failed before a status |
+| `upstream_cut` | The provider's connection failed after its status, partway through the reply |
+| `credential_refused` | The provider refused the gateway's credential. The log holds no status and no byte of the provider's answer |
+| `reply_too_large` | The reply grew past `model_reply_max_bytes`, and the gateway cut it |
+| `grant_ended` | A roster the gateway adopted ended the peer's grant for the route |
+| `shutdown` | The gateway stopped |
+
+The gateway reaches only `completed`, `canceled`, `upstream_unreachable`, `upstream_cut`, `credential_refused` and `reply_too_large` so far: the others come with the operations that start, read and cancel a request.
+
 ## Operations
 
 The gateway's operations are described by `Sources/CerebryteGatewayAPI/openapi.yaml`, a document of its own, since they travel only inside a routed session with a gateway and are never asked of the coordinator ([permissions.md](../permissions.md#model-gateway-operations)). Every operation is a request inside a session, from any origin, checked by the gateway for the session's peer under the roster it holds. Responses may gain members in a later release: a client ignores members it does not know.

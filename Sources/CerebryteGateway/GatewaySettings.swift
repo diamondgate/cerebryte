@@ -4,7 +4,7 @@ import Logging
 
 /// The gateway's settings (docs/operations.md, "Gateway settings"): the coordinator's session, rate-limit and clock
 /// guard settings, by the same names and in the same ranges, which the gateway applies again to the sessions it
-/// answers, and how often it reads the directory.
+/// answers, how often it reads the directory, and the most of a provider's reply it holds.
 public struct GatewaySettings: Equatable, Sendable {
   public var sessions = SessionSettings()
   public var rateLimits = RateLimitSettings()
@@ -14,6 +14,13 @@ public struct GatewaySettings: Equatable, Sendable {
 
   public static let rosterRefreshName = "roster_refresh_seconds"
   public static let rosterRefreshRange: ClosedRange<Int64> = 30...3_600
+
+  /// Bytes of a provider's reply the gateway holds for a model request at most; past them it cuts the reply
+  /// (docs/spec/gateway.md, "The reply").
+  public var modelReplyMaxBytes: Int64 = 32 << 20
+
+  public static let modelReplyMaxName = "model_reply_max_bytes"
+  public static let modelReplyMaxRange: ClosedRange<Int64> = (1 << 20)...(128 << 20)
 
   public init() {}
 
@@ -38,12 +45,19 @@ public struct GatewaySettings: Equatable, Sendable {
       throw GatewaySettingOutOfRange(
         name: Self.rosterRefreshName, value: rosterRefreshSeconds, range: Self.rosterRefreshRange)
     }
+    guard Self.modelReplyMaxRange.contains(modelReplyMaxBytes) else {
+      throw GatewaySettingOutOfRange(
+        name: Self.modelReplyMaxName, value: modelReplyMaxBytes, range: Self.modelReplyMaxRange)
+    }
   }
 
   /// Each setting with its value and default.
   var values: [(name: String, value: Int64, standard: Int64)] {
     sessions.values + rateLimits.values + clock.values
-      + [(Self.rosterRefreshName, rosterRefreshSeconds, GatewaySettings().rosterRefreshSeconds)]
+      + [
+        (Self.rosterRefreshName, rosterRefreshSeconds, GatewaySettings().rosterRefreshSeconds),
+        (Self.modelReplyMaxName, modelReplyMaxBytes, GatewaySettings().modelReplyMaxBytes),
+      ]
   }
 
   /// Warns of each setting not at its default, so a change to one is seen in the log.

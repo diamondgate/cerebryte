@@ -281,6 +281,13 @@ struct Run: AsyncParsableCommand {
   )
   var rosterRefreshSeconds = GatewaySettings().rosterRefreshSeconds
 
+  @Option(
+    help: """
+      Bytes of a provider's reply the gateway holds for a model request at most; past them it cuts the reply. \
+      From 1048576 (1 MiB) to 134217728 (128 MiB).
+      """)
+  var modelReplyMaxBytes = GatewaySettings().modelReplyMaxBytes
+
   /// The settings as given.
   var settings: GatewaySettings {
     var settings = GatewaySettings()
@@ -297,6 +304,7 @@ struct Run: AsyncParsableCommand {
     settings.rateLimits.verificationsMaximum = verificationsMax
     settings.clock = clockGuard.settings
     settings.rosterRefreshSeconds = rosterRefreshSeconds
+    settings.modelReplyMaxBytes = modelReplyMaxBytes
     return settings
   }
 

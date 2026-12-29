@@ -101,6 +101,14 @@ func everySettingHasAnOptionThatReachesTheGateway(name: String) throws {
     ("--roster-refresh-seconds=29", "roster_refresh_seconds is 29; it must be from 30 to 3600"),
     ("--sessions-per-identity=1", "sessions_per_identity is 1; it must be from 2 to 16"),
     ("--clock-step-settle-seconds=3601", "clock_step_settle_seconds is 3601; it must be from 30 to 3600"),
+    (
+      "--model-reply-max-bytes=1048575",
+      "model_reply_max_bytes is 1048575; it must be from 1048576 to 134217728"
+    ),
+    (
+      "--model-reply-max-bytes=134217729",
+      "model_reply_max_bytes is 134217729; it must be from 1048576 to 134217728"
+    ),
   ])
 func aSettingOutOfRangeIsRefusedByName(argument: String, message: String) {
   #expect {
