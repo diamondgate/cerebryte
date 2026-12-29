@@ -192,6 +192,14 @@ A `detail` that names what it found, a member or a type, is the rule's token, a 
 
 An assistant turn holds what the provider wrote earlier in the conversation, sent back to it. The provider checks that history against what it wrote, so a block of it the gateway refused for a member it does not know would end the conversation at the provider's next change, and one the gateway rewrote would fail that check. So the gateway checks only that each block is of a type the provider writes and a client may send back; it never reads the rest. A type the provider adds later is refused, by its name, until the gateway allows it.
 
+## The provider
+
+A provider request that passed its check goes to the one destination its dialect has, fixed in the gateway: `https://api.anthropic.com/v1/messages` for `anthropic-messages`. Neither the routes file nor a request can change it. It goes over HTTPS only, under the system's default trust, through a session that keeps nothing between requests: no cookies, no cache, no credential storage. The session follows no redirect, so a redirect's own answer is the reply, and answers no authentication challenge but the server's trust, which it leaves to the system's evaluation: every other is canceled.
+
+The request carries the body exactly as received, with `x-api-key` (the gateway's credential), `anthropic-version` and, when the start names any, `anthropic-beta`, the betas joined by commas in the order named, and `content-type: application/json`. The gateway sends each request once and never retries it: a failure of any kind is the request's end ([The reply](#the-reply)). The reply's bytes go into its log as they arrive.
+
+The credential is never logged, nor its length or a hash of it, and appears in no error, description or metric. When the provider answers 401, the gateway reads its credential once more. A value that differs is used from the next request on; the refused request is not sent again, and the gateway logs `model_credential_changed`. A value that is the same, or none, since the credential cannot be read, is held refused: the gateway never sends it again while it runs, every request ends `credential_refused` without reaching the provider, and it raises `model_credential_refused` once. Set a new credential and start the gateway again to recover. Either way the request ends `credential_refused`: the provider's 401 never reaches a client as a status, and nothing of its answer is kept.
+
 ## The reply
 
 The gateway holds each model request's reply in memory only, in a log of its own, by the peer that sent the request and the request's id: the bytes of the provider's reply in the order they arrived, never parsed or changed; the provider's status and four of its headers, `content-type`, `retry-after`, `x-should-retry` and `request-id`, by their lowercase names, once they are known, and no other header; and the request's end, once it ended. The first end stands. A log holds at most `model_reply_max_bytes` of reply, 32 MiB by default ([operations.md](../operations.md#gateway-settings)): a chunk that would take it past them is not kept, the gateway stops reading the provider, and the end is `reply_too_large`.
@@ -207,12 +215,12 @@ The end is an open set: a reader takes a value it does not know as an end all th
 | `abandoned` | No one read the reply for too long, and the gateway stopped it |
 | `upstream_unreachable` | No reply came: the provider could not be reached, or the connection failed before a status |
 | `upstream_cut` | The provider's connection failed after its status, partway through the reply |
-| `credential_refused` | The provider refused the gateway's credential. The log holds no status and no byte of the provider's answer |
+| `credential_refused` | The provider refused the gateway's credential ([The provider](#the-provider)). The log holds no status and no byte of the provider's answer |
 | `reply_too_large` | The reply grew past `model_reply_max_bytes`, and the gateway cut it |
 | `grant_ended` | A roster the gateway adopted ended the peer's grant for the route |
 | `shutdown` | The gateway stopped |
 
-The gateway reaches only `completed`, `canceled`, `upstream_unreachable`, `upstream_cut`, `credential_refused` and `reply_too_large` so far: the others come with the operations that start, read and cancel a request.
+The gateway reaches only `completed`, `canceled`, `upstream_unreachable`, `upstream_cut`, `credential_refused`, `reply_too_large` and `shutdown` so far: the others come with the operations that start, read and cancel a request.
 
 ## Operations
 

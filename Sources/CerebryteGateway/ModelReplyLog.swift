@@ -20,6 +20,8 @@ public struct ModelRequestEnd: RawRepresentable, Hashable, Sendable {
   public static let credentialRefused = ModelRequestEnd(rawValue: "credential_refused")
   /// The reply grew past the most the gateway keeps, and the gateway cut it.
   public static let replyTooLarge = ModelRequestEnd(rawValue: "reply_too_large")
+  /// The gateway stopped.
+  public static let shutdown = ModelRequestEnd(rawValue: "shutdown")
 }
 
 /// The provider's status and the few of its headers a client is given, once they are known.

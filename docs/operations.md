@@ -1263,6 +1263,8 @@ The gateway logs as the coordinator does, never a key, a frame's plaintext, a bu
 | `gateway_standing_changed` | warning, or info back to `serving` | `standing`, `previous`, `roster_version`, `content_hash` (the roster's it was judged under): the gateway's standing under the roster it holds changed ([gateway.md](spec/gateway.md#the-gateway-node)) |
 | `gateway_not_serving` | warning (alert) | `standing`, `roster_version`; raised once each time the standing moves out of `serving`, as every session ends |
 | `gateway_setting_changed` | warning | `setting`, `value`, `default` |
+| `model_credential_refused` | warning (alert) | `reread` (`same`, or `unreadable` when the credential could not be read again); the provider refused the credential, and reading it again gave the same value or none: the gateway sends it no more while it runs ([gateway.md](spec/gateway.md#the-provider)). Raised once for each value refused |
+| `model_credential_changed` | info | none; the provider refused the credential, and reading it again gave another value, used from the next request on |
 | `gateway_start_refused` | error | `reason`, and `detail` for `routes_refused` ([Model gateway state](#model-gateway-state)) |
 | `gateway_stopping` | info | `signal`; SIGINT or SIGTERM was received, and the gateway stops |
 | `gateway_stopped` | info | none; every session ended and the clock's mark written |
