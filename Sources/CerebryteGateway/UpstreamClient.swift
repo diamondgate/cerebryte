@@ -61,7 +61,7 @@ public final class UpstreamClient: Sendable {
     }
     let reply: UpstreamReply
     do {
-      reply = try await transport.send(upstream)
+      reply = try await transport.send(upstream, atMost: log.maximumBytes)
     } catch {
       log.end(Task.isCancelled ? .canceled : .upstreamUnreachable)
       return
@@ -104,32 +104,40 @@ public final class UpstreamClient: Sendable {
     }
   }
 
-  /// The provider refused `credential`: the source is read once more. A value that differs is sent from the next
-  /// request on; one that is the same, or none, leaves `credential` refused for good.
+  /// The provider refused `credential`, which is held refused from now on, never sent again: the source is read
+  /// once more, and a value it gives that is not refused is sent from the next request on. One that is refused, or
+  /// none, leaves the gateway with no value to send. Nothing is done once the client is closed.
   private func refused(_ credential: ModelCredential) {
     let fresh = try? credentials.read()
-    let changed = fresh.map { !$0.isSameValue(as: credential) } ?? false
-    let newlyRefused = held.withLock { held -> Bool in
-      if let fresh, changed {
-        if held.current.isSameValue(as: credential) { held.current = fresh }
-        return false
+    let (adopted, newlyRefused) = held.withLock { held -> (Bool, Bool) in
+      guard !held.closed else { return (false, false) }
+      let newlyRefused = !held.isRefused(credential)
+      if newlyRefused { held.refused.append(credential) }
+      guard let fresh, !held.isRefused(fresh), held.isRefused(held.current) else {
+        return (false, newlyRefused)
       }
-      guard !held.isRefused(credential) else { return false }
-      held.refused.append(credential)
-      return true
+      held.current = fresh
+      return (true, newlyRefused)
     }
-    if changed {
+    if adopted {
       logger.info("model_credential_changed")
-    } else {
-      fresh?.clear()
-      if newlyRefused {
-        alerts.raise(.modelCredentialRefused, ["reread": fresh == nil ? "unreadable" : "same"])
-      }
+      return
+    }
+    fresh?.clear()
+    if newlyRefused {
+      alerts.raise(.modelCredentialRefused, ["reread": fresh == nil ? "unreadable" : "same"])
     }
   }
 
   /// The request to the provider: the body exactly as received, to the dialect's one destination, with the
   /// credential, the version, the betas when there are any, and the body's type, and nothing kept or reused.
+  /// The headers every request carries in place of those CFNetwork would add.
+  static let fixedHeaders = [
+    "user-agent": "cerebryte-gateway", "accept": "application/json, text/event-stream",
+    "accept-language": "en",
+    "accept-encoding": "identity",
+  ]
+
   static func upstreamRequest(_ request: ProviderRequest, credential: ModelCredential) -> URLRequest? {
     guard let destination = request.route.dialect.destination else { return nil }
     var upstream = URLRequest(url: destination, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData)
@@ -142,6 +150,8 @@ public final class UpstreamClient: Sendable {
       upstream.setValue(request.betas.joined(separator: ","), forHTTPHeaderField: "anthropic-beta")
     }
     upstream.setValue("application/json", forHTTPHeaderField: "content-type")
+    // Fixed, so nothing of the machine, its locale or its system's version goes with a request.
+    for (name, value) in fixedHeaders { upstream.setValue(value, forHTTPHeaderField: name) }
     return upstream
   }
 }

@@ -119,7 +119,8 @@ public final class ModelReplyLog: Sendable {
 }
 
 /// The replies the gateway holds, one log for each model request, by the peer that sent it and the request's id, each
-/// holding at most ``maximumBytes``.
+/// holding at most ``maximumBytes``. How many logs it holds at once is bounded by the operation that starts a
+/// request, which opens them, and not here.
 public final class ModelReplyLogs: Sendable {
   public struct Key: Hashable, Sendable {
     public let peer: String

@@ -33,21 +33,31 @@ final class FakeCredentials: CredentialSource {
   private let values: Mutex<[String]>
   private let error: CredentialReadError?
   private let count = Mutex(0)
+  private let gave = Mutex<[ModelCredential]>([])
+  /// Checked as each read begins.
+  private let checking: (@Sendable () -> Void)?
 
-  init(_ values: [String], thenThrows error: CredentialReadError? = nil) {
+  init(
+    _ values: [String], thenThrows error: CredentialReadError? = nil, checking: (@Sendable () -> Void)? = nil
+  ) {
     self.values = Mutex(values)
     self.error = error
+    self.checking = checking
   }
 
   var reads: Int { count.withLock { $0 } }
+  /// Every credential given, in turn.
+  var given: [ModelCredential] { gave.withLock { $0 } }
 
   func read() throws(CredentialReadError) -> ModelCredential {
+    checking?()
     count.withLock { $0 += 1 }
     let (value, error) = (values.withLock { $0.first }, self.error)
     values.withLock { values in
       if values.count > 1 || error != nil, !values.isEmpty { values.removeFirst() }
     }
     guard let value, let credential = ModelCredential(Data(value.utf8)) else { throw error ?? .missing }
+    gave.withLock { $0.append(credential) }
     return credential
   }
 }
@@ -65,21 +75,29 @@ final class FakeTransport: UpstreamTransport {
 
   private let scripts: Mutex<[Script]>
   private let sent = Mutex<[URLRequest]>([])
+  private let most = Mutex<[Int]>([])
   private let cancels = Counter()
   /// How many requests each waits for before it is answered, so that they are in flight together.
   private let together: Int
 
-  init(_ scripts: [Script], together: Int = 1) {
+  /// Opened before any request is answered, when there is one.
+  private let gate: Gate?
+
+  init(_ scripts: [Script], together: Int = 1, gate: Gate? = nil) {
     self.scripts = Mutex(scripts)
     self.together = together
+    self.gate = gate
   }
 
   var requests: [URLRequest] { sent.withLock { $0 } }
+  /// The most of each reply's body asked for.
+  var maximums: [Int] { most.withLock { $0 } }
   var canceled: Int { cancels.count }
 
-  func send(_ request: URLRequest) async throws -> UpstreamReply {
+  func send(_ request: URLRequest, atMost maximumBytes: Int) async throws -> UpstreamReply {
     sent.withLock { $0.append(request) }
-    while requests.count < together { try await Task.sleep(for: .milliseconds(1)) }
+    most.withLock { $0.append(maximumBytes) }
+    while requests.count < together || gate?.isOpen == false { try await Task.sleep(for: .milliseconds(1)) }
     let script = scripts.withLock { $0.isEmpty ? Script.unreachable : $0.removeFirst() }
     let cancel: @Sendable () -> Void = { [cancels] in cancels.add() }
     switch script {
@@ -110,9 +128,9 @@ private struct Scene {
 
   init(
     _ scripts: [FakeTransport.Script], credentials: FakeCredentials = FakeCredentials([fakeCredential]),
-    together: Int = 1
+    together: Int = 1, gate: Gate? = nil
   ) throws {
-    transport = FakeTransport(scripts, together: together)
+    transport = FakeTransport(scripts, together: together, gate: gate)
     self.credentials = credentials
     log = CapturedLog()
     metrics = MetricRegistry(role: .gateway, nodeID: nil, startedAt: 0)
@@ -159,7 +177,18 @@ private let refused = FakeTransport.Script.reply(
   #expect(first.value(forHTTPHeaderField: "anthropic-beta") == "beta-b,beta-a")
   #expect(second.value(forHTTPHeaderField: "anthropic-beta") == nil)
   let names = Set(first.allHTTPHeaderFields?.keys.map { $0.lowercased() } ?? [])
-  #expect(names == ["x-api-key", "anthropic-version", "anthropic-beta", "content-type"])
+  #expect(
+    names == [
+      "x-api-key", "anthropic-version", "anthropic-beta", "content-type", "user-agent", "accept",
+      "accept-language",
+      "accept-encoding",
+    ])
+  // Fixed, so CFNetwork adds none of its own, which would tell the machine's locale and system.
+  #expect(first.value(forHTTPHeaderField: "user-agent") == "cerebryte-gateway")
+  #expect(first.value(forHTTPHeaderField: "accept") == "application/json, text/event-stream")
+  #expect(first.value(forHTTPHeaderField: "accept-language") == "en")
+  #expect(first.value(forHTTPHeaderField: "accept-encoding") == "identity")
+  #expect(scene.transport.maximums == [1 << 20, 1 << 20])
 }
 
 /// No route moves the destination: whatever its name or model, a request goes to the dialect's one address.
@@ -271,6 +300,53 @@ private let refused = FakeTransport.Script.reply(
   #expect(scene.metrics.series(MetricCatalog.alertsTotal) == [["alert": "model_credential_refused"]: 1])
 }
 
+/// A value refused once is never sent again, even when a later reread gives it back: A refused, B read and refused,
+/// then A read again leaves nothing to send.
+@Test(.timeLimit(.minutes(1))) func aValueRefusedIsNeverSentAgainWhateverTheRereadGives() async throws {
+  let (a, b) = ("test-credential-not-real-a", "test-credential-not-real-b")
+  let scene = try Scene([refused, refused, okay], credentials: FakeCredentials([a, b, a, a]))
+  for _ in 0..<3 { #expect(await scene.send(try request()).end == .credentialRefused) }
+  #expect(scene.transport.requests.map { $0.value(forHTTPHeaderField: "x-api-key") } == [a, b])
+  #expect(scene.log.entries("model_credential_changed").count == 1)
+  let alerts = scene.log.entries("model_credential_refused")
+  #expect(alerts.map { $0.metadata["reread"] } == ["same"])
+}
+
+/// Closing zeroes every value the client holds, the one it sends and each one refused, and a refusal that ends after
+/// it changes nothing.
+@Test(.timeLimit(.minutes(1))) func closingZeroesEveryValueHeld() async throws {
+  let (a, b) = ("test-credential-not-real-a", "test-credential-not-real-b")
+  let credentials = FakeCredentials([a, b])
+  let scene = try Scene([refused], credentials: credentials)
+  #expect(await scene.send(try request()).end == .credentialRefused)
+  #expect(credentials.given.count == 2)
+  #expect(credentials.given.allSatisfy { !$0.headerValue.contains("\0") })
+  scene.client.close()
+  for credential in credentials.given {
+    #expect(credential.headerValue.allSatisfy { $0 == "\0" })
+  }
+}
+
+/// A 401 whose request ends after the client closed rereads nothing it keeps, and changes nothing.
+@Test(.timeLimit(.minutes(1))) func aRefusalAfterClosingChangesNothing() async throws {
+  let credentials = FakeCredentials(["test-credential-not-real-a", "test-credential-not-real-b"])
+  let gate = Gate()
+  let scene = try Scene([refused], credentials: credentials, gate: gate)
+  let sending = Task { [client = scene.client, checked = try request()] in
+    let log = ModelReplyLog(maximumBytes: 1 << 20)
+    await client.send(checked, into: log)
+    return log.snapshot
+  }
+  while scene.transport.requests.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+  scene.client.close()
+  gate.open()
+  #expect(await sending.value.end == .credentialRefused)
+  #expect(credentials.reads == 2)
+  #expect(scene.log.entries("model_credential_changed").isEmpty)
+  #expect(scene.log.entries("model_credential_refused").isEmpty)
+  #expect(credentials.given.allSatisfy { $0.headerValue.allSatisfy { $0 == "\0" } })
+}
+
 /// A credential that reads otherwise is sent from the next request on; the refused request is not retried.
 @Test(.timeLimit(.minutes(1))) func aCredentialRefusedThatReadsOtherwiseIsUsedNextTime() async throws {
   let scene = try Scene(
@@ -351,4 +427,11 @@ final class Counter: Sendable {
   private let value = Mutex(0)
   var count: Int { value.withLock { $0 } }
   func add() { value.withLock { $0 += 1 } }
+}
+
+/// Held shut until a test opens it.
+final class Gate: Sendable {
+  private let opened = Mutex(false)
+  var isOpen: Bool { opened.withLock { $0 } }
+  func open() { opened.withLock { $0 = true } }
 }

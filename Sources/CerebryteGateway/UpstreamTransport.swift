@@ -3,8 +3,10 @@ import Synchronization
 
 /// What carries a provider request to the provider and its reply back: URLSession in the gateway, a fake in tests.
 public protocol UpstreamTransport: Sendable {
-  /// Sends `request` once, answering once the provider's status and headers have come; throws when none came.
-  func send(_ request: URLRequest) async throws -> UpstreamReply
+  /// Sends `request` once, answering once the provider's status and headers have come; throws when none came. The
+  /// body is let go once more than `maximumBytes` of it came, and ends with ``UpstreamTransportError/replyTooLarge``
+  /// after the chunk that went past.
+  func send(_ request: URLRequest, atMost maximumBytes: Int) async throws -> UpstreamReply
 }
 
 /// A provider's reply as it arrives: its status and headers, then its body in chunks, as received.
@@ -33,6 +35,8 @@ enum UpstreamTransportError: Error, Equatable {
   case notHTTPS
   /// An answer that was not HTTP.
   case notHTTP
+  /// The body went past the most the gateway keeps, and was let go.
+  case replyTooLarge
 }
 
 /// The gateway's transport to the provider: one URLSession, HTTPS only, under the system's default trust, keeping
@@ -42,14 +46,15 @@ enum UpstreamTransportError: Error, Equatable {
 final class URLSessionUpstreamTransport: UpstreamTransport {
   private let session: URLSession
 
-  init() {
-    session = URLSession(configuration: Self.configuration, delegate: RefusingDelegate(), delegateQueue: nil)
+  /// - Parameter configuration: ``configuration``, but in tests, which add a protocol of their own to it.
+  init(configuration: URLSessionConfiguration = configuration) {
+    session = URLSession(configuration: configuration, delegate: RefusingDelegate(), delegateQueue: nil)
   }
 
   deinit { session.invalidateAndCancel() }
 
-  /// Ephemeral, with no cookie, cache or credential storage, nothing sent but what each request carries, and TLS
-  /// 1.2 at least.
+  /// Ephemeral, with no cookie, cache or credential storage, no proxy, whatever the system's settings, nothing
+  /// sent but what each request carries, and TLS 1.2 at least.
   static var configuration: URLSessionConfiguration {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.httpCookieStorage = nil
@@ -59,14 +64,15 @@ final class URLSessionUpstreamTransport: UpstreamTransport {
     configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
     configuration.urlCredentialStorage = nil
     configuration.httpAdditionalHeaders = nil
+    configuration.connectionProxyDictionary = [:]
     configuration.tlsMinimumSupportedProtocolVersion = .TLSv12
     return configuration
   }
 
-  func send(_ request: URLRequest) async throws -> UpstreamReply {
+  func send(_ request: URLRequest, atMost maximumBytes: Int) async throws -> UpstreamReply {
     guard request.url?.scheme == "https" else { throw UpstreamTransportError.notHTTPS }
     let task = session.dataTask(with: request)
-    let delegate = ReplyDelegate(task: task)
+    let delegate = ReplyDelegate(task: task, maximumBytes: maximumBytes)
     task.delegate = delegate
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in delegate.start(answering: continuation) }
@@ -76,8 +82,11 @@ final class URLSessionUpstreamTransport: UpstreamTransport {
   }
 }
 
-/// What both delegates answer: no redirect is followed, and every authentication challenge is canceled but the
-/// server's trust, which is left to the system's default evaluation, since HTTPS cannot work without it.
+/// What both delegates answer: no redirect is followed, and every authentication challenge but the server's trust
+/// is answered by offering nothing for its protection space, so its 401 comes through as the reply, as the 401 rule
+/// needs (docs/spec/gateway.md, "The provider"); canceling it would fail the request with no status. With no
+/// credential storage there is nothing to offer in any case. The server's trust is left to the system's default
+/// evaluation, since HTTPS cannot work without it.
 enum UpstreamRefusals {
   static func redirect(_ completionHandler: @Sendable (URLRequest?) -> Void) { completionHandler(nil) }
 
@@ -86,7 +95,7 @@ enum UpstreamRefusals {
     _ completionHandler: @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
   ) {
     let serverTrust = challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust
-    completionHandler(serverTrust ? .performDefaultHandling : .cancelAuthenticationChallenge, nil)
+    completionHandler(serverTrust ? .performDefaultHandling : .rejectProtectionSpace, nil)
   }
 }
 
@@ -115,16 +124,20 @@ final class RefusingDelegate: NSObject, URLSessionTaskDelegate, Sendable {
 }
 
 /// One request's delegate: it refuses as ``RefusingDelegate`` does, answers the head once it comes, and streams the
-/// body as it arrives.
+/// body as it arrives, letting the task go once more than `maximumBytes` came, so the stream never holds more than
+/// that and the one chunk past it, whoever reads it.
 final class ReplyDelegate: NSObject, URLSessionDataDelegate, Sendable {
   private let task: URLSessionDataTask
+  private let maximumBytes: Int
+  private let received = Mutex(0)
   private let body: AsyncThrowingStream<Data, any Error>
   private let chunks: AsyncThrowingStream<Data, any Error>.Continuation
   /// Waiting for the head, until it comes or the task ends.
   private let head = Mutex<CheckedContinuation<UpstreamReply, any Error>?>(nil)
 
-  init(task: URLSessionDataTask) {
+  init(task: URLSessionDataTask, maximumBytes: Int) {
     self.task = task
+    self.maximumBytes = maximumBytes
     (body, chunks) = AsyncThrowingStream.makeStream(of: Data.self, throwing: (any Error).self)
     chunks.onTermination = { [task] _ in task.cancel() }
   }
@@ -157,7 +170,15 @@ final class ReplyDelegate: NSObject, URLSessionDataDelegate, Sendable {
   }
 
   func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    let past = received.withLock { received in
+      received += data.count
+      return received > maximumBytes
+    }
     chunks.yield(data)
+    if past {
+      task.cancel()
+      chunks.finish(throwing: UpstreamTransportError.replyTooLarge)
+    }
   }
 
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
