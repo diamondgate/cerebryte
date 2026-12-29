@@ -131,11 +131,11 @@ Permissions in the registry so far:
 | `policy.read` | read the scheduling bounds, the current tuning and the values in force | coordinator |
 | `metrics.read` | read the coordinator's metrics, as JSON or as text, and a worker's report as it signed it, inside a session only ([metrics](spec/metrics.md#export)) | coordinator |
 | `roster.read` | read the rosters and the nodes' prekeys, to seal a job's payload ([job-queue.md](spec/job-queue.md#the-directory)) | coordinator |
-| `model.invoke` | none here: a model gateway's, on the routes a grant names | |
+| `model.invoke` | none here: a model gateway's, on the routes a grant names ([below](#model-gateway-operations)) | |
 | `node.model.serve` | none: a gateway holds it, and it authorizes nothing, so no operation names it | |
 | `model.usage.read` | none here: a model gateway's | |
 
-The coordinator evaluates `jobs.status.read`, `jobs.cancel`, the node permissions other than `node.route`, `schedule.tuning.write`, `policy.read`, `metrics.read` and `roster.read`. `jobs.submit` is evaluated by the workers and the vault, and workers check cancels again ([spec/worker.md](spec/worker.md)). The worker agent runs those checks on every job it is offered and every cancel relayed to it, so `submitJob` and `cancelJob` are fully enforced; the vault will check `jobs.submit` too once it exists. The model gateway's permissions are in the registry because it lists the whole catalog; no operation of this document names them, and the gateway's operations will have a document of their own.
+The coordinator evaluates `jobs.status.read`, `jobs.cancel`, the node permissions other than `node.route`, `schedule.tuning.write`, `policy.read`, `metrics.read` and `roster.read`. `jobs.submit` is evaluated by the workers and the vault, and workers check cancels again ([spec/worker.md](spec/worker.md)). The worker agent runs those checks on every job it is offered and every cancel relayed to it, so `submitJob` and `cancelJob` are fully enforced; the vault will check `jobs.submit` too once it exists. The model gateway's permissions are in the registry because it lists the whole catalog; no operation of this document names them: the gateway's operations have a document of their own ([below](#model-gateway-operations)).
 
 Each operation's annotation also says what is enforced today (`enforced`). Every operation is `full` today, and the guard test refuses any other level. The levels below `full` stay defined for an operation added before a verifier it lists exists; allowing one again means listing it in the guard, and such an operation must name the issue that completes it (`tracking`).
 
@@ -146,6 +146,12 @@ The coordinator's grant checks are scheduling-plane control only: they give it n
 A process may also serve a node-local surface, on a listener of its own, described by a document of its own, `Sources/CerebryteLocalAPI/openapi.yaml`, with the same `x-cerebryte-authz` annotation. Its one operation is the metrics scrape, `getLocalMetrics` ([operations.md](operations.md#scraping-the-metrics)), which the coordinator and the worker each serve, of their own metrics, on their own Mac, so its verifiers are `coordinator` and `worker` ([operations.md](operations.md#worker-metrics)). Its registry holds one value, `local-scrape`: the scrape token, which whoever can read the token file on the process's Mac holds. It is not a roster grant, and no grant reaches it. Its transport is `node-local`, and its session use `never`.
 
 A guard test holds the node-local document to that: every operation annotated and fully enforced, `local-scrape` its only registry value, the scrape its only operation, read-only and outside any session; and the control API names neither `local-scrape` nor the `node-local` transport. `metrics.read` and `local-scrape` reach the same series: the roster governs the first, the file's permissions on the Mac the second.
+
+## Model gateway operations
+
+A model gateway's operations are described by a document of their own, `Sources/CerebryteGatewayAPI/openapi.yaml`, with the same `x-cerebryte-authz` annotation, since they travel only inside a routed session with a gateway and are never asked of the coordinator ([gateway.md](spec/gateway.md#operations)). Their verifier is `gateway`, their session use `required` and their transport `any`: the gateway has no listener, so whatever carries a session to it, every request reaches it inside one. Its registry holds `model.invoke` and `model.usage.read`. Its one operation so far is `listModelRoutes`, which rests on `model.invoke` scoped by `model_routes`, evaluated once for each route the gateway serves.
+
+A guard test holds the gateway's document to that: every operation annotated and fully enforced, its registry those two catalog permissions, its operations none of the control API's, none resting on `node.model.serve` or `node.route`, and no schema closed to members it does not name; and the control API names no `gateway` verifier.
 
 ## Open questions
 

@@ -42,6 +42,13 @@ var targets: [Target] = [
     dependencies: [.product(name: "OpenAPIRuntime", package: "swift-openapi-runtime")],
     plugins: [.plugin(name: "OpenAPIGenerator", package: "swift-openapi-generator")]
   ),
+  // The model gateway's API, generated like the control API from a document of its own, since its operations travel
+  // only inside a routed session to a gateway, never to the coordinator: the operations a gateway answers there.
+  .target(
+    name: "CerebryteGatewayAPI",
+    dependencies: [.product(name: "OpenAPIRuntime", package: "swift-openapi-runtime")],
+    plugins: [.plugin(name: "OpenAPIGenerator", package: "swift-openapi-generator")]
+  ),
   // The system SQLite library: the macOS SDK ships it; Linux needs the development package.
   .systemLibrary(name: "CSQLite", providers: [.apt(["libsqlite3-dev"])]),
   .target(

@@ -1,0 +1,115 @@
+openapi: 3.1.0
+info:
+  title: Cerebryte model gateway API
+  version: 0.1.0
+  description: |
+    The operations a model gateway answers (docs/spec/gateway.md). A gateway
+    is a node of its own that ends its own sessions: every operation here
+    travels only inside a routed session with it, sealed end to end, and is
+    never asked of the coordinator, whose control API
+    (Sources/CerebryteAPI/openapi.yaml) names none of them. Types, server
+    stubs and a client are generated from this document, and every operation
+    declares its authorization in `x-cerebryte-authz` (docs/permissions.md).
+
+    Sessions. A device opens a session with the gateway as the responder of
+    the model service: the audience of its hello and finish is the gateway's
+    roster id, and the gateway holds `node.model.serve`
+    (docs/spec/session.md, "Routed sessions"). The session says who asks:
+    the gateway evaluates the peer's grants under the roster it holds.
+
+    Refusals. Every refusal is a `Problem` with a stable `reason`. Inside a
+    session, a request for no operation of this document is 404
+    `not_found`; one over its peer's request budget is 429 `rate_limited`;
+    a response too large for a frame is 500 `response_too_large`. While the
+    gateway's clock refuses new work, every request is 503 with the clock's
+    reason: `clock_behind`, `clock_unconfirmed` or `clock_quarantined`.
+
+    Compatibility. Responses may gain members: a client ignores members it
+    does not know.
+# Registry of the permissions this document's operations may name: a subset of
+# the catalog (docs/permissions.md). A guard test holds it.
+x-cerebryte-permissions:
+  - model.invoke
+  - model.usage.read
+paths:
+  /model/routes:
+    get:
+      operationId: listModelRoutes
+      summary: List the model routes the peer may use
+      description: |
+        The routes the gateway serves that the session's peer may use, in
+        the order the gateway's routes file lists them: each route its
+        `model.invoke` grant covers, evaluated with the route as the
+        request's `model_routes` attribute (docs/spec/grants.md). An empty
+        list when the peer holds `model.invoke` but covers none of them.
+        403 with the grant's reason, `permission_not_granted` among them,
+        when the peer holds no live `model.invoke` grant at all; 503
+        `roster_stale` while the gateway's roster is past its freshness
+        bound. It takes no query and no body.
+      x-cerebryte-authz:
+        permission: model.invoke
+        scopes: [model_routes]
+        condition: none
+        verifiers: [gateway]
+        transport: any
+        audit: log
+        enforced: full
+        session: required
+      responses:
+        "200":
+          description: The routes the peer may use.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelRoutes"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+components:
+  responses:
+    Problem:
+      description: The request was refused; see `reason`.
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying (503, and 429 `rate_limited`).
+          schema:
+            type: integer
+            format: int64
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+  schemas:
+    ModelRoutes:
+      type: object
+      required: [routes]
+      properties:
+        routes:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelRoute"
+    ModelRoute:
+      type: object
+      required: [name, dialect]
+      properties:
+        name:
+          type: string
+          description: |
+            The route's name: a token without `*`, which a `model_routes`
+            grant names.
+        dialect:
+          type: string
+          description: |
+            The provider request format the route takes:
+            `anthropic-messages`. More may come; a client skips a route
+            whose dialect it does not know.
+    Problem:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          description: Stable reason code, suitable as a metric label.

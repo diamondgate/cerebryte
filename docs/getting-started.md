@@ -290,6 +290,7 @@ It logs `listener_started` with `scope` `direct`, and listens there alone: nothi
 | `Sources/CerebryteProtocol` | Signed objects, envelope and roster. Linux-portable. |
 | `Sources/CerebryteAPI` | The OpenAPI spec (source of truth) and generated types, server stubs and client. Linux-portable. |
 | `Sources/CerebryteLocalAPI` | The node-local OpenAPI document, the metrics scrape, and its generated types and server stubs. Linux-portable. |
+| `Sources/CerebryteGatewayAPI` | The model gateway's OpenAPI document and its generated types, server stubs and client. Linux-portable. |
 | `Sources/CSQLite` | Module map for the system SQLite library. |
 | `Sources/CerebryteStorage` | SQLite wrapper, migrations, snapshots, the persistent replay store, the roster chain and the fleet trust file. Linux-portable. |
 | `Sources/CerebryteJobs` | The job objects and their rules, shared by the coordinator and the worker. Linux-portable. |
