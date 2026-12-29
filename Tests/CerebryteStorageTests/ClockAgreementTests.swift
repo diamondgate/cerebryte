@@ -39,7 +39,7 @@ func aForwardStepIsAdoptedOnlyOnceTheMeasureAgreesAndItHasSettledSince(measure: 
   _ = try node.clockGuard.flush()
   #expect(
     try node.events() == [
-      "started ok", "stepped_forward", "state_changed ok unconfirmed", "step_vetoed",
+      "started ok", "stepped_forward", "state_changed ok unconfirmed", "step_vetoed", "step_adopted",
       "state_changed unconfirmed ok",
     ])
 }
@@ -57,7 +57,9 @@ func aForwardStepIsAdoptedOnlyOnceTheMeasureAgreesAndItHasSettledSince(measure: 
   #expect(node.state == .ok)
   #expect(node.now == Fleet.start + 138)
   #expect(
-    try node.clockGuard.flush().map(\.kind) == [.started, .steppedForward, .stateChanged, .stateChanged])
+    try node.clockGuard.flush().map(\.kind) == [
+      .started, .steppedForward, .stateChanged, .stepAdopted, .stateChanged,
+    ])
 }
 
 /// While the measure disputes the clock, guarded time advances only at the monotonic clock's pace: a clock running

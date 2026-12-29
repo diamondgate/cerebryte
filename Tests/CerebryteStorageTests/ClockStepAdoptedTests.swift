@@ -1,3 +1,4 @@
+import CerebryteMetrics
 import CerebryteTestSupport
 import Foundation
 import Testing
@@ -39,6 +40,44 @@ private func adoptionRows(of database: Database) throws -> [String] {
     try adoptionRows(of: node.database).suffix(2) == [
       "step_adopted \(adopted - held) \(adopted)", "state_changed 0 \(adopted) unconfirmed ok",
     ])
+}
+
+/// An adoption is logged `clock_step_adopted`, info, with how far the mark jumped and the mark, before the change back
+/// to `ok` it makes; it raises nothing, as the step it adopts already did.
+@Test(.timeLimit(.minutes(1))) func anAdoptionIsLoggedBeforeItsChangeAndRaisesNothing() {
+  var report = ClockReport(settings: .defaults)
+  let adopted = ClockEvent(
+    kind: .stepAdopted, at: Fleet.start, highWater: Fleet.start, from: nil, to: nil, seconds: 1001,
+    replacedHighWater: nil)
+  let changed = ClockEvent(
+    kind: .stateChanged, at: Fleet.start, highWater: Fleet.start, from: .unconfirmed, to: .ok, seconds: 0,
+    replacedHighWater: nil)
+  let (lines, alerts) = report.report([adopted, changed], at: .zero)
+  #expect(
+    lines.map(\.token) == ["clock_step_adopted", "clock_state_changed"])
+  #expect(
+    lines.first
+      == ClockReport.Line(
+        token: "clock_step_adopted", isWarning: false,
+        metadata: ["step_seconds": "1001", "high_water": "\(Fleet.start)"]))
+  #expect(alerts.isEmpty)
+}
+
+/// Each adoption is counted under its own kind, the change it makes under `state_changed`.
+@Test(.timeLimit(.minutes(1))) func anAdoptionIsCountedUnderItsOwnKind() throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(
+    in: directory, system: ManualClock(Fleet.start), settings: clockSettings(limit: 5, settle: 120))
+  let metrics = MetricRegistry.forTests()
+  node.pass(10)
+  node.step(1000)
+  metrics.countClockEvents(try node.clockGuard.checkpoint())
+  node.pass(120)
+  #expect(node.state == .ok)
+  metrics.countClockEvents(try node.clockGuard.flush())
+  #expect(metrics.value(MetricCatalog.clockEventsTotal, ["event": "step_adopted"]) == 1)
+  #expect(metrics.value(MetricCatalog.clockEventsTotal, ["event": "stepped_forward"]) == 1)
+  #expect(metrics.value(MetricCatalog.clockEventsTotal, ["event": "state_changed"]) == 2)
 }
 
 // Clock migration 3 rebuilds the event log with `step_adopted` among its kinds: SQLite cannot change a CHECK. Every row

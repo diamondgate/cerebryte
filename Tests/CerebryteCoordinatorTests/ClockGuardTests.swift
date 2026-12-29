@@ -773,7 +773,8 @@ func anOfferMadeAfterARefusalEndsLapsesOnTime(claim: ClaimAfterRefusal) async th
 }
 
 /// A forward step seen while the coordinator runs is logged and raises `clock_stepped_forward` at the next
-/// checkpoint, with the step and the settle it waits for; adopting it, once settled, is logged back to `ok`.
+/// checkpoint, with the step and the settle it waits for; adopting it, once settled, is logged `clock_step_adopted`, with
+/// how far the mark jumped, then back to `ok`, and each is counted.
 @Test(.timeLimit(.minutes(1))) func aForwardStepRaisesClockSteppedForwardAtTheNextCheckpoint() throws {
   let fleet = try Fleet()
   let monotonic = ManualSleepClock()
@@ -805,6 +806,12 @@ func anOfferMadeAfterARefusalEndsLapsesOnTime(claim: ClaimAfterRefusal) async th
   #expect(adopted?.0 == .info)
   #expect(adopted?.2["to"] == "ok")
   #expect(metrics.value(MetricCatalog.clockState, ["state": "ok"]) == 1)
+  let adoption = log.all.filter { $0.1 == "clock_step_adopted" }
+  #expect(adoption.map(\.0) == [.info])
+  #expect(adoption.first?.2["step_seconds"] == "3720")
+  #expect(adoption.first?.2["high_water"] == "\(clockGuard.status.highWater)")
+  #expect(metrics.value(MetricCatalog.clockEventsTotal, ["event": "step_adopted"]) == 1)
+  #expect(metrics.value(MetricCatalog.clockEventsTotal, ["event": "state_changed"]) == 2)
 }
 
 /// A test that moves a following clock forward while the sweep reads it, between the guard's reads of the system and
