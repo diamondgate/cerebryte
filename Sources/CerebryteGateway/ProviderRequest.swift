@@ -17,17 +17,21 @@ public struct ProviderRequest: Equatable, Sendable {
   public static func checking(
     _ body: Data, on route: ModelRoute, version: String, betas: [String]
   ) throws(ProviderBodyRefusal) -> ProviderRequest {
-    let value: StrictJSONValue
+    let value: StrictJSONView
     do {
-      value = try StrictJSONBody.parse(body)
+      value = try StrictJSONBody.view(body)
     } catch {
       throw ProviderBodyRefusal(error.rawValue)
     }
-    guard case .object(let members) = value else { throw ProviderBodyRefusal("malformed_body") }
-    guard route.versions.contains(version) else { throw ProviderBodyRefusal("version_not_allowed") }
-    guard betas.allSatisfy(route.betas.contains) else { throw ProviderBodyRefusal("beta_not_allowed") }
+    guard value.kind == .object else { throw ProviderBodyRefusal("malformed_body") }
+    guard route.versions.contains(where: { $0.utf8.elementsEqual(version.utf8) }) else {
+      throw ProviderBodyRefusal("version_not_allowed")
+    }
+    guard betas.allSatisfy({ beta in route.betas.contains { $0.utf8.elementsEqual(beta.utf8) } }) else {
+      throw ProviderBodyRefusal("beta_not_allowed")
+    }
     switch route.dialect {
-    case .anthropicMessages: try AnthropicMessages.check(members, on: route)
+    case .anthropicMessages: try AnthropicMessages.check(value, on: route)
     }
     return ProviderRequest(route: route, body: body, version: version, betas: betas)
   }
@@ -64,61 +68,66 @@ public struct ProviderBodyRefusal: Error, Equatable, Sendable {
 /// The rules of an `anthropic-messages` request (docs/spec/gateway.md, "The provider request"): only the members,
 /// content blocks and tools a client sends are allowed, each in the forms allowed, and every other one is refused.
 /// The provider's own blocks in an assistant turn are taken as they are, by their type alone, so a history the
-/// provider wrote goes back to it unchanged.
+/// provider wrote goes back to it unchanged. Every value is compared byte for byte, and read where it stands: what
+/// the rules do not read, a tool's schema or a tool call's input, is scanned and never held.
 enum AnthropicMessages {
   private static let members: Set = [
     "model", "max_tokens", "stream", "thinking", "output_config", "system", "messages", "tools",
     "tool_choice",
     "fallbacks",
   ]
-  private static let assistantBlocks: Set = ["text", "thinking", "redacted_thinking", "tool_use"]
+  private static let assistantBlocks = ["text", "thinking", "redacted_thinking", "tool_use"]
 
-  static func check(_ members: [StrictJSONMember], on route: ModelRoute) throws(ProviderBodyRefusal) {
-    for member in members where !Self.members.contains(member.name) {
-      throw ProviderBodyRefusal("unknown_member", naming: member.name)
+  static func check(_ value: StrictJSONView, on route: ModelRoute) throws(ProviderBodyRefusal) {
+    var body: [String: StrictJSONView] = [:]
+    for (name, member) in value.members {
+      let name = String(decoding: name, as: UTF8.self)
+      guard Self.members.contains(name) else { throw ProviderBodyRefusal("unknown_member", naming: name) }
+      body[name] = member
     }
-    let body = Object(members)
     if let fallbacks = body["fallbacks"] {
       guard route.fallbacks else { throw ProviderBodyRefusal("fallbacks_not_allowed") }
-      guard fallbacks == .string("default") else { throw invalid("fallbacks") }
+      guard fallbacks.isString("default") else { throw invalid("fallbacks") }
     }
     guard let model = body["model"] else { throw missing("model") }
-    guard model == .string(route.model) else { throw ProviderBodyRefusal("model_not_route") }
-    guard body["stream"] == .bool(true) else { throw ProviderBodyRefusal("stream_required") }
+    guard model.isString(route.model) else { throw ProviderBodyRefusal("model_not_route") }
+    guard body["stream"]?.bool == true else { throw ProviderBodyRefusal("stream_required") }
     try checkMaxTokens(body["max_tokens"], cap: route.maxTokens)
     if let thinking = body["thinking"] {
-      guard Object(thinking)?.isExactly(["type": .string("adaptive")]) == true else {
+      guard Object(thinking, allowing: ["type"])?.isExactly(["type": "adaptive"]) == true else {
         throw invalid("thinking")
       }
     }
     if let output = body["output_config"] {
-      guard let config = Object(output), config.names == ["effort"], let effort = config["effort"]?.string,
-        Token.isValid(effort)
+      guard let config = Object(output, allowing: ["effort"]), config.has(exactly: ["effort"]),
+        let effort = config["effort"]?.text, Token.isValid(effort)
       else { throw invalid("output_config") }
     }
     if let choice = body["tool_choice"] {
-      guard Object(choice)?.isExactly(["type": .string("auto")]) == true else { throw invalid("tool_choice") }
+      guard Object(choice, allowing: ["type"])?.isExactly(["type": "auto"]) == true else {
+        throw invalid("tool_choice")
+      }
     }
     if let system = body["system"] {
-      switch system {
+      switch system.kind {
       case .string: break
-      case .array(let blocks): for block in blocks { try checkText(block) }
+      case .array: for block in system.elements { try checkText(block) }
       default: throw invalid("system")
       }
     }
     if let tools = body["tools"] {
-      guard case .array(let tools) = tools else { throw invalid("tools") }
-      for tool in tools { try checkTool(tool) }
+      guard tools.kind == .array else { throw invalid("tools") }
+      for tool in tools.elements { try checkTool(tool) }
     }
     guard let messages = body["messages"] else { throw missing("messages") }
-    guard case .array(let messages) = messages else { throw invalid("messages") }
-    for message in messages { try checkMessage(message, fallbacks: route.fallbacks) }
+    guard messages.kind == .array else { throw invalid("messages") }
+    for message in messages.elements { try checkMessage(message, fallbacks: route.fallbacks) }
   }
 
   /// An integer from 1 to `cap`.
-  private static func checkMaxTokens(_ value: StrictJSONValue?, cap: Int64) throws(ProviderBodyRefusal) {
+  private static func checkMaxTokens(_ value: StrictJSONView?, cap: Int64) throws(ProviderBodyRefusal) {
     guard let value else { throw missing("max_tokens") }
-    guard case .number(let text) = value, !text.contains(where: { ".eE".contains($0) }) else {
+    guard let text = value.number, !text.contains(where: { ".eE".contains($0) }) else {
       throw invalid("max_tokens")
     }
     guard let tokens = Int64(text), (1...cap).contains(tokens) else {
@@ -127,32 +136,38 @@ enum AnthropicMessages {
   }
 
   /// A client tool: exactly a name, a description and an input schema, and `strict` and `eager_input_streaming`
-  /// if it likes. One with a `type` is one the provider runs, and is refused.
-  private static func checkTool(_ value: StrictJSONValue) throws(ProviderBodyRefusal) {
-    guard let tool = Object(value) else { throw ProviderBodyRefusal("invalid_tool") }
-    if let type = tool["type"] { throw ProviderBodyRefusal("unsupported_tool", naming: type.string) }
-    guard tool.names.isSuperset(of: ["name", "description", "input_schema"]),
-      tool.names.isSubset(of: ["name", "description", "input_schema", "strict", "eager_input_streaming"]),
-      tool["name"]?.string != nil, tool["description"]?.string != nil, tool["input_schema"]?.isObject == true,
-      tool["strict"]?.isBool ?? true, tool["eager_input_streaming"]?.isBool ?? true
+  /// if it likes. One with a `type` is one the provider runs, and is refused. The schema is the client's, and is
+  /// not read.
+  private static func checkTool(_ value: StrictJSONView) throws(ProviderBodyRefusal) {
+    let members: Set = ["name", "description", "input_schema", "strict", "eager_input_streaming"]
+    guard let tool = Object(value, allowing: members.union(["type"])) else {
+      throw ProviderBodyRefusal("invalid_tool")
+    }
+    if let type = tool["type"] { throw ProviderBodyRefusal("unsupported_tool", naming: type.text) }
+    guard
+      tool.has(["name", "description", "input_schema"], optionally: ["strict", "eager_input_streaming"]),
+      tool["name"]?.kind == .string, tool["description"]?.kind == .string,
+      tool["input_schema"]?.kind == .object, tool["strict"].map({ $0.kind == .bool }) ?? true,
+      tool["eager_input_streaming"].map({ $0.kind == .bool }) ?? true
     else { throw ProviderBodyRefusal("invalid_tool") }
   }
 
   /// A turn: exactly a role, `user` or `assistant`, and its content, a string or an array of the role's blocks.
-  private static func checkMessage(_ value: StrictJSONValue, fallbacks: Bool) throws(ProviderBodyRefusal) {
-    guard let message = Object(value), message.names == ["role", "content"],
-      let role = message["role"]?.string, ["user", "assistant"].contains(role),
+  private static func checkMessage(_ value: StrictJSONView, fallbacks: Bool) throws(ProviderBodyRefusal) {
+    guard let message = Object(value, allowing: ["role", "content"]),
+      message.has(exactly: ["role", "content"]),
+      let role = message["role"], role.isString("user") || role.isString("assistant"),
       let content = message["content"]
     else { throw ProviderBodyRefusal("invalid_message") }
-    switch content {
+    switch content.kind {
     case .string: return
-    case .array(let blocks) where role == "user": for block in blocks { try checkUserBlock(block) }
-    case .array(let blocks):
-      let allowed = fallbacks ? assistantBlocks.union(["fallback"]) : assistantBlocks
-      for block in blocks {
-        let type = Object(block)?["type"]?.string
-        guard let type, allowed.contains(type) else {
-          throw ProviderBodyRefusal("unsupported_content", naming: type)
+    case .array where role.isString("user"): for block in content.elements { try checkUserBlock(block) }
+    case .array:
+      let allowed = fallbacks ? assistantBlocks + ["fallback"] : assistantBlocks
+      for block in content.elements {
+        let type = Object(block, allowing: ["type"])?["type"]
+        guard let type, allowed.contains(where: type.isString) else {
+          throw ProviderBodyRefusal("unsupported_content", naming: type?.text)
         }
       }
     default: throw ProviderBodyRefusal("invalid_message")
@@ -160,41 +175,39 @@ enum AnthropicMessages {
   }
 
   /// A block of a user turn: text, or a tool's result, whose content is a string or text blocks.
-  private static func checkUserBlock(_ value: StrictJSONValue) throws(ProviderBodyRefusal) {
-    guard let block = Object(value), block["type"]?.string == "tool_result" else {
+  private static func checkUserBlock(_ value: StrictJSONView) throws(ProviderBodyRefusal) {
+    let members: Set = ["type", "tool_use_id", "content", "is_error", "cache_control", "text"]
+    guard let block = Object(value, allowing: members), block["type"]?.isString("tool_result") == true else {
       try checkText(value)
       return
     }
-    guard block.names.isSuperset(of: ["type", "tool_use_id", "content"]),
-      block.names.isSubset(of: ["type", "tool_use_id", "content", "is_error", "cache_control"]),
-      block["tool_use_id"]?.string != nil, block["is_error"]?.isBool ?? true
+    guard block.has(["type", "tool_use_id", "content"], optionally: ["is_error", "cache_control"]),
+      block["tool_use_id"]?.kind == .string, block["is_error"].map({ $0.kind == .bool }) ?? true,
+      let content = block["content"], content.kind == .string || content.kind == .array
     else { throw ProviderBodyRefusal("invalid_content", naming: "tool_result") }
-    switch block["content"] {
-    case .string: break
-    case .array(let blocks): for text in blocks { try checkText(text) }
-    default: throw ProviderBodyRefusal("invalid_content", naming: "tool_result")
-    }
+    for text in content.elements { try checkText(text) }
     try checkCacheControl(block["cache_control"])
   }
 
   /// A text block: exactly its type and text, and a `cache_control` if it likes.
-  private static func checkText(_ value: StrictJSONValue) throws(ProviderBodyRefusal) {
-    let block = Object(value)
-    let type = block?["type"]?.string
-    guard let block, type == "text" else { throw ProviderBodyRefusal("unsupported_content", naming: type) }
-    guard block.names.isSuperset(of: ["type", "text"]),
-      block.names.isSubset(of: ["type", "text", "cache_control"]),
-      block["text"]?.string != nil
-    else { throw ProviderBodyRefusal("invalid_content", naming: "text") }
+  private static func checkText(_ value: StrictJSONView) throws(ProviderBodyRefusal) {
+    let block = Object(value, allowing: ["type", "text", "cache_control"])
+    let type = block?["type"]
+    guard let block, let type, type.isString("text") else {
+      throw ProviderBodyRefusal("unsupported_content", naming: type?.text)
+    }
+    guard block.has(["type", "text"], optionally: ["cache_control"]), block["text"]?.kind == .string else {
+      throw ProviderBodyRefusal("invalid_content", naming: "text")
+    }
     try checkCacheControl(block["cache_control"])
   }
 
   /// None, or `{"type": "ephemeral"}` with a `ttl` of `5m` or `1h` if it likes.
-  private static func checkCacheControl(_ value: StrictJSONValue?) throws(ProviderBodyRefusal) {
+  private static func checkCacheControl(_ value: StrictJSONView?) throws(ProviderBodyRefusal) {
     guard let value else { return }
-    guard let control = Object(value), control["type"] == .string("ephemeral"),
-      control.names.isSubset(of: ["type", "ttl"]),
-      control["ttl"].map({ $0 == .string("5m") || $0 == .string("1h") }) ?? true
+    guard let control = Object(value, allowing: ["type", "ttl"]), control.has(["type"], optionally: ["ttl"]),
+      control["type"]?.isString("ephemeral") == true,
+      control["ttl"].map({ $0.isString("5m") || $0.isString("1h") }) ?? true
     else { throw ProviderBodyRefusal("invalid_cache_control") }
   }
 
@@ -207,40 +220,49 @@ enum AnthropicMessages {
   }
 }
 
-/// A JSON object's members by name; each name is there once, as the strict parse refuses a second.
+/// An object's members of the names `allowed`, by name, read in one pass: nil for any other value. A member of
+/// another name is noted but not kept, so no object costs more to hold than its allowed members. Each name is there
+/// once, as the scan refuses a second.
 private struct Object {
-  private let members: [String: StrictJSONValue]
+  private let members: [String: StrictJSONView]
+  /// Whether the object has a member of a name not allowed.
+  private let hasOthers: Bool
 
-  init(_ members: [StrictJSONMember]) {
-    self.members = Dictionary(members.map { ($0.name, $0.value) }, uniquingKeysWith: { first, _ in first })
+  init?(_ value: StrictJSONView, allowing allowed: Set<String>) {
+    guard value.kind == .object else { return nil }
+    var members: [String: StrictJSONView] = [:]
+    var hasOthers = false
+    for (name, member) in value.members {
+      let name = String(decoding: name, as: UTF8.self)
+      if allowed.contains(name) { members[name] = member } else { hasOthers = true }
+    }
+    self.members = members
+    self.hasOthers = hasOthers
   }
 
-  init?(_ value: StrictJSONValue) {
-    guard case .object(let members) = value else { return nil }
-    self.init(members)
+  subscript(name: String) -> StrictJSONView? { members[name] }
+
+  /// Whether its members are exactly these.
+  func has(exactly expected: Set<String>) -> Bool { has(expected) }
+
+  /// Whether its members are all of `required` and none but those and `optional`.
+  func has(_ required: Set<String>, optionally optional: Set<String> = []) -> Bool {
+    let names = Set(members.keys)
+    return !hasOthers && names.isSuperset(of: required) && names.isSubset(of: required.union(optional))
   }
 
-  var names: Set<String> { Set(members.keys) }
-
-  subscript(name: String) -> StrictJSONValue? { members[name] }
-
-  /// Whether the object has exactly these members, of these values.
-  func isExactly(_ expected: [String: StrictJSONValue]) -> Bool { members == expected }
+  /// Whether its members are exactly these, each the string given, byte for byte.
+  func isExactly(_ expected: [String: String]) -> Bool {
+    has(exactly: Set(expected.keys)) && expected.allSatisfy { members[$0.key]?.isString($0.value) == true }
+  }
 }
 
-extension StrictJSONValue {
-  fileprivate var string: String? {
-    guard case .string(let string) = self else { return nil }
-    return string
-  }
+extension StrictJSONView {
+  /// The string as text, for a detail to repeat when it is a short token, or for a token check.
+  fileprivate var text: String? { string.map { String(decoding: $0, as: UTF8.self) } }
 
-  fileprivate var isObject: Bool {
-    guard case .object = self else { return false }
-    return true
-  }
-
-  fileprivate var isBool: Bool {
-    guard case .bool = self else { return false }
-    return true
+  /// Whether the value is the string `expected`, byte for byte.
+  fileprivate func isString(_ expected: String) -> Bool {
+    string.map { $0.elementsEqual(expected.utf8) } ?? false
   }
 }

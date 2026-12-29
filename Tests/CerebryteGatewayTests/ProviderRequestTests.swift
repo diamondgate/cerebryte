@@ -1,5 +1,6 @@
 import CerebryteProtocol
 import Foundation
+import Synchronization
 import Testing
 
 @testable import CerebryteGateway
@@ -112,7 +113,7 @@ func aMemberNotAllowedIsRefusedByName(name: String) {
   let longest = String(repeating: "a", count: 64)
   #expect(refusal(body(adding: [(longest, "1")])) == "unknown_member \(longest)")
   #expect(refusal(body(adding: [(longest + "a", "1")])) == "unknown_member")
-  #expect(refusal(body(adding: [(#"a\u0007b"#, "1")])) == "unknown_member")
+  #expect(refusal(body(adding: [(#"a\u0007b"#, "1")])) == "control_member_name")
   #expect(refusal(body(adding: [("a b", "1")])) == "unknown_member")
   #expect(refusal(body(adding: [("a*", "1")])) == "unknown_member")
   // A non-ASCII member name is refused by the parse; a type is a value, so it may be anything.
@@ -358,20 +359,114 @@ func cacheControlIsEphemeralOnly(control: String, allowed: Bool) {
   #expect(refusal(body(["messages": numbers])) == nil)
 }
 
-/// The strict parse answers what it scanned, under the signed-body rules or with numbers of any form.
-@Test(.timeLimit(.minutes(1))) func theStrictParseAnswersTheValuesScanned() throws {
-  let value = try StrictJSONBody.parse(Data(#" {"a":[1,2.5,"x\u0041",true,false,null,{}],"b":-0} "#.utf8))
-  #expect(
-    value
-      == .object([
-        StrictJSONMember(
-          name: "a",
-          value: .array([
-            .number("1"), .number("2.5"), .string("xA"), .bool(true), .bool(false), .null, .object([]),
-          ])),
-        StrictJSONMember(name: "b", value: .number("-0")),
-      ]))
+/// The strict view reads a value where it stands, each kind as written, escapes resolved, and a signed body is still
+/// held to integers.
+@Test(.timeLimit(.minutes(1))) func theStrictViewReadsTheValuesScanned() throws {
+  let value = try StrictJSONBody.view(Data(#" {"a":[1,2.5,"x\u0041",true,false,null,{}],"b":-0} "#.utf8))
+  #expect(value.kind == .object)
+  let members = Array(value.members)
+  #expect(members.map { String(decoding: $0.name, as: UTF8.self) } == ["a", "b"])
+  let elements = Array(members[0].value.elements)
+  #expect(elements.map(\.kind) == [.number, .number, .string, .bool, .bool, .null, .object])
+  #expect(elements[0].number == "1")
+  #expect(elements[1].number == "2.5")
+  #expect(elements[2].string == Array("xA".utf8))
+  #expect(elements[3].bool == true)
+  #expect(elements[4].bool == false)
+  #expect(Array(elements[6].members).isEmpty)
+  #expect(members[1].value.number == "-0")
+  #expect(value.member("b")?.number == "-0")
+  #expect(value.member("c") == nil)
+  #expect(Array(members[1].value.elements).isEmpty)
   #expect(throws: StrictJSONBodyError.nonIntegerNumber) {
     try StrictJSONBody.decode([String: Double].self, from: Data(#"{"a":2.5}"#.utf8))
   }
+}
+
+/// No member name anywhere in the body has a control byte, and no two in one object are the same ignoring case,
+/// in the parts the rules read and in those they do not, such as a tool call's input.
+@Test(.timeLimit(.minutes(1))) func everyMemberNameIsPrintableAndUniqueIgnoringCase() {
+  for name in [#"type\u0000"#, #"a\u001fb"#, #"\u007f"#, #"\t"#, "a\\nb"] {
+    let input = messages(assistant: #"{"type":"tool_use","id":"a","name":"b","input":{"\#(name)":1}}"#)
+    #expect(refusal(body(["messages": input])) == "control_member_name", "\(name)")
+  }
+  let smuggled = messages(assistant: #"{"type":"text","text":"a","type\u0000":"image"}"#)
+  #expect(refusal(body(["messages": smuggled])) == "control_member_name")
+  let cased = messages(assistant: #"{"type":"text","text":"a","Type":"image"}"#)
+  #expect(refusal(body(["messages": cased])) == "duplicate_member_name")
+  let input = messages(assistant: #"{"type":"tool_use","id":"a","name":"b","input":{"Path":1,"pATH":2}}"#)
+  #expect(refusal(body(["messages": input])) == "duplicate_member_name")
+  #expect(refusal(body(adding: [("MODEL", #""model-large""#)])) == "duplicate_member_name")
+  let schema =
+    #"[{"name":"a","description":"b","input_schema":{"type":"object","Type":"object"}}]"#
+  #expect(refusal(body(["tools": schema])) == "duplicate_member_name")
+  // Printable ASCII of every kind is a name.
+  let printable = messages(assistant: ##"{"type":"tool_use","id":"a","name":"b","input":{" ~!\"#$%":1}}"##)
+  #expect(refusal(body(["messages": printable])) == nil)
+}
+
+/// Values are compared byte for byte: a string canonically equivalent to the one a rule names, but of other bytes,
+/// is not it, since the provider reads the bytes.
+@Test(.timeLimit(.minutes(1))) func valuesAreComparedByteForByte() {
+  let kelvin = ModelRoute(
+    name: "k", dialect: .anthropicMessages, model: "model-K", maxTokens: 32_000, prices: prices,
+    versions: ["2023-06-01"], betas: [])
+  let request = { (model: String) in
+    Data(#"{"model":"\#(model)","max_tokens":1,"stream":true,"messages":[]}"#.utf8)
+  }
+  #expect(refusal(request("model-K"), on: kelvin) == nil)
+  #expect(refusal(request(#"model-\u212A"#), on: kelvin) == "model_not_route")
+  #expect(refusal(request("model-\u{212A}"), on: kelvin) == "model_not_route")
+  // "thin" + KELVIN SIGN + "ing" is canonically "thinking", but no block type.
+  let block = messages(assistant: #"{"type":"thin\u212Aing","thinking":"a","signature":"b"}"#)
+  #expect(refusal(body(["messages": block])) == "unsupported_content")
+  #expect(refusal(body(), version: "2023-06-01\u{0301}") == "version_not_allowed")
+  #expect(refusal(body(["thinking": #"{"type":"adaptive\u0301"}"#])) == "invalid_member thinking")
+}
+
+/// What the rules do not read is scanned and never held: a 4 MiB body whose tool schema is two million elements
+/// is checked with little more memory than its bytes, where building it as values cost about a hundred MiB. Other
+/// tests share the process and can only add to what is measured, so the least of three checks is held to the bound.
+@Test(.timeLimit(.minutes(1))) func whatTheRulesDoNotReadIsNeverHeld() throws {
+  let count = 2_000_000
+  var schema = #"{"type":"object","enum":["#
+  schema.reserveCapacity(count * 2 + 64)
+  schema += String(repeating: "0,", count: count - 1) + "0]}"
+  let tools = #"[{"name":"a","description":"b","input_schema":\#(schema)}]"#
+  let wide = body(["tools": tools])
+  #expect(wide.count > 4_000_000)
+  var growths: [Int] = []
+  for _ in 0..<3 { growths.append(try peakFootprintGrowth { #expect(refusal(wide) == nil) }) }
+  let least = try #require(growths.min())
+  #expect(least < 48 << 20, "grew \(growths.map { $0 >> 20 }) MiB")
+}
+
+/// How far the process's memory footprint rose above where it was while `body` ran, sampled every half
+/// millisecond. Other tests running beside it can only add to it.
+private func peakFootprintGrowth(_ body: () throws -> Void) throws -> Int {
+  let before = try #require(footprint())
+  let peak = Mutex(before)
+  let done = Mutex(false)
+  let sampler = Thread {
+    while !done.withLock({ $0 }) {
+      if let now = footprint() { peak.withLock { $0 = max($0, now) } }
+      usleep(500)
+    }
+  }
+  sampler.start()
+  defer { done.withLock { $0 = true } }
+  try body()
+  if let now = footprint() { peak.withLock { $0 = max($0, now) } }
+  return peak.withLock { $0 } - before
+}
+
+private func footprint() -> Int? {
+  var info = task_vm_info_data_t()
+  var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+  let result = withUnsafeMutablePointer(to: &info) {
+    $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+      task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+    }
+  }
+  return result == KERN_SUCCESS ? Int(info.phys_footprint) : nil
 }

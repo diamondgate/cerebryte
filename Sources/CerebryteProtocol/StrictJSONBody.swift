@@ -61,17 +61,21 @@ public enum StrictJSONBody {
     return value
   }
 
-  /// The value of `body` under the rules a signed body's bytes are checked by, but with numbers of any form: JSON
-  /// text, one value, valid UTF-8, no object with two members of the same name, ASCII member names, and nesting at
-  /// most ``StrictJSON/maximumDepth`` deep. For a body the engine carries but does not sign, such as a model
-  /// provider's request, whose numbers are the provider's to read.
-  package static func parse(_ body: Data) throws(StrictJSONBodyError) -> StrictJSONValue {
+  /// The value of `body`, to be read where it stands, once the whole of it is scanned under the rules a signed body's
+  /// bytes are checked by, but with numbers of any form and stricter member names: JSON text, one value, valid
+  /// UTF-8, member names of printable ASCII, no two in one object the same ignoring case, and nesting at most
+  /// ``StrictJSON/maximumDepth`` deep. For a body the engine carries but does not sign, such as a model provider's
+  /// request, whose numbers are the provider's to read. Nothing of it is built: reading it costs no memory beyond
+  /// the values read.
+  package static func view(_ body: Data) throws(StrictJSONViewError) -> StrictJSONView {
     do {
-      return try StrictJSON.parse(body, integersOnly: false)
+      return try StrictJSON.view(body)
     } catch .duplicateMemberName {
       throw .duplicateMemberName
     } catch .nonASCIIMemberName {
       throw .nonASCIIMemberName
+    } catch .controlInMemberName {
+      throw .controlInMemberName
     } catch {
       throw .malformedBody
     }
@@ -130,4 +134,14 @@ func keys(of value: Any, areWithin known: Any) -> Bool {
     return zip(array, knownArray).allSatisfy { keys(of: $0, areWithin: $1) }
   }
   return true
+}
+
+/// Why ``StrictJSONBody/view(_:)`` refused a body. Raw values are stable tokens, the first three a signed body's.
+package enum StrictJSONViewError: String, Error, Equatable, Sendable {
+  case malformedBody = "malformed_body"
+  /// Two members of one object have names the same ignoring case.
+  case duplicateMemberName = "duplicate_member_name"
+  case nonASCIIMemberName = "non_ascii_member_name"
+  /// A member name has a control byte, below `0x20` or `0x7F`.
+  case controlInMemberName = "control_member_name"
 }

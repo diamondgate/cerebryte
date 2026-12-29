@@ -4,7 +4,8 @@ import Foundation
 /// the same name, without relying on any decoder's handling of duplicates (Foundation keeps the first, other
 /// parsers the last). Signed bodies also have ASCII member names and integer numbers only: a decoder would
 /// otherwise read `1.0` or `1e0` as the integer 1. ``validate(_:)`` validates only, and a signed body's values are
-/// decoded separately from the same bytes; ``parse(_:integersOnly:)`` answers the values it scanned.
+/// decoded separately from the same bytes; ``view(_:)`` validates a provider's body and answers its value to be read
+/// where it stands. Neither builds a value: the scan keeps only each open object's member names.
 enum StrictJSON {
   /// A member of the top-level object: its name with escapes resolved, and the span of the scanned bytes from the
   /// name's opening quote to the end of its value, exactly as they stand, so `{` + spans joined by `,` + `}` is
@@ -23,6 +24,19 @@ enum StrictJSON {
     case nonASCIIMemberName
     /// A number has a fraction or an exponent.
     case nonIntegerNumber
+    /// A member name, after escapes are resolved, has a control byte, below `0x20` or `0x7F`.
+    case controlInMemberName
+  }
+
+  /// The rules member names are held to, beyond being unique in their object.
+  enum Names {
+    /// ASCII: a signed body's.
+    case ascii
+    /// ASCII with no control byte, and unique in their object ignoring case: a provider's body's, so no two
+    /// members can be read as one by a reader that folds case.
+    case asciiPrintableIgnoringCase
+    /// None: text already scanned under one of the others, read again.
+    case unchecked
   }
 
   static let maximumDepth = 64
@@ -31,125 +45,131 @@ enum StrictJSON {
   /// not an object.
   @discardableResult
   static func validate(_ data: Data) throws(Problem) -> [Member]? {
-    var scanner = Scanner(bytes: [UInt8](data), integersOnly: true)
-    _ = try scanner.text()
+    var scanner = Scanner(bytes: [UInt8](data), integersOnly: true, names: .ascii)
+    scanner.recordsTopLevelMembers = true
+    try scanner.text()
     return scanner.topLevelMembers
   }
 
-  /// The value `data` holds, under the same rules, numbers with a fraction or an exponent among them unless
-  /// `integersOnly`.
-  static func parse(_ data: Data, integersOnly: Bool) throws(Problem) -> StrictJSONValue {
-    var scanner = Scanner(bytes: [UInt8](data), integersOnly: integersOnly)
-    return try scanner.text()
+  /// The value `data` holds, once the whole text is scanned under the same rules but with numbers of any form and
+  /// names under ``Names/asciiPrintableIgnoringCase``, to be read where it stands.
+  static func view(_ data: Data) throws(Problem) -> StrictJSONView {
+    let bytes = [UInt8](data)
+    var scanner = Scanner(bytes: bytes, integersOnly: false, names: .asciiPrintableIgnoringCase)
+    try scanner.text()
+    var start = Scanner(bytes: bytes, integersOnly: false, names: .unchecked)
+    start.skipWhitespace()
+    return StrictJSONView(bytes: bytes, start: start.index)
   }
 
-  private struct Scanner {
+  fileprivate struct Scanner {
     let bytes: [UInt8]
     let integersOnly: Bool
+    let names: Names
     var index = 0
+    /// Whether ``topLevelMembers`` is kept: by ``StrictJSON/validate(_:)`` alone.
+    var recordsTopLevelMembers = false
     /// Set once the top-level value is an object; ``object(depth:)`` is at depth 1 there alone.
     var topLevelMembers: [Member]?
 
-    init(bytes: [UInt8], integersOnly: Bool) {
+    init(bytes: [UInt8], integersOnly: Bool, names: Names, at index: Int = 0) {
       self.bytes = bytes
       self.integersOnly = integersOnly
+      self.names = names
+      self.index = index
     }
 
     /// The whole text: one value, with whitespace around it only.
-    mutating func text() throws(Problem) -> StrictJSONValue {
+    mutating func text() throws(Problem) {
       skipWhitespace()
-      let value = try value(depth: 0)
+      try value(depth: 0)
       skipWhitespace()
       guard isAtEnd else { throw .malformed }
-      return value
     }
 
     var isAtEnd: Bool { index == bytes.count }
 
-    private var current: UInt8? { index < bytes.count ? bytes[index] : nil }
+    var current: UInt8? { index < bytes.count ? bytes[index] : nil }
 
     mutating func skipWhitespace() {
-      while let byte = current, [0x20, 0x09, 0x0A, 0x0D].contains(byte) { index += 1 }
+      while index < bytes.count {
+        switch bytes[index] {
+        case 0x20, 0x09, 0x0A, 0x0D: index += 1
+        default: return
+        }
+      }
     }
 
-    private mutating func value(depth: Int) throws(Problem) -> StrictJSONValue {
+    /// Scans one value, nested at most ``maximumDepth`` below `depth`, keeping nothing of it.
+    mutating func value(depth: Int) throws(Problem) {
       guard let byte = current else { throw .malformed }
       switch byte {
-      case UInt8(ascii: "{"): return try object(depth: depth + 1)
-      case UInt8(ascii: "["): return try array(depth: depth + 1)
-      case UInt8(ascii: "\""): return .string(String(decoding: try string(), as: UTF8.self))
-      case UInt8(ascii: "t"):
-        try literal("true")
-        return .bool(true)
-      case UInt8(ascii: "f"):
-        try literal("false")
-        return .bool(false)
-      case UInt8(ascii: "n"):
-        try literal("null")
-        return .null
-      case UInt8(ascii: "-"), UInt8(ascii: "0")...UInt8(ascii: "9"): return try number()
+      case UInt8(ascii: "{"): try object(depth: depth + 1)
+      case UInt8(ascii: "["): try array(depth: depth + 1)
+      case UInt8(ascii: "\""): _ = try string()
+      case UInt8(ascii: "t"): try literal("true")
+      case UInt8(ascii: "f"): try literal("false")
+      case UInt8(ascii: "n"): try literal("null")
+      case UInt8(ascii: "-"), UInt8(ascii: "0")...UInt8(ascii: "9"): try number()
       default: throw .malformed
       }
     }
 
-    private mutating func object(depth: Int) throws(Problem) -> StrictJSONValue {
+    private mutating func object(depth: Int) throws(Problem) {
       guard depth <= maximumDepth else { throw .malformed }
       index += 1
-      if depth == 1 { topLevelMembers = [] }
+      let records = depth == 1 && recordsTopLevelMembers
+      if records { topLevelMembers = [] }
       skipWhitespace()
       if current == UInt8(ascii: "}") {
         index += 1
-        return .object([])
+        return
       }
-      var names: Set<[UInt8]> = []
-      var members: [StrictJSONMember] = []
+      var seen = Names.Seen()
       while true {
         skipWhitespace()
         guard current == UInt8(ascii: "\"") else { throw .malformed }
         let start = index
         let name = try string()
-        guard name.allSatisfy({ $0 < 0x80 }) else { throw .nonASCIIMemberName }
-        guard names.insert(name).inserted else { throw .duplicateMemberName }
+        try seen.insert(name, under: names)
         skipWhitespace()
         try expect(UInt8(ascii: ":"))
         skipWhitespace()
-        let value = try value(depth: depth)
-        members.append(StrictJSONMember(name: String(decoding: name, as: UTF8.self), value: value))
-        if depth == 1 { topLevelMembers?.append(Member(name: name, span: start..<index)) }
+        try value(depth: depth)
+        if records { topLevelMembers?.append(Member(name: name, span: start..<index)) }
         skipWhitespace()
         if current == UInt8(ascii: ",") {
           index += 1
           continue
         }
         try expect(UInt8(ascii: "}"))
-        return .object(members)
+        return
       }
     }
 
-    private mutating func array(depth: Int) throws(Problem) -> StrictJSONValue {
+    private mutating func array(depth: Int) throws(Problem) {
       guard depth <= maximumDepth else { throw .malformed }
       index += 1
       skipWhitespace()
       if current == UInt8(ascii: "]") {
         index += 1
-        return .array([])
+        return
       }
-      var elements: [StrictJSONValue] = []
       while true {
         skipWhitespace()
-        elements.append(try value(depth: depth))
+        try value(depth: depth)
         skipWhitespace()
         if current == UInt8(ascii: ",") {
           index += 1
           continue
         }
         try expect(UInt8(ascii: "]"))
-        return .array(elements)
+        return
       }
     }
 
     /// Returns the string's value as UTF-8, escapes resolved, so differently escaped names compare equal.
-    private mutating func string() throws(Problem) -> [UInt8] {
+    mutating func string() throws(Problem) -> [UInt8] {
       index += 1
       var value: [UInt8] = []
       while true {
@@ -206,8 +226,7 @@ enum StrictJSON {
     }
 
     /// -? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?, as written.
-    private mutating func number() throws(Problem) -> StrictJSONValue {
-      let start = index
+    private mutating func number() throws(Problem) {
       if current == UInt8(ascii: "-") { index += 1 }
       if current == UInt8(ascii: "0") {
         index += 1
@@ -227,12 +246,11 @@ enum StrictJSON {
         isInteger = false
       }
       guard isInteger || !integersOnly else { throw .nonIntegerNumber }
-      return .number(String(decoding: bytes[start..<index], as: UTF8.self))
     }
 
     private mutating func digits() -> Int {
       let start = index
-      while let byte = current, (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte) { index += 1 }
+      while index < bytes.count, (UInt8(ascii: "0")...UInt8(ascii: "9")) ~= bytes[index] { index += 1 }
       return index - start
     }
 
@@ -240,31 +258,152 @@ enum StrictJSON {
       for byte in word.utf8 { try expect(byte) }
     }
 
-    private mutating func expect(_ byte: UInt8) throws(Problem) {
+    mutating func expect(_ byte: UInt8) throws(Problem) {
       guard current == byte else { throw .malformed }
       index += 1
     }
   }
 }
 
-/// A JSON value as ``StrictJSON`` scanned it: an object's members in the order written, each name once, and a number
-/// as its text, so nothing of it is rounded.
-package indirect enum StrictJSONValue: Equatable, Sendable {
-  case object([StrictJSONMember])
-  case array([StrictJSONValue])
-  case string(String)
-  case number(String)
-  case bool(Bool)
-  case null
+extension StrictJSON.Names {
+  /// The names of one object seen so far, held to the rules.
+  fileprivate struct Seen {
+    private var names: Set<[UInt8]> = []
+
+    mutating func insert(_ name: [UInt8], under rules: StrictJSON.Names) throws(StrictJSON.Problem) {
+      switch rules {
+      case .unchecked: return
+      case .ascii:
+        guard name.allSatisfy({ $0 < 0x80 }) else { throw .nonASCIIMemberName }
+        guard names.insert(name).inserted else { throw .duplicateMemberName }
+      case .asciiPrintableIgnoringCase:
+        guard name.allSatisfy({ $0 < 0x80 }) else { throw .nonASCIIMemberName }
+        guard name.allSatisfy({ $0 >= 0x20 && $0 != 0x7F }) else { throw .controlInMemberName }
+        let folded = name.map { (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains($0) ? $0 | 0x20 : $0 }
+        guard names.insert(folded).inserted else { throw .duplicateMemberName }
+      }
+    }
+  }
 }
 
-/// A member of a ``StrictJSONValue/object(_:)``.
-package struct StrictJSONMember: Equatable, Sendable {
-  package let name: String
-  package let value: StrictJSONValue
+/// A value of JSON text ``StrictJSON`` scanned whole, read where it stands: nothing of it is decoded until asked
+/// for, and reading a member or an element costs a scan of the bytes before it and no more memory than the value
+/// asked for, so no reader is made to hold a value it does not read.
+package struct StrictJSONView: Sendable {
+  package enum Kind: Sendable {
+    case object, array, string, number, bool, null
+  }
 
-  package init(name: String, value: StrictJSONValue) {
-    self.name = name
-    self.value = value
+  private let bytes: [UInt8]
+  private let start: Int
+
+  fileprivate init(bytes: [UInt8], start: Int) {
+    self.bytes = bytes
+    self.start = start
+  }
+
+  private func scanner(at index: Int) -> StrictJSON.Scanner {
+    StrictJSON.Scanner(bytes: bytes, integersOnly: false, names: .unchecked, at: index)
+  }
+
+  package var kind: Kind {
+    switch bytes[start] {
+    case UInt8(ascii: "{"): .object
+    case UInt8(ascii: "["): .array
+    case UInt8(ascii: "\""): .string
+    case UInt8(ascii: "t"), UInt8(ascii: "f"): .bool
+    case UInt8(ascii: "n"): .null
+    default: .number
+    }
+  }
+
+  /// A string's value as UTF-8, escapes resolved: compared byte for byte, never as Swift strings, which compare
+  /// canonically equivalent text equal; nil for any other value.
+  package var string: [UInt8]? {
+    guard kind == .string else { return nil }
+    var scanner = scanner(at: start)
+    return try? scanner.string()
+  }
+
+  /// A number's text, as written; nil for any other value.
+  package var number: String? {
+    guard kind == .number else { return nil }
+    var scanner = scanner(at: start)
+    guard (try? scanner.value(depth: 0)) != nil else { return nil }
+    return String(decoding: bytes[start..<scanner.index], as: UTF8.self)
+  }
+
+  /// A literal's value; nil for any other value.
+  package var bool: Bool? {
+    switch bytes[start] {
+    case UInt8(ascii: "t"): true
+    case UInt8(ascii: "f"): false
+    default: nil
+    }
+  }
+
+  /// An object's members in the order written, each read as it is reached; none for any other value.
+  package var members: Members {
+    Members(scanner: kind == .object ? scanner(at: start + 1) : nil, view: self)
+  }
+
+  /// An array's elements in order, each read as it is reached; none for any other value.
+  package var elements: Elements {
+    Elements(scanner: kind == .array ? scanner(at: start + 1) : nil, view: self)
+  }
+
+  /// The member of an object named `name`; nil when it has none, or is no object.
+  package func member(_ name: String) -> StrictJSONView? {
+    let wanted = Array(name.utf8)
+    return members.first { $0.name == wanted }?.value
+  }
+
+  package struct Members: Sequence, IteratorProtocol {
+    fileprivate var scanner: StrictJSON.Scanner?
+    fileprivate let view: StrictJSONView
+
+    /// The next member: its name as UTF-8, escapes resolved, and its value.
+    package mutating func next() -> (name: [UInt8], value: StrictJSONView)? {
+      guard var scanner else { return nil }
+      scanner.skipWhitespace()
+      if scanner.current == UInt8(ascii: ",") { scanner.index += 1 }
+      scanner.skipWhitespace()
+      guard scanner.current == UInt8(ascii: "\""), let name = try? scanner.string() else {
+        self.scanner = nil
+        return nil
+      }
+      scanner.skipWhitespace()
+      guard (try? scanner.expect(UInt8(ascii: ":"))) != nil else {
+        self.scanner = nil
+        return nil
+      }
+      scanner.skipWhitespace()
+      let start = scanner.index
+      guard (try? scanner.value(depth: 0)) != nil else {
+        self.scanner = nil
+        return nil
+      }
+      self.scanner = scanner
+      return (name, StrictJSONView(bytes: view.bytes, start: start))
+    }
+  }
+
+  package struct Elements: Sequence, IteratorProtocol {
+    fileprivate var scanner: StrictJSON.Scanner?
+    fileprivate let view: StrictJSONView
+
+    package mutating func next() -> StrictJSONView? {
+      guard var scanner else { return nil }
+      scanner.skipWhitespace()
+      if scanner.current == UInt8(ascii: ",") { scanner.index += 1 }
+      scanner.skipWhitespace()
+      let start = scanner.index
+      guard scanner.current != UInt8(ascii: "]"), (try? scanner.value(depth: 0)) != nil else {
+        self.scanner = nil
+        return nil
+      }
+      self.scanner = scanner
+      return StrictJSONView(bytes: view.bytes, start: start)
+    }
   }
 }
