@@ -166,6 +166,18 @@ public struct RosterStore: Sendable {
     return RosterSequenceAdoption(held: current, refusal: nil)
   }
 
+  /// The version of the newest roster stored, read without verifying the chain; 0 with none.
+  public func storedHeadVersion() throws(RosterStoreError) -> Int64 {
+    do {
+      return try database.withConnection { connection in
+        try connection.scalarInteger("SELECT coalesce(max(version), 0) FROM rosters") ?? 0
+      }
+    } catch {
+      storeFailed(error)
+      throw .storeUnavailable
+    }
+  }
+
   /// Whether `encoded` is stored, byte for byte. A copy with other signature bytes is checked like any new
   /// object, so nothing is answered for signatures that were never verified.
   public func isStored(_ encoded: Data) throws(RosterStoreError) -> Bool {
