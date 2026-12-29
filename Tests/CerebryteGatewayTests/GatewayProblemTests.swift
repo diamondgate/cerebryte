@@ -29,7 +29,7 @@ private let answers: [(GatewayProblem, APIProblem)] =
   refusals.map { (.session($0), APIProblem($0)) }
   + [
     (.sessionUnavailable, .sessionUnavailable), (.rosterStale, .queue(.object(.rosterStale))),
-    (.notFound, .queue(.notFound)), (.responseTooLarge, .responseTooLarge),
+    (.notFound, .queue(.notFound)), (.bodyTooLarge, .bodyTooLarge), (.responseTooLarge, .responseTooLarge),
     (.internalError, .unrepresentable),
   ]
   + ["clock_behind", "clock_unconfirmed", "clock_quarantined"].map {

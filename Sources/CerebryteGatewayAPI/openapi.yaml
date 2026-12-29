@@ -25,8 +25,11 @@ info:
     `clock_quarantined`; while the gateway is not serving, 503
     `session_unavailable`, after which the session ends; a request for no
     operation of this document is 404 `not_found`; and a response too
-    large for a frame is 500 `response_too_large`. A response in a session
-    carries no `Retry-After`.
+    large for a frame is 500 `response_too_large`. A request answered while
+    a roster that ends the gateway's standing was adopted is 503
+    `session_unavailable` in its place. A response in a session carries no
+    `Retry-After`: the `Problem` response declares it as the control API's
+    does.
 
     Compatibility. Responses may gain members: a client ignores members it
     does not know.

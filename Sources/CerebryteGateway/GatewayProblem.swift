@@ -19,6 +19,8 @@ enum GatewayProblem: Error, Equatable {
   case rosterStale
   /// The peer's grants do not allow the request, for this reason of the evaluator's.
   case denied(AuthorizationDenial)
+  /// A frame over the largest a frame may be.
+  case bodyTooLarge
   /// A request for no operation of the gateway's API.
   case notFound
   /// A response too large for a frame.
@@ -43,6 +45,7 @@ enum GatewayProblem: Error, Equatable {
     case .clockRefused(let reason): reason
     case .rosterStale: SignedObjectRejection.rosterStale.rawValue
     case .denied(let denial): denial.rawValue
+    case .bodyTooLarge: "body_too_large"
     case .notFound: "not_found"
     case .responseTooLarge: "response_too_large"
     case .internalError: "internal_error"
@@ -56,6 +59,7 @@ enum GatewayProblem: Error, Equatable {
     case .session(.unknown): 401
     case .session(.relayNotAllowed), .denied: 403
     case .notFound: 404
+    case .bodyTooLarge: 413
     case .session(.rateLimited): 429
     case .session(.rosterUnavailable), .session(.capacity), .session(.verificationBusy), .sessionUnavailable,
       .clockRefused, .rosterStale:

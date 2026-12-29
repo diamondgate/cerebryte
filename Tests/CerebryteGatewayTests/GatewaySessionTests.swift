@@ -70,6 +70,23 @@ func aPeerWithoutTheGrantIsRefusedTheListing(peer: String) async throws {
   #expect(try await phone.listing() == .failure(ListingRefusal(403, "binding_expired")))
 }
 
+/// A frame over the largest a frame may be is refused 413 `body_too_large`, as the coordinator refuses it, before
+/// anything of it is read; one of the largest size is read, and refused for what it holds.
+@Test(.timeLimit(.minutes(1))) func aFrameOverTheLargestIsRefusedForItsSize() async throws {
+  let scene = try GatewayScene()
+  let gateway = try scene.gateway(on: try scene.enrolled())
+  await #expect(throws: GatewayProblem.bodyTooLarge) {
+    _ = try await gateway.sessions.exchange(Data(count: Frame.maximumCount + 1), from: .direct)
+  }
+  await #expect {
+    _ = try await gateway.sessions.exchange(Data(count: Frame.maximumCount), from: .direct)
+  } throws: { error in
+    (error as? GatewayProblem).map { $0 != .bodyTooLarge } ?? false
+  }
+  #expect(GatewayProblem.bodyTooLarge.status == 413)
+  #expect(GatewayProblem.bodyTooLarge.reason == "body_too_large")
+}
+
 /// A hello is for the gateway only when its audience is the gateway's roster id and its service the model service:
 /// one for the coordinator's audience, or for the model service of another node, is refused `wrong_audience` before
 /// anything of it is held.

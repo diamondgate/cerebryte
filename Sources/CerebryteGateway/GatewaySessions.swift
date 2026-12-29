@@ -22,6 +22,8 @@ final class GatewaySessions: Sendable {
   struct Interleaving: Sendable {
     /// After a hello passed the standing check, before the table holds it.
     var afterStandingChecked: @Sendable () -> Void = {}
+    /// After a request passed the standing check, before its handler answers it.
+    var afterRequestJudged: @Sendable () -> Void = {}
   }
 
   let store: SessionStore
@@ -30,6 +32,7 @@ final class GatewaySessions: Sendable {
   private let clock: GatewayClock
   private let dispatcher: GatewayDispatcher
   private let alerts: AlertSink
+  private let metrics: MetricRegistry
   private let logger: Logger
   private let standing: Mutex<GatewayStanding>
   private let interleaving: Interleaving
@@ -55,6 +58,7 @@ final class GatewaySessions: Sendable {
     self.clock = clock
     dispatcher = GatewayDispatcher(handlers: handlers, logger: logger)
     self.alerts = alerts
+    self.metrics = metrics
     self.logger = logger
     self.standing = Mutex(standing)
     self.interleaving = interleaving
@@ -77,14 +81,34 @@ final class GatewaySessions: Sendable {
     } catch {
       throw .session(error)
     }
-    // A roster adopted while the table took the hello may have ended the standing: the session it holds ends too.
-    guard closingUnlessServing() else { throw .sessionUnavailable }
+    // A roster adopted while the table took the hello may have ended the standing: the session it holds ends too,
+    // and the hello, recorded and its signer's signature verified, is refused as one refused after its signatures.
+    guard closingUnlessServing() else {
+      refusedAfterSignatures(hello)
+      throw .sessionUnavailable
+    }
     return accept
   }
 
+  /// Logs `session_refused` for `hello`, every time, and counts a refused handshake.
+  private func refusedAfterSignatures(_ hello: Data) {
+    let peer: String? =
+      if let object = try? SignedObject(parsing: hello), case .rosterKey(let id) = object.header.signer {
+        id
+      } else {
+        nil
+      }
+    store.refused(GatewayProblem.sessionUnavailable.reason, peer: peer, afterSignature: true)
+    metrics.increment(MetricCatalog.handshakesTotal, labels: [LabelValue(HandshakeResult.refused)])
+  }
+
   /// Takes one frame from `origin` and answers the frame to send back; nil when there is none, after a finish or a
-  /// close.
+  /// close. A frame over the largest a frame may be is refused 413 `body_too_large`, as the coordinator refuses it,
+  /// before anything of it is read. The link's carrier bounds what it reads to that size, and screens the header
+  /// through ``SessionStore/screen(_:from:)`` before it reads the body, as the coordinator's API does: by then the
+  /// whole frame is in memory.
   func exchange(_ frame: Data, from origin: RequestOrigin) async throws(GatewayProblem) -> Data? {
+    guard frame.count <= Frame.maximumCount else { throw .bodyTooLarge }
     let outcome: FrameOutcome
     do {
       outcome = try store.receive(frame, from: origin)
@@ -93,7 +117,8 @@ final class GatewaySessions: Sendable {
     }
     switch outcome {
     case .opened:
-      closingUnlessServing()
+      // A roster adopted while the finish was checked may have ended the standing: the session ends, refused.
+      guard closingUnlessServing() else { throw .sessionUnavailable }
       return nil
     case .closed:
       return nil
@@ -112,7 +137,15 @@ final class GatewaySessions: Sendable {
         response = GatewayProblem.sessionUnavailable.sessionResponse
         ending = true
       } else {
-        response = await dispatcher.answer(request, in: exchange)
+        interleaving.afterRequestJudged()
+        let answered = await dispatcher.answer(request, in: exchange)
+        // A roster adopted while the handler ran may have ended the standing: its answer is not sent.
+        if judge() == .serving {
+          response = answered
+        } else {
+          response = GatewayProblem.sessionUnavailable.sessionResponse
+          ending = true
+        }
       }
       let answer: Data?
       do {

@@ -15,7 +15,8 @@ import Testing
 // the time interleave with its sessions (docs/spec/gateway.md, "The gateway node").
 
 /// A hello that passed the standing check while a roster making the gateway a worker was adopted, before the table
-/// held it, is refused and its session ended: none opens, and the table holds none.
+/// held it, is refused and its session ended: none opens, and the table holds none. Its signatures verified and it was
+/// recorded, so its refusal is logged with its peer and counted.
 @Test(.timeLimit(.minutes(1))) func aHelloTakenWhileARosterEndsTheStandingOpensNoSession() async throws {
   let scene = try GatewayScene()
   let worker = try scene.changingGateway(of: scene.roster) {
@@ -38,11 +39,43 @@ import Testing
   }
   #expect(gateway.roster.held.head.rosterVersion == 3)
   #expect(gateway.metrics.series(MetricCatalog.handshakesTotal)[["result": "opened"]] == nil)
+  #expect(gateway.metrics.series(MetricCatalog.handshakesTotal)[["result": "refused"]] == 1)
+  // The device's next hello is refused before anything of it is checked, so with no peer, and counts nothing.
+  #expect(
+    scene.log.entries("session_refused").map {
+      [$0.metadata["reason"]?.description, $0.metadata["peer"]?.description]
+    } == [["session_unavailable", Fleet.phone], ["session_unavailable", nil]])
   #expect((gateway.metrics.series(MetricCatalog.sessionsActive)[[:]] ?? 0) == 0)
   #expect(scene.log.entries("gateway_not_serving").count == 1)
   // Swept while not serving, the table still holds none, and logs no change again.
   gateway.sessions.sweep()
   #expect(scene.log.entries("gateway_standing_changed").count == 1)
+}
+
+/// A request that passed the standing check while a roster making the gateway a worker was adopted, before its
+/// handler answered and before the adoption's sweep ended the sessions, is answered 503 `session_unavailable`, not
+/// listed, and every session ends.
+@Test(.timeLimit(.minutes(1))) func aRequestJudgedBeforeARosterEndsTheStandingIsNotAnswered() async throws {
+  let scene = try GatewayScene()
+  let worker = try scene.changingGateway(of: scene.roster) { $0.bindings = [GatewayScene.binding("worker")] }
+  let delivery = DeliveredRosters(
+    rosters: [worker.encoded], rosterVersion: worker.rosterVersion,
+    checkpoint: try scene.fleet.checkpoint(of: worker))
+  let adopting = Mutex<GatewayRoster?>(nil)
+  let interleaving = GatewaySessions.Interleaving(afterRequestJudged: {
+    if let roster = adopting.withLock({ $0.take() }) { _ = try? roster.receive(delivery) }
+  })
+  let gateway = try scene.gateway(on: try scene.enrolled(), interleaving: interleaving)
+  // The adoption's sweep has not run by the time the handler answers.
+  gateway.roster.onAdoption { _ in }
+  adopting.withLock { $0 = gateway.roster }
+  let phone = try scene.device(Fleet.phone, carrier: InProcessGatewayCarrier(gateway.sessions))
+  #expect(try await phone.listing() == .failure(ListingRefusal(503, "session_unavailable")))
+  #expect(gateway.roster.held.head.rosterVersion == worker.rosterVersion)
+  #expect(gateway.metrics.series(MetricCatalog.sessionsActive)[[:]] == 0)
+  #expect(
+    scene.log.entries("session_closed").map { $0.metadata["reason"]?.description } == ["roster_entry_changed"]
+  )
 }
 
 /// A request in an open session after the gateway's `model-gateway` binding expired, before any sweep, is answered
@@ -179,7 +212,11 @@ private func repositoryFile(_ path: String) -> URL {
     afterExchange: { held.withLock { $0.append(metrics.series(MetricCatalog.sessionsActive)[[:]]) } })
   let phone = try scene.device(
     Fleet.phone, chain: chain, carrier: carrier, clock: ManualClock(scene.clock.unixSeconds))
-  _ = try? await phone.listing()
+  await #expect {
+    _ = try await phone.listing()
+  } throws: { error in
+    refusedReason(error) == "session_unavailable"
+  }
   #expect(held.withLock { $0.first } == 0)
   #expect(
     scene.log.entries("gateway_standing_changed").map { $0.metadata["standing"]?.description } == [
