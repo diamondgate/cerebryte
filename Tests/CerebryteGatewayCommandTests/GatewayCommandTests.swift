@@ -374,6 +374,28 @@ private final class Terminal: Sendable {
     var settings = termios()
     return tcgetattr(device, &settings) == 0 && settings.c_lflag & tcflag_t(ECHO) != 0
   }
+
+  /// How many bytes typed are left for whatever reads the terminal next: read, and so taken, with its line handling
+  /// off, as with it on only whole lines are, and no wait, then the handling put back.
+  var unread: Int {
+    var settings = termios()
+    guard tcgetattr(device, &settings) == 0 else { return -1 }
+    var raw = settings
+    raw.c_lflag &= ~tcflag_t(ICANON)
+    withUnsafeMutableBytes(of: &raw.c_cc) {
+      $0[Int(VMIN)] = 0
+      $0[Int(VTIME)] = 0
+    }
+    guard tcsetattr(device, TCSANOW, &raw) == 0 else { return -1 }
+    defer { _ = tcsetattr(device, TCSANOW, &settings) }
+    var buffer = [UInt8](repeating: 0, count: 256)
+    var count = 0
+    while true {
+      let read = Darwin.read(device, &buffer, buffer.count)
+      guard read > 0 else { return read == 0 ? count : -1 }
+      count += read
+    }
+  }
 }
 
 /// A software key that opens what is sealed to its public half, as the Secure Enclave's key does in the gateway.
@@ -398,8 +420,10 @@ private final class SetOnATerminal {
   let modesBefore: [UInt64]
   private var reaped: Int32?
 
-  /// Starts the command, writing its standard error to `errors` when given, else to the terminal.
-  init(errors: Int32? = nil) throws {
+  /// Starts the command, writing its standard error to `errors` when given, else to the terminal, and with the
+  /// signals `ignoring` ignored, as `nohup` starts a command, through a shell that ignores them and runs it in its
+  /// own place.
+  init(errors: Int32? = nil, ignoring: [Int32] = []) throws {
     terminal = try Terminal()
     directory = try TemporaryDirectory()
     try CredentialKeyFile.write(
@@ -430,11 +454,15 @@ private final class SetOnATerminal {
     var mask = sigset_t()
     sigemptyset(&mask)
     posix_spawnattr_setsigmask(&attributes, &mask)
-    let words = [path, "credential", "set", "--state-dir", directory.path]
+    let command = [path, "credential", "set", "--state-dir", directory.path]
+    let shell = "/bin/sh"
+    let traps = ignoring.map { "trap '' \($0); " }.joined()
+    let words = ignoring.isEmpty ? command : [shell, "-c", traps + #"exec "$0" "$@""#] + command
     let arguments: [UnsafeMutablePointer<CChar>?] = words.map { strdup($0) } + [nil]
     defer { arguments.forEach { free($0) } }
     var process: pid_t = 0
-    let spawned = posix_spawn(&process, path, &actions, &attributes, arguments, environ)
+    let spawned = posix_spawn(
+      &process, ignoring.isEmpty ? path : shell, &actions, &attributes, arguments, environ)
     guard spawned == 0 else { throw POSIXError(POSIXErrorCode(rawValue: spawned) ?? .EINVAL) }
     self.process = process
   }
@@ -608,26 +636,56 @@ func aSignalThatEndsTheCommandGivesTheTerminalBack(signal: Int32) throws {
   #expect(command.sealed == nil)
 }
 
-/// A command stopped mid-line gives the terminal back while it is stopped. Once continued it makes the terminal
-/// quiet again and prompts again, and the line goes on where it was: nothing typed is ever shown, and the line is
-/// sealed whole once it ends.
+/// A command stopped mid-line gives the terminal back while it is stopped, each time it is. Once continued it makes
+/// the terminal quiet again and prompts again, and the line goes on where it was: nothing typed is ever shown, and
+/// the line is sealed whole once it ends.
 @Test(.timeLimit(.minutes(1))) func aCommandStoppedMidLineGoesOnOnceContinued() throws {
   let command = try SetOnATerminal()
   _ = command.prompt()
+  var shown = ""
+  for part in ["test-cred", "-not"] {
+    command.terminal.type(part)
+    usleep(200_000)
+    kill(command.process, SIGTSTP)
+    #expect(command.stops())
+    #expect(command.terminal.modes == command.modesBefore)
+    kill(command.process, SIGCONT)
+    let again = command.prompt()
+    #expect(again.contains("Credential: "))
+    #expect(!command.terminal.echoes)
+    shown += again
+  }
+  command.terminal.type("-real\n")
+  #expect(exitCode(command.exit()) == 0)
+  shown += command.terminal.shown(within: 0.3)
+  #expect(!shown.contains("-not") && !shown.contains("-real"), "\(shown)")
+  #expect(command.terminal.modes == command.modesBefore)
+  #expect(command.sealed == "test-cred-not-real")
+}
+
+/// A signal the command was started ignoring stays ignored, and the line goes on.
+@Test(.timeLimit(.minutes(1))) func aSignalIgnoredAtTheStartStaysIgnored() throws {
+  let command = try SetOnATerminal(ignoring: [SIGHUP])
+  _ = command.prompt()
   command.terminal.type("test-cred")
   usleep(200_000)
-  kill(command.process, SIGTSTP)
-  #expect(command.stops())
-  #expect(command.terminal.modes == command.modesBefore)
-  kill(command.process, SIGCONT)
-  let again = command.prompt()
-  #expect(again.contains("Credential: "))
+  kill(command.process, SIGHUP)
+  usleep(200_000)
   #expect(!command.terminal.echoes)
   command.terminal.type("-not-real\n")
   #expect(exitCode(command.exit()) == 0)
-  #expect(!(again + command.terminal.shown(within: 0.3)).contains("not-real"))
-  #expect(command.terminal.modes == command.modesBefore)
   #expect(command.sealed == "test-cred-not-real")
+}
+
+/// What is typed after the line is let go as the terminal is given back, so none of it reaches what reads the
+/// terminal next, as a shell would, to run it.
+@Test(.timeLimit(.minutes(1))) func whatFollowsTheLineIsLetGo() throws {
+  let command = try SetOnATerminal()
+  _ = command.prompt()
+  command.terminal.type("test-credential-not-real\nrm -rf important\n")
+  #expect(exitCode(command.exit()) == 0)
+  #expect(command.sealed == "test-credential-not-real")
+  #expect(command.terminal.unread == 0)
 }
 
 /// Input that is no terminal is read as it comes, with no prompt; a line longer than a credential is refused.
