@@ -112,11 +112,14 @@ func sessionInstruments(_ logger: Logger) -> (metrics: MetricRegistry, alerts: A
 /// on at once, so the metadata is behind a lock.
 final class CapturedLog: LogHandler, @unchecked Sendable {
   private let entries = Mutex<[(Logger.Level, String, Logger.Metadata)]>([])
+  private let entrySources = Mutex<[String]>([])
   private let heldMetadata = Mutex<Logger.Metadata>([:])
   var metadataProvider: Logger.MetadataProvider?
   var logLevel: Logger.Level = .trace
 
   var all: [(Logger.Level, String, Logger.Metadata)] { entries.withLock { $0 } }
+  /// The source of each line, in the order of ``all``: the module swift-log names in it.
+  var sources: [String] { entrySources.withLock { $0 } }
 
   var metadata: Logger.Metadata {
     get { heldMetadata.withLock { $0 } }
@@ -129,7 +132,10 @@ final class CapturedLog: LogHandler, @unchecked Sendable {
   }
 
   func log(event: LogEvent) {
-    entries.withLock { $0.append((event.level, event.message.description, event.metadata ?? [:])) }
+    entries.withLock {
+      $0.append((event.level, event.message.description, event.metadata ?? [:]))
+      entrySources.withLock { $0.append(event.source) }
+    }
   }
 }
 

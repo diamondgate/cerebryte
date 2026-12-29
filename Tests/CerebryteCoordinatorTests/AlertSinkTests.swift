@@ -184,3 +184,45 @@ func theRefusedShareAlertPointsAtTheCoordinatorsOwnClock(median: Int64?, logged:
       "node_id": "\(Fleet.mac)", "unmeasured_seconds": "75", "after_seconds": "60",
     ])
 }
+
+// An alert's line names, as its source, the module of the code that raised it, as a line logged there itself would
+// (docs/operations.md, "Observability"): the sink's own module only for what that module raises.
+
+@Test(.timeLimit(.minutes(1))) func anAlertTheCoordinatorRaisesNamesTheCoordinatorAsItsSource() {
+  let log = CapturedLog()
+  sink(log, registry()).queueAlerts(.jobWithoutRecipient(jobID: "cd"))
+  #expect(log.all.map(\.1) == ["job_without_recipient"])
+  #expect(log.sources == ["CerebryteCoordinator"])
+}
+
+@Test(.timeLimit(.minutes(1))) func anAlertTheSessionServerRaisesNamesTheSessionServerAsItsSource() {
+  let log = CapturedLog()
+  var settings = RateLimitSettings()
+  settings.requestsPerMinute = 60
+  let limits = RateLimits(
+    settings: settings, elapsed: { .zero }, metrics: registry(), alerts: sink(log, registry()),
+    logger: Logger(label: "test") { _ in log })
+  // A minute's worth is spent at once; the next is refused, logged and raised.
+  for _ in 0..<60 { #expect(limits.charge(.request, to: Fleet.mac) == nil) }
+  #expect(limits.charge(.request, to: Fleet.mac) != nil)
+  #expect(log.all.map(\.1) == ["rate_limited", "identity_rate_limited"])
+  #expect(log.sources == ["CerebryteSessionServer", "CerebryteSessionServer"])
+}
+
+@Test(.timeLimit(.minutes(1))) func anAlertRaisedHereNamesThisModuleAsALineLoggedHereDoes() {
+  let log = CapturedLog()
+  sink(log, registry()).raise(.rosterStale)
+  Logger(label: "test") { _ in log }.warning("logged_here")
+  #expect(log.sources == ["CerebryteCoordinatorTests", "CerebryteCoordinatorTests"])
+}
+
+/// The sink reads a file's module as swift-log does, a raw identifier's backticks kept.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    ("CerebryteCoordinator/AlertLog.swift", "CerebryteCoordinator"),
+    ("`My Module`/A/B.swift", "`My Module`"), ("`unclosed/A.swift", "n/a"), ("NoSlash.swift", "n/a"),
+  ])
+func theSourceIsTheModuleBeforeTheFirstSlash(fileID: String, module: String) {
+  #expect(AlertSink.module(of: fileID) == module)
+}
