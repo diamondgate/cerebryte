@@ -205,10 +205,10 @@ import Testing
   try Data(script.utf8).write(to: URL(fileURLWithPath: detached))
   let noted = { (name: String) in pid(notedIn: directory.file(name)) }
   defer {
-    if let sleeper = noted("sleeper"), let leader = noted("child"), getpgid(sleeper) == leader,
-      isRunning(sleeper, as: "/bin/sleep")
+    if let sleeper = NotedProcess.noted(in: directory.file("sleeper")).first, let leader = noted("child"),
+      getpgid(sleeper.pid) == leader, isRunning(sleeper.pid, as: "/bin/sleep")
     {
-      _ = kill(sleeper, SIGKILL)
+      sleeper.killIfStillIt()
     }
   }
   let child = "/bin/echo $$ > '\(directory.file("child"))'; ( /bin/sh '\(detached)' & ); exec /bin/sleep 120"
@@ -353,14 +353,15 @@ import Testing
   let pids = String(decoding: ran.stdout, as: UTF8.self).split(separator: "\n").compactMap { pid_t($0) }
   try #require(pids.count == 2)
   let (child, sleeper) = (pids[0], pids[1])
-  defer { if getpgid(sleeper) == child, isRunning(sleeper, as: "/bin/sleep") { _ = kill(sleeper, SIGKILL) } }
   try await waitUntilRunning(sleeper, as: "/bin/sleep", within: .seconds(45))
+  let noted = try #require(NotedProcess(sleeper))
+  defer { if getpgid(sleeper) == child, isRunning(sleeper, as: "/bin/sleep") { noted.killIfStillIt() } }
   try #require(getpgid(sleeper) == child)
 
   let kept = try #require(groups.reserve())
   groups.release(kept)
   #expect(isUnreaped(child))
-  _ = kill(sleeper, SIGKILL)
+  noted.killIfStillIt()
   try #require(await isGone(sleeper, within: .seconds(20)))
   let lettingGo = try #require(groups.reserve())
   groups.release(lettingGo)
@@ -541,7 +542,11 @@ func childOutputIsReadThoughTheGraceHasPassed(leftHeld: Bool) async throws {
     let text = (try? String(contentsOfFile: noted, encoding: .utf8)) ?? ""
     return text.split(separator: "\n").compactMap { pid_t($0) }
   }
-  defer { for pid in sleepers() where isRunning(pid, as: "/bin/sleep") { _ = kill(pid, SIGKILL) } }
+  defer {
+    for sleeper in NotedProcess.noted(in: noted) where isRunning(sleeper.pid, as: "/bin/sleep") {
+      sleeper.killIfStillIt()
+    }
+  }
   let running = Task {
     try await ChildProcess.run("/bin/sh", ["-c", "\(starts); wait"], environment: [:], timeout: .seconds(60))
   }
@@ -903,7 +908,8 @@ private func launchdIsDescribedAsAnotherUsers() -> Bool {
     if noting == nil { try await Task.sleep(for: .milliseconds(10)) }
   }
   let sleeper = try #require(noting)
-  defer { if isRunning(sleeper, as: "/bin/sleep") { _ = kill(sleeper, SIGKILL) } }
+  let notedSleeper = NotedProcess(sleeper)
+  defer { if isRunning(sleeper, as: "/bin/sleep") { notedSleeper?.killIfStillIt() } }
   try #require([bystander, root, sleeper].allSatisfy { getpgid($0) == getpgrp() })
   let watcher = StopWatcher(watching: [bystander, root, sleeper])
   try #require(await watcher.started(within: .seconds(20)))
@@ -2610,11 +2616,64 @@ private func heldUntil(_ ready: @escaping @Sendable () -> Bool) -> ChildReading 
 
 /// Kills the child whose pid `pidFile` holds if a test left it running, whatever became of the test.
 func killLeftover(pidFile: String) {
-  if let pid = (try? String(contentsOfFile: pidFile, encoding: .utf8)).flatMap({ pid_t($0.dropLast()) }),
-    isChildOfThisProcess(pid)
-  {
-    _ = kill(pid, SIGKILL)
+  for process in NotedProcess.noted(in: pidFile) where isChildOfThisProcess(process.pid) {
+    process.killIfStillIt()
   }
+}
+
+/// A process a test noted, by its pid and when it started, so that a cleanup signals it only while that pid is still
+/// its: once it is reaped, the pid may be another process's, even another test's.
+struct NotedProcess: Equatable, Sendable {
+  let pid: pid_t
+  /// When it started, in microseconds since 1970.
+  let started: UInt64
+
+  /// The process `pid` is now, its start read at once, unless it started after `limit`, in microseconds since 1970,
+  /// such as when its pid was noted: one started later is another that took the pid once it was free. Nil once it is
+  /// gone.
+  init?(_ pid: pid_t, startedBy limit: UInt64 = .max) {
+    guard let started = startTime(of: pid), started <= limit else { return nil }
+    self.pid = pid
+    self.started = started
+  }
+
+  /// The processes whose pids the file at `path` notes, one a line, each first on its line, as they are now. Each was
+  /// noted by the process itself or by its parent once it had started, so one started after the file was last written
+  /// is another that took the pid since; for a file noted to line by line, that bounds only the last line's.
+  static func noted(in path: String) -> [NotedProcess] {
+    var status = stat()
+    guard stat(path, &status) == 0, let text = try? String(contentsOfFile: path, encoding: .utf8) else {
+      return []
+    }
+    let written =
+      UInt64(status.st_mtimespec.tv_sec) * 1_000_000 + UInt64(status.st_mtimespec.tv_nsec + 999) / 1_000
+    return text.split(separator: "\n").compactMap { line in
+      line.split(separator: " ").first.flatMap { pid_t($0) }.flatMap { NotedProcess($0, startedBy: written) }
+    }
+  }
+
+  /// Whether the pid is still this process's.
+  var isStillIt: Bool { startTime(of: pid) == started }
+
+  /// Kills it, unless it is gone, or its pid is another process's by now.
+  func killIfStillIt() {
+    if isStillIt { _ = kill(pid, SIGKILL) }
+  }
+}
+
+/// When the system says `pid` started, in microseconds since 1970; nil once it is gone.
+func startTime(of pid: pid_t) -> UInt64? {
+  var info = proc_bsdinfo()
+  let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+  guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+  return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
+}
+
+/// The time now, in microseconds since 1970, as process start times are told.
+func microsecondsSince1970() -> UInt64 {
+  var now = timeval()
+  gettimeofday(&now, nil)
+  return UInt64(now.tv_sec) * 1_000_000 + UInt64(now.tv_usec)
 }
 
 /// Whether `pid` is a child of this process, as a child a test had `ChildProcess` start is, so that the test may
@@ -2794,10 +2853,12 @@ private final class ForkingChild {
   /// Kills the sleeper if a test left it running, still in the group it was started in, whatever became of the
   /// test: the shells above it then end on their own.
   func killLeftovers() {
-    guard let sleeper = pid(in: "sleeper"), let child = pid(in: "child") else { return }
-    let group = sleeperInAGroupOfItsOwn ? sleeper : child
-    if isRunning(sleeper, as: "/bin/sleep", waitingForItsExec: .seconds(5)), getpgid(sleeper) == group {
-      _ = kill(sleeper, SIGKILL)
+    guard let sleeper = NotedProcess.noted(in: directory.file("sleeper")).first, let child = pid(in: "child")
+    else { return }
+    let group = sleeperInAGroupOfItsOwn ? sleeper.pid : child
+    if isRunning(sleeper.pid, as: "/bin/sleep", waitingForItsExec: .seconds(5)), getpgid(sleeper.pid) == group
+    {
+      sleeper.killIfStillIt()
     }
   }
 
@@ -3021,13 +3082,12 @@ private func endAtExitSignalingItself(lettingGoOfTheTerminal lettingGo: Bool) th
 /// Expects the client of ``endAtExitSignalingItself(lettingGoOfTheTerminal:)`` to have warned of the two members it
 /// counted, and its sleeper's group to be empty, killing the sleeper if it is not.
 private func expectEndedAtExit(_ client: ExitTest.Result) async throws {
+  let exited = microsecondsSince1970()
   let told = String(decoding: client.standardOutputContent, as: UTF8.self).firstMatch(of: /\nsleeper (\d+)\n/)
   let sleeper = try #require(told.flatMap { pid_t($0.1) })
   defer {
-    // Only a group that still holds the sleeper: an emptied group's id may be another's by now.
-    if groupMembers(sleeper).contains(where: { isRunning($0, as: "/bin/sleep") }) {
-      _ = killpg(sleeper, SIGKILL)
-    }
+    // Only the sleeper, if its pid is still its: a process started once the client had exited is another's.
+    if isRunning(sleeper, as: "/bin/sleep") { NotedProcess(sleeper, startedBy: exited)?.killIfStillIt() }
   }
 
   #expect(

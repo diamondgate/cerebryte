@@ -381,7 +381,9 @@ func antKilledWhileItForksLeavesNothingRunning(interrupted: Bool) async throws {
     guard let noted = ant.pids.first else { return }
     child = noted
   }
-  defer { for pid in shellsAndSleepers(in: child) { _ = kill(pid, SIGKILL) } }
+  // Only what started before the run ended: once the sweep has reaped `ant`, its group's id may be another's.
+  let ended = microsecondsSince1970()
+  defer { for pid in shellsAndSleepers(in: child) { NotedProcess(pid, startedBy: ended)?.killIfStillIt() } }
 
   #expect(await isGone(child, within: .seconds(45)))
   #expect(shellsAndSleepers(in: child).isEmpty)
@@ -979,12 +981,15 @@ private final class FakeAnt {
   /// Kills any hung run still sleeping, and each holder still in the group it was started in, whatever became of
   /// the test.
   func killLeftovers() {
-    for pid in pids where isChildOfThisProcess(pid) { _ = kill(pid, SIGKILL) }
+    for run in NotedProcess.noted(in: directory.file("pids")) where isChildOfThisProcess(run.pid) {
+      run.killIfStillIt()
+    }
+    let noted = NotedProcess.noted(in: directory.file("holders"))
     for holder in holders
     where isRunning(holder.pid, as: "/bin/sleep", waitingForItsExec: .seconds(5))
       && getpgid(holder.pid) == holder.group
     {
-      _ = kill(holder.pid, SIGKILL)
+      noted.first { $0.pid == holder.pid }?.killIfStillIt()
     }
   }
 
