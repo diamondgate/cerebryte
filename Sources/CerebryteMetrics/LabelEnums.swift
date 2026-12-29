@@ -408,6 +408,8 @@ public enum RateLimitScope: String, MetricLabelEnum {
 /// The outcome of a session handshake.
 public enum HandshakeResult: String, MetricLabelEnum {
   case opened, refused
+  /// A hello taken whose session ended before its finish opened it: it expired, or was evicted, swept or closed.
+  case unfinished
 }
 
 /// Whether a failed load of the coordinator's key may pass by itself, and the load be tried again, or says the key

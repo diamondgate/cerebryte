@@ -71,7 +71,7 @@ func everyHelloIsCountedOnce(path: HelloPath) async throws {
   #expect(counted.values.reduce(0, +) == Double(sent), "\(counted)")
   let expected: [HelloPath: String] = [
     .opened: "opened", .finish: "opened", .tableRefused: "refused", .clock: "refused", .standing: "refused",
-    .freshness: "refused", .afterTaken: "refused",
+    .freshness: "refused", .afterTaken: "unfinished",
   ]
   #expect(counted[["result": try #require(expected[path])]] != nil)
   if path == .finish {

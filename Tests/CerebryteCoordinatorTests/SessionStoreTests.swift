@@ -971,6 +971,34 @@ extension CapturedLog {
   }
 }
 
+/// Every hello the table takes is counted once: opened at its finish, refused for a finish that fails, or unfinished
+/// when its session ends pending, at its finish past its wait, in a sweep, or as every session closes.
+@Test(.timeLimit(.minutes(1))) func everyHelloTheTableTakesIsCountedOnce() throws {
+  let scene = try SessionScene()
+  var settings = SessionSettings()
+  settings.pendingSeconds = 5
+  let sessions = store(scene, settings, log: CapturedLog())
+  func take(as id: String) throws -> Data {
+    let handshake = try scene.initiator(as: id)
+    return try handshake.accept(try sessions.open(handshake.hello, as: scene.identity, from: .direct)).1
+  }
+  _ = try sessions.receive(try take(as: Fleet.laptop), from: .direct)
+  var forged = try take(as: Fleet.agent)
+  forged[forged.count - 1] ^= 0x01
+  #expect(throws: SessionRefusal.self) { try sessions.receive(forged, from: .direct) }
+  let late = try take(as: Fleet.agent)
+  _ = try take(as: Fleet.phone)
+  scene.clock.advance(by: 6)
+  #expect(throws: SessionRefusal.unknown) { try sessions.receive(late, from: .direct) }
+  sessions.sweep()
+  _ = try take(as: Fleet.phone)
+  sessions.closeAll(.shutdown)
+  #expect(
+    sessions.metrics.series(MetricCatalog.handshakesTotal) == [
+      ["result": "opened"]: 1, ["result": "refused"]: 1, ["result": "unfinished"]: 3,
+    ])
+}
+
 @Test(.timeLimit(.minutes(1))) func handshakesAndRejectsAreCounted() throws {
   let scene = try SessionScene()
   let log = CapturedLog()
@@ -1279,6 +1307,42 @@ private final class ForgetfulReplayStore: ReplayStore {
     #expect(throws: SessionRefusal.unknown, "\(ending)") {
       try sessions.receive(try session.seal(SessionRequest(method: "GET", path: "/jobs")), from: .direct)
     }
+    // The hello, whose session ended pending, is counted once, as unfinished, and the eviction's own hello not yet.
+    #expect(
+      sessions.metrics.series(MetricCatalog.handshakesTotal) == [["result": "unfinished"]: 1], "\(ending)")
+  }
+}
+
+/// A finish refused while its pending session ends some other way counts its hello once: as unfinished, by the end
+/// that came first, and not again as refused.
+@Test(.timeLimit(.minutes(1))) func aRefusedFinishRacingTheEndOfItsPendingSessionCountsItsHelloOnce() throws {
+  for ending in ["closeAll", "eviction", "sweep"] {
+    let scene = try SessionScene()
+    var settings = SessionSettings()
+    settings.perIdentity = 1
+    settings.pendingSeconds = 5
+    let held = Mutex<SessionStore?>(nil)
+    let sessions = store(
+      scene, settings, log: CapturedLog(),
+      interleaving: SessionStore.Interleaving(afterFinishRefused: {
+        guard let sessions = held.withLock({ $0 }) else { return }
+        switch ending {
+        case "closeAll": sessions.closeAll(.shutdown)
+        case "eviction":
+          _ = try? sessions.open(try scene.initiator().hello, as: scene.identity, from: .direct)
+        default:
+          scene.clock.advance(by: 6)
+          sessions.sweep()
+        }
+      }))
+    held.withLock { $0 = sessions }
+    let handshake = try scene.initiator()
+    var forged = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity, from: .direct)).1
+    forged[forged.count - 1] ^= 0x01
+    #expect(throws: SessionRefusal.self, "\(ending)") { try sessions.receive(forged, from: .direct) }
+    let counted = sessions.metrics.series(MetricCatalog.handshakesTotal)
+    // The eviction's hello is held pending, and counted at its own end.
+    #expect(counted == [["result": "unfinished"]: 1], "\(ending)")
   }
 }
 

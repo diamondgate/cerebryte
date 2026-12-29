@@ -768,6 +768,10 @@ extension CoordinatorAPI {
   func clockRefusal(of operation: OperationLabel) -> APIProblem? {
     guard let reason = clockGuard.status.state.refusalReason else { return nil }
     queue.metrics.increment(MetricCatalog.clockWorkRefusedTotal, labels: [LabelValue(operation)])
+    // A hello refused here never reaches the session table, which counts every other.
+    if operation == .openSession {
+      queue.metrics.increment(MetricCatalog.handshakesTotal, labels: [LabelValue(HandshakeResult.refused)])
+    }
     return .clockRefused(reason: reason)
   }
 }
