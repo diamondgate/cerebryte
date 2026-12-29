@@ -160,3 +160,61 @@ private func repositoryFile(_ path: String) -> URL {
   URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
     .deletingLastPathComponent().appendingPathComponent(path)
 }
+
+/// A finish that arrives once the gateway's `model-gateway` binding expired, after its hello was taken and before
+/// any sweep, opens a session that ends at once: the table holds none after it.
+@Test(.timeLimit(.minutes(1))) func aFinishAfterTheServingBindingExpiresHoldsNoSession() async throws {
+  let scene = try GatewayScene()
+  let expires = scene.clock.unixSeconds + 30
+  let expiring = try scene.changingGateway(of: scene.roster) { identity in
+    identity.bindings = [GatewayScene.binding("model-gateway", expires: expires)]
+  }
+  let chain = [scene.fleet.roster, scene.roster, expiring]
+  let gateway = try scene.gateway(on: try scene.enrolled(chain: chain))
+  let (clock, metrics) = (scene.clock, gateway.metrics)
+  let held = Mutex<[Double?]>([])
+  let carrier = SteppingCarrier(
+    InProcessGatewayCarrier(gateway.sessions), afterOpen: { clock.advance(by: 60) },
+    afterExchange: { held.withLock { $0.append(metrics.series(MetricCatalog.sessionsActive)[[:]]) } })
+  let phone = try scene.device(
+    Fleet.phone, chain: chain, carrier: carrier, clock: ManualClock(scene.clock.unixSeconds))
+  _ = try? await phone.listing()
+  #expect(held.withLock { $0.first } == 0)
+  #expect(
+    scene.log.entries("gateway_standing_changed").map { $0.metadata["standing"]?.description } == [
+      "node_model_serve_not_held"
+    ])
+}
+
+/// Carries a device's session to the gateway's table, running `afterOpen` once each hello is answered and
+/// `afterExchange` once each frame is.
+private final class SteppingCarrier: SessionCarrier {
+  let inner: InProcessGatewayCarrier
+  let afterOpen: @Sendable () -> Void
+  let afterExchange: @Sendable () -> Void
+
+  init(
+    _ inner: InProcessGatewayCarrier, afterOpen: @escaping @Sendable () -> Void,
+    afterExchange: @escaping @Sendable () -> Void
+  ) {
+    self.inner = inner
+    self.afterOpen = afterOpen
+    self.afterExchange = afterExchange
+  }
+
+  func directory(_ request: Data) async throws -> CarrierAnswer<DeliveredRosters> {
+    try await inner.directory(request)
+  }
+
+  func responder() async throws -> CarrierAnswer<ResponderHint> { try await inner.responder() }
+
+  func open(_ hello: Data) async throws -> CarrierAnswer<Data> {
+    defer { afterOpen() }
+    return try await inner.open(hello)
+  }
+
+  func exchange(_ frame: Data) async throws -> CarrierAnswer<Data?> {
+    defer { afterExchange() }
+    return try await inner.exchange(frame)
+  }
+}
