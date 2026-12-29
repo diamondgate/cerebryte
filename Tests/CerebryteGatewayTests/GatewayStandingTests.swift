@@ -91,7 +91,7 @@ import Testing
   #expect(
     GatewayStanding(
       of: GatewayScene.gateway, key: scene.gatewayKey.publicKey.rawRepresentation, in: scene.roster,
-      at: scene.clock.unixSeconds) == .serving)
+      on: scene.clock) == .serving)
   let rotated = try scene.changingGateway(of: scene.roster) { identity in
     identity.identityKey = RosterPublicKey(
       publicKey: rotatedKey.publicKey.rawRepresentation, protection: identity.identityKey.protection)
@@ -99,7 +99,7 @@ import Testing
   #expect(
     GatewayStanding(
       of: GatewayScene.gateway, key: scene.gatewayKey.publicKey.rawRepresentation, in: rotated,
-      at: scene.clock.unixSeconds) == .keyRotated)
+      on: scene.clock) == .keyRotated)
   #expect(GatewayStanding.keyRotated.rawValue == "key_rotated")
 
   let database = try scene.enrolled()

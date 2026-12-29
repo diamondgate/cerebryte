@@ -26,9 +26,10 @@ public enum GatewayStanding: String, Sendable, CaseIterable {
   /// The id the coordinator answers its own sessions under, which no gateway may take.
   public static let coordinatorID = "coordinator"
 
-  /// `id`'s standing, signing with the raw public key `key`, under `roster` at `now`, by its live bindings, whatever
-  /// their scope.
-  public init(of id: String, key: Data, in roster: VerifiedRoster, at now: Int64) {
+  /// `id`'s standing, signing with the raw public key `key`, under `roster` at the time `clock` reads, by its live
+  /// bindings, whatever their scope. A verifying clock, so a raw reading cannot be judged by.
+  public init(of id: String, key: Data, in roster: VerifiedRoster, on clock: any VerifyingClock) {
+    let now = wholeSeconds(clock.now())
     guard id != Self.coordinatorID else {
       self = .reservedID
       return

@@ -66,7 +66,7 @@ final class GatewaySessions: Sendable {
       store.refused(reason, afterSignature: false)
       throw .clockRefused(reason: reason)
     }
-    guard closingUnlessServing(), roster.isFresh(at: wholeSeconds(clock.clockGuard.clock.now())) else {
+    guard closingUnlessServing(), roster.isFresh(on: clock.clockGuard.clock) else {
       store.refused(GatewayProblem.sessionUnavailable.reason, afterSignature: false)
       throw .sessionUnavailable
     }
@@ -154,7 +154,7 @@ final class GatewaySessions: Sendable {
     return standing.withLock { standing in
       let held = roster.held.head
       let now = GatewayStanding(
-        of: identity.id, key: key, in: held, at: wholeSeconds(clock.clockGuard.clock.now()))
+        of: identity.id, key: key, in: held, on: clock.clockGuard.clock)
       let before = standing
       standing = now
       guard now != before else { return now }

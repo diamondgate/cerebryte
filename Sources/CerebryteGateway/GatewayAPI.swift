@@ -22,8 +22,8 @@ struct GatewayAPI: APIProtocol {
     guard let peer = GatewayPrincipal.current else {
       return .default(statusCode: GatewayProblem.internalError.status, GatewayProblem.internalError.response)
     }
+    guard roster.isFresh(on: clock) else { return .serviceUnavailable(GatewayProblem.rosterStale.response) }
     let now = wholeSeconds(clock.now())
-    guard roster.isFresh(at: now) else { return .serviceUnavailable(GatewayProblem.rosterStale.response) }
     let grants = GrantEvaluator(roster: roster.held.head)
     if case .denied(let denial) = grants.holds(.modelInvoke, by: peer, evidence: .none, at: now) {
       count(.denied(denial))

@@ -143,7 +143,7 @@ enum GatewayStartup {
     guard head.acceptedUnderDevelopmentKey else { throw .productionTrust }
     let standing = GatewayStanding(
       of: identity.nodeID, key: identity.signingKey.publicKey.rawRepresentation, in: head,
-      at: wholeSeconds(clockGuard.clock.now()))
+      on: clockGuard.clock)
     guard standing == .serving else { throw .standing(standing) }
     return Loaded(identity: identity, roster: roster, standing: standing)
   }

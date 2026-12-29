@@ -70,13 +70,18 @@ final class GatewayRoster: SessionRoster {
 
   func heldRoster() async -> HeldRoster? { held }
 
-  /// Whether a checkpoint for the roster held is within the bound at `now`.
+  /// Whether a checkpoint for the roster held is within the bound at `now`. As ``SessionRoster`` asks; the gateway's
+  /// own checks take ``isFresh(on:)``.
   func isFresh(at now: Int64) -> Bool { held.staleness.permits(Self.boundingWork, at: now) }
 
+  /// Whether a checkpoint for the roster held is within the bound at the time `clock` reads. A verifying clock, so a
+  /// raw reading cannot be judged by.
+  func isFresh(on clock: any VerifyingClock) -> Bool { isFresh(at: wholeSeconds(clock.now())) }
+
   func fresh(through carrier: any DirectoryCarrier) async throws(ClientFailure) -> HeldRoster {
-    if isFresh(at: wholeSeconds(clock.now())) { return held }
+    if isFresh(on: clock) { return held }
     try await refresh(through: carrier)
-    guard isFresh(at: wholeSeconds(clock.now())) else { throw .rosterStale }
+    guard isFresh(on: clock) else { throw .rosterStale }
     return held
   }
 
