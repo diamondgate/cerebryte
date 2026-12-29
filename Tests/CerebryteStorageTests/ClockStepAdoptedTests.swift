@@ -205,7 +205,8 @@ private func appliedClockMigrations(of database: Database) throws -> [Int64] {
 }
 
 /// A node database of the release before, whose log holds a row of each kind it took, a reset's bytes, a closed spell
-/// with its summary, and an open spell whose first row is the latest: every row as that release wrote it.
+/// with its summary, and an open spell whose first row is the latest, after a gap in the sequence: every row as that
+/// release wrote it.
 private func releaseBeforeStepAdoptedDatabase(in directory: TemporaryDirectory) throws -> [String] {
   let database = try StateDatabase.open(releaseBeforeStepAdopted, in: directory.path, at: Fleet.start)
   try database.withConnection { connection in
@@ -225,8 +226,9 @@ private func releaseBeforeStepAdoptedDatabase(in directory: TemporaryDirectory) 
         (420, 'quarantine_completed', 420, 'quarantined', 'ok', 0, NULL, NULL, NULL, NULL),
         (430, 'restored', 430, NULL, NULL, 0, NULL, NULL, NULL, NULL),
         (440, 'state_changed', 440, 'ok', 'unconfirmed', 0, NULL, NULL, NULL, 1),
-        (445, 'state_changed', 445, 'unconfirmed', 'ok', 0, NULL, NULL, NULL, 3),
-        (460, 'state_changed', 460, 'ok', 'unconfirmed', 0, NULL, NULL, NULL, 1);
+        (445, 'state_changed', 445, 'unconfirmed', 'ok', 0, NULL, NULL, NULL, 3);
+      INSERT INTO clock_events (sequence, at, event, high_water, from_state, to_state, seconds, exhausted_readings)
+      VALUES (40, 460, 'state_changed', 460, 'ok', 'unconfirmed', 0, 1);
       INSERT INTO clock_spell (slot, first_sequence, began_from, at, high_water, from_state, to_state, seconds,
         changes, exhausted_readings)
       SELECT 1, max(sequence), 'ok', 470, 470, 'unconfirmed', 'ok', 0, 4, 2 FROM clock_events;
@@ -300,6 +302,7 @@ func clockMigrationThreeChangesOnlyTheEventLogsKinds(legacyAlterTable: Bool) thr
   let directory = try TemporaryDirectory()
   let rows = try releaseBeforeStepAdoptedDatabase(in: directory)
   #expect(rows.count == 13)
+  #expect(rows.contains { $0.hasPrefix("40 460 'state_changed' ") })
 
   let database = try StateDatabase.open(clockNodeKind, in: directory.path, at: Fleet.start + 100)
   #expect(try Snapshots.list(clockNodeKind, in: directory.path).count == 1)
@@ -320,8 +323,9 @@ func clockMigrationThreeChangesOnlyTheEventLogsKinds(legacyAlterTable: Bool) thr
     }
     try connection.execute(
       "INSERT INTO clock_events (at, event, high_water, seconds) VALUES (480, 'step_adopted', 1480, 1000)")
+    #expect(try connection.row("SELECT max(sequence) FROM clock_events") { try $0.integer(0) } == 41)
     #expect(throws: (any Error).self) {
-      try connection.execute("DELETE FROM clock_events WHERE sequence = 13")
+      try connection.execute("DELETE FROM clock_events WHERE sequence = 41")
     }
   }
 }
@@ -413,8 +417,8 @@ func clockMigrationThreeChangesOnlyTheEventLogsKinds(legacyAlterTable: Bool) thr
   #expect(Array(restored.prefix(rows.count - 1)) == rows.dropLast())
   #expect(
     restored.dropFirst(rows.count - 1) == [
-      "13 470 'state_changed' 470 'unconfirmed' 'ok' 0 NULL NULL NULL 2",
-      "14 \(system.unixSeconds) 'restored' \(liveMark) NULL NULL \(liveMark - snapshotMark) NULL NULL NULL NULL",
+      "41 470 'state_changed' 470 'unconfirmed' 'ok' 0 NULL NULL NULL 2",
+      "42 \(system.unixSeconds) 'restored' \(liveMark) NULL NULL \(liveMark - snapshotMark) NULL NULL NULL NULL",
     ])
   #expect(try mark(of: back) == liveMark)
   try back.withConnection { connection in
