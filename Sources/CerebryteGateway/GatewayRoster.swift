@@ -107,19 +107,26 @@ final class GatewayRoster: SessionRoster {
   }
 
   /// Adopts the rosters delivered, in order, stopping at the first refused, then the checkpoint once the gateway holds
-  /// the roster it names. Whether the roster or the checkpoint held moved.
+  /// the roster it names, each held as soon as it is stored, so what the gateway judges by never falls behind what its
+  /// database holds. Whether the roster or the checkpoint held moved; a storage error is logged as
+  /// `roster_store_unavailable` and thrown once what was stored before it is held. Adopted under the lock every read
+  /// of the roster held takes, so the rosters adopted are held in order: a read waits for one delivery at most, the
+  /// rosters of one directory reply, which fits in one frame, each verified and stored, its checkpoint, and at most
+  /// one verification of the chain stored.
   @discardableResult
   func receive(_ delivery: DeliveredRosters) throws(ClientFailure) -> Bool {
-    let moved = try current.withLock { (held: inout HeldRoster) throws(ClientFailure) -> HeldRoster? in
+    let (moved, failed) = current.withLock { (held: inout HeldRoster) -> (HeldRoster?, Bool) in
       let before = (head: held.head.contentHash, checkpoint: held.checkpoint?.issuedAt)
-      held = try adopt(delivery, onto: held)
-      return held.head.contentHash != before.head || held.checkpoint?.issuedAt != before.checkpoint
-        ? held : nil
+      let failed = !adopt(delivery, onto: &held)
+      let moved = held.head.contentHash != before.head || held.checkpoint?.issuedAt != before.checkpoint
+      return (moved ? held : nil, failed)
     }
-    guard let moved else { return false }
-    exportMetrics()
-    adopted.withLock { $0 }?(moved)
-    return true
+    if let moved {
+      exportMetrics()
+      adopted.withLock { $0 }?(moved)
+    }
+    if failed { throw .storeUnavailable }
+    return moved != nil
   }
 
   /// Gauges the roster held and its checkpoint's age, as the gateway's.
@@ -134,33 +141,56 @@ final class GatewayRoster: SessionRoster {
     }
   }
 
-  private func adopt(_ delivery: DeliveredRosters, onto start: HeldRoster) throws(ClientFailure) -> HeldRoster
-  {
-    var held = start
+  /// Adopts `delivery` onto `held`, holding each roster and the checkpoint as it is stored; false at a storage error.
+  /// A roster the database stores already, as one stored by an adoption whose next step failed would be, has the
+  /// gateway hold what the database holds.
+  private func adopt(_ delivery: DeliveredRosters, onto held: inout HeldRoster) -> Bool {
+    var caughtUp = false
     for encoded in delivery.rosters {
       do {
         let adoption = try store.adopt(encoded, onto: held)
-        guard adoption.adopted, let adopted = adoption.held else { continue }
+        guard adoption.adopted, let adopted = adoption.held else {
+          // A repeat: stored before, perhaps by an adoption whose next step failed, so held from the database, once
+          // a delivery, since reading it re-verifies the whole chain.
+          if !caughtUp { catchUp(&held) }
+          caughtUp = true
+          continue
+        }
         held = adopted
-        logAdoption(of: adopted.head)
+        logAdoption(of: adopted.head, from: "directory")
       } catch .roster(let rejection) {
         refused(rejection, of: encoded, after: held.head)
         break
       } catch {
-        throw .storeUnavailable
+        return storeFailed()
       }
     }
     guard let checkpoint = delivery.checkpoint, held.head.rosterVersion == delivery.rosterVersion else {
-      return held
+      return true
     }
     do {
-      return try store.adoptCheckpoint(checkpoint, onto: held)
+      held = try store.adoptCheckpoint(checkpoint, onto: held)
     } catch .checkpoint(let rejection) {
       refused(rejection, of: checkpoint, checkpointOf: held.head)
-      return held
     } catch {
-      throw .storeUnavailable
+      return storeFailed()
     }
+    return true
+  }
+
+  /// Logs a storage error. Always false.
+  private func storeFailed() -> Bool {
+    logger.warning("roster_store_unavailable", metadata: ["source": "directory"])
+    return false
+  }
+
+  /// Holds the chain and checkpoint the database stores, re-verified, when its head is newer than `held`'s.
+  private func catchUp(_ held: inout HeldRoster) {
+    guard let stored = try? store.load().held, stored.head.rosterVersion > held.head.rosterVersion else {
+      return
+    }
+    logAdoption(of: stored.head, from: "store")
+    held = stored
   }
 
   private func ask(
@@ -189,12 +219,12 @@ final class GatewayRoster: SessionRoster {
     }
   }
 
-  private func logAdoption(of roster: VerifiedRoster) {
+  private func logAdoption(of roster: VerifiedRoster, from source: String) {
     logger.info(
       "roster_adopted",
       metadata: [
         "version": "\(roster.rosterVersion)", "epoch": "\(roster.document.epoch)",
-        "content_hash": "\(roster.contentHash.lowercaseHex)", "source": "directory",
+        "content_hash": "\(roster.contentHash.lowercaseHex)", "source": "\(source)",
         "development": "\(roster.acceptedUnderDevelopmentKey)",
       ])
   }
