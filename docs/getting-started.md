@@ -25,7 +25,7 @@ sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
 sudo xcodebuild -license accept
 ```
 
-Linux (optional): the portable targets (`CerebryteCore`, `CerebryteProtocol`, `CerebryteAPI`, `CerebryteStorage`, `CerebryteJobs`, `CerebryteSession`, `CerebryteEnrollment`, `CerebryteQueue`, `CerebryteSessionServer`, `CerebryteCoordinator`) also build and test on Linux with Swift 6.2+, for example in the `swift:6.2-noble` container image. They need the SQLite development package (SQLite 3.37 or later):
+Linux (optional): the portable targets, every target outside Package.swift's macOS-only block (`python3 scripts/ci_toolchains.py portable-targets Package.swift` lists them), also build and test on Linux with Swift 6.2+, for example in the `swift:6.2-noble` container image. They need the SQLite development package (SQLite 3.37 or later):
 
 ```sh
 apt-get install libsqlite3-dev     # Debian and Ubuntu
