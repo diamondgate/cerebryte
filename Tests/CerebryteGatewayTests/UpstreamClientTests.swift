@@ -66,14 +66,20 @@ final class FakeTransport: UpstreamTransport {
   private let scripts: Mutex<[Script]>
   private let sent = Mutex<[URLRequest]>([])
   private let cancels = Counter()
+  /// How many requests each waits for before it is answered, so that they are in flight together.
+  private let together: Int
 
-  init(_ scripts: [Script]) { self.scripts = Mutex(scripts) }
+  init(_ scripts: [Script], together: Int = 1) {
+    self.scripts = Mutex(scripts)
+    self.together = together
+  }
 
   var requests: [URLRequest] { sent.withLock { $0 } }
   var canceled: Int { cancels.count }
 
   func send(_ request: URLRequest) async throws -> UpstreamReply {
     sent.withLock { $0.append(request) }
+    while requests.count < together { try await Task.sleep(for: .milliseconds(1)) }
     let script = scripts.withLock { $0.isEmpty ? Script.unreachable : $0.removeFirst() }
     let cancel: @Sendable () -> Void = { [cancels] in cancels.add() }
     switch script {
@@ -103,9 +109,10 @@ private struct Scene {
   let metrics: MetricRegistry
 
   init(
-    _ scripts: [FakeTransport.Script], credentials: FakeCredentials = FakeCredentials([fakeCredential])
+    _ scripts: [FakeTransport.Script], credentials: FakeCredentials = FakeCredentials([fakeCredential]),
+    together: Int = 1
   ) throws {
-    transport = FakeTransport(scripts)
+    transport = FakeTransport(scripts, together: together)
     self.credentials = credentials
     log = CapturedLog()
     metrics = MetricRegistry(role: .gateway, nodeID: nil, startedAt: 0)
@@ -251,6 +258,19 @@ private let refused = FakeTransport.Script.reply(
   #expect(scene.metrics.series(MetricCatalog.alertsTotal) == [["alert": "model_credential_refused"]: 1])
 }
 
+/// Requests in flight together that the provider refuses with the same value raise the alert once between them.
+@Test(.timeLimit(.minutes(1))) func requestsRefusedTogetherRaiseTheAlertOnce() async throws {
+  let scene = try Scene([refused, refused], together: 2)
+  let checked = try request()
+  async let first = scene.send(checked)
+  async let second = scene.send(checked)
+  #expect(await [first.end, second.end] == [.credentialRefused, .credentialRefused])
+  #expect(scene.transport.requests.count == 2)
+  #expect(scene.credentials.reads == 3)
+  #expect(scene.log.entries("model_credential_refused").count == 1)
+  #expect(scene.metrics.series(MetricCatalog.alertsTotal) == [["alert": "model_credential_refused"]: 1])
+}
+
 /// A credential that reads otherwise is sent from the next request on; the refused request is not retried.
 @Test(.timeLimit(.minutes(1))) func aCredentialRefusedThatReadsOtherwiseIsUsedNextTime() async throws {
   let scene = try Scene(
@@ -294,9 +314,12 @@ private let refused = FakeTransport.Script.reply(
     scene.logged, "\(credential)", String(reflecting: credential), dumped,
     "\(scene.metrics.snapshot(collectedAt: 0))",
   ]
+  // A length would be a number of its own; others, as the time an alert was last raised, may hold its digits.
+  let lengths = Set([fakeCredential, otherFakeCredential].map { "\($0.utf8.count)" })
   for trace in traces {
     #expect(!trace.contains("test-credential"), "\(trace)")
-    #expect(!trace.contains("\(fakeCredential.utf8.count)"), "\(trace)")
+    let numbers = trace.split { !$0.isNumber }.map(String.init)
+    #expect(lengths.isDisjoint(with: numbers), "\(trace)")
   }
 }
 
