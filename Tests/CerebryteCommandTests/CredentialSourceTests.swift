@@ -474,6 +474,15 @@ private func shellsAndSleepers(in group: pid_t) -> [pid_t] {
 }
 
 /// The events of an `ant` a source counted, in order.
+/// A flag tests turn on once, read from signal handlers of their own.
+private final class Switch: Sendable {
+  private let on = Atomic(false)
+
+  var isOn: Bool { on.load(ordering: .sequentiallyConsistent) }
+
+  func turnOn() { on.store(true, ordering: .sequentiallyConsistent) }
+}
+
 private final class AntEvents: Sendable {
   private let events = Mutex<[AntEventLabel]>([])
 
@@ -513,6 +522,70 @@ private func holdHelpersThenQuit() async throws {
     _ = kill(getpid(), SIGINT)
   }
   withExtendedLifetime(asking) { exit(EXIT_SUCCESS) }
+}
+
+/// An `ant` its kill does not end, as SIGKILL cannot end one stuck in a hung file system, is given up on once the
+/// exit wait limit has passed: each lookup returns, as on a time-out, and the client logs `tui_ant_not_exited` once,
+/// with the limit, counting each. The kills are sent only once the lookups are over, by the client's ending, which
+/// still holds the groups.
+@Test(.timeLimit(.minutes(1))) func antItsKillDoesNotEndIsGivenUpOnAndLoggedOnce() async throws {
+  let ant = try FakeAnt(prints: "", hangs: true)
+  defer { ant.killLeftovers() }
+  let sending = Switch()
+  let groups = ChildGroups(
+    signals: ProcessSignals(
+      process: { pid, signal in if sending.isOn { _ = kill(pid, signal) } },
+      group: { group, signal in sending.isOn && killpg(group, signal) == 0 },
+      members: { _ in 0 }),
+    groupKillLimit: .milliseconds(20), exitWaitLimit: .milliseconds(50), endingKillLimit: .seconds(5))
+  let log = CapturedLog()
+  let events = AntEvents()
+  let source = AntSource(
+    variables: ["PATH": ant.directory.path], timeout: .seconds(1), logger: log.logger, groups: groups,
+    counted: events.count)
+
+  for _ in 0..<2 {
+    #expect(try await source.credential(for: "anthropic") == nil)
+  }
+  sending.turnOn()
+  groups.killAll()
+
+  let lines = log.lines("tui_ant_not_exited")
+  #expect(lines.count == 1)
+  #expect(lines.first?["wait_milliseconds"] == "50")
+  #expect(events.counted == [.notExited, .timedOut, .notExited, .timedOut])
+}
+
+/// With every slot held by the group of an `ant` whose kill did not end it, `ant` is not started: the lookup fails
+/// as it would with no process to be had, and that is logged and counted. The held leaders are sleepers, whose
+/// signals are not sent.
+@Test(.timeLimit(.minutes(1))) func antNotStartedWhileKeptGroupsHoldEverySlot() async throws {
+  let groups = ChildGroups(
+    signals: ProcessSignals(process: { _, _ in }, group: { _, _ in false }, members: { _ in 0 }),
+    groupKillLimit: .milliseconds(1), endingKillLimit: .milliseconds(20))
+  var sleepers: [pid_t] = []
+  defer { sleepers.forEach(killAndReap) }
+  for _ in 0..<ChildGroups.capacity {
+    let child = try #require(RunningChild(groups: groups))
+    let sleeper = try spawnChild(["/bin/sleep", "30"], inGroup: 0)
+    sleepers.append(sleeper)
+    child.started(sleeper)
+    child.kill()
+    child.finished()
+  }
+  let ant = try FakeAnt(prints: fakeToken() + "\n")
+  let log = CapturedLog()
+  let events = AntEvents()
+  let source = AntSource(
+    variables: ["PATH": ant.directory.path], logger: log.logger, groups: groups, counted: events.count)
+
+  await #expect(throws: ChildProcessFailure.cannotStart(EAGAIN)) {
+    try await source.credential(for: "anthropic")
+  }
+
+  #expect(ant.runs == 0)
+  #expect(log.lines("tui_ant_not_started").count == 1)
+  #expect(events.counted == [.notStarted])
 }
 
 /// With every slot held by a group that what an earlier run left still runs in, `ant` is not started: the lookup
