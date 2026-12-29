@@ -2068,8 +2068,8 @@ func countOfAFullListIsOneMore(listed: Int, counted: Int) {
 
 /// A run whose kill does not end its child, as SIGKILL cannot end one stuck in a hung file system, gives up waiting
 /// for the child to exit once the exit wait limit has passed, and tells `notExited` once, whether it timed out or
-/// was interrupted: here a sleeper, whose signals are only recorded. Without the limit, the run would wait until the
-/// sleeper ended on its own.
+/// was interrupted: here a sleeper, whose signals are only recorded, which is still running as the run ends. Without
+/// the limit, the run would wait until the sleeper ended on its own.
 @Test(.timeLimit(.minutes(1)), arguments: [false, true])
 func runGivesUpOnAChildItsKillDoesNotEnd(interrupted: Bool) async throws {
   let groups = ChildGroups(
@@ -2077,13 +2077,14 @@ func runGivesUpOnAChildItsKillDoesNotEnd(interrupted: Bool) async throws {
   let told = KillCount()
   let notExited: @Sendable () -> Void = { told.count.add(1, ordering: .relaxed) }
   let child = Mutex<pid_t?>(nil)
-  let reading = ChildReading(exitGrace: ChildReading.standard.exitGrace) { pid in child.withLock { $0 = pid } }
+  let reading = ChildReading(exitGrace: ChildReading.standard.exitGrace) { pid in
+    child.withLock { $0 = pid }
+  }
   defer { if let pid = child.withLock({ $0 }) { killAndReap(pid) } }
-  let began = ContinuousClock.now
 
   let running = Task {
     try await ChildProcess.run(
-      "/bin/sleep", ["20"], environment: [:], timeout: interrupted ? .seconds(30) : .milliseconds(100),
+      "/bin/sleep", ["50"], environment: [:], timeout: interrupted ? .seconds(55) : .milliseconds(100),
       groups: groups, reading: reading, notExited: notExited)
   }
   if interrupted {
@@ -2092,7 +2093,8 @@ func runGivesUpOnAChildItsKillDoesNotEnd(interrupted: Bool) async throws {
   }
   await #expect(throws: interrupted ? ChildProcessFailure.canceled : .timedOut) { try await running.value }
 
-  #expect(ContinuousClock.now - began < .seconds(10))
+  let pid = try #require(child.withLock { $0 })
+  #expect(kill(pid, 0) == 0 && !hasExited(pid))
   #expect(told.count.load(ordering: .relaxed) == 1)
 }
 
@@ -2105,7 +2107,9 @@ func runGivesUpOnAChildItsKillDoesNotEnd(interrupted: Bool) async throws {
     signals: SignalRecorder().signals, timer: clock.timer, groupKillLimit: .milliseconds(20),
     exitWaitLimit: .milliseconds(200))
   let child = Mutex<pid_t?>(nil)
-  let reading = ChildReading(exitGrace: ChildReading.standard.exitGrace) { pid in child.withLock { $0 = pid } }
+  let reading = ChildReading(exitGrace: ChildReading.standard.exitGrace) { pid in
+    child.withLock { $0 = pid }
+  }
   defer { if let pid = child.withLock({ $0 }) { killAndReap(pid) } }
 
   await #expect(throws: ChildProcessFailure.timedOut) {
@@ -2135,7 +2139,9 @@ func runGivesUpOnAChildItsKillDoesNotEnd(interrupted: Bool) async throws {
   let told = KillCount()
   let notExited: @Sendable () -> Void = { told.count.add(1, ordering: .relaxed) }
   let child = Mutex<pid_t?>(nil)
-  let reading = ChildReading(exitGrace: ChildReading.standard.exitGrace) { pid in child.withLock { $0 = pid } }
+  let reading = ChildReading(exitGrace: ChildReading.standard.exitGrace) { pid in
+    child.withLock { $0 = pid }
+  }
 
   await #expect(throws: ChildProcessFailure.timedOut) {
     try await ChildProcess.run(
@@ -2250,7 +2256,8 @@ func runGivesUpOnAChildItsKillDoesNotEnd(interrupted: Bool) async throws {
 /// one handed over, before its leader is reaped. The signals are only recorded.
 @Test(.timeLimit(.minutes(1))) func sweepLeavesAKeptGroupAlone() throws {
   let groups = ChildGroups(
-    signals: SignalRecorder().signals, groupKillLimit: .milliseconds(20), sweepLimit: .zero, sweepWatch: .zero)
+    signals: SignalRecorder().signals, groupKillLimit: .milliseconds(20), sweepLimit: .zero,
+    sweepWatch: .zero)
   let told = KillCount()
   let notReaped: @Sendable () -> Void = { told.count.add(1, ordering: .relaxed) }
   let kept = try #require(RunningChild(groups: groups, notReaped: notReaped))
