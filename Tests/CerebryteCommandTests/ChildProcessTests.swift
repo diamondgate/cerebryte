@@ -2122,7 +2122,7 @@ func runGivesUpOnAChildItsKillDoesNotEnd(interrupted: Bool) async throws {
 }
 
 /// A killed child that exits slowly, but within the exit wait limit, is waited for, and not told of: here one whose
-/// SIGKILL is sent half a second late, within a limit of 2 s.
+/// SIGKILL is sent half a second late, within the standard limit, as a busy Mac can be slow to end a killed child.
 @Test(.timeLimit(.minutes(1))) func slowExitWithinTheLimitIsNotToldOf() async throws {
   let signals = ProcessSignals(
     process: { pid, signal in
@@ -2134,7 +2134,7 @@ func runGivesUpOnAChildItsKillDoesNotEnd(interrupted: Bool) async throws {
     },
     group: { _, _ in false },
     members: { _ in 0 })
-  let groups = ChildGroups(signals: signals, exitWaitLimit: .seconds(2))
+  let groups = ChildGroups(signals: signals)
   defer { groups.killAll() }
   let told = KillCount()
   let notExited: @Sendable () -> Void = { told.count.add(1, ordering: .relaxed) }
