@@ -27,13 +27,16 @@ public final class ModelCredential: Sendable, CustomStringConvertible, CustomDeb
 
   deinit { clear() }
 
-  /// Whether `other` holds the same value, compared without stopping at the first byte that differs.
+  /// Whether `other` holds the same value, compared without stopping at the first byte that differs. Both values are
+  /// read under their locks, taken in one order whichever is asked, so neither escapes to be kept from ``clear()``.
   func isSameValue(as other: ModelCredential) -> Bool {
     guard other !== self else { return true }
-    let theirs = other.bytes.withLock { $0 }
-    return bytes.withLock { ours in
-      guard ours.count == theirs.count else { return false }
-      return zip(ours, theirs).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
+    let (first, second) = ObjectIdentifier(self) < ObjectIdentifier(other) ? (self, other) : (other, self)
+    return first.bytes.withLock { ours in
+      second.bytes.withLock { theirs in
+        guard ours.count == theirs.count else { return false }
+        return zip(ours, theirs).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
+      }
     }
   }
 
