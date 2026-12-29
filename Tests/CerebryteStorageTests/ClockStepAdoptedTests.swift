@@ -42,6 +42,30 @@ private func adoptionRows(of database: Database) throws -> [String] {
     ])
 }
 
+/// Creeping steps caught once they add up to the limit settle as one step, and their adoption is recorded alike.
+@Test(.timeLimit(.minutes(1))) func adoptedCreepingStepsAreRecordedWithTheMarksJump() throws {
+  let directory = try TemporaryDirectory()
+  let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
+  node.pass(64)
+  node.step(seconds: 4.9)
+  node.pass(64)
+  node.step(seconds: 4.9)
+  #expect(try node.clockGuard.flush().map(\.kind) == [.started, .driftDetected, .stateChanged])
+  node.pass(119)
+  _ = try node.clockGuard.flush()
+  let held = try #require(try node.storedMark()).highWater
+  node.pass(1)
+  #expect(node.state == .ok)
+  _ = try node.clockGuard.flush()
+  let adopted = try #require(try node.storedMark()).highWater
+
+  #expect(adopted - held == 10)
+  #expect(
+    try adoptionRows(of: node.database).suffix(2) == [
+      "step_adopted \(adopted - held) \(adopted)", "state_changed 0 \(adopted) unconfirmed ok",
+    ])
+}
+
 /// An adoption is logged `clock_step_adopted`, info, with how far the mark jumped and the mark, before the change back
 /// to `ok` it makes; it raises nothing, as the step it adopts already did.
 @Test(.timeLimit(.minutes(1))) func anAdoptionIsLoggedBeforeItsChangeAndRaisesNothing() {
