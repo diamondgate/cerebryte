@@ -1,0 +1,119 @@
+import CerebryteGatewayAPI
+import CerebryteProtocol
+import CerebryteSession
+import CerebryteSessionServer
+import Foundation
+
+/// Why the gateway refused a hello, a frame or a request (docs/spec/gateway.md, "Refusals"). Every reason is one the
+/// control API already answers, with the status and wait the coordinator gives it, and a test holds the two mappings
+/// equal: a client reads a refusal from either the same way.
+enum GatewayProblem: Error, Equatable {
+  /// The session table refused the hello or the frame.
+  case session(SessionRefusal)
+  /// The gateway answers no session now: its roster entry does not let it serve, or its roster is past the bound.
+  case sessionUnavailable
+  /// The gateway's clock refuses new work, for `reason`: `clock_behind`, `clock_unconfirmed` or `clock_quarantined`
+  /// (docs/spec/time.md, "States").
+  case clockRefused(reason: String)
+  /// The gateway's roster is past its freshness bound.
+  case rosterStale
+  /// The peer's grants do not allow the request, for this reason of the evaluator's.
+  case denied(AuthorizationDenial)
+  /// A request for no operation of the gateway's API.
+  case notFound
+  /// A response too large for a frame.
+  case responseTooLarge
+  /// A handler answered nothing the API defines: a build defect.
+  case internalError
+
+  /// Seconds a client waits before retrying a 503, as the control API's.
+  static let retryAfter: Int64 = 5
+
+  var reason: String {
+    switch self {
+    case .session(.rosterUnavailable): "roster_unavailable"
+    case .session(.capacity): "session_capacity"
+    case .session(.handshake(let rejection)): rejection.reason
+    case .session(.unknown): "session_unknown"
+    case .session(.frame(let rejection)): rejection.answered
+    case .session(.rateLimited): "rate_limited"
+    case .session(.verificationBusy): "verification_busy"
+    case .session(.relayNotAllowed): "relay_not_allowed"
+    case .sessionUnavailable: "session_unavailable"
+    case .clockRefused(let reason): reason
+    case .rosterStale: SignedObjectRejection.rosterStale.rawValue
+    case .denied(let denial): denial.rawValue
+    case .notFound: "not_found"
+    case .responseTooLarge: "response_too_large"
+    case .internalError: "internal_error"
+    }
+  }
+
+  var status: Int {
+    switch self {
+    case .session(.handshake(let rejection)): Self.status(of: rejection)
+    case .session(.frame): 400
+    case .session(.unknown): 401
+    case .session(.relayNotAllowed), .denied: 403
+    case .notFound: 404
+    case .session(.rateLimited): 429
+    case .session(.rosterUnavailable), .session(.capacity), .session(.verificationBusy), .sessionUnavailable,
+      .clockRefused, .rosterStale:
+      503
+    case .responseTooLarge, .internalError: 500
+    }
+  }
+
+  /// Seconds the client waits before sending again: for a 503, and for a request over its identity's budget. A check
+  /// refused as too many run is over within moments, so it is sent again soonest.
+  var retryAfterSeconds: Int64? {
+    switch self {
+    case .session(.rateLimited(let seconds)): seconds
+    case .session(.verificationBusy): 1
+    default: status == 503 ? Self.retryAfter : nil
+    }
+  }
+
+  /// A handshake message's own checks as a signed request's; its body and the transcript 400; who signed it 403.
+  private static func status(of rejection: SessionRejection) -> Int {
+    switch rejection {
+    case .object(let rejection): status(of: rejection)
+    case .body, .invalidPublicKey, .invalidEncapsulation, .frame, .transcriptMismatch, .suiteMismatch: 400
+    case .signersNotAuthorized, .responderMismatch, .responderNotRouting, .responderNotServing,
+      .initiatorMismatch:
+      403
+    case .pendingEnded: 401
+    case .keyGenerationFailed, .signingFailed, .sealingFailed: 500
+    }
+  }
+
+  private static func status(of rejection: SignedObjectRejection) -> Int {
+    switch rejection {
+    case .malformed, .unsupportedProtocolVersion, .protocolVersionBelowFloor, .signerListMismatch,
+      .unknownSuite, .suiteBelowFloor, .unexpectedObjectType, .bodyDigestMismatch, .lifetimeTooLong,
+      .notYetValid, .expired:
+      400
+    case .invalidSignature, .unknownSigner, .unsupportedSignerReference, .developmentSignerNotAccepted,
+      .presenceSignerMismatch:
+      401
+    case .wrongFleet, .wrongAudience, .staleEpoch, .signerNotActive, .signerExpired: 403
+    case .replayed, .notRecorded: 409
+    case .rosterStale, .replayStoreUnavailable: 503
+    case .checkedByAnotherVerifier: 500
+    }
+  }
+
+  var response: Components.Responses.Problem {
+    Components.Responses.Problem(
+      headers: .init(Retry_hyphen_After: retryAfterSeconds),
+      body: .json(Components.Schemas.Problem(reason: reason)))
+  }
+
+  /// The problem as a session response: its status and its JSON body.
+  var sessionResponse: SessionResponse {
+    guard let encoded = try? JSONEncoder().encode(Components.Schemas.Problem(reason: reason)) else {
+      return SessionResponse(status: status)
+    }
+    return SessionResponse(status: status, contentType: "application/json; charset=utf-8", body: encoded)
+  }
+}

@@ -1,0 +1,280 @@
+import CerebryteDeviceEnrollment
+import CerebryteGatewayAPI
+import CerebryteMetrics
+import CerebryteProtocol
+import CerebryteSession
+import CerebryteSessionClient
+import CerebryteSessionServer
+@_spi(Testing) import CerebryteStorage
+import CerebryteTestSupport
+import Foundation
+import Logging
+import OpenAPIRuntime
+import Synchronization
+import Testing
+
+@testable import CerebryteGateway
+
+/// What a test logger was given.
+final class CapturedLog: LogHandler, @unchecked Sendable {
+  private let entries = Mutex<[(level: Logger.Level, message: String, metadata: Logger.Metadata)]>([])
+  var metadata: Logger.Metadata = [:]
+  var metadataProvider: Logger.MetadataProvider?
+  var logLevel: Logger.Level = .trace
+
+  var all: [(level: Logger.Level, message: String, metadata: Logger.Metadata)] { entries.withLock { $0 } }
+
+  /// The entries with this message.
+  func entries(_ message: String) -> [(level: Logger.Level, message: String, metadata: Logger.Metadata)] {
+    all.filter { $0.message == message }
+  }
+
+  subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+    get { metadata[key] }
+    set { metadata[key] = newValue }
+  }
+
+  func log(event: LogEvent) {
+    entries.withLock { $0.append((event.level, event.message.description, event.metadata ?? [:])) }
+  }
+
+  var logger: Logger { Logger(label: "test") { _ in self } }
+}
+
+/// The test fleet at roster version 2, which adds a model gateway, ``gateway``, a node in the built-in
+/// `model-gateway` role with a software key in the gateway's state directory; the coordinator's own identity,
+/// ``coordinator``; a `model-user` role granting `model.invoke`, bound to the phone for the routes `claude-opus` and
+/// `local-*`, to the laptop for every route, and to a tablet, ``tablet``, for none of the gateway's; and the routes
+/// the gateway serves, ``routes``.
+struct GatewayScene {
+  static let gateway = "gateway-1"
+  static let coordinator = "coordinator-1"
+  static let tablet = "tablet"
+  static let routesFile = """
+    {"routes":[{"name":"claude-opus","dialect":"anthropic-messages"},\
+    {"name":"local-small","dialect":"anthropic-messages"},\
+    {"name":"claude-haiku","dialect":"anthropic-messages"}]}
+    """
+  static var routes: ModelRoutes { get throws { try ModelRoutes(parsing: Data(routesFile.utf8)) } }
+
+  let fleet: Fleet
+  let directory: TemporaryDirectory
+  let gatewayID: String
+  let gatewayKey: SoftwareCompositeSigningKey
+  let coordinatorKey: SoftwareCompositeSigningKey
+  let tabletKey: SoftwareCompositeSigningKey
+  /// Version 2.
+  let roster: VerifiedRoster
+  let log = CapturedLog()
+  var clock: ManualClock { fleet.clock }
+
+  /// - Parameter gatewayRoles: the roles the gateway's identity is bound to.
+  init(
+    trust: Fleet.Trust = .development, gatewayID: String = gateway, gatewayRoles: [String] = ["model-gateway"]
+  ) throws {
+    fleet = try Fleet(trust: trust)
+    directory = try TemporaryDirectory()
+    self.gatewayID = gatewayID
+    gatewayKey = try NodeKeyFile.create(at: NodeKeyFile.path(in: directory.path))
+    coordinatorKey = try SoftwareCompositeSigningKey()
+    tabletKey = try SoftwareCompositeSigningKey()
+    let keys = (gateway: gatewayKey, coordinator: coordinatorKey, tablet: tabletKey)
+    roster = try fleet.successor(of: fleet.roster) { document in
+      document.roles += Self.roles
+      document.identities += [
+        Self.identity(gatewayID, .node, keys.gateway, gatewayRoles.map { Self.binding($0) }),
+        Self.identity(Self.coordinator, .node, keys.coordinator, [Self.binding("coordinator")]),
+        Self.identity(
+          Self.tablet, .clientDevice, keys.tablet, [Self.binding("model-user", routes: ["none-*"])]),
+      ]
+      Self.bind(&document, Fleet.phone, Self.binding("model-user", routes: ["claude-opus", "local-*"]))
+      Self.bind(&document, Fleet.laptop, Self.binding("model-user"))
+    }
+  }
+
+  static let roles = [
+    RosterRole(
+      name: "model-gateway", builtin: true,
+      grants: ["node.model.serve", "node.heartbeat", "roster.read"].map {
+        Grant(permission: $0, scope: GrantScope(), condition: .none)
+      }),
+    RosterRole(
+      name: "model-user", builtin: false,
+      grants: [Grant(permission: "model.invoke", scope: GrantScope(), condition: .none)]),
+  ]
+
+  static func binding(_ role: String, routes: [String]? = nil, expires: Int64? = nil) -> RoleBinding {
+    RoleBinding(role: role, scope: routes.map { GrantScope(modelRoutes: $0) }, expires: expires)
+  }
+
+  static func identity(
+    _ id: String, _ kind: IdentityKind, _ key: SoftwareCompositeSigningKey, _ bindings: [RoleBinding]
+  ) -> RosterIdentity {
+    RosterIdentity(
+      id: id, kind: kind, owner: "operator",
+      identityKey: RosterPublicKey(
+        publicKey: key.publicKey.rawRepresentation,
+        protection: KeyProtection(mldsa: .software, ecdsa: .software)),
+      presenceKey: nil, deviceClass: "mac", labels: [], bindings: bindings, status: .active, expires: nil,
+      capacityCaps: kind == .node ? Fleet.defaultCaps : nil)
+  }
+
+  static func bind(_ document: inout RosterDocument, _ id: String, _ binding: RoleBinding) {
+    for index in document.identities.indices where document.identities[index].id == id {
+      document.identities[index].bindings.append(binding)
+    }
+  }
+
+  /// The next roster after `current`, with the gateway's entry changed by `change`.
+  func changingGateway(
+    of current: VerifiedRoster, _ change: @escaping (inout RosterIdentity) -> Void
+  ) throws -> VerifiedRoster {
+    let id = gatewayID
+    return try fleet.successor(of: current) { document in
+      for index in document.identities.indices where document.identities[index].id == id {
+        change(&document.identities[index])
+      }
+    }
+  }
+
+  /// The state directory as enrollment leaves it: `gateway.sqlite` with `chain` stored, a checkpoint of its head
+  /// issued now, and the gateway's id pinned with its key; and the trust file.
+  @discardableResult
+  func enrolled(chain: [VerifiedRoster]? = nil) throws -> Database {
+    let chain = chain ?? [fleet.roster, roster]
+    let database = try StateDatabase.open(GatewayDatabase.kind, in: directory.path, at: clock.unixSeconds)
+    try fleet.writeTrustFile(in: directory.path)
+    let store = RosterStore(database: database, trust: fleet.fleetTrust, clock: clock)
+    let held = try #require(store.adopt(sequence: chain.map(\.encoded), onto: nil).held)
+    _ = try store.adoptCheckpoint(try fleet.checkpoint(of: held.head), onto: held)
+    let (id, publicKey) = (gatewayID, gatewayKey.publicKey)
+    try database.withConnection { connection in
+      try GatewayIdentity.pin(id, publicKey: publicKey, in: connection, at: Fleet.start)
+    }
+    return database
+  }
+
+  /// The machine's clocks as the gateway reads them, following the fleet's clock.
+  var clocks: NodeClocks { .following(clock, markWriteInterval: ClockGuard.workerMarkWriteInterval) }
+
+  /// The enrolled gateway composed on `database`, as a start composes it.
+  func gateway(on database: Database, settings: GatewaySettings = GatewaySettings()) throws -> ComposedGateway
+  {
+    let clockGuard = try clocks.clockGuard(on: database)
+    let metrics = MetricRegistry(role: .client, nodeID: nil, startedAt: 0)
+    let alerts = AlertSink(metrics: metrics, clock: clockGuard.clock, logger: log.logger)
+    let clock = GatewayClock(clockGuard: clockGuard, alerts: alerts, metrics: metrics, logger: log.logger)
+    let gateway = try Gateway(
+      stateDirectory: directory.path, database: database, clock: clock, routes: Self.routes,
+      settings: settings,
+      metrics: metrics, alerts: alerts, logger: log.logger)
+    return ComposedGateway(gateway: gateway, metrics: metrics, database: database)
+  }
+
+  /// A device's session client with the gateway, as `id`, holding `chain`, by default versions 1 and 2, with a
+  /// checkpoint of its head issued now, over `carrier`.
+  func device(
+    _ id: String, key: (any CompositeSigningKey)? = nil, chain: [VerifiedRoster]? = nil,
+    carrier: any SessionCarrier
+  ) throws -> DeviceSession {
+    let chain = chain ?? [fleet.roster, roster]
+    let directory = try TemporaryDirectory()
+    let database = try StateDatabase.open(GatewayDatabase.kind, in: directory.path, at: clock.unixSeconds)
+    let store = RosterStore(database: database, trust: fleet.fleetTrust, clock: clock)
+    let held = try #require(store.adopt(sequence: chain.map(\.encoded), onto: nil).held)
+    _ = try store.adoptCheckpoint(try fleet.checkpoint(of: held.head), onto: held)
+    let identity = SessionIdentity(id: id, key: key ?? fleet.key(id))
+    let deviceRoster = try GatewayRoster(
+      database: database, trust: fleet.fleetTrust, identity: identity, clock: clock, signingClock: clock,
+      metrics: MetricRegistry(role: .client, nodeID: nil, startedAt: 0), logger: log.logger)
+    let client = SessionClient(
+      identity: identity, roster: deviceRoster, carrier: carrier,
+      responder: .serving(.model, id: gatewayID), clock: clock, logger: log.logger)
+    return DeviceSession(
+      directory: directory, client: client,
+      api: Client(serverURL: Self.serverURL, transport: SessionClientTransport(client: client)))
+  }
+
+  /// Unused by the sessions; the generated client needs one.
+  static let serverURL = URL(fileURLWithPath: "/")
+}
+
+/// A gateway as the tests drive it: composed as a start composes it, with its registry.
+struct ComposedGateway {
+  let gateway: Gateway
+  let metrics: MetricRegistry
+  let database: Database
+
+  var sessions: GatewaySessions { gateway.sessions }
+  var roster: GatewayRoster { gateway.roster }
+}
+
+/// A device's side of a routed session with the gateway, and the gateway's API client carried in it.
+struct DeviceSession {
+  let directory: TemporaryDirectory
+  let client: SessionClient
+  let api: Client
+
+  /// The route names the gateway lists, or the reason it refused the listing.
+  func listing() async throws -> Result<[String], ListingRefusal> {
+    switch try await api.listModelRoutes() {
+    case .ok(let ok): return .success(try ok.body.json.routes.map(\.name))
+    case .forbidden(let problem): return .failure(ListingRefusal(403, try problem.body.json.reason))
+    case .serviceUnavailable(let problem): return .failure(ListingRefusal(503, try problem.body.json.reason))
+    case .default(let status, let problem):
+      return .failure(ListingRefusal(status, try problem.body.json.reason))
+    }
+  }
+}
+
+struct ListingRefusal: Error, Equatable {
+  let status: Int
+  let reason: String
+
+  init(_ status: Int, _ reason: String) {
+    self.status = status
+    self.reason = reason
+  }
+}
+
+/// Carries a device's session to the gateway's table in process, from `origin`, as its link will.
+final class InProcessGatewayCarrier: SessionCarrier {
+  let sessions: GatewaySessions
+  let origin: RequestOrigin
+
+  init(_ sessions: GatewaySessions, from origin: RequestOrigin = .direct) {
+    self.sessions = sessions
+    self.origin = origin
+  }
+
+  func directory(_ request: Data) async throws -> CarrierAnswer<DeliveredRosters> { throw NotCarried() }
+
+  func responder() async throws -> CarrierAnswer<ResponderHint> { throw NotCarried() }
+
+  func open(_ hello: Data) async throws -> CarrierAnswer<Data> {
+    do {
+      return .answer(try sessions.open(hello, from: origin))
+    } catch {
+      return .refused(CoordinatorProblem(status: error.status, reason: error.reason))
+    }
+  }
+
+  func exchange(_ frame: Data) async throws -> CarrierAnswer<Data?> {
+    do {
+      return .answer(try await sessions.exchange(frame, from: origin))
+    } catch {
+      return .refused(CoordinatorProblem(status: error.status, reason: error.reason))
+    }
+  }
+}
+
+struct NotCarried: Error {}
+
+/// The reason the gateway refused with, as the generated client throws it, through any outcome left unknown.
+func refusedReason(_ error: any Error) -> String? {
+  switch (error as? ClientError)?.underlyingError ?? error {
+  case ClientFailure.refused(let problem): problem.reason
+  case ClientFailure.outcomeUnknown(let failure): refusedReason(failure)
+  default: nil
+  }
+}

@@ -1,0 +1,56 @@
+import CerebryteGatewayAPI
+import CerebryteMetrics
+import CerebryteProtocol
+import Foundation
+
+/// The gateway's API (`Sources/CerebryteGatewayAPI/openapi.yaml`), answered for the session's peer
+/// (``GatewayPrincipal``) under the roster the gateway holds, at guarded time.
+struct GatewayAPI: APIProtocol {
+  let routes: ModelRoutes
+  let roster: GatewayRoster
+  let clock: any VerifyingClock
+  let metrics: MetricRegistry
+
+  /// The routes the peer's `model.invoke` grants cover, in the routes file's order, each evaluated with its name as
+  /// the request's route. 403 with the evaluator's reason, `permission_not_granted` for no binding at all, when the
+  /// peer holds no live grant of it whatever the route: checked once, with no route. An empty list when it holds
+  /// one that covers none of the routes. 503 `roster_stale` past the roster's bound. Each decision that settles the
+  /// answer is counted: a refusal, and each route's.
+  func listModelRoutes(
+    _ input: Operations.listModelRoutes.Input
+  ) async throws -> Operations.listModelRoutes.Output {
+    guard let peer = GatewayPrincipal.current else {
+      return .default(statusCode: GatewayProblem.internalError.status, GatewayProblem.internalError.response)
+    }
+    let now = wholeSeconds(clock.now())
+    guard roster.isFresh(at: now) else { return .serviceUnavailable(GatewayProblem.rosterStale.response) }
+    let grants = GrantEvaluator(roster: roster.held.head)
+    if case .denied(let denial) = grants.holds(.modelInvoke, by: peer, evidence: .none, at: now) {
+      count(.denied(denial))
+      return .forbidden(GatewayProblem.denied(denial).response)
+    }
+    let allowed = routes.routes.filter { route in
+      let decision = grants.evaluate(
+        .modelInvoke, by: peer, attributes: RequestAttributes(route: route.name), evidence: .none, at: now)
+      count(decision)
+      return decision == .allowed
+    }
+    let listed = allowed.map { Components.Schemas.ModelRoute(name: $0.name, dialect: $0.dialect.rawValue) }
+    return .ok(.init(body: .json(Components.Schemas.ModelRoutes(routes: listed))))
+  }
+
+  /// Counts a decision on `model.invoke` as the gateway's.
+  private func count(_ decision: AuthorizationDecision) {
+    let (result, reason): (DecisionResult, Reason) =
+      switch decision {
+      case .allowed: (.allowed, .none)
+      case .denied(let denial): (.denied, Reason(token: denial.rawValue))
+      }
+    metrics.increment(
+      MetricCatalog.authzDecisionsTotal,
+      labels: [
+        LabelValue(VerifierLabel.gateway), LabelValue(PermissionLabel.modelInvoke), LabelValue(result),
+        LabelValue(reason),
+      ])
+  }
+}

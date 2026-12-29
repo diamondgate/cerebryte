@@ -557,6 +557,30 @@ Every command loads the roster chain and verifies it again from the trust file, 
 
 A copy put back holds an older roster chain; the client catches up through the directory before it opens a session. To stop a device from acting, suspend or revoke its identity at the authority (`cerebryte-dev fleet set-status` in a development fleet). Once the coordinator holds that roster, the device's handshakes and signed requests are refused (`signer_not_active`, exit code 1).
 
+## Model gateway state
+
+A model gateway ([gateway.md](spec/gateway.md)) is built as a library, `CerebryteGateway`, for development fleets only, and nothing reaches its sessions until its link to the coordinator is built. Its state directory follows the worker's rules ([Worker state](#worker-state)): an absolute path with no symbolic links in it, owned by the gateway's user with mode 0700, one fleet per directory. It holds:
+
+- `node-hardware-key` or `node-key`: the gateway's identity key, made by its enrollment, mode 0600, as a worker's.
+- `gateway.sqlite`: the node id pinned at enrollment with its key, the roster chain from version 1, the newest checkpoint, the replay records of the objects it accepted, and its clock's mark and event log. It is a database kind of its own, stamped `CBGW` in its header, so a worker's or a coordinator's database is never opened as a gateway's. No earlier release has a gateway database, so there is nothing to go back to: to undo the gateway, stop it and remove its state directory.
+- `fleet-trust.json`: the fleet's trust file, written by enrollment. A start refuses one that is not a development fleet's before it opens anything else (`production_trust`).
+- While it enrolls: the enrollment files a worker keeps.
+
+The gateway is also given a routes file, which it reads at start and does not change: strict I-JSON `{"routes": [{"name", "dialect"}]}` ([gateway.md](spec/gateway.md#operations)). It holds route names only, never a credential.
+
+A start refuses to run, with a `reason`, for: `production_trust`, a trust file or held roster that is not a development fleet's; `not_enrolled`, no node id pinned; `key_not_pinned`, the key file not the key pinned; `roster_unverified`, a stored chain that fails re-verification; `setting_out_of_range`; and the standing's token when the stored roster does not let it serve: `reserved_id`, `not_in_roster`, `not_active`, `node_model_serve_not_held`, `node_route_held` or `node_jobs_run_held` ([gateway.md](spec/gateway.md#the-gateway-node)). Enrollment refuses the same standings, and production trust, as `enrollment_failed` with the token as its `reason` ([Enrollment](#enrollment)). None of these reasons is ever answered to a request.
+
+### Gateway settings
+
+| Setting | Default | Range | What it is |
+|---|---|---|---|
+| `session_pending_seconds`, `session_idle_seconds`, `session_max_age_seconds`, `sessions_per_identity`, `session_refusal_alert_threshold`, `session_refusal_alert_window_seconds`, `sessions_total`, `sessions_pending` | as the coordinator's | as the coordinator's | the session limits, applied to the sessions the gateway answers ([Coordinator settings](#coordinator-settings)) |
+| `rate_limit_requests_per_minute`, `rate_limit_handshakes_per_minute`, `verifications_max` | as the coordinator's | as the coordinator's | each identity's request and handshake budgets, and the cap on checks of hellos ([Rate limits](#rate-limits)) |
+| `clock_backwards_limit_seconds`, `clock_step_settle_seconds`, `clock_drift_drain_ppm`, `clock_read_spread_milliseconds` | as the coordinator's | as the coordinator's | the clock guard ([time.md](spec/time.md#settings)) |
+| `roster_refresh_seconds` | 300 | 30 to 3,600 | how often the gateway reads the directory in its session with the coordinator |
+
+Each setting not at its default is logged at start as `gateway_setting_changed` (warning), with `setting`, `value` and `default`; one out of its range stops the start.
+
 ## Time sync
 
 Every signed object is judged against the verifier's clock within 120 s either way, so keep network time on for every node. The coordinator and every worker also run a backwards-clock guard ([time.md](spec/time.md)): they judge time by the latest time their own clock has shown, the mark, kept in their state database, so a clock turned back never makes an expired object, signer or prekey valid again. A clock stepped back or forward never stops a node, and it only refuses new work for a while, recovering with no operator, except from a mark set far in the future (the last case below):
@@ -1197,6 +1221,26 @@ The development authority (`cerebryte-dev enrollment`) keeps, in the fleet direc
 While it enrolls, the client logs the worker's enrollment tokens ([Enrollment](#enrollment)): `enrollment_started`, `enrollment_clock_offset`, against `--clock-offset-limit-seconds`, or `enrollment_clock_unmeasured`, `enrollment_fingerprint_ready`, `roster_adopted` with `source` `enrollment`, and `enrollment_failed`, which ends `enroll` with exit code 1 and its `reason`. `enrollment_completed` carries `identity_id` in place of `node_id`, and no `relay`: `enroll` prints the marks instead. `enrollment_response_refused` is a warning.
 
 Every command that opens a session also writes a `clock_offset` warning, not a log line, once for each session it opens, when the coordinator's clock is further from this one than `--clock-offset-warning-seconds`, 5 s by default ([cli.md](cli.md#sessions)). `enroll` writes the offset it measured, not a log line either, on standard error ([cli.md](cli.md#enrollment)).
+
+### Gateway metrics
+
+A model gateway keeps a registry of its own process; nothing exports it yet, since its scrape listener is still to come. It records the session table's families as the coordinator does ([Sessions](#sessions)): `handshakes_total{result}`, `handshake_seconds`, `sessions_active`, `envelope_rejects_total{reason}`, `replay_rejects_total`, and the rate-limit and verification families ([Rate limits](#rate-limits)); the clock guard's, as the worker does ([Worker metrics](#worker-metrics)): `clock_state{state}`, `clock_high_water_timestamp_seconds`, `clock_behind_seconds`, `clock_events_total{event}`, `clock_read_retries_total` and `clock_read_exhausted_total`; `authz_decisions_total{verifier,permission,result,reason}` for each decision of its listing, with `verifier` `gateway` and `permission` `model.invoke`; `authz_roster_version{verifier}` and `authz_roster_age_seconds{verifier}`, with `verifier` `gateway`, set as it adopts a roster and at each sweep; and `alerts_total{alert}` and `alert_last_raised_timestamp_seconds{alert}`. No metric family is the gateway's alone yet.
+
+### Gateway log
+
+The gateway logs as the coordinator does, never a key, a frame's plaintext, a bundle, a token or a fingerprint word:
+
+| Token | Level | Metadata |
+|---|---|---|
+| `gateway_started` | info | `node_id`, `roster_version`, `epoch`, `development` (`true`), `routes` (how many it serves) |
+| `gateway_standing_changed` | warning, or info back to `serving` | `standing`, `previous`, `roster_version`: the gateway's standing under the roster it holds changed ([gateway.md](spec/gateway.md#the-gateway-node)) |
+| `gateway_not_serving` | warning (alert) | `standing`, `roster_version`; raised once each time the standing moves out of `serving`, as every session ends |
+| `gateway_setting_changed` | warning | `setting`, `value`, `default` |
+| `gateway_stopped` | info | none; every session ended and the clock's mark written |
+| `roster_refresh_failed` | warning | `reason`; a directory read in its session with the coordinator got no roster, and the next interval tries again |
+| `session_read` | info | `session_id`, `peer`, `operation`, `status`, and `reason` for a refusal: each request for an operation of its document that a session carried to it |
+
+It also logs the session table's lines as the coordinator does ([Sessions](#sessions)), for the sessions it answers; the session client's `session_opened` and `session_closed` for its own session with the coordinator, with `service` `coordinator`; `roster_adopted`, `roster_delivery_refused`, `roster_checkpoint_delivery_refused`, `roster_checkpoint_refused` and `roster_fork_detected` as a client does ([Client log](#client-log)); the clock guard's lines ([Time sync](#time-sync)); and, while it enrolls, the worker's enrollment tokens ([Enrollment](#enrollment)).
 
 ## Environment hardening
 

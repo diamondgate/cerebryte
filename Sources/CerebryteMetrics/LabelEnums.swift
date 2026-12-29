@@ -273,7 +273,7 @@ public enum LivenessLabel: String, MetricLabelEnum {
 
 /// Which process checked a request or an object.
 public enum VerifierLabel: String, MetricLabelEnum {
-  case coordinator, worker
+  case coordinator, worker, gateway
 }
 
 /// Where a roster or checkpoint came from.
@@ -556,6 +556,8 @@ public enum AlertLabel: String, MetricLabelEnum {
   case nodeLivenessCredited = "node_liveness_credited"
   case listenerAddressLost = "listener_address_lost"
   case tuiAuditWriteFailed = "tui_audit_write_failed"
+  /// A model gateway stopped serving, its roster entry no longer letting it (docs/spec/gateway.md, "The gateway").
+  case gatewayNotServing = "gateway_not_serving"
 }
 
 /// A node's clock standing against the coordinator's offset limits (docs/spec/time.md, "Limits").

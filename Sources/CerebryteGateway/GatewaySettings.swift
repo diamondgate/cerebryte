@@ -1,0 +1,70 @@
+import CerebryteSessionServer
+import CerebryteStorage
+import Logging
+
+/// The gateway's settings (docs/operations.md, "Gateway settings"): the coordinator's session, rate-limit and clock
+/// guard settings, by the same names and in the same ranges, which the gateway applies again to the sessions it
+/// answers, and how often it reads the directory.
+public struct GatewaySettings: Equatable, Sendable {
+  public var sessions = SessionSettings()
+  public var rateLimits = RateLimitSettings()
+  public var clock = ClockGuardSettings()
+  /// Seconds between reads of the directory in the gateway's session with the coordinator.
+  public var rosterRefreshSeconds: Int64 = 300
+
+  public static let rosterRefreshName = "roster_refresh_seconds"
+  public static let rosterRefreshRange: ClosedRange<Int64> = 30...3_600
+
+  public init() {}
+
+  /// Refuses the first setting outside its range, by its name and range.
+  public func validate() throws(GatewaySettingOutOfRange) {
+    do {
+      try sessions.validate()
+    } catch {
+      throw GatewaySettingOutOfRange(name: error.name, value: error.value, range: error.range)
+    }
+    do {
+      try rateLimits.validate()
+    } catch {
+      throw GatewaySettingOutOfRange(name: error.name, value: error.value, range: error.range)
+    }
+    do {
+      try clock.validate()
+    } catch {
+      throw GatewaySettingOutOfRange(name: error.name, value: error.value, range: error.range)
+    }
+    guard Self.rosterRefreshRange.contains(rosterRefreshSeconds) else {
+      throw GatewaySettingOutOfRange(
+        name: Self.rosterRefreshName, value: rosterRefreshSeconds, range: Self.rosterRefreshRange)
+    }
+  }
+
+  /// Each setting with its value and default.
+  var values: [(name: String, value: Int64, standard: Int64)] {
+    sessions.values + rateLimits.values + clock.values
+      + [(Self.rosterRefreshName, rosterRefreshSeconds, GatewaySettings().rosterRefreshSeconds)]
+  }
+
+  /// Warns of each setting not at its default, so a change to one is seen in the log.
+  func warnOfChanges(_ logger: Logger) {
+    for setting in values where setting.value != setting.standard {
+      logger.warning(
+        "gateway_setting_changed",
+        metadata: [
+          "setting": "\(setting.name)", "value": "\(setting.value)", "default": "\(setting.standard)",
+        ])
+    }
+  }
+}
+
+/// A gateway setting outside its range: the gateway does not start.
+public struct GatewaySettingOutOfRange: Error, Equatable, CustomStringConvertible {
+  public let name: String
+  public let value: Int64
+  public let range: ClosedRange<Int64>
+
+  public var description: String {
+    "\(name) is \(value); it must be from \(range.lowerBound) to \(range.upperBound)"
+  }
+}
