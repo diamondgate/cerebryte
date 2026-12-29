@@ -77,7 +77,7 @@ While a turn runs you can type, and [slash commands](#slash-commands) still run,
 | `submitDiagnostic` | `readDirectory`, `submitJob` | `run_seconds`, `exit_code`, `max_runtime_seconds`, `memory_bytes`, `retry_safety`, `band`, all optional | yes |
 | `cancelJob` | `cancelJob` | `job_id` | yes |
 
-The arguments of `submitDiagnostic` mean what the options of [`submit`](cli.md#jobs) do, and have the same defaults. Node reports are shown only once their signature verifies, and job results are marked verified or not, as in the CLI.
+The arguments of `submitDiagnostic` mean what the options of [`submit`](cli.md#jobs) do, and have the same defaults. Node reports are shown only once their signature verifies, and job results are marked verified or not, as in the CLI. No tool calls an operation that happens only at the vault console, one the API marks with the `console` condition or the `vault-local` transport ([permissions.md](permissions.md#console-only-operations)).
 
 ## Permissions and approvals
 
@@ -122,6 +122,7 @@ Other tools fill in nothing. **A `deny` or `ask` rule on an optional argument do
 - A tool whose authorization can require your presence (today `submitDiagnostic`) is never allowed without asking: an `allow` rule for it is refused, and its card offers no "for this session" choice.
 - A rule must name a tool, its arguments and values that a call can have, and must not `allow` a tool that can require your presence. **A file holding a rule that breaks this is loaded, but none of its rules is in force, `deny` rules included,** and the client says so. The built-in rules then apply, with any session rules you add, so a change still goes to a prompt unless a session rule allows it. `/permissions remove` repairs the file.
 - No tool reads or writes rules. Only you change them.
+- An `allow` rule grants nothing. A change it lets run without asking is still refused when the roster does not grant it to this device, and the audit journal records the refusal.
 
 ### The approval card
 

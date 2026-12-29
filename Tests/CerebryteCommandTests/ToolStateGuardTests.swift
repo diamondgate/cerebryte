@@ -1,6 +1,7 @@
-import CerebryteAgent
+import CerebryteProtocol
 import Testing
 
+@testable import CerebryteAgent
 @testable import cerebryte
 
 private let operations = ToolCatalog.operations
@@ -47,6 +48,51 @@ func everyExposedOperationHasAHandler() async throws {
 @Test(.timeLimit(.minutes(1)))
 func noToolUsesAnExcludedOperation() {
   #expect(Set(toolOperations().values.joined()).subtracting(ids { $0 == .exposed }).isEmpty)
+}
+
+/// The operations of `catalog` that the spec marks console-only, which `states` offers: exposed, pending or given no
+/// state. The spec marks one by the `console` condition, by the `vault-local` transport every console operation
+/// takes, or by a permission whose floor is the console condition (docs/spec/grants.md, "Conditions").
+private func consoleOnlyOffered(in catalog: [CatalogOperation], states: [String: ToolState]) -> [String] {
+  catalog.filter {
+    $0.condition == "console" || $0.transport == "vault-local"
+      || CerebryteProtocol.Permission.consoleOnly.contains($0.permission)
+  }
+  .map(\.operationID)
+  .filter { if case .excluded = states[$0] { false } else { true } }
+  .sorted()
+}
+
+/// `catalog` with `id` marked console-only by `condition` and `transport`, as the spec marks one.
+private func marking(
+  _ id: String, condition: String, transport: String, in catalog: [CatalogOperation]
+) -> [CatalogOperation] {
+  catalog.map { operation in
+    guard operation.operationID == id else { return operation }
+    return CatalogOperation(
+      operationID: operation.operationID, method: operation.method, path: operation.path,
+      summary: operation.summary, permission: operation.permission, condition: condition,
+      transport: transport, session: operation.session, signedRequest: operation.signedRequest)
+  }
+}
+
+/// No operation the spec marks console-only is offered to the model: those happen only at the vault console.
+@Test(.timeLimit(.minutes(1)))
+func noConsoleOnlyOperationIsOffered() {
+  #expect(consoleOnlyOffered(in: operations, states: ToolStates.toolStates).isEmpty)
+}
+
+/// The guard finds an operation the spec would mark console-only by either mark while it is exposed or pending,
+/// and passes it once it is excluded.
+@Test(.timeLimit(.minutes(1)), arguments: [("console", "any"), ("none", "vault-local")])
+func aConsoleOnlyOperationOfferedIsFound(condition: String, transport: String) {
+  let marked = marking("cancelJob", condition: condition, transport: transport, in: operations)
+  #expect(consoleOnlyOffered(in: marked, states: ToolStates.toolStates) == ["cancelJob"])
+  var states = ToolStates.toolStates
+  states["cancelJob"] = .pending
+  #expect(consoleOnlyOffered(in: marked, states: states) == ["cancelJob"])
+  states["cancelJob"] = .excluded(.presenceRequired)
+  #expect(consoleOnlyOffered(in: marked, states: states).isEmpty)
 }
 
 @Test(.timeLimit(.minutes(1)))
