@@ -306,11 +306,12 @@ func antKilledLeavingNothingCountsNothingLeftRunning(canceled: Bool) async throw
   #expect(await neverAppears(ant.directory.file("finished"), for: .seconds(2)))
 }
 
-/// A kill of `ant` that still reaches a process in its group once its repeats are over is logged, once, with how
-/// many are left, naming none of them. Here every kill of the group is taken to reach one, as a process that forked
-/// each time a kill reached it would; the kills are sent all the same, so `ant` is killed. The limits, the run's
-/// and the ending's, are short, so that the repeats leave the CPU to the rest of the suite. Two canceled lookups log
-/// one line, and count two.
+/// A kill of `ant` whose sweep still reaches a process in its group once its repeats are over is logged, once, with
+/// how many are left, naming none of them. Here every kill of the group is taken to reach one, as a process that
+/// forked each time a kill reached it would; the kills are sent all the same, so `ant` is killed, and reaped once
+/// its group is let go of, by the next run or the client's ending. The limits, the run's, the sweep's and the
+/// ending's, are short, so that the repeats leave the CPU to the rest of the suite. Two canceled lookups log one
+/// line, and count two.
 @Test(.timeLimit(.minutes(1))) func antLeftRunningByItsKillIsLoggedOnce() async throws {
   let ant = try FakeAnt(prints: "", hangs: true)
   defer { ant.killLeftovers() }
@@ -321,7 +322,7 @@ func antKilledLeavingNothingCountsNothingLeftRunning(canceled: Bool) async throw
         _ = killpg(group, signal)
         return true
       }),
-    groupKillLimit: .milliseconds(20), endingKillLimit: .milliseconds(20))
+    groupKillLimit: .milliseconds(20), endingKillLimit: .milliseconds(20), sweepLimit: .milliseconds(20))
   defer { groups.killAll() }
   let log = CapturedLog()
   let events = AntEvents()
@@ -329,20 +330,95 @@ func antKilledLeavingNothingCountsNothingLeftRunning(canceled: Bool) async throw
     variables: ["PATH": ant.directory.path], timeout: .seconds(60), logger: log.logger, groups: groups,
     counted: events.count)
 
+  var children: [pid_t] = []
   for run in 1...2 {
     let asking = Task { try await source.credential(for: "anthropic") }
     // Long, as a spawn waits behind the rest of the suite under load.
-    let child = try await ant.pid(run, within: .seconds(45))
+    children.append(try await ant.pid(run, within: .seconds(45)))
     asking.cancel()
     await #expect(throws: CancellationError.self) { try await asking.value }
-    #expect(await isGone(child, within: .seconds(30)))
+    #expect(await eventually { events.counted.count == run })
   }
+  groups.killAll()
 
+  #expect(await areGone(children, within: .seconds(30)))
   let lines = log.lines("tui_ant_left_running")
   #expect(lines.count == 1)
   let members = try #require(lines.first?["members"])
   #expect((Int("\(members)") ?? 0) > 0)
   #expect(events.counted == [.leftRunning, .leftRunning])
+}
+
+/// An `ant` interrupted, or timed out, while its subshells are still starting sleepers in its group as fast as they
+/// can is killed with everything it started: once the sweep after the run's kill is over, which reaps `ant`, no
+/// sleeper or shell is left running in the group, and nothing is warned of. The real kills are sent, at their real
+/// limits. The time-out is short enough to come while the sleepers are still being started, the cancel's timeout
+/// too long to end the run first.
+@Test(.timeLimit(.minutes(1)), arguments: [true, false])
+func antKilledWhileItForksLeavesNothingRunning(interrupted: Bool) async throws {
+  let ant = try FakeAnt(prints: "", hangs: true, forking: true)
+  defer { ant.killLeftovers() }
+  let groups = ChildGroups()
+  defer { groups.killAll() }
+  let log = CapturedLog()
+  let source = AntSource(
+    variables: ["PATH": ant.directory.path], timeout: interrupted ? .seconds(300) : .milliseconds(400),
+    logger: log.logger, groups: groups)
+  let asking = Task { try await source.credential(for: "anthropic") }
+  let child: pid_t
+  if interrupted {
+    // Long, as a spawn waits behind the rest of the suite under load.
+    child = try await ant.firstPid(within: .seconds(45))
+    // Once its first sleeper runs, it is still starting the rest.
+    try #require(
+      await eventually { shellsAndSleepers(in: child).contains { isRunning($0, as: "/bin/sleep") } })
+    asking.cancel()
+    await #expect(throws: CancellationError.self) { try await asking.value }
+  } else {
+    #expect(try await asking.value == nil)
+    // On a loaded Mac, the time-out can come before `ant` has noted its pid: it was killed before it started
+    // anything, and there is nothing to look for.
+    guard let noted = ant.pids.first else { return }
+    child = noted
+  }
+  defer { for pid in shellsAndSleepers(in: child) { _ = kill(pid, SIGKILL) } }
+
+  #expect(await isGone(child, within: .seconds(45)))
+  #expect(shellsAndSleepers(in: child).isEmpty)
+  #expect(log.lines("tui_ant_left_running").isEmpty)
+}
+
+/// An `ant` stopped by `SIGTTIN`, as reading the terminal from outside its foreground group stops it, has not exited:
+/// the lookup does not take the stop for its answer, 128 plus the signal, but waits on, and an interrupt then kills
+/// it with everything in its group, and it is reaped. The interrupt comes later than the read would have gone on
+/// after an exit, so that a lookup that took the stop for one would have ended first.
+@Test(.timeLimit(.minutes(1))) func antStoppedByTheTerminalIsKilledWhenInterrupted() async throws {
+  let ant = try FakeAnt(prints: "", hangs: true)
+  defer { ant.killLeftovers() }
+  let groups = ChildGroups()
+  defer { groups.killAll() }
+  let source = AntSource(
+    variables: ["PATH": ant.directory.path], timeout: .seconds(60), logger: CapturedLog().logger,
+    groups: groups)
+  let asking = Task { try await source.credential(for: "anthropic") }
+  // Long, as a spawn waits behind the rest of the suite under load.
+  let child = try await ant.pid(1, within: .seconds(45))
+  _ = kill(child, SIGTTIN)
+  try #require(await eventually { isStopped(child) })
+  try await Task.sleep(for: ChildReading.standard.exitGrace * 4)
+
+  asking.cancel()
+
+  await #expect(throws: CancellationError.self) { try await asking.value }
+  #expect(await isGone(child, within: .seconds(45)))
+  #expect(shellsAndSleepers(in: child).isEmpty)
+}
+
+/// The sleepers and shells running in process group `group`, as the forking fake `ant` starts.
+private func shellsAndSleepers(in group: pid_t) -> [pid_t] {
+  groupMembers(group).filter { pid in
+    ["/bin/sleep", "/bin/sh", "/bin/bash"].contains { isRunning(pid, as: $0) }
+  }
 }
 
 /// An `ant` that exits with a token but leaves a process holding its output open gives that token. The process runs

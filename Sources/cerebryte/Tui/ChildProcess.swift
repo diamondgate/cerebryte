@@ -50,34 +50,44 @@ enum ChildProcess {
   /// the rounds are spaced out by ``KillTimer/backOff``: past a few, such a member is not one a fork left unseen,
   /// and counting it back to back would only keep the system's process list busy until the limit.
   private static let unreachedRoundsBeforeBackOff = 3
+  /// How long a reap of a child seen to exit tries again while the system has nothing to reap
+  /// (``reapExited(_:timer:limit:)``).
+  static let reapLimit = Duration.milliseconds(50)
 
   /// Runs the program at `path` with `arguments`, in `environment` less what a child is never given (``scrubbed``),
   /// until it exits or `timeout` passes. SIGINT, SIGTERM and SIGHUP are reset to their default action and no
   /// signal is blocked in the child, whatever this process ignores or blocks. The status is the exit code, or 128
   /// plus the signal that ended it. A child still running at the deadline, or printing more than ``outputLimit``,
-  /// is killed and reaped, and so is one whose task is canceled, at once.
+  /// is killed, and so is one whose task is canceled, at once; it is reaped once the sweep has finished off its
+  /// group.
   ///
   /// The child leads a process group of its own, so that stopping it to kill it never stops a process in this
-  /// process's group. It is not the terminal's foreground group: a Ctrl-C or a closed terminal does not reach
-  /// it, and reading the terminal would stop it until the deadline. Its group is held in `groups` while it
-  /// runs, for the client to kill as it ends (``ChildGroups/killAll()``); with every slot taken, by children
-  /// running or by groups still holding what an exited child left, or once the client is ending, no child is
-  /// started. Killing it kills what it started too: its group, and what left the group, found by following the
-  /// process tree down from it (``killTree(from:maximumPasses:signals:groupKillLimit:)``). A kill that leaves a
-  /// process running in the group is told to `leftRunning`, with how many are left. Once a child it killed has
-  /// exited, and before it is reaped, its group is killed again. A child that exits on its own is left unreaped,
-  /// and its group held, so that what it left in the group runs until the client ends and kills it, unless nothing
-  /// is left in it before then. A process that has left both its tree and its group, such as one in a group or
-  /// session of its own whose parent had exited already, is never found. Such a process may hold the child's output
-  /// open, so the output is not read past a kill, nor for more than ``ChildReading/exitGrace`` once the child has
-  /// exited: `outputHeld` says the output was still open when that ended the read.
+  /// process's group. It is not the terminal's foreground group: a Ctrl-C or a closed terminal does not reach it, and
+  /// reading the terminal would stop it until the deadline. Its group is held in `groups` while it runs, for the
+  /// client to kill as it ends (``ChildGroups/killAll()``); with every slot taken, by children running or by groups
+  /// still holding what an exited child left, or once the client is ending, no child is started. Killing it kills
+  /// what it started too: its group, and what left the group, found by following the process tree down from it
+  /// (``killTree(from:maximumPasses:signals:groupKillLimit:)``). Once a child it killed has exited, its group is
+  /// handed, with the child unreaped, to the sweep, which repeats its kills in the background
+  /// (``ChildGroups/sweep(_:leftRunning:finishedOff:notReaped:)``): it tells `finishedOff` when it killed something
+  /// there, and `leftRunning`, with how many, when processes are still running there once it gives up; a leader left
+  /// unreaped at the reap's limit (``reapExited(_:timer:limit:)``) is told to `notReaped`. A child that exits on its
+  /// own is left unreaped, and its group held, so that what it left in the group runs until the client ends and kills
+  /// it, unless nothing is left in it before then. A process that has left both its tree and its group, such as one
+  /// in a group or session of its own whose parent had exited already, is never found. Such a process may hold the
+  /// child's output open, so the output is not read past a kill, nor for more than ``ChildReading/exitGrace`` once
+  /// the child has exited: `outputHeld` says the output was still open when that ended the read.
   static func run(
     _ path: String, _ arguments: [String], environment: [String: String], timeout: Duration,
     groups: ChildGroups = .running, reading: ChildReading = .standard,
-    leftRunning: @escaping @Sendable (Int) -> Void = { _ in }
+    leftRunning: @escaping @Sendable (Int) -> Void = { _ in },
+    finishedOff: @escaping @Sendable () -> Void = {}, notReaped: @escaping @Sendable () -> Void = {}
   ) async throws(ChildProcessFailure) -> (status: Int32, stdout: Data, outputHeld: Bool) {
     let given = scrubbed(environment)
-    guard let child = RunningChild(groups: groups, leftRunning: leftRunning) else {
+    guard
+      let child = RunningChild(
+        groups: groups, leftRunning: leftRunning, finishedOff: finishedOff, notReaped: notReaped)
+    else {
       throw .cannotStart(EAGAIN)
     }
     defer { child.finished() }
@@ -130,7 +140,7 @@ enum ChildProcess {
     do {
       read = try self.read(readEnd, of: pid, until: deadline, child, reading)
     } catch {
-      killAndReap(pid, child)
+      killAndAwaitExit(pid, child)
       throw error
     }
     if let status = read.status { return (status, read.output, read.held) }
@@ -248,47 +258,68 @@ enum ChildProcess {
       }
     } catch {
       // A wait that failed leaves the child's pid unknown, as one reaped elsewhere may be another process's now.
-      if error == .timedOut { killAndReap(pid, child) }
+      if error == .timedOut { killAndAwaitExit(pid, child) }
       throw error
     }
   }
 
-  /// Kills the child and reaps it, unless it is reaped already or a wait for it failed: its pid may be another
-  /// process's then, even another child's, whose wait this would take.
-  private static func killAndReap(_ pid: pid_t, _ child: RunningChild) {
+  /// Kills the child and waits for it to exit, unless it has been seen to exit already or a wait for it failed: its
+  /// pid may be another process's then, even another child's, whose wait this would take. The kill stops the child
+  /// before it kills it, so the wait looks again, a pause apart, while it is only stopped, until it has exited.
+  private static func killAndAwaitExit(_ pid: pid_t, _ child: RunningChild) {
     guard !child.isForgotten else { return }
     child.kill()
     _ = try? reaped(pid, child, waiting: true)
   }
 
   /// The status of a child that has exited; nil while it runs, unless `waiting`. It is forgotten as it is seen to
-  /// exit, so that a cancel never signals its pid. One the run killed is reaped now, once its group is killed again.
-  /// One that exited on its own is left unreaped, so that its group's id can be no other's, for the client's ending
-  /// to kill what it left in its group (``RunningChild/finished()``). A wait that fails forgets it too, without a
-  /// signal, as it may have been reaped elsewhere.
+  /// exit, so that a cancel never signals its pid, and left unreaped, so that its group's id can be no other's: for
+  /// the sweep to finish off what is left in its group, when the run killed it, or for the client's ending to kill
+  /// what it left there, when it exited on its own (``RunningChild/finished()``). A wait that fails forgets it too,
+  /// without a signal, as it may have been reaped elsewhere. A child that is only stopped has not exited, so while
+  /// `waiting`, it is looked at again, ``KillTimer/system``'s pause apart, until it has.
   private static func reaped(_ pid: pid_t, _ child: RunningChild, waiting: Bool) throws(ChildProcessFailure)
     -> Int32?
   {
-    var info = siginfo_t()
-    let options = WEXITED | WNOWAIT | (waiting ? 0 : WNOHANG)
-    while waitid(P_PID, id_t(pid), &info, options) != 0 {
-      guard errno == EINTR else { throw forgotten(child, after: errno) }
+    while true {
+      var info = siginfo_t()
+      while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT | WNOHANG) != 0 {
+        guard errno == EINTR else { throw forgotten(child, after: errno) }
+      }
+      if info.si_pid == pid, isExit(info.si_code) {
+        child.exited()
+        return decoded(info)
+      }
+      guard waiting else { return nil }
+      KillTimer.system.pause()
     }
-    guard info.si_pid == pid else { return nil }
-    let status = decoded(info)
-    guard child.exited() else { return status }
-    var ignored: Int32 = 0
-    while waitpid(pid, &ignored, 0) < 0 {
-      guard errno == EINTR else { throw forgotten(child, after: errno) }
-    }
-    return status
   }
 
-  /// Reaps `leader`, a child of this process that has exited, unless it is one no child can be.
-  static func reapExited(_ leader: pid_t) {
-    guard isKillable(leader) else { return }
+  /// Whether `code`, a `waitid` report's, tells of an exit. `waitid` asked for exits only, with `WEXITED` and not
+  /// `WSTOPPED`, reports a child that is only stopped too, as `CLD_STOPPED`: it did so for 200 of 200 children
+  /// stopped with `SIGSTOP`, with `WNOHANG`, and 50 of 50 without it, on macOS. A stop, as the kill's own `SIGSTOP`
+  /// or a `SIGTTIN` from reading the terminal, is not an exit, and neither is a trap or a continue.
+  private static func isExit(_ code: Int32) -> Bool {
+    code == CLD_EXITED || code == CLD_KILLED || code == CLD_DUMPED
+  }
+
+  /// Reaps `leader`, a child of this process that has been seen to exit, unless it is one no child can be. The wait
+  /// never blocks, so that a leader that has not yet exited, which no caller should pass, cannot hold the caller up:
+  /// while there is nothing to reap, it is tried again, `timer`'s pause apart, until `limit` has passed by `timer`,
+  /// and then the leader is left as it is. False only then: a pid that is no child of this process, as one reaped
+  /// elsewhere, has nothing to reap, at once.
+  @discardableResult
+  static func reapExited(_ leader: pid_t, timer: KillTimer = .system, limit: Duration = reapLimit) -> Bool {
+    guard isKillable(leader) else { return true }
+    let ends = timer.now() + limit
     var ignored: Int32 = 0
-    while waitpid(leader, &ignored, WNOHANG) < 0, errno == EINTR {}
+    while true {
+      let reaped = waitpid(leader, &ignored, WNOHANG)
+      if reaped < 0, errno == EINTR { continue }
+      guard reaped == 0 else { return true }
+      guard timer.now() < ends else { return false }
+      timer.pause()
+    }
   }
 
   /// Whether the process group `leader` led, which it may still lead as a zombie, has no member but `leader`: then
@@ -361,9 +392,15 @@ enum ChildProcess {
   }
 
   /// Kills process group `group` again as ``killedUntilEmpty(signals:timer:until:eachGroup:)`` does, for at most
-  /// `limit`, a round apart as soon as the system lets this thread run again.
+  /// `limit`, with the rounds ``KillTimer/system``'s pause or back-off apart, as the client's ending's are. The
+  /// tree was stopped before it was killed: a process that was stopped, or that a kill reached, runs none of its own
+  /// code again, so it starts no fork. Only the new process of a fork already under way runs between two rounds,
+  /// unstopped, for about a pause, and in that time it may fork more than once. The next round reaches what it
+  /// started in the group, but one that leaves the group in that window escapes the group's kill: a window the
+  /// pause narrows, not closes. Going round again at once would keep a CPU from the processes the kills wait on to
+  /// exit.
   static func killedUntilEmpty(_ group: pid_t, signals: ProcessSignals, limit: Duration) -> Int {
-    killedUntilEmpty(signals: signals, timer: .yielding, until: KillTimer.yielding.now() + limit) { visit in
+    killedUntilEmpty(signals: signals, timer: .system, until: KillTimer.system.now() + limit) { visit in
       visit(group)
     }
   }
@@ -391,18 +428,53 @@ enum ChildProcess {
     signals: ProcessSignals, timer: KillTimer, until deadline: Duration,
     eachGroup: (_ visit: (pid_t) -> Void) -> Void
   ) -> Int {
-    var rounds = 0
-    var quietRounds = 0
-    var unreachedRounds = 0
-    func left() -> Int {
-      var left = 0
-      eachGroup { left += signals.members($0) }
-      return left
-    }
+    var kill = RepeatedKill(until: deadline)
     while true {
+      switch kill.round(signals: signals, timer: timer, eachGroup: eachGroup) {
+      case .pause: timer.pause()
+      case .backOff: timer.backOff()
+      case .ended(let left): return left
+      }
+    }
+  }
+
+  /// The state of a kill repeated round after round, as ``killedUntilEmpty(signals:timer:until:eachGroup:)``
+  /// repeats it, one round at a time, so that the client's sweep can repeat the kills of several groups, each to a
+  /// deadline of its own, in rounds together. Once the rounds are quiet, the kill ends only once `notBefore` has
+  /// passed too, pausing till then, not backing off, so that a process a fork still under way adds to the group
+  /// runs for about a pause, not a back-off, before a kill reaches it.
+  struct RepeatedKill {
+    /// What comes after a round: a pause, a back-off, or the end, with how many processes were left.
+    enum Next: Equatable {
+      case pause, backOff
+      case ended(Int)
+    }
+
+    let deadline: Duration
+    let notBefore: Duration
+    private var rounds = 0
+    private var quietRounds = 0
+    private var unreachedRounds = 0
+    /// Whether a round's kill reached a process.
+    private(set) var reachedAny = false
+
+    init(until deadline: Duration, notBefore: Duration = .zero) {
+      self.deadline = deadline
+      self.notBefore = notBefore
+    }
+
+    mutating func round(
+      signals: ProcessSignals, timer: KillTimer, eachGroup: (_ visit: (pid_t) -> Void) -> Void
+    ) -> Next {
+      func left() -> Int {
+        var left = 0
+        eachGroup { left += signals.members($0) }
+        return left
+      }
       // Read before the kill, so that the last kill comes after the deadline, however long this thread waited to
       // send it: a process that joined a group while it waited is reached all the same.
-      let pastDeadline = rounds > 0 && timer.now() >= deadline
+      let now = rounds > 0 ? timer.now() : nil
+      let pastDeadline = now.map { $0 >= deadline } ?? false
       rounds += 1
       var groups = 0
       var reached = false
@@ -411,26 +483,24 @@ enum ChildProcess {
         if signals.group($0, SIGKILL) { reached = true }
       }
       // As when the ending holds no group: nothing to wait on.
-      guard groups > 0 else { return 0 }
+      guard groups > 0 else { return .ended(0) }
       if reached {
+        reachedAny = true
         quietRounds = 0
         unreachedRounds = 0
-        if pastDeadline { return max(1, left()) }
-        timer.pause()
-        continue
+        return pastDeadline ? .ended(max(1, left())) : .pause
       }
       let running = left()
       if running == 0 {
         quietRounds += 1
         unreachedRounds = 0
-        if quietRounds == quietRoundsToEnd { return 0 }
-        timer.pause()
-      } else {
-        quietRounds = 0
-        unreachedRounds += 1
-        if pastDeadline { return running }
-        if unreachedRounds > unreachedRoundsBeforeBackOff { timer.backOff() } else { timer.pause() }
+        guard quietRounds >= quietRoundsToEnd else { return .pause }
+        return (now ?? timer.now()) >= notBefore ? .ended(0) : .pause
       }
+      quietRounds = 0
+      unreachedRounds += 1
+      if pastDeadline { return .ended(running) }
+      return unreachedRounds > unreachedRoundsBeforeBackOff ? .backOff : .pause
     }
   }
 
@@ -503,9 +573,9 @@ struct ChildReading: Sendable {
 
 /// The child a run started, so that canceling the run kills it at once. Its pid, and its group in a slot of
 /// `groups`, are held only until it is seen to exit, or a wait for it fails, and it is killed, with what it
-/// started, at most once while it runs. Once the run has killed it, its group is killed again as it is seen to
-/// exit, and it is reaped. One that exits on its own is left unreaped, and its group held, for the client's
-/// ending to kill what it left there (``finished()``).
+/// started, at most once while it runs. Once the run has killed it and seen it exit, its group is handed, with it
+/// unreaped, to the sweep, which finishes off the group and then reaps it. One that exits on its own is left
+/// unreaped, and its group held, for the client's ending to kill what it left there (``finished()``).
 final class RunningChild: Sendable {
   private struct State {
     var pid: pid_t?
@@ -513,20 +583,32 @@ final class RunningChild: Sendable {
     var killed = false
     /// The child, once it has exited on its own and is not yet reaped.
     var exitedOnItsOwn: pid_t?
+    /// The child, once it has exited after the run killed it and is not yet reaped.
+    var exitedOnceKilled: pid_t?
   }
 
   private let state = Mutex(State())
   private let groups: ChildGroups
   private let slot: Int
   private let leftRunning: @Sendable (Int) -> Void
+  private let finishedOff: @Sendable () -> Void
+  private let notReaped: @Sendable () -> Void
 
-  /// Nil when `groups` has no free slot. A kill that leaves processes running in the child's group is told to
-  /// `leftRunning`, with how many.
-  init?(groups: ChildGroups, leftRunning: @escaping @Sendable (Int) -> Void = { _ in }) {
-    guard let slot = groups.reserve() else { return nil }
+  /// Nil when `groups` has no free slot. Once the run has killed the child, and seen it exit, its group is handed
+  /// to the sweep: if the sweep's kills still reach a process there and the group then empties, it tells
+  /// `finishedOff`; if processes are still running in the group once it gives up, it tells `leftRunning`, with how
+  /// many. A leader of this run's, or of an earlier one's parked group let go of as this one's slot is reserved,
+  /// left unreaped at the reap's limit (``ChildProcess/reapExited(_:timer:limit:)``) is told to `notReaped`.
+  init?(
+    groups: ChildGroups, leftRunning: @escaping @Sendable (Int) -> Void = { _ in },
+    finishedOff: @escaping @Sendable () -> Void = {}, notReaped: @escaping @Sendable () -> Void = {}
+  ) {
+    guard let slot = groups.reserve(notReaped: notReaped) else { return nil }
     self.groups = groups
     self.slot = slot
     self.leftRunning = leftRunning
+    self.finishedOff = finishedOff
+    self.notReaped = notReaped
   }
 
   var isCanceled: Bool { state.withLock { $0.canceled } }
@@ -553,17 +635,12 @@ final class RunningChild: Sendable {
   /// Kills the child and what it started, unless it has exited or is killed already.
   func kill() { state.withLock { killTree(&$0) } }
 
-  /// Forgets the child, which has exited but is not yet reaped, and whether it is to be reaped now: so when the run
-  /// killed it, once what it left in its group is killed. One that exited on its own is kept for ``finished()``.
-  func exited() -> Bool {
+  /// Forgets the child, which has exited but is not yet reaped, and keeps it unreaped for ``finished()``, whether
+  /// it exited on its own or once the run killed it.
+  func exited() {
     state.withLock { state in
       defer { state.pid = nil }
-      guard state.killed else {
-        state.exitedOnItsOwn = state.pid
-        return false
-      }
-      groups.killAndForget(slot)
-      return true
+      if state.killed { state.exitedOnceKilled = state.pid } else { state.exitedOnItsOwn = state.pid }
     }
   }
 
@@ -575,37 +652,45 @@ final class RunningChild: Sendable {
     }
   }
 
-  /// Gives back the slot, once the run is over. The slot of a child that exited on its own stays held, with the
-  /// child unreaped, for the client's ending to kill what it left in its group (``ChildGroups/park(_:)``); the
-  /// child is reaped now only when its group is held no longer, as when the ending killed it already.
+  /// Gives back the slot, once the run is over. The slot of a child that exited on its own stays held, with the child
+  /// unreaped, for the client's ending to kill what it left in its group (``ChildGroups/park(_:)``); that of a child
+  /// the run killed is handed to the sweep, with the child unreaped, to finish off what is left in its group
+  /// (``ChildGroups/sweep(_:leftRunning:finishedOff:notReaped:)``). Either child is reaped now only when its group is
+  /// held no longer, as when the ending killed it already.
   func finished() {
     state.withLock { state in
+      if let leader = state.exitedOnceKilled {
+        if groups.sweep(slot, leftRunning: leftRunning, finishedOff: finishedOff, notReaped: notReaped) {
+          return
+        }
+        if !ChildProcess.reapExited(leader) { notReaped() }
+      }
       if let leader = state.exitedOnItsOwn {
         if groups.park(slot) { return }
-        ChildProcess.reapExited(leader)
+        if !ChildProcess.reapExited(leader) { notReaped() }
       }
       groups.release(slot)
     }
   }
 
+  /// Kills the child's tree once. What the kill leaves in its group is the sweep's, once the child has exited.
   private func killTree(_ state: inout State) {
     guard let pid = state.pid, !state.killed else { return }
     state.killed = true
-    let left = ChildProcess.killTree(
-      from: pid, signals: groups.signals, groupKillLimit: groups.groupKillLimit)
-    if left > 0 { leftRunning(left) }
+    ChildProcess.killTree(from: pid, signals: groups.signals, groupKillLimit: groups.groupKillLimit)
   }
 }
 
 /// The process groups of the helpers the client holds, for it to kill as it ends (``killAll()``): those of the
-/// children running, when a terminating signal leaves no time to kill each tree, and those of children that exited
-/// on their own, for what they left in their groups. A child reserves a slot before it is spawned and holds its
-/// group there while it runs. Once its run is over, it gives the slot back, or parks its group there when it
-/// exited on its own, unreaped (``park(_:)``). A parked group whose leader is its only member is let go, and the
-/// leader reaped, as a slot is reserved (``reserve()``). A slot holds a group only until it is killed, by the
-/// ending or once the run that killed its child sees the child exit (``killAndForget(_:)``), forgotten, or let go,
-/// so that only one of them kills it, and it is never signaled once its leader is reaped. The slots take no lock
-/// and allocate nothing as the client ends, so that its ending never waits on a run.
+/// children running, when a terminating signal leaves no time to kill each tree, and those of children that exited on
+/// their own, for what they left in their groups. A child reserves a slot before it is spawned and holds its group
+/// there while it runs. Once its run is over, it gives the slot back, parks its group there when it exited on its
+/// own, unreaped (``park(_:)``), or hands it to the sweep when the run killed it, unreaped too
+/// (``sweep(_:leftRunning:finishedOff:notReaped:)``). A parked group whose leader is its only member is let go, and
+/// the leader reaped, as a slot is reserved (``reserve(notReaped:)``). A slot holds a group only until it is killed,
+/// by the ending or the sweep, forgotten, or let go, so that only one of them kills it at a time, and it is never
+/// signaled once its leader is reaped. The slots take no lock and allocate nothing as the client ends, so that its
+/// ending never waits on a run.
 final class ChildGroups: Sendable {
   /// One element for each slot.
   private typealias PerSlot<Value: ~Copyable> = InlineArray<64, Value>
@@ -642,7 +727,18 @@ final class ChildGroups: Sendable {
   /// enough to hold the ending's thread up for a second, and short enough not to hold the quit up for long. Only a
   /// group that does not empty keeps the kills going that long.
   static let standardEndingKillLimit = Duration.seconds(3)
-  /// The most children held at once, running or parked.
+  /// How long the sweep goes on repeating the kills of a group a run killed, while they still reach a process, or
+  /// find one left, from when the run handed it over, unless a test says otherwise: as long as the client's ending
+  /// may, for the same reasons. A group that does not empty by then is warned of, and stays parked.
+  static let standardSweepLimit = Duration.seconds(3)
+  /// How long the sweep watches a group a run killed before it may end on rounds that find nothing, unless a test
+  /// says otherwise: a fork under way as the run's kill ended can add a process to the group well after it. About
+  /// twice the latest such a process was seen to start, under the load of a parallel test suite, in kills of a
+  /// helper forking as fast as it can: 146 ms after the run's last kill, with its rounds back to back. With them a
+  /// millisecond apart, none was seen to join after a kill that ended finding nothing, in 192 such kills. One that
+  /// joins later, while the sweep goes on killing what a kill still reaches or finds left, is killed all the same.
+  static let standardSweepWatch = Duration.milliseconds(300)
+  /// The most children held at once, running, parked, or being swept.
   static let capacity = Slots.count
 
   /// The wait before looking again at a slot found busy, in microseconds: a slot stays busy while its group's kill
@@ -658,6 +754,9 @@ final class ChildGroups: Sendable {
   private static let busy = -2
   /// Added to a group's id for a group parked: its leader has exited on its own, is unreaped, and is no run's.
   private static let parked = 1 << 32
+  /// Added to a group's id for a group handed to the sweep (``sweep(_:leftRunning:finishedOff:notReaped:)``): its
+  /// leader was killed by its run, has exited, is unreaped, and is no run's.
+  private static let forTheSweep = 2 << 32
 
   private let slots: Slots
   /// When the ending stops repeating its kills, in nanoseconds by ``timer``: set once, for good, as
@@ -673,26 +772,43 @@ final class ChildGroups: Sendable {
   private let endingKillLimit: Duration
   /// Told how many processes an ending's kills left in the groups it took, when they left any.
   private let leftRunning: @Sendable (Int) -> Void
+  /// How long the sweep repeats a group's kills, and watches it, from when it was handed over.
+  private let sweepLimit: Duration
+  private let sweepWatch: Duration
+  /// For each slot handed to the sweep, when its watch ends and when its kills stop, in nanoseconds by ``timer``,
+  /// and whom to tell what became of it.
+  private let sweepWatchEnds: Slots
+  private let sweepEnds: Slots
+  private let sweepTold = Mutex<[Int: SweepTold]>([:])
+  /// Whether the sweep is running, or about to: it runs on one thread at a time, whatever it sweeps.
+  private let sweeping = Atomic(false)
+  private let sweeper = DispatchQueue(label: "cerebryte.tui.sweep", qos: .userInteractive)
 
   init(
     signals: ProcessSignals = .system, timer: KillTimer = .system,
     groupKillLimit: Duration = ChildProcess.standardGroupKillLimit,
     endingKillLimit: Duration = ChildGroups.standardEndingKillLimit,
+    sweepLimit: Duration = ChildGroups.standardSweepLimit,
+    sweepWatch: Duration = ChildGroups.standardSweepWatch,
     leftRunning: @escaping @Sendable (Int) -> Void = { _ in }
   ) {
     slots = Slots { _ in Atomic(Self.free) }
+    sweepWatchEnds = Slots { _ in Atomic(0) }
+    sweepEnds = Slots { _ in Atomic(0) }
     self.signals = signals
     self.timer = timer
     self.groupKillLimit = groupKillLimit
     self.endingKillLimit = endingKillLimit
+    self.sweepLimit = sweepLimit
+    self.sweepWatch = sweepWatch
     self.leftRunning = leftRunning
   }
 
   /// A free slot, now reserved; nil when every one is taken, or once the client is ending. Parked groups with no
-  /// member left but their leader are let go first.
-  func reserve() -> Int? {
+  /// member left but their leader are let go first, telling `notReaped` of a leader left unreaped.
+  func reserve(notReaped: () -> Void = {}) -> Int? {
     guard endingDeadline.load(ordering: .sequentiallyConsistent) == Self.notEnding else { return nil }
-    letGoOfEmptyGroups()
+    letGoOfEmptyGroups(notReaped: notReaped)
     for slot in slots.indices where exchange(slot, from: Self.free, to: Self.reserved) { return slot }
     return nil
   }
@@ -726,6 +842,130 @@ final class ChildGroups: Sendable {
       if exchange(slot, from: held, to: held + Self.parked) { return true }
     }
   }
+
+  /// Hands the group held in `slot`, whose leader its run killed and has seen exit, unreaped, to the sweep, and gives
+  /// the slot up: the sweep repeats the group's kills, as the ending does, until nothing is left in it and
+  /// ``standardSweepWatch`` has passed, or ``standardSweepLimit`` has, then frees the slot and reaps the leader. It
+  /// tells `finishedOff` when its kills reached a process and the group then emptied, and `leftRunning` how many
+  /// processes were left when they did not, leaving the group parked, for the client's ending or a later
+  /// ``reserve(notReaped:)`` to let go of; and `notReaped` when it left the leader unreaped at the reap's limit.
+  /// Once the client is ending, the sweep stops at its next round and leaves the groups it still holds parked, for
+  /// the ending to kill, telling none of them; those whose sweeps ended in the round under way as the ending began are
+  /// still told. False when the slot holds no group, as once the ending has killed it, so that the caller reaps the leader
+  /// and frees the slot.
+  func sweep(
+    _ slot: Int, leftRunning: @escaping @Sendable (Int) -> Void, finishedOff: @escaping @Sendable () -> Void,
+    notReaped: @escaping @Sendable () -> Void = {}
+  ) -> Bool {
+    let now = timer.now()
+    sweepWatchEnds[slot].store((now + sweepWatch).wholeNanoseconds, ordering: .sequentiallyConsistent)
+    sweepEnds[slot].store((now + sweepLimit).wholeNanoseconds, ordering: .sequentiallyConsistent)
+    sweepTold.withLock {
+      $0[slot] = SweepTold(leftRunning: leftRunning, finishedOff: finishedOff, notReaped: notReaped)
+    }
+    while true {
+      let held = slots[slot].load(ordering: .sequentiallyConsistent)
+      if held == Self.busy {
+        usleep(Self.busyPause)
+        continue
+      }
+      guard held > 1, held < Self.parked else {
+        sweepTold.withLock { $0[slot] = nil }
+        return false
+      }
+      if exchange(slot, from: held, to: held + Self.forTheSweep) { break }
+    }
+    if !sweeping.exchange(true, ordering: .sequentiallyConsistent) {
+      sweeper.async { self.sweepUntilNoneLeft() }
+    }
+    return true
+  }
+
+  /// Sweeps until no group is left for it, or the client is ending, then stops, unless a group was handed over as
+  /// it stopped. The ending kills the groups handed over that it did not take.
+  private func sweepUntilNoneLeft() {
+    while true {
+      sweepRounds()
+      sweeping.store(false, ordering: .sequentiallyConsistent)
+      // A group handed over after the last round looked, whose sweep found this one still running.
+      guard endingDeadline.load(ordering: .sequentiallyConsistent) == Self.notEnding,
+        slots.indices.contains(where: { isForTheSweep(slots[$0].load(ordering: .sequentiallyConsistent)) }),
+        !sweeping.exchange(true, ordering: .sequentiallyConsistent)
+      else { return }
+    }
+  }
+
+  /// Repeats the kills of every group handed to the sweep, in rounds together, each to its own watch and deadline,
+  /// taking each group handed over as a round begins, with whom to tell what becomes of it, and keeping its slot
+  /// busy until its last signal, until none is left. A round only signals: once it is over, the slots of the groups
+  /// whose sweeps ended in it are let go first, and only then are their leaders reaped and what became of them told,
+  /// so that an ending waiting on one of those slots does not wait on the reaps, or on those told. Once the client
+  /// is ending, it parks the groups it holds, for the ending to kill, and stops.
+  private func sweepRounds() {
+    var swept = PerSlot<Swept?>(repeating: nil)
+    var active = 0
+    while true {
+      guard endingDeadline.load(ordering: .sequentiallyConsistent) == Self.notEnding else {
+        for slot in slots.indices {
+          guard let group = swept[slot]?.group else { continue }
+          slots[slot].store(Int(group) + Self.parked, ordering: .sequentiallyConsistent)
+        }
+        return
+      }
+      for slot in slots.indices where swept[slot] == nil {
+        let held = slots[slot].load(ordering: .sequentiallyConsistent)
+        guard isForTheSweep(held), exchange(slot, from: held, to: Self.busy) else { continue }
+        let kill = ChildProcess.RepeatedKill(
+          until: .nanoseconds(sweepEnds[slot].load(ordering: .sequentiallyConsistent)),
+          notBefore: .nanoseconds(sweepWatchEnds[slot].load(ordering: .sequentiallyConsistent)))
+        let told = sweepTold.withLock { $0.removeValue(forKey: slot) }
+        swept[slot] = Swept(group: pid_t(held % Self.parked), kill: kill, told: told)
+        active += 1
+      }
+      guard active > 0 else { return }
+      var paused = false
+      var ended = PerSlot<(group: Swept, left: Int)?>(repeating: nil)
+      for slot in slots.indices {
+        guard var group = swept[slot] else { continue }
+        switch group.kill.round(signals: signals, timer: timer, eachGroup: { $0(group.group) }) {
+        case .pause:
+          paused = true
+          swept[slot] = group
+        case .backOff:
+          swept[slot] = group
+        case .ended(let left):
+          ended[slot] = (group, left)
+          swept[slot] = nil
+          active -= 1
+        }
+      }
+      for slot in slots.indices {
+        guard let (group, left) = ended[slot] else { continue }
+        let letGo = left == 0 ? Self.free : Int(group.group) + Self.parked
+        slots[slot].store(letGo, ordering: .sequentiallyConsistent)
+      }
+      for slot in slots.indices {
+        guard let (group, left) = ended[slot] else { continue }
+        tellWhatBecameOf(group, leaving: left)
+      }
+      guard active > 0 else { continue }
+      if paused { timer.pause() } else { timer.backOff() }
+    }
+  }
+
+  /// Tells what became of `group`, whose sweep ended leaving `left` processes, once its slot has been let go: parked
+  /// when some were left, which is told, or freed when none were. Then the leader, which no slot names any longer
+  /// and nothing else reaps, is reaped, and whether the sweep's kills reached a process told.
+  private func tellWhatBecameOf(_ group: Swept, leaving left: Int) {
+    guard left == 0 else {
+      group.told?.leftRunning(left)
+      return
+    }
+    if !ChildProcess.reapExited(group.group) { group.told?.notReaped() }
+    if group.kill.reachedAny { group.told?.finishedOff() }
+  }
+
+  private func isForTheSweep(_ held: Int) -> Bool { held > Self.forTheSweep }
 
   /// Forgets the group held in `slot`, before its leader is reaped, waiting out a signal to it under way.
   func forget(_ slot: Int) {
@@ -809,19 +1049,17 @@ final class ChildGroups: Sendable {
     return first ? limit : earlier
   }
 
-  /// Kills the group held in `slot` once and forgets it, as `kill(_:repeatingUntil:)` does.
-  func killAndForget(_ slot: Int) { _ = kill(slot..<slot + 1, repeatingUntil: nil) }
-
   /// Kills the groups held in `range` and forgets them, waiting out a signal to one under way; a slot that
   /// holds none, as when its group was killed already, is left alone. Each leader must not yet be reaped,
   /// though it may have exited: until it is reaped its pid is no other process's, so no other group can have
   /// that id. So each slot stays busy, which keeps its leader from being reaped, until the last signal is
-  /// sent. When there is a `deadline`, the groups are killed together until nothing is left in them, or the
-  /// deadline passes (``ChildProcess/killedUntilEmpty(signals:timer:until:eachGroup:)``), and how many processes
-  /// were left is given; without one, each is killed once, and 0 is given. A group with only zombies left, as its
-  /// unreaped leader is, is reached by none. The leader of a parked group is reaped at the end, and its slot freed,
-  /// as no run holds either.
-  private func kill(_ range: Range<Int>, repeatingUntil deadline: Int?) -> Int {
+  /// sent. The groups are killed together until nothing is left in them, or the deadline passes
+  /// (``ChildProcess/killedUntilEmpty(signals:timer:until:eachGroup:)``), and how many processes were left is
+  /// given. A group with only zombies left, as its unreaped leader is, is reached by none. The leader of a parked
+  /// group, or of one handed to the sweep, is reaped at the end, and its slot freed, as no run holds either; one left
+  /// unreaped at the reap's limit is told of to none, as the client is ending, and its exit leaves the leader to
+  /// launchd.
+  private func kill(_ range: Range<Int>, repeatingUntil deadline: Int) -> Int {
     // What each slot held as it was taken, or `free`: a fixed array, as the ending allocates nothing.
     var taken = PerSlot<Int>(repeating: Self.free)
     for slot in range {
@@ -831,19 +1069,14 @@ final class ChildGroups: Sendable {
     func eachGroup(_ visit: (pid_t) -> Void) {
       for slot in range where taken[slot] != Self.free { visit(pid_t(taken[slot] % Self.parked)) }
     }
-    var left = 0
-    if let deadline {
-      left = ChildProcess.killedUntilEmpty(
-        signals: signals, timer: timer, until: .nanoseconds(deadline), eachGroup: eachGroup)
-    } else {
-      eachGroup { _ = signals.group($0, SIGKILL) }
-    }
+    let left = ChildProcess.killedUntilEmpty(
+      signals: signals, timer: timer, until: .nanoseconds(deadline), eachGroup: eachGroup)
     for slot in range where taken[slot] != Self.free {
       guard taken[slot] > Self.parked else {
         slots[slot].store(Self.reserved, ordering: .sequentiallyConsistent)
         continue
       }
-      ChildProcess.reapExited(pid_t(taken[slot] - Self.parked))
+      ChildProcess.reapExited(pid_t(taken[slot] % Self.parked))
       slots[slot].store(Self.free, ordering: .sequentiallyConsistent)
     }
     return left
@@ -863,17 +1096,25 @@ final class ChildGroups: Sendable {
   }
 
   /// Lets go of each parked group with no member left but its leader, which is reaped, as there is nothing left in
-  /// it to kill. A group still with members stays parked.
-  private func letGoOfEmptyGroups() {
+  /// it to kill. A group still with members stays parked, and so does one whose leader is left unreaped at the
+  /// reap's limit, which is told to `notReaped`: that leader has not exited, so the client's ending must still kill
+  /// it.
+  private func letGoOfEmptyGroups(notReaped: () -> Void) {
     for slot in slots.indices {
       let held = slots[slot].load(ordering: .sequentiallyConsistent)
-      guard held > Self.parked, exchange(slot, from: held, to: Self.busy) else { continue }
+      guard held > Self.parked, held < Self.forTheSweep, exchange(slot, from: held, to: Self.busy) else {
+        continue
+      }
       let leader = pid_t(held - Self.parked)
       guard ChildProcess.hasNoMemberBut(leader) else {
         slots[slot].store(held, ordering: .sequentiallyConsistent)
         continue
       }
-      ChildProcess.reapExited(leader)
+      guard ChildProcess.reapExited(leader) else {
+        slots[slot].store(held, ordering: .sequentiallyConsistent)
+        notReaped()
+        continue
+      }
       slots[slot].store(Self.free, ordering: .sequentiallyConsistent)
     }
   }
@@ -909,21 +1150,32 @@ struct KillTimer: Sendable {
   /// The wait between two rounds once kills have reached nothing while members were left, a few rounds in a row.
   var backOff: @Sendable () -> Void
 
-  /// The ending's, a millisecond between rounds, so that the processes it kills get the CPU as it quits, and 10 ms
-  /// once it backs off, so that counting a member it cannot kill does not keep the system's process list busy, at
-  /// the ending's quality of service, for its whole limit.
-  static let system = KillTimer(now: elapsed, pause: millisecond, backOff: { _ = usleep(10_000) })
-  /// A run's, back at once, so that a process just started in the group has no time to fork in turn, while letting
-  /// those killed run to their exit on a busy Mac.
-  static let yielding = KillTimer(now: elapsed, pause: { _ = sched_yield() }, backOff: millisecond)
+  /// The system's, for a run's kills and the client's ending's alike: a millisecond between rounds, so that the
+  /// processes they kill get the CPU, and 10 ms once they back off, so that counting a member they cannot kill does
+  /// not keep the system's process list busy for their whole limit.
+  static let system = KillTimer(
+    now: elapsed, pause: { _ = usleep(1_000) }, backOff: { _ = usleep(10_000) })
 
   private static let start = ContinuousClock.now
   private static let elapsed: @Sendable () -> Duration = { ContinuousClock.now - start }
-  private static let millisecond: @Sendable () -> Void = { _ = usleep(1_000) }
 }
 
 extension Duration {
   fileprivate var wholeNanoseconds: Int {
     Int(components.seconds) * 1_000_000_000 + Int(components.attoseconds / 1_000_000_000)
   }
+}
+
+/// Whom the sweep tells what became of a group a run handed it.
+private struct SweepTold {
+  let leftRunning: @Sendable (Int) -> Void
+  let finishedOff: @Sendable () -> Void
+  let notReaped: @Sendable () -> Void
+}
+
+/// A group the sweep holds, and the state of its kills.
+private struct Swept {
+  let group: pid_t
+  var kill: ChildProcess.RepeatedKill
+  let told: SweepTold?
 }

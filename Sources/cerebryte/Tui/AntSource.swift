@@ -27,6 +27,7 @@ final class AntSource: CredentialSource {
   private let heldLogged = Atomic(false)
   private let notStartedLogged = Atomic(false)
   private let leftRunningLogged = Atomic(false)
+  private let notReapedLogged = Atomic(false)
   /// Told of every event it warns of, though each is logged only the first time.
   private let counted: @Sendable (AntEventLabel) -> Void
 
@@ -52,7 +53,8 @@ final class AntSource: CredentialSource {
     do throws(ChildProcessFailure) {
       ran = try await ChildProcess.run(
         ant, Self.arguments, environment: variables, timeout: timeout, groups: groups,
-        leftRunning: { [self] members in logLeftRunning(members) })
+        leftRunning: { [self] members in logLeftRunning(members) },
+        finishedOff: { [counted] in counted(.swept) }, notReaped: { [self] in logNotReaped() })
     } catch {
       guard error != .canceled else { throw CancellationError() }
       // Every slot held, as by what earlier runs left still running, or no process to be had.
@@ -83,12 +85,19 @@ final class AntSource: CredentialSource {
     return credential
   }
 
-  /// Counts that killing `ant` left `members` processes running in its group, and logs it, once. Names nothing of
-  /// them.
+  /// Counts that killing `ant`, and the sweep after it, left `members` processes running in its group, and logs it,
+  /// once. Names nothing of them.
   private func logLeftRunning(_ members: Int) {
     counted(.leftRunning)
     guard !leftRunningLogged.exchange(true, ordering: .relaxed) else { return }
     logger.warning("tui_ant_left_running", metadata: ["members": "\(members)"])
+  }
+
+  /// Logs, once, that an exited `ant`, or the leader of a group it left, was still not reaped at the reap's limit,
+  /// and so stays a zombie until the client exits. Not counted: no reap of a child seen to exit should give up.
+  private func logNotReaped() {
+    guard !notReapedLogged.exchange(true, ordering: .relaxed) else { return }
+    logger.warning("tui_ant_not_reaped")
   }
 
   func invalidate(for provider: String) async {
