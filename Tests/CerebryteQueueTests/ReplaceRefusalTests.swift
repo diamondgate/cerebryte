@@ -40,6 +40,9 @@ let addedByReplaceRefusal = [
       INSERT INTO rosters (version, content_hash, previous_hash, epoch, issued_at, development, object, accepted_at)
       VALUES (1, zeroblob(32), NULL, 1, 0, 1, x'00', 0);
       INSERT INTO clock_events (at, event, high_water, to_state) VALUES (0, 'started', 0, 'ok');
+      INSERT INTO clock_spell (slot, first_sequence, began_from, at, high_water, from_state, to_state, changes,
+        exhausted_readings)
+      VALUES (1, 1, 'ok', 0, 0, 'ok', 'unconfirmed', 1, 1);
       INSERT INTO clock_resets (content_hash, node_id, replaces_high_water, issued_at, expires_at, object,
         received_at)
       VALUES (zeroblob(32), 'mac-1', 1, 0, 300, x'00', 0);
@@ -56,7 +59,7 @@ let addedByReplaceRefusal = [
       ])
     #expect(
       try guardedTables(in: connection) == [
-        "attempts", "clock_events", "clock_mark", "clock_reset_reports", "clock_resets",
+        "attempts", "clock_events", "clock_mark", "clock_reset_reports", "clock_resets", "clock_spell",
         "coordinator_identity",
         "development_key_acceptances", "enrollment_requests", "job_events", "job_recipients", "jobs",
         "node_events", "node_request_floors", "node_request_high_water", "rosters",
@@ -377,7 +380,7 @@ private func seventhReleaseDatabase(in directory: String, fleet: Fleet) async th
         !before.objects.contains($0) && !addedByRefusedSeconds.contains($0)
           && !addedByClockMigration.contains($0) && !addedByClockResets.contains($0)
           && !addedByRequestFloors.contains($0) && !addedByPartialReplaceGuards.contains($0)
-          && !addedByRelayAdmission.contains($0)
+          && !addedByRelayAdmission.contains($0) && !addedByClockSpells.contains($0)
       }
         == addedByReplaceRefusal)
     #expect(migrated.rows == before.rows)
