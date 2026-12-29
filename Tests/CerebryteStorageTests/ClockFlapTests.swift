@@ -17,7 +17,8 @@ private func eventCount(of node: GuardedNode) throws -> Int64 {
 
 /// A starved process whose readings alternate between running out of tries and coming back within the spread limit
 /// flaps between `unconfirmed` and `ok` at each pair: 100 such pairs add one spell to the event log, two rows,
-/// whether each change is written at the next reading or all of them at once.
+/// whether each change is written at the next reading or all of them at once. The first is the spell's first change,
+/// the second its latest, counting its 100 exhausted readings.
 @Test(.timeLimit(.minutes(1)), arguments: [true, false])
 func aLongFlappingSpellAddsABoundedNumberOfRows(writtenAtEachReading: Bool) throws {
   let directory = try TemporaryDirectory()
@@ -36,6 +37,10 @@ func aLongFlappingSpellAddsABoundedNumberOfRows(writtenAtEachReading: Bool) thro
 
   let added = try eventCount(of: node) - before
   #expect(added == 2)
+  let spell = try spellRows(of: node.database).suffix(2).map {
+    $0.split(separator: " ").dropFirst().joined(separator: " ")
+  }
+  #expect(spell == ["state_changed ok unconfirmed 1", "state_changed unconfirmed ok 100"])
 }
 
 // Clock migration 2 adds `exhausted_readings` to the event log, for the spells of flaps it coalesces, and lets the
@@ -70,27 +75,29 @@ private func appliedClockMigrations(of database: Database) throws -> [Int64] {
   }
 }
 
-/// A node of the release before, whose log holds a start, a step back to `holding` and the return to `ok`, and a
-/// flap of an exhausted reading, all written.
-private func releaseBeforeClockSpellsNode(in directory: TemporaryDirectory, system: ManualClock) throws
-  -> [String]
-{
-  let node = try GuardedNode(in: directory, system: system, kind: releaseBeforeClockSpells)
-  node.pass(10)
-  node.step(-3)
-  node.pass(5)
-  node.reads.stall(exhaustingStalls, .afterReading)
-  _ = node.now
-  _ = node.now
-  _ = try node.clockGuard.flush()
-  return try versionOneRows(of: node.database)
+/// A node database of the release before, whose log holds a start, a step back to `holding` and the return to `ok`,
+/// and a flap of an exhausted reading, as that release wrote them: every column but the new one.
+private func releaseBeforeClockSpellsDatabase(in directory: TemporaryDirectory) throws -> [String] {
+  let database = try StateDatabase.open(releaseBeforeClockSpells, in: directory.path, at: Fleet.start)
+  try database.withConnection { connection in
+    try connection.execute(
+      """
+      INSERT INTO clock_events (at, event, high_water, from_state, to_state, seconds) VALUES
+        (100, 'started', 100, NULL, 'ok', NULL),
+        (107, 'state_changed', 110, 'ok', 'holding', 3),
+        (115, 'state_changed', 115, 'holding', 'ok', 0),
+        (147, 'state_changed', 115, 'ok', 'unconfirmed', 0),
+        (147, 'state_changed', 147, 'unconfirmed', 'ok', 0)
+      """)
+  }
+  return try versionOneRows(of: database)
 }
 
 /// The migration upgrades a database of the release before with rows in its log: each reads as it did, with
 /// `exhausted_readings` NULL, after a snapshot taken before the migration.
 @Test(.timeLimit(.minutes(1))) func clockMigrationTwoKeepsEveryRowOfTheReleaseBefore() throws {
   let directory = try TemporaryDirectory()
-  let rows = try releaseBeforeClockSpellsNode(in: directory, system: ManualClock(Fleet.start))
+  let rows = try releaseBeforeClockSpellsDatabase(in: directory)
   #expect(rows.count == 5)
 
   let database = try StateDatabase.open(clockNodeKind, in: directory.path, at: Fleet.start + 100)
@@ -117,7 +124,7 @@ private func releaseBeforeClockSpellsNode(in directory: TemporaryDirectory, syst
 /// changes nothing in it (docs/operations.md, "Going back to an older engine").
 @Test(.timeLimit(.minutes(1))) func theReleaseBeforeRefusesADatabaseWithClockMigrationTwo() throws {
   let directory = try TemporaryDirectory()
-  _ = try releaseBeforeClockSpellsNode(in: directory, system: ManualClock(Fleet.start))
+  _ = try releaseBeforeClockSpellsDatabase(in: directory)
   let migrated = try versionOneRows(
     of: try StateDatabase.open(clockNodeKind, in: directory.path, at: Fleet.start + 100))
 
@@ -134,7 +141,7 @@ private func releaseBeforeClockSpellsNode(in directory: TemporaryDirectory, syst
 @Test(.timeLimit(.minutes(1))) func goingBackFromClockMigrationTwoIsByThePreMigrationSnapshot() throws {
   let directory = try TemporaryDirectory()
   let system = ManualClock(Fleet.start)
-  let rows = try releaseBeforeClockSpellsNode(in: directory, system: system)
+  let rows = try releaseBeforeClockSpellsDatabase(in: directory)
   let liveMark: Int64
   do {
     let node = try GuardedNode(in: directory, system: system)
@@ -226,5 +233,90 @@ private func releaseBeforeClockSpellsNode(in directory: TemporaryDirectory, syst
     rows == [
       "10 - ok NULL", "20 ok unconfirmed 1", "22 ok unconfirmed 2", "23 unconfirmed ok NULL",
       "24 ok unconfirmed 1",
+    ])
+}
+
+/// A change of state a reading that ran out of tries caused, or that the next reading within the spread limit ended.
+private func flap(_ from: ClockState, _ to: ClockState, at: Int64, highWater: Int64? = nil) -> ClockEvent {
+  var changed = ClockEvent(
+    kind: .stateChanged, at: at, highWater: highWater ?? at, from: from, to: to, seconds: 0,
+    replacedHighWater: nil)
+  changed.byExhaustedReading = true
+  return changed
+}
+
+/// Each row of `database`'s event log as "at event from to count", leaving out what it does not have.
+private func spellRows(of database: Database) throws -> [String] {
+  try database.withConnection { connection in
+    try connection.rows(
+      "SELECT at, event, from_state, to_state, exhausted_readings FROM clock_events ORDER BY sequence"
+    ) { row in
+      [
+        String(try row.integer(0)), try row.text(1), try row.optionalText(2), try row.optionalText(3),
+        try row.optionalInteger(4).map(String.init),
+      ].compactMap { $0 }.joined(separator: " ")
+    }
+  }
+}
+
+/// A spell is its first change into `unconfirmed` and its latest row, which each later flap between `unconfirmed`
+/// and the state the spell began from becomes, a flap into `unconfirmed` counted. It ends at any other event, at a
+/// return to another state, and at a flap earlier than its latest or with a lower mark; whatever follows begins
+/// anew. The same rows come
+/// of each change written at once as of all written together.
+@Test(.timeLimit(.minutes(1)), arguments: [true, false])
+func aSpellEndsAtAnyOtherEventOrAReturnElsewhere(writtenOneByOne: Bool) throws {
+  let directory = try TemporaryDirectory()
+  let database = try StateDatabase.open(clockNodeKind, in: directory.path, at: Fleet.start)
+  let events = [
+    flap(.ok, .unconfirmed, at: 10), flap(.unconfirmed, .ok, at: 11), flap(.ok, .unconfirmed, at: 12),
+    flap(.unconfirmed, .ok, at: 13), flap(.ok, .unconfirmed, at: 14),
+    ClockEvent(
+      kind: .steppedForward, at: 15, highWater: 15, from: nil, to: nil, seconds: 5, replacedHighWater: nil),
+    flap(.unconfirmed, .ok, at: 16), flap(.ok, .unconfirmed, at: 17), flap(.unconfirmed, .holding, at: 18),
+    flap(.holding, .unconfirmed, at: 19), flap(.unconfirmed, .holding, at: 20),
+    flap(.holding, .unconfirmed, at: 21), flap(.unconfirmed, .holding, at: 20, highWater: 21),
+    ClockEvent(
+      kind: .stateChanged, at: 22, highWater: 22, from: .holding, to: .ok, seconds: 0, replacedHighWater: nil),
+    flap(.ok, .unconfirmed, at: 23), flap(.unconfirmed, .ok, at: 24), flap(.ok, .unconfirmed, at: 25),
+    flap(.unconfirmed, .ok, at: 26, highWater: 24),
+  ]
+  let store = ClockMarkStore(database: database)
+  let reading = MarkReading(system: TimeInterval(Fleet.start), boot: nil, drift: 0)
+  for batch in writtenOneByOne ? events.map({ [$0] }) : [events] {
+    try store.record(batch, raisingMarkTo: Fleet.start, at: reading)
+  }
+  #expect(
+    try spellRows(of: database) == [
+      "10 state_changed ok unconfirmed 1", "14 state_changed ok unconfirmed 3", "15 stepped_forward",
+      "16 state_changed unconfirmed ok 1", "17 state_changed ok unconfirmed 1",
+      "18 state_changed unconfirmed holding 1", "19 state_changed holding unconfirmed 1",
+      "21 state_changed holding unconfirmed 2", "20 state_changed unconfirmed holding 1",
+      "22 state_changed holding ok", "23 state_changed ok unconfirmed 1", "25 state_changed ok unconfirmed 2",
+      "26 state_changed unconfirmed ok 1",
+    ])
+}
+
+/// The store folds a flap only where the trigger allows it, so a write never fails on the trigger: a latest row whose
+/// row before carries a count but is no change into `unconfirmed`, which no engine writes, is no spell's latest, and
+/// the flap after it is appended.
+@Test(.timeLimit(.minutes(1))) func aFlapAfterARowNoSpellBeginsWithIsAppended() throws {
+  let directory = try TemporaryDirectory()
+  let database = try StateDatabase.open(clockNodeKind, in: directory.path, at: Fleet.start)
+  try database.withConnection { connection in
+    try connection.execute(
+      """
+      INSERT INTO clock_events (at, event, high_water, from_state, to_state, seconds, exhausted_readings) VALUES
+        (10, 'state_changed', 10, 'ok', 'holding', 0, 1),
+        (11, 'state_changed', 11, 'ok', 'unconfirmed', 0, 1)
+      """)
+  }
+  try ClockMarkStore(database: database).record(
+    [flap(.unconfirmed, .ok, at: 12)], raisingMarkTo: Fleet.start,
+    at: MarkReading(system: TimeInterval(Fleet.start), boot: nil, drift: 0))
+  #expect(
+    try spellRows(of: database) == [
+      "10 state_changed ok holding 1", "11 state_changed ok unconfirmed 1",
+      "12 state_changed unconfirmed ok 1",
     ])
 }

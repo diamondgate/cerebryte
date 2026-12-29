@@ -86,7 +86,7 @@ public struct ClockMarkStore: Sendable {
         """),
     // A spell of flaps between `unconfirmed` and one other state, each caused by a reading that ran out of tries, is
     // two rows: its first change, and its latest, which each later flap of the spell updates, counting the spell's
-    // flaps into `unconfirmed` (docs/spec/time.md, "The event log").
+    // flaps into `unconfirmed` (docs/spec/time.md, "Spells").
     Migration(
       component: "clock", version: 2,
       sql: """
@@ -285,9 +285,49 @@ public struct ClockMarkStore: Sendable {
   }
 
   private static func insert(_ events: [ClockEvent], in connection: Connection) throws {
-    for event in events { try insert(event, object: nil, hash: nil, in: connection) }
+    for event in events {
+      if event.kind == .stateChanged, event.byExhaustedReading, let from = event.from, let to = event.to {
+        try recordFlap(event, from: from, to: to, in: connection)
+      } else {
+        try insert(event, object: nil, hash: nil, in: connection)
+      }
+    }
   }
 
+  /// Records a state change a reading that ran out of tries caused, or that the next reading within the spread limit
+  /// ended (docs/spec/time.md, "Spells"). It is written into the latest row when that row and the one before it carry
+  /// a count, the one before is a change into `unconfirmed` from some state, and the change is between `unconfirmed`
+  /// and that state, from the state the latest row ends in, no earlier and its mark no lower; a change into
+  /// `unconfirmed` adds one to the count. Any other is appended, counting one. The conditions are the trigger's, so
+  /// the update is never refused.
+  private static func recordFlap(
+    _ event: ClockEvent, from: ClockState, to: ClockState, in connection: Connection
+  ) throws {
+    try connection.run(
+      """
+      UPDATE clock_events
+      SET at = ?1, high_water = ?2, from_state = ?3, to_state = ?4, seconds = ?5,
+        exhausted_readings = exhausted_readings + ?6
+      WHERE sequence = (SELECT max(sequence) FROM clock_events) AND event = 'state_changed'
+        AND exhausted_readings IS NOT NULL AND to_state = ?3 AND at <= ?1 AND high_water <= ?2
+        AND EXISTS (
+          SELECT 1 FROM clock_events AS first
+          WHERE first.sequence = clock_events.sequence - 1 AND first.event = 'state_changed'
+            AND first.exhausted_readings IS NOT NULL AND first.to_state = 'unconfirmed'
+            AND clock_events.from_state IN (first.from_state, 'unconfirmed')
+            AND ?3 IN (first.from_state, 'unconfirmed') AND ?4 IN (first.from_state, 'unconfirmed'))
+      """, .integer(event.at), .integer(event.highWater), .text(from.rawValue), .text(to.rawValue),
+      optional(event.seconds, SQLiteValue.integer), .integer(to == .unconfirmed ? 1 : 0))
+    guard connection.changes == 0 else { return }
+    try connection.run(
+      """
+      INSERT INTO clock_events (at, event, high_water, from_state, to_state, seconds, exhausted_readings)
+      VALUES (?1, 'state_changed', ?2, ?3, ?4, ?5, 1)
+      """, .integer(event.at), .integer(event.highWater), .text(from.rawValue), .text(to.rawValue),
+      optional(event.seconds, SQLiteValue.integer))
+  }
+
+  /// Names no column clock migration 2 added: a restore writes its event with it into a snapshot from before it.
   private static func insert(
     _ event: ClockEvent, object: Data?, hash: Data?, in connection: Connection
   ) throws {
