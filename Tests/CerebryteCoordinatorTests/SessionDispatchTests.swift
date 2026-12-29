@@ -14,6 +14,7 @@ import Testing
 import Yams
 
 @testable import CerebryteCoordinator
+@testable import CerebryteSessionServer
 
 // A session's request goes to the generated handler the HTTP router calls, recorded as it is registered
 // (docs/spec/session.md, "Use").

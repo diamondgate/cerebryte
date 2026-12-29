@@ -4,6 +4,7 @@ import CerebryteEnrollment
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
+import CerebryteSessionServer
 import CerebryteStorage
 import Foundation
 import Logging

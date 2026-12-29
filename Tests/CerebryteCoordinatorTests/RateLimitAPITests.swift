@@ -8,6 +8,7 @@ import Logging
 import Testing
 
 @testable import CerebryteCoordinator
+@testable import CerebryteSessionServer
 
 // Each identity's request budget over the API (docs/operations.md, "Rate limits"): every request inside a session,
 // and a directory read outside one, charged to the identity that authenticated it.

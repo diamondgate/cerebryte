@@ -7,7 +7,7 @@ import Logging
 import Synchronization
 
 /// Why the coordinator ended a session: the `reason` of `session_closed` (docs/operations.md, "Sessions").
-enum SessionCloseReason: String, Sendable, CaseIterable {
+package enum SessionCloseReason: String, Sendable, CaseIterable {
   case peerClosed = "peer_closed"
   case idle
   case maximumAge = "max_age"
@@ -36,7 +36,7 @@ enum SessionCloseReason: String, Sendable, CaseIterable {
 }
 
 /// Why the store refused a hello or a frame.
-enum SessionRefusal: Error, Equatable {
+package enum SessionRefusal: Error, Equatable {
   /// The coordinator holds no roster yet.
   case rosterUnavailable
   /// As many sessions are held as the settings allow, or as many pending.
@@ -56,7 +56,7 @@ enum SessionRefusal: Error, Equatable {
 }
 
 /// What a frame came to.
-enum FrameOutcome {
+package enum FrameOutcome {
   /// The finish opened its session.
   case opened
   /// The peer's close ended its session.
@@ -68,33 +68,33 @@ enum FrameOutcome {
 }
 
 /// One request in flight in an open session.
-struct SessionExchange: Sendable {
-  let sessionID: SessionID
+package struct SessionExchange: Sendable {
+  package let sessionID: SessionID
   /// The roster id of the session's peer: who the request is from.
-  let peer: String
+  package let peer: String
   /// Whether the frame opened no later than ``JobQueue/heartbeatFreshness`` after its session's previous frame, either
   /// way, by the coordinator's monotonic clock: the peer sealed it after it opened that frame, so it was alive that
   /// recently (docs/spec/session.md, "Liveness").
   let recent: Bool
   /// The listener the session's hello arrived on, which each of its frames arrived on too.
-  let origin: RequestOrigin
+  package let origin: RequestOrigin
   /// Called by whatever ends the session while the request is in flight.
-  let withdrawal: Withdrawal
+  package let withdrawal: Withdrawal
   fileprivate let session: ResponderSession
 
   /// The peer, when the frame is evidence that it was alive recently: a recent frame of a session the direct listener
   /// took; nil otherwise. The one gate on that evidence (``RequestPrincipal/recentFrame``): no relayed session is
   /// evidence (docs/spec/session.md, "Liveness").
-  var livenessEvidence: String? { origin == .direct && recent ? peer : nil }
+  package var livenessEvidence: String? { origin == .direct && recent ? peer : nil }
 }
 
 /// The withdrawal of a session's request in flight, which the session's end calls, whatever ends it: a request whose
 /// session has ended can have no response, so one that can be withdrawn, as a claim can, should not run on.
-final class Withdrawal: Sendable {
+package final class Withdrawal: Sendable {
   private let state = Mutex<(withdrawn: Bool, action: (@Sendable () -> Void)?)>((false, nil))
 
   /// Runs `action` once the request is withdrawn: at once if it already is.
-  func onWithdrawal(_ action: @escaping @Sendable () -> Void) {
+  package func onWithdrawal(_ action: @escaping @Sendable () -> Void) {
     let withdrawn = state.withLock { state -> Bool in
       if !state.withdrawn { state.action = action }
       return state.withdrawn
@@ -116,11 +116,11 @@ final class Withdrawal: Sendable {
 /// (docs/spec/session.md, "Ending"). It refuses a hello beyond its limits, ends a session that was idle too long, is
 /// too old, or whose peer's roster entry or the roster's epoch changed since its hello, and logs each session it
 /// opens, refuses and ends. It never logs a key, a frame's plaintext or a fingerprint word.
-final class SessionStore: Sendable {
+package final class SessionStore: Sendable {
   let settings: SessionSettings
   private let clock: any VerifyingClock
   /// The coordinator's monotonic clock, which times each session's frames for liveness.
-  let elapsed: @Sendable () -> Duration
+  package let elapsed: @Sendable () -> Duration
   /// What accepts are issued at: the coordinator's clock as it reads, not the guarded time it judges by.
   private let signingClock: any SigningClock
   /// The roster requests are checked against now.
@@ -128,12 +128,12 @@ final class SessionStore: Sendable {
   /// Where hellos are recorded against replay: the queue's, which survives a restart.
   private let replayStore: any ReplayStore
   private let logger: Logger
-  let metrics: MetricRegistry
+  package let metrics: MetricRegistry
   private let alerts: AlertSink
   private let state = Mutex(State())
   private let alarms: Mutex<SessionAlarms>
   /// Each identity's budgets; nil when nothing limits them.
-  let rateLimits: RateLimits?
+  package let rateLimits: RateLimits?
   /// The cap on the checks of hellos, shared with the other checks of signatures nothing has authenticated yet; nil
   /// when nothing caps them.
   private let verifications: VerificationSlots?
@@ -141,7 +141,7 @@ final class SessionStore: Sendable {
 
   /// Points where a test runs something of its own, to fix the order of what would otherwise race. Each runs outside
   /// the store's lock; nothing outside the tests sets one.
-  struct Interleaving: Sendable {
+  package struct Interleaving: Sendable {
     /// After a hello verified, before the store holds it.
     var afterHelloChecked: @Sendable () -> Void = {}
     /// After a finish opened its session in the library, before the store holds it as open.
@@ -152,7 +152,7 @@ final class SessionStore: Sendable {
     var afterResponseSealed: @Sendable () -> Void = {}
   }
 
-  init(
+  package init(
     settings: SessionSettings, clock: any VerifyingClock, signingClock: any SigningClock,
     roster: @escaping @Sendable () -> RosterHolder.Trust?,
     replayStore: any ReplayStore, metrics: MetricRegistry, alerts: AlertSink, logger: Logger,
@@ -294,7 +294,7 @@ final class SessionStore: Sendable {
   /// and nothing is recorded. The session is held as `origin`'s, the listener the hello arrived on: a frame from any
   /// other finds no session. The signer's limit counts its sessions of every origin. A hello through a relay is refused
   /// once charged unless its signer's roster entry is marked `client`, and nothing is held or ended for it.
-  func open(
+  package func open(
     _ hello: Data, as identity: SessionIdentity, from origin: RequestOrigin
   ) throws(SessionRefusal) -> Data {
     let started = ContinuousClock.now
@@ -375,8 +375,8 @@ final class SessionStore: Sendable {
       throw .handshake(rejection)
     case .relayNotAllowed:
       // Logged every time, as for capacity: the hello was recorded against replay and charged.
-      refused(APIProblem.relayNotAllowed.reason, peer: peer.id, afterSignature: true)
-      counted(APIProblem.relayNotAllowed.reason)
+      refused(Reason.relayNotAllowed.rawValue, peer: peer.id, afterSignature: true)
+      counted(Reason.relayNotAllowed.rawValue)
       throw .relayNotAllowed
     }
   }
@@ -416,7 +416,7 @@ final class SessionStore: Sendable {
   /// Takes one frame from `origin`: the finish of a pending session, or a frame of an open one. A session that has to
   /// end as the frame arrives is ended first, and answered with a close when it is open. A frame naming a session held
   /// for another origin is answered as one naming none: it ends, sweeps and marks nothing.
-  func receive(_ frame: Data, from origin: RequestOrigin) throws(SessionRefusal) -> FrameOutcome {
+  package func receive(_ frame: Data, from origin: RequestOrigin) throws(SessionRefusal) -> FrameOutcome {
     let id = try sessionID(of: frame)
     let now = self.now
     let trust = roster()
@@ -460,7 +460,7 @@ final class SessionStore: Sendable {
 
   /// Refuses a frame from `origin`, from its header alone, unless it names a session held for that origin: what a
   /// transport asks before reading the rest, so a frame of no session costs only its header.
-  func screen(_ header: Data, from origin: RequestOrigin) throws(SessionRefusal) {
+  package func screen(_ header: Data, from origin: RequestOrigin) throws(SessionRefusal) {
     let id = try sessionID(of: header)
     guard state.withLock({ ($0.pending[id]?.origin ?? $0.open[id]?.origin) == origin }) else {
       countUnknown()
@@ -478,7 +478,7 @@ final class SessionStore: Sendable {
 
   /// A frame of no session held: `envelope_rejects_total{reason="session_unknown"}`.
   private func countUnknown() {
-    countEnvelopeReject(APIProblem.sessionUnknown.reason)
+    countEnvelopeReject(Reason.sessionUnknown.rawValue)
   }
 
   private func finish(
@@ -587,14 +587,14 @@ final class SessionStore: Sendable {
 
   /// Ends the session of a request withdrawn as its connection closed, which is left with no response: the peer
   /// opens a new session.
-  func abandon(_ exchange: SessionExchange) {
+  package func abandon(_ exchange: SessionExchange) {
     let held = state.withLock { state -> Open? in state.open.removeValue(forKey: exchange.sessionID) }
     log(held.map { [Ended(exchange.sessionID, $0, .exchangeAbandoned)] } ?? [])
   }
 
   /// Seals `response` to the request in flight; `fallback` instead when `response` does not fit a frame or breaks
   /// the message rules. A session ended meanwhile is answered `session_unknown`.
-  func respond(
+  package func respond(
     _ response: SessionResponse, to exchange: SessionExchange, fallback: SessionResponse
   ) throws(SessionRefusal) -> Data {
     let frame: Data
@@ -661,7 +661,7 @@ final class SessionStore: Sendable {
   /// Ends every session that has to end now: a pending one past its wait, an open one idle too long or too old, and
   /// either whose peer's roster entry or the roster's epoch changed since its hello. Run on an interval and after
   /// each roster adoption, so the sessions held are only those that may go on.
-  func sweep() {
+  package func sweep() {
     let now = self.now
     let trust = roster()
     log(state.withLock { sweep(&$0, at: now, under: trust) })
@@ -669,7 +669,7 @@ final class SessionStore: Sendable {
   }
 
   /// Ends every session, as the coordinator stops.
-  func closeAll(_ reason: SessionCloseReason) {
+  package func closeAll(_ reason: SessionCloseReason) {
     let ended = state.withLock { state -> [Ended] in
       let ended =
         state.pending.map { Ended($0.key, $0.value, reason) }
@@ -852,7 +852,7 @@ final class SessionStore: Sendable {
   /// can cause it (a finish's, capacity, or a hello's once recorded); one anyone can cause, before any signature verified, once per reason per
   /// refusal window, with `suppressed` counting those not logged since. A hello refused after its signatures is
   /// logged by ``logRefusal(afterSignaturesOf:_:peer:)``.
-  func refused(_ reason: String, peer: String? = nil, afterSignature: Bool) {
+  package func refused(_ reason: String, peer: String? = nil, afterSignature: Bool) {
     var metadata: Logger.Metadata = ["reason": "\(reason)"]
     if let peer { metadata["peer"] = "\(peer)" }
     if !afterSignature {

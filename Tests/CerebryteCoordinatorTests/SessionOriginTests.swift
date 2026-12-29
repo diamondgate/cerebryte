@@ -11,6 +11,7 @@ import OpenAPIRuntime
 import Testing
 
 @testable import CerebryteCoordinator
+@testable import CerebryteSessionServer
 
 // A session is bound to the listener its hello arrived on, its origin, which only the coordinator knows: a frame from
 // another finds no session, and an operation a relay may not ask is refused in a relayed session

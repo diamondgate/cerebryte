@@ -9,6 +9,7 @@ import CerebrytePreflight
 import CerebryteProtocol
 import CerebryteQueue
 import CerebryteScrape
+import CerebryteSessionServer
 import CerebryteStorage
 import Foundation
 import Hummingbird

@@ -9,6 +9,7 @@ import Logging
 import Testing
 
 @testable import CerebryteCoordinator
+@testable import CerebryteSessionServer
 
 // A hello through a relay is held only for an identity whose roster entry is marked `client`; any other is refused
 // `relay_not_allowed` once its signatures verified, it was recorded against replay and it was charged

@@ -15,6 +15,7 @@ import Testing
 
 @testable import CerebryteCoordinator
 @testable import CerebryteQueue
+@testable import CerebryteSessionServer
 
 // Sessions are always required (docs/spec/session.md, "Use"): each read, and each signed operation but five, is refused
 // outside a session from its operation, before its body is read. The five exceptions, the session operations,

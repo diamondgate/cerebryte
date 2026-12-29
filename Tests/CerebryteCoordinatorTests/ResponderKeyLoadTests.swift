@@ -8,6 +8,7 @@ import Synchronization
 import Testing
 
 @testable import CerebryteCoordinator
+@testable import CerebryteSessionServer
 
 #if canImport(Darwin)
   import Darwin

@@ -7,6 +7,7 @@ import OpenAPIRuntime
 import Synchronization
 
 @testable import CerebryteCoordinator
+@testable import CerebryteSessionServer
 
 /// What a coordinator taken over changes in what it answers the client. It serves sessions and runs every
 /// operation as an honest one does, so each answer is sealed in the session and reaches the client intact: the

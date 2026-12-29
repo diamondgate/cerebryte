@@ -11,6 +11,7 @@ import Testing
 
 @testable import CerebryteCoordinator
 @testable import CerebryteDeviceEnrollment
+@testable import CerebryteSessionServer
 @testable import cerebryte_coordinator
 
 // The coordinator enrolling as a node, through the ceremony workers use, its steps answered by its own queue in
