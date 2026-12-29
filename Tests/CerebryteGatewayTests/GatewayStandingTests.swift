@@ -45,6 +45,8 @@ import Testing
     scene.log.entries("session_refused").map {
       [$0.metadata["reason"]?.description, $0.metadata["peer"]?.description]
     } == [["session_unavailable", Fleet.phone], ["session_unavailable", nil]])
+  // Logged as one refused after its signatures, every time: with no count of lines suppressed.
+  #expect(scene.log.entries("session_refused").first?.metadata["suppressed"] == nil)
   #expect((gateway.metrics.series(MetricCatalog.sessionsActive)[[:]] ?? 0) == 0)
   #expect(scene.log.entries("gateway_not_serving").count == 1)
   // Swept while not serving, the table still holds none, and logs no change again.
@@ -201,9 +203,18 @@ import Testing
   let gateway = try scene.gateway(on: try scene.enrolled(chain: chain))
   let (clock, metrics) = (scene.clock, gateway.metrics)
   let held = Mutex<[Double?]>([])
+  let answers = Mutex<[String]>([])
   let carrier = SteppingCarrier(
     InProcessGatewayCarrier(gateway.sessions), afterOpen: { clock.advance(by: 5) },
-    afterExchange: { held.withLock { $0.append(metrics.series(MetricCatalog.sessionsActive)[[:]]) } })
+    afterExchange: { answer in
+      held.withLock { $0.append(metrics.series(MetricCatalog.sessionsActive)[[:]]) }
+      let outcome =
+        switch answer {
+        case .answer: "answered"
+        case .refused(let problem): problem.reason
+        }
+      answers.withLock { $0.append(outcome) }
+    })
   let phone = try scene.device(
     Fleet.phone, chain: chain, carrier: carrier, clock: ManualClock(scene.clock.unixSeconds))
   await #expect {
@@ -212,6 +223,8 @@ import Testing
     refusedReason(error) == "session_unavailable"
   }
   #expect(held.withLock { $0.first } == 0)
+  // The finish itself is refused, not answered as a finish.
+  #expect(answers.withLock { $0.first } == "session_unavailable")
   #expect(
     scene.log.entries("gateway_standing_changed").map { $0.metadata["standing"]?.description } == [
       "node_model_serve_not_held"
@@ -219,15 +232,15 @@ import Testing
 }
 
 /// Carries a device's session to the gateway's table, running `afterOpen` once each hello is answered and
-/// `afterExchange` once each frame is.
+/// `afterExchange` with each frame's answer.
 private final class SteppingCarrier: SessionCarrier {
   let inner: InProcessGatewayCarrier
   let afterOpen: @Sendable () -> Void
-  let afterExchange: @Sendable () -> Void
+  let afterExchange: @Sendable (CarrierAnswer<Data?>) -> Void
 
   init(
     _ inner: InProcessGatewayCarrier, afterOpen: @escaping @Sendable () -> Void,
-    afterExchange: @escaping @Sendable () -> Void
+    afterExchange: @escaping @Sendable (CarrierAnswer<Data?>) -> Void
   ) {
     self.inner = inner
     self.afterOpen = afterOpen
@@ -246,7 +259,8 @@ private final class SteppingCarrier: SessionCarrier {
   }
 
   func exchange(_ frame: Data) async throws -> CarrierAnswer<Data?> {
-    defer { afterExchange() }
-    return try await inner.exchange(frame)
+    let answer = try await inner.exchange(frame)
+    afterExchange(answer)
+    return answer
   }
 }
