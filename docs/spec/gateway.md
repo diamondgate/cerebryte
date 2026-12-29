@@ -138,7 +138,7 @@ The gateway reads its routes from a file it is given, once, at start: strict I-J
 | `fallbacks` | boolean | Optional, false when absent: whether a request may ask the provider to answer with another model when the route's model declines (`"fallbacks": "default"` in the request) |
 | `fallback_prices` | object | Required with `fallbacks`, and refused without it: an object from each other model id that may answer, a token other than `model`, to its prices, in the shape of `prices`. At least one |
 
-A route without `fallbacks` lists no beta that starts `server-side-fallback-`, the provider's betas for answering with another model, so no request on it carries one. The gateway cannot know which models the provider may answer with: the file is the operator's statement that `fallback_prices` names every one.
+A route without `fallbacks` lists no beta that starts `server-side-fallback-`, in any case, the provider's betas for answering with another model, so no request on it carries one. The gateway cannot know which models the provider may answer with: the file is the operator's statement that `fallback_prices` names every one.
 
 The price bound keeps any reservation the gateway computes from a route within the range of `max_cost`: a 4 MiB request read as two million tokens, at 10^9 per million, is far below 2^53 millionths of a USD.
 
@@ -175,7 +175,7 @@ A `detail` that names what it found, a member or a type, is the rule's token, a 
 | Part | Allowed | Refused as |
 |---|---|---|
 | `anthropic-version` | One of the route's `versions`, byte for byte | `version_not_allowed` |
-| `anthropic-beta` | Each one of the route's `betas`, byte for byte; none is fine. A route without `fallbacks` lists no `server-side-fallback-` beta ([Routes](#routes)) | `beta_not_allowed` |
+| `anthropic-beta` | Each one of the route's `betas`, byte for byte; none is fine. A route without `fallbacks` lists no `server-side-fallback-` beta, in any case ([Routes](#routes)) | `beta_not_allowed` |
 | Top-level members | `model`, `max_tokens`, `stream`, `thinking`, `output_config`, `system`, `messages`, `tools`, `tool_choice`, and `fallbacks` on a route with `fallbacks`. `metadata`, `temperature`, `top_p`, `top_k`, `stop_sequences`, `service_tier`, `container`, `mcp_servers`, `context_management` and every other member are refused | `unknown_member <name>`; `fallbacks` on a route without it, `fallbacks_not_allowed` |
 | `model` | Required: the route's `model`, byte for byte | `missing_member model`, `model_not_route` |
 | `stream` | Required: `true` | `stream_required` |

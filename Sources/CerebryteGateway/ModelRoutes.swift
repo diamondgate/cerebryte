@@ -83,8 +83,8 @@ public struct ModelRoutes: Equatable, Sendable {
   /// The most routes a gateway serves, which bounds each listing and the decisions it counts.
   public static let maximumCount = 64
 
-  /// The betas that let the provider answer with another model, by their common prefix: only a route with
-  /// `fallbacks` may list one, so a route without it never sends one.
+  /// The betas that let the provider answer with another model, by their common prefix in any case: only a route
+  /// with `fallbacks` may list one, so a route without it never sends one.
   static let fallbackBetaPrefix = "server-side-fallback-"
 
   public init(parsing data: Data) throws(ModelRoutesError) {
@@ -126,7 +126,7 @@ public struct ModelRoutes: Equatable, Sendable {
       }
     } else {
       guard route.fallbackPrices == nil else { throw .fallbackPricesWithoutFallbacks }
-      guard !route.betas.contains(where: { $0.hasPrefix(fallbackBetaPrefix) }) else {
+      guard !route.betas.contains(where: { $0.lowercased().hasPrefix(fallbackBetaPrefix) }) else {
         throw .fallbackBetaWithoutFallbacks
       }
     }

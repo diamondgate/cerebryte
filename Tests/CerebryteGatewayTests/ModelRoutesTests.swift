@@ -83,6 +83,7 @@ func aRoutesNumbersAreBounded(maxTokens: Int, price: Int, refusal: ModelRoutesEr
       .priceOutOfRange
     ),
     (one(betas: #"["server-side-fallback-2026-07-01"]"#), .fallbackBetaWithoutFallbacks),
+    (one(betas: #"["Server-Side-Fallback-2026-07-01"]"#), .fallbackBetaWithoutFallbacks),
     (one(#","price":1"#), .body(.unknownField)),
     (one(#","url":"https://example.com/v1/messages""#), .body(.unknownField)),
     (one(#","fallbacks":null"#), .body(.unknownField)),
