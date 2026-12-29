@@ -61,6 +61,22 @@ public enum StrictJSONBody {
     return value
   }
 
+  /// The value of `body` under the rules a signed body's bytes are checked by, but with numbers of any form: JSON
+  /// text, one value, valid UTF-8, no object with two members of the same name, ASCII member names, and nesting at
+  /// most ``StrictJSON/maximumDepth`` deep. For a body the engine carries but does not sign, such as a model
+  /// provider's request, whose numbers are the provider's to read.
+  package static func parse(_ body: Data) throws(StrictJSONBodyError) -> StrictJSONValue {
+    do {
+      return try StrictJSON.parse(body, integersOnly: false)
+    } catch .duplicateMemberName {
+      throw .duplicateMemberName
+    } catch .nonASCIIMemberName {
+      throw .nonASCIIMemberName
+    } catch {
+      throw .malformedBody
+    }
+  }
+
   /// The bytes `text` spells as a byte member of a signed JSON body: canonical base64 (docs/spec/signed-object.md,
   /// "Conventions"), the standard alphabet, padded, with zero unused bits and no whitespace. Nil for any other
   /// spelling. `Data(base64Encoded:)` alone also takes one whose unused bits are not zero, such as `AR==` for the

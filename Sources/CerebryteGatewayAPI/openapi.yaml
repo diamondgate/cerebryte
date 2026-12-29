@@ -130,3 +130,10 @@ components:
         reason:
           type: string
           description: Stable reason code, suitable as a metric label.
+        detail:
+          type: string
+          description: |
+            With `invalid_body`: the rule the body breaks, a stable token,
+            followed for some rules by a space and the name it found
+            (docs/spec/gateway.md, "The provider request"). Never a metric
+            label.

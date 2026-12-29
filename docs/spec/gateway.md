@@ -160,6 +160,38 @@ A file that breaks a rule stops the start, logged with the rule ([operations.md]
 }]}
 ```
 
+## The provider request
+
+The provider request a start body carries is checked against its route before anything is sent, and refused unless every part of it is one the route's dialect allows: deny by default. The check reads the request and never changes it: the bytes the gateway sends the provider are exactly the bytes it received, so spacing, escapes, member order and the spelling of numbers all reach the provider as the client wrote them. A request refused is 400 `invalid_body`, with a `detail` naming the first rule it breaks, from the table below; no other reason is answered for it.
+
+The request is parsed once, by the rules of a signed body's bytes ([roster.md](roster.md)): JSON text of one value, valid UTF-8, no object with two members of the same name (`duplicate_member_name`), member names of ASCII only (`non_ascii_member_name`), and nesting at most 64 levels deep. Numbers of any form pass, fractions and exponents among them, since they are the provider's to read; anything else is `malformed_body`, as is a request that is not an object. Then come the version and betas the start names, then the members.
+
+A `detail` that names what it found, a member or a type, is the rule's token, a space and the name, when the name is a token of at most 64 bytes without `*`, by the rule of a route's name ([Routes](#routes)). Any other name, one with a space, a control character or a byte outside ASCII, one longer than 64 bytes, or a type that is not a string, is left out, and the detail is the rule's token alone: `unsupported_content`, say. So a client can tell the provider added a block type it does not know, and a detail never carries what a sender chose to put there beyond a short token.
+
+### `anthropic-messages`
+
+| Part | Allowed | Refused as |
+|---|---|---|
+| `anthropic-version` | One of the route's `versions` | `version_not_allowed` |
+| `anthropic-beta` | Each one of the route's `betas`; none is fine. A route without `fallbacks` lists no `server-side-fallback-` beta ([Routes](#routes)) | `beta_not_allowed` |
+| Top-level members | `model`, `max_tokens`, `stream`, `thinking`, `output_config`, `system`, `messages`, `tools`, `tool_choice`, and `fallbacks` on a route with `fallbacks`. `metadata`, `temperature`, `top_p`, `top_k`, `stop_sequences`, `service_tier`, `container`, `mcp_servers`, `context_management` and every other member are refused | `unknown_member <name>`; `fallbacks` on a route without it, `fallbacks_not_allowed` |
+| `model` | Required: the route's `model`, exactly | `missing_member model`, `model_not_route` |
+| `stream` | Required: `true` | `stream_required` |
+| `max_tokens` | Required: an integer from 1 to the route's `max_tokens` | `missing_member max_tokens`; a number with a fraction or exponent, or not a number, `invalid_member max_tokens`; any other integer, `max_tokens_out_of_range` |
+| `fallbacks` | `"default"` | `invalid_member fallbacks` |
+| `thinking` | `{"type": "adaptive"}`, with nothing else: no `display`, which no client sends | `invalid_member thinking` |
+| `output_config` | `{"effort": <token>}`, with nothing else | `invalid_member output_config` |
+| `tool_choice` | `{"type": "auto"}`, with nothing else | `invalid_member tool_choice` |
+| `system` | A string, or an array of text blocks | `invalid_member system`, or as a block below |
+| `tools` | An array of client tools: each exactly `name` (a string), `description` (a string) and `input_schema` (an object, whose contents are not checked), with `strict` and `eager_input_streaming` (booleans) if it likes. A tool with a `type` is one the provider runs, and is refused, whatever else it holds | `invalid_member tools`; `unsupported_tool <type>`; any other, `invalid_tool` |
+| `messages` | Required: an array of turns, each exactly `role`, `user` or `assistant`, and `content`, a string or an array of blocks | `missing_member messages`, `invalid_member messages`; a turn, `invalid_message` |
+| A user's blocks | `text` blocks, and `tool_result` blocks: exactly `type`, `tool_use_id` (a string) and `content` (a string, or an array of text blocks), with `is_error` (a boolean) and `cache_control` if it likes. No image, document or any other block | `unsupported_content <type>`; one of an allowed type in another form, `invalid_content text` or `invalid_content tool_result` |
+| A text block | Exactly `type` `text` and `text` (a string), with `cache_control` if it likes | `unsupported_content <type>`, `invalid_content text` |
+| `cache_control` | `{"type": "ephemeral"}`, with a `ttl` of `"5m"` or `"1h"` if it likes, and nothing else | `invalid_cache_control` |
+| An assistant's blocks | The provider's own: `text`, `thinking`, `redacted_thinking` and `tool_use`, and `fallback` on a route with `fallbacks`. Only the block's `type` is checked: every other member it carries is taken as it is | `unsupported_content <type>` |
+
+An assistant turn holds what the provider wrote earlier in the conversation, sent back to it. The provider checks that history against what it wrote, so a block of it the gateway refused for a member it does not know would end the conversation at the provider's next change, and one the gateway rewrote would fail that check. So the gateway checks only that each block is of a type the provider writes and a client may send back; it never reads the rest. A type the provider adds later is refused, by its name, until the gateway allows it.
+
 ## Operations
 
 The gateway's operations are described by `Sources/CerebryteGatewayAPI/openapi.yaml`, a document of its own, since they travel only inside a routed session with a gateway and are never asked of the coordinator ([permissions.md](../permissions.md#model-gateway-operations)). Every operation is a request inside a session, from any origin, checked by the gateway for the session's peer under the roster it holds. Responses may gain members in a later release: a client ignores members it does not know.
