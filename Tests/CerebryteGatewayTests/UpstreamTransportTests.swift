@@ -59,21 +59,21 @@ func aRedirectIsNotFollowed(status: Int) throws {
   }
 }
 
-/// Every authentication challenge is answered with nothing offered for its protection space, so its 401 comes
-/// through, but the server's trust, which the system's default evaluation decides.
+/// Every authentication challenge is canceled, so nothing is sent again for it, but the server's trust, which the
+/// system's default evaluation decides.
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
-    (NSURLAuthenticationMethodHTTPBasic, URLSession.AuthChallengeDisposition.rejectProtectionSpace),
-    (NSURLAuthenticationMethodHTTPDigest, .rejectProtectionSpace),
-    (NSURLAuthenticationMethodNTLM, .rejectProtectionSpace),
-    (NSURLAuthenticationMethodNegotiate, .rejectProtectionSpace),
-    (NSURLAuthenticationMethodClientCertificate, .rejectProtectionSpace),
-    (NSURLAuthenticationMethodHTMLForm, .rejectProtectionSpace),
-    (NSURLAuthenticationMethodDefault, .rejectProtectionSpace),
+    (NSURLAuthenticationMethodHTTPBasic, URLSession.AuthChallengeDisposition.cancelAuthenticationChallenge),
+    (NSURLAuthenticationMethodHTTPDigest, .cancelAuthenticationChallenge),
+    (NSURLAuthenticationMethodNTLM, .cancelAuthenticationChallenge),
+    (NSURLAuthenticationMethodNegotiate, .cancelAuthenticationChallenge),
+    (NSURLAuthenticationMethodClientCertificate, .cancelAuthenticationChallenge),
+    (NSURLAuthenticationMethodHTMLForm, .cancelAuthenticationChallenge),
+    (NSURLAuthenticationMethodDefault, .cancelAuthenticationChallenge),
     (NSURLAuthenticationMethodServerTrust, .performDefaultHandling),
   ])
-func everyChallengeOffersNothingButTheServersTrust(
+func everyChallengeIsCanceledButTheServersTrust(
   method: String, disposition: URLSession.AuthChallengeDisposition
 ) throws {
   let (session, task, all) = try delegates()
@@ -88,11 +88,10 @@ func everyChallengeOffersNothingButTheServersTrust(
     #expect(atTask.answer == disposition, "\(delegate)")
     #expect(credential.answer == false, "\(delegate)")
   }
-  let atSession = Answered<URLSession.AuthChallengeDisposition>()
-  RefusingDelegate().urlSession(session, didReceive: challenge(method)) { disposition, _ in
-    atSession.set(disposition)
-  }
-  #expect(atSession.answer == disposition)
+  // The session's own challenges reach the task's delegate, as nothing handles them at the session.
+  #expect(
+    !RefusingDelegate().responds(
+      to: #selector(URLSessionDelegate.urlSession(_:didReceive:completionHandler:))))
 }
 
 /// The session keeps nothing between requests: no cookies, no cache, no credential storage, no proxy, no header of
@@ -152,7 +151,7 @@ class StubProtocol: URLProtocol, URLAuthenticationChallengeSender, @unchecked Se
 }
 
 /// A provider that answers 401 with `WWW-Authenticate: Basic`, which the loading system turns into a challenge
-/// before it gives the answer.
+/// that carries the 401 as its failed response, and fails the request once the challenge is canceled.
 final class BasicChallengeProtocol: StubProtocol, @unchecked Sendable {
   override func startLoading() {
     let space = URLProtectionSpace(
@@ -161,7 +160,10 @@ final class BasicChallengeProtocol: StubProtocol, @unchecked Sendable {
     client?.urlProtocol(
       self,
       didReceive: URLAuthenticationChallenge(
-        protectionSpace: space, proposedCredential: nil, previousFailureCount: 0, failureResponse: nil,
+        protectionSpace: space, proposedCredential: nil, previousFailureCount: 0,
+        failureResponse: HTTPURLResponse(
+          url: request.url ?? URL(fileURLWithPath: "/"), statusCode: 401, httpVersion: "HTTP/1.1",
+          headerFields: ["www-authenticate": #"Basic realm="api""#, "content-type": "application/json"]),
         error: nil,
         sender: self))
   }
@@ -194,16 +196,17 @@ private func stubbed(_ protocolClass: AnyClass) -> URLSessionUpstreamTransport {
   return URLSessionUpstreamTransport(configuration: configuration)
 }
 
-/// A 401 that asks for a credential reaches the client as a 401, so the 401 rule holds: the credential is read once
-/// more and held refused, and nothing is offered for the challenge.
+/// A 401 that asks for a credential reaches the client as a 401, its head from the challenge and no body, so the
+/// 401 rule holds: the credential is read once more and held refused, and the challenge is canceled.
 @Test(.timeLimit(.minutes(1))) func aChallengingRefusalIsAThe401Rule() async throws {
   let transport = stubbed(BasicChallengeProtocol.self)
   let url = try #require(ModelDialect.anthropicMessages.destination)
   let reply = try await transport.send(URLRequest(url: url), atMost: 1 << 20)
   #expect(reply.status == 401)
+  #expect(reply.headers["www-authenticate"] == #"Basic realm="api""#)
   var body = Data()
   for try await chunk in reply.body { body.append(chunk) }
-  #expect(body == Data(#"{"type":"error"}"#.utf8))
+  #expect(body.isEmpty)
 
   let log = CapturedLog()
   let metrics = MetricRegistry(role: .gateway, nodeID: nil, startedAt: 0)
@@ -238,4 +241,117 @@ private func stubbed(_ protocolClass: AnyClass) -> URLSessionUpstreamTransport {
   #expect(total > 2_500)
   #expect(total - (counts.last ?? 0) <= 2_500)
   #expect(total < 10_000)
+}
+
+/// A 401 that asks for a credential, by any scheme, is sent once: the system sends nothing again for the challenge,
+/// with the body and credential header or without them. A server of the test's own, on the loopback address, counts
+/// what reaches it; the credential it is sent is a fake.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    #"Basic realm="api""#, #"Digest realm="api", nonce="bm9uY2U=", qop="auth""#, "Negotiate", "NTLM",
+  ])
+func aChallengingRefusalIsSentOnce(scheme: String) async throws {
+  let server = try CountingServer(answering: scheme)
+  defer { server.stop() }
+  let transport = URLSessionUpstreamTransport()
+  var request = URLRequest(url: try #require(URL(string: "http://127.0.0.1:\(server.port)/v1/messages")))
+  request.httpMethod = "POST"
+  request.httpBody = Data(#"{"model":"model-large"}"#.utf8)
+  request.setValue("test-credential-not-real", forHTTPHeaderField: "x-api-key")
+  let reply = try await transport.transfer(request, atMost: 1 << 20)
+  #expect(reply.status == 401)
+  for try await _ in reply.body {}
+  // Long enough for a request sent again to arrive.
+  try await Task.sleep(for: .milliseconds(500))
+  withExtendedLifetime(transport) {}
+  #expect(server.requests == 1)
+}
+
+/// An HTTP/1.1 server on the loopback address that answers every request 401, asking for a credential by `scheme`,
+/// and closes the connection, as a server that refuses a request may, and counts the requests that reach it, on as
+/// many connections as come.
+final class CountingServer: Sendable {
+  let port: UInt16
+  private let socket: Int32
+  private let counted = Counted()
+
+  private final class Counted: Sendable {
+    let value = Mutex(0)
+  }
+
+  init(answering scheme: String) throws {
+    let listening = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+    guard listening >= 0 else { throw POSIXError(.EMFILE) }
+    var address = sockaddr_in()
+    address.sin_family = sa_family_t(AF_INET)
+    address.sin_addr.s_addr = inet_addr("127.0.0.1")
+    address.sin_port = 0
+    var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+    let bound = withUnsafeMutablePointer(to: &address) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { pointer in
+        bind(listening, pointer, length) == 0 && listen(listening, 8) == 0
+          && getsockname(listening, pointer, &length) == 0
+      }
+    }
+    guard bound else {
+      close(listening)
+      throw POSIXError(.EADDRNOTAVAIL)
+    }
+    socket = listening
+    port = UInt16(bigEndian: address.sin_port)
+    let counted = counted
+    let answer = Array(
+      ("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: \(scheme)\r\nContent-Type: application/json\r\n"
+        + "Content-Length: 16\r\nConnection: close\r\n\r\n{\"type\":\"error\"}").utf8)
+    Thread.detachNewThread {
+      while true {
+        let connection = accept(listening, nil, nil)
+        guard connection >= 0 else { return }
+        Thread.detachNewThread {
+          defer { close(connection) }
+          var pending: [UInt8] = []
+          var buffer = [UInt8](repeating: 0, count: 4096)
+          while true {
+            let read = Darwin.read(connection, &buffer, buffer.count)
+            guard read > 0 else { return }
+            pending += buffer[0..<read]
+            // Each request whole: its head, then as many bytes as its Content-Length says.
+            while let end = Self.headEnd(in: pending) {
+              let head = String(decoding: pending[..<end], as: UTF8.self).lowercased()
+              let bodyCount =
+                head.split(separator: "\r\n").compactMap { line -> Int? in
+                  guard line.hasPrefix("content-length:") else { return nil }
+                  return Int(line.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces))
+                }.first ?? 0
+              guard pending.count >= end + 4 + bodyCount else { break }
+              pending.removeFirst(end + 4 + bodyCount)
+              counted.value.withLock { $0 += 1 }
+              _ = answer.withUnsafeBytes { write(connection, $0.baseAddress, $0.count) }
+              return
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /// The requests that reached it so far.
+  var requests: Int { counted.value.withLock { $0 } }
+
+  func stop() {
+    shutdown(socket, SHUT_RDWR)
+    close(socket)
+  }
+
+  private static func headEnd(in bytes: [UInt8]) -> Int? {
+    guard bytes.count >= 4 else { return nil }
+    for index in 0...(bytes.count - 4)
+    where bytes[index] == 0x0D && bytes[index + 1] == 0x0A && bytes[index + 2] == 0x0D
+      && bytes[index + 3] == 0x0A
+    {
+      return index
+    }
+    return nil
+  }
 }

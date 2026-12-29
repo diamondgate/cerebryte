@@ -71,6 +71,12 @@ final class URLSessionUpstreamTransport: UpstreamTransport {
 
   func send(_ request: URLRequest, atMost maximumBytes: Int) async throws -> UpstreamReply {
     guard request.url?.scheme == "https" else { throw UpstreamTransportError.notHTTPS }
+    return try await transfer(request, atMost: maximumBytes)
+  }
+
+  /// Sends `request` once, by whatever scheme it names: ``send(_:atMost:)`` once it is checked to be HTTPS, and
+  /// tests, to a server of their own.
+  func transfer(_ request: URLRequest, atMost maximumBytes: Int) async throws -> UpstreamReply {
     let task = session.dataTask(with: request)
     let delegate = ReplyDelegate(task: task, maximumBytes: maximumBytes)
     task.delegate = delegate
@@ -83,10 +89,11 @@ final class URLSessionUpstreamTransport: UpstreamTransport {
 }
 
 /// What both delegates answer: no redirect is followed, and every authentication challenge but the server's trust
-/// is answered by offering nothing for its protection space, so its 401 comes through as the reply, as the 401 rule
-/// needs (docs/spec/gateway.md, "The provider"); canceling it would fail the request with no status. With no
-/// credential storage there is nothing to offer in any case. The server's trust is left to the system's default
-/// evaluation, since HTTPS cannot work without it.
+/// is canceled, so the request is sent once and never again with a credential or without one: declining the
+/// challenge's protection space instead makes the system send the request again, body and credential header with
+/// it. A request's own delegate answers its head from the challenge's failed response first, so a 401 that asks
+/// for a credential still comes through as a 401, as the 401 rule needs (docs/spec/gateway.md, "The provider").
+/// The server's trust is left to the system's default evaluation, since HTTPS cannot work without it.
 enum UpstreamRefusals {
   static func redirect(_ completionHandler: @Sendable (URLRequest?) -> Void) { completionHandler(nil) }
 
@@ -95,24 +102,19 @@ enum UpstreamRefusals {
     _ completionHandler: @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
   ) {
     let serverTrust = challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust
-    completionHandler(serverTrust ? .performDefaultHandling : .rejectProtectionSpace, nil)
+    completionHandler(serverTrust ? .performDefaultHandling : .cancelAuthenticationChallenge, nil)
   }
 }
 
-/// The session's delegate: it refuses redirects and challenges, for any task without a delegate of its own.
+/// The session's delegate: it refuses redirects and challenges, for any task without a delegate of its own. It
+/// has no handler of the session's own challenges, so those too, NTLM's and Negotiate's among them, go to the
+/// task's delegate, which answers the head from them.
 final class RefusingDelegate: NSObject, URLSessionTaskDelegate, Sendable {
   func urlSession(
     _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
   ) {
     UpstreamRefusals.redirect(completionHandler)
-  }
-
-  func urlSession(
-    _ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
-    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-  ) {
-    UpstreamRefusals.challenge(challenge, completionHandler)
   }
 
   func urlSession(
@@ -157,16 +159,19 @@ final class ReplyDelegate: NSObject, URLSessionDataDelegate, Sendable {
       answer(.failure(UpstreamTransportError.notHTTP))
       return
     }
+    completionHandler(.allow)
+    answer(.success(reply(to: response)))
+  }
+
+  /// The reply whose head is `response`'s and whose body is the task's.
+  private func reply(to response: HTTPURLResponse) -> UpstreamReply {
     var headers: [String: String] = [:]
     for (name, value) in response.allHeaderFields {
       guard let name = name as? String, let value = value as? String else { continue }
       headers[name.lowercased()] = value
     }
     let task = task
-    completionHandler(.allow)
-    answer(
-      .success(
-        UpstreamReply(status: response.statusCode, headers: headers, body: body, cancel: { task.cancel() })))
+    return UpstreamReply(status: response.statusCode, headers: headers, body: body, cancel: { task.cancel() })
   }
 
   func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
@@ -193,10 +198,18 @@ final class ReplyDelegate: NSObject, URLSessionDataDelegate, Sendable {
     UpstreamRefusals.redirect(completionHandler)
   }
 
+  /// A challenge for a credential comes with the response that asked for it: that is the reply, with its head and
+  /// no body, since the challenge is canceled and the response's body is never read.
   func urlSession(
     _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
     completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
   ) {
+    if challenge.protectionSpace.authenticationMethod != NSURLAuthenticationMethodServerTrust,
+      let response = challenge.failureResponse as? HTTPURLResponse
+    {
+      answer(.success(reply(to: response)))
+      chunks.finish()
+    }
     UpstreamRefusals.challenge(challenge, completionHandler)
   }
 
