@@ -3,6 +3,7 @@ import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
 import CerebryteScrape
+import CerebryteSessionServer
 import CerebryteStorage
 import Hummingbird
 import Logging

@@ -8,6 +8,7 @@ import Logging
 import Testing
 
 @testable import CerebryteCoordinator
+@testable import CerebryteSessionServer
 
 // Every alert of the coordinator goes through one sink (docs/operations.md, "Observability"): a warning whose message
 // is the token, with `alert` `true`, counted once per raise.

@@ -11,6 +11,7 @@ import Testing
 
 @testable import CerebryteCoordinator
 @testable import CerebryteQueue
+@testable import CerebryteSessionServer
 
 // A claim, which travels in a session only (docs/spec/session.md, "Use"): it waits for work, and a claim whose
 // connection closes is withdrawn; its session, left with a request that has no response, ends. Every other request a

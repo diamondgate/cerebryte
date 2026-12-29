@@ -13,6 +13,7 @@ import Synchronization
 import Testing
 
 @testable import CerebryteCoordinator
+@testable import CerebryteSessionServer
 
 // Sessions served by the coordinator (docs/spec/session.md, "Use"; docs/spec/job-queue.md): the handshake and the
 // frames over the API, each request a frame carries answered by its own operation for the session's peer.

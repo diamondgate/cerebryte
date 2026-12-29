@@ -13,6 +13,7 @@ import Synchronization
 import Testing
 
 @testable import CerebryteCoordinator
+@testable import CerebryteSessionServer
 
 /// A coordinator application over an in-memory queue and a test fleet.
 struct Coordinator {

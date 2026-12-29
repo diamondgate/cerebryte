@@ -1,6 +1,7 @@
 import CerebryteAPI
 import CerebryteProtocol
 import CerebryteSession
+import CerebryteSessionServer
 import Foundation
 import HTTPTypes
 import Logging

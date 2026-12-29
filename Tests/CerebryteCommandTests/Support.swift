@@ -5,6 +5,7 @@ import CerebryteProtocol
 import CerebryteQueue
 import CerebryteSession
 import CerebryteSessionClient
+import CerebryteSessionServer
 import CerebryteStorage
 import CerebryteTestSupport
 import Foundation

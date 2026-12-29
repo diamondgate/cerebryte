@@ -6,6 +6,7 @@ import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteSession
+import CerebryteSessionServer
 import CerebryteTestSupport
 import Foundation
 import HTTPTypes

@@ -54,7 +54,7 @@ struct IdentityBudgets: Sendable {
 /// Each identity's request and handshake budgets (docs/operations.md, "Rate limits"), in memory only, so a restart
 /// makes every budget whole. Charged only once a signature or a session authenticated the identity, so no stranger
 /// can spend another's. A refusal is counted every time, and logged and raised at most once a minute.
-final class RateLimits: Sendable {
+package final class RateLimits: Sendable {
   /// Seconds between two `rate_limited` lines of one identity and scope, or two `identity_rate_limited` alerts of one
   /// identity: the budgets' own period.
   static let windowSeconds: Int64 = 60
@@ -75,7 +75,7 @@ final class RateLimits: Sendable {
   private let alerts: AlertSink
   private let logger: Logger
 
-  init(
+  package init(
     settings: RateLimitSettings, elapsed: @escaping @Sendable () -> Duration, metrics: MetricRegistry,
     alerts: AlertSink, logger: Logger
   ) {
@@ -100,7 +100,7 @@ final class RateLimits: Sendable {
 
   /// Charges one of `scope` to `identity`, which a signature or a session has authenticated; when it is over its
   /// budget, charges nothing and answers the seconds to wait.
-  func charge(_ scope: RateLimitScope, to identity: String) -> Int64? {
+  package func charge(_ scope: RateLimitScope, to identity: String) -> Int64? {
     guard let refusal = spend(scope, by: identity) else { return nil }
     report(refusal)
     return refusal.wait

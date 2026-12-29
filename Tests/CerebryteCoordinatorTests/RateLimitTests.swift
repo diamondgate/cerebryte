@@ -8,6 +8,7 @@ import Synchronization
 import Testing
 
 @testable import CerebryteCoordinator
+@testable import CerebryteSessionServer
 
 // Each identity's request and handshake budgets (docs/operations.md, "Rate limits"): their arithmetic, the memory
 // they take, what a refusal is counted, logged and raised as, and that only an authenticated identity is charged.

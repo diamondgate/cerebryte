@@ -12,6 +12,7 @@ import Synchronization
 import Testing
 
 @testable import CerebryteCoordinator
+@testable import CerebryteSessionServer
 
 // A heartbeat refused for its time, which a recent frame of its signer's own session carried, counts toward the
 // signer's liveness and toward nothing else, and is answered as ever (docs/spec/job-queue.md, "Node liveness";

@@ -3,6 +3,7 @@ import CerebryteEnrollment
 import CerebryteProtocol
 import CerebryteQueue
 import CerebryteSession
+import CerebryteSessionServer
 import CerebryteStorage
 import Foundation
 import OpenAPIRuntime

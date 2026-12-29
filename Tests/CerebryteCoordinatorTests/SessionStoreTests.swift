@@ -9,6 +9,7 @@ import Testing
 
 @testable import CerebryteCoordinator
 @testable import CerebryteSession
+@testable import CerebryteSessionServer
 
 // The coordinator's sessions (docs/spec/session.md, "Ending"; docs/operations.md, "Sessions"): limits, and every way
 // a session ends, each logged with its reason.

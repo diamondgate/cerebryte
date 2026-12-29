@@ -63,7 +63,7 @@ public struct SessionSettings: Equatable, Sendable {
   }
 
   /// Each setting with its value and default, in the order of ``settings``.
-  var values: [(name: String, value: Int64, standard: Int64)] {
+  package var values: [(name: String, value: Int64, standard: Int64)] {
     let standard = SessionSettings()
     return Self.settings.map { ($0.name, self[keyPath: $0.keyPath], standard[keyPath: $0.keyPath]) }
   }

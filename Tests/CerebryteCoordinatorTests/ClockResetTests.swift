@@ -10,6 +10,7 @@ import Logging
 import Testing
 
 @testable import CerebryteCoordinator
+@testable import CerebryteSessionServer
 @testable import CerebryteStorage
 
 // A `clock-reset` replaces the mark a clock that ran ahead left in the future (docs/spec/time.md, "Reset"). The
