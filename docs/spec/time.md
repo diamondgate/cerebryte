@@ -96,7 +96,7 @@ Both take new work again by themselves once the state allows it, with nothing do
 
 ## The mark
 
-The mark is stored in the node's state database: one row in `clock_mark`, storage component `clock`, migration 1, beside the append-only `clock_events` log. Like every migration, it applies after a snapshot of a database that already has history ([Operations](../operations.md#going-back-to-an-older-engine)). In such a database it seeds the mark from the latest time a migration was applied there, a time the node's clock has shown, so even the first start after the upgrade has a mark: one whose system clock is `clock_backwards_limit_seconds` or more ahead of it starts `unconfirmed` ([At start](#at-start)).
+The mark is stored in the node's state database: one row in `clock_mark`, storage component `clock`, migration 1, beside the append-only `clock_events` log; migration 2 adds the log's spells ([Event log](#event-log)). Like every migration, it applies after a snapshot of a database that already has history ([Operations](../operations.md#going-back-to-an-older-engine)). In such a database it seeds the mark from the latest time a migration was applied there, a time the node's clock has shown, so even the first start after the upgrade has a mark: one whose system clock is `clock_backwards_limit_seconds` or more ahead of it starts `unconfirmed` ([At start](#at-start)).
 
 Reading guarded time never touches the database. The mark is written:
 
@@ -108,7 +108,7 @@ From when the node falls `behind` for as long as that mark stands, the mark is w
 
 Writes are therefore never closer together than the write interval, and never further apart than the write interval and one sweep or heartbeat interval: 65 s on a coordinator at the longest sweep interval, 60 s, and 30 s on a worker. A crash loses at most that much of the mark, far inside the 120 s for which a pruned replay record is still covered against a clock stepped back ([signed-object.md](signed-object.md#verification)). A state directory put back from a copy takes its mark back with it; a restore from a snapshot never does ([Operations](../operations.md#snapshots)): it keeps the greater of the two marks, a pending quarantine of either, and every reset either applied, recorded again as it was. The mark is written with the clocks the replaced database last wrote it at, whichever mark is the greater, never the snapshot's, so a start within the boot goes on from that write as the live node would have, a set back counted since it fell behind included.
 
-The stored mark is never lowered except by a reset recorded in the same transaction, and a quarantine starts only with a reset and ends only with its completion; triggers refuse any other change, and any deletion or replace of a row in either table.
+The stored mark is never lowered except by a reset recorded in the same transaction, and a quarantine starts only with a reset and ends only with its completion; triggers refuse any other change, and any deletion or replace of a row in either table, and every update of a row of `clock_events` but a spell's latest ([Event log](#event-log)).
 
 ## Reset
 
@@ -390,12 +390,12 @@ The client logs both in `session_opened`, `clock_offset_seconds` and `clock_offs
 
 ## Event log
 
-`clock_events` is append-only. Each entry has the raw clock (`at`), the mark after it (`high_water`), and:
+`clock_events` is append-only, but for the latest row of a spell (below). Each entry has the raw clock (`at`), the mark after it (`high_water`), and:
 
 | `event` | Also |
 |---|---|
 | `started` | `to_state`; `seconds`, the system clock less the stored mark, absent when no mark was stored or seeded |
-| `state_changed` | `from_state`, `to_state`; `seconds`, how far the system clock is behind the mark |
+| `state_changed` | `from_state`, `to_state`; `seconds`, how far the system clock is behind the mark; `exhausted_readings`, for a change a reading that ran out of tries caused or the next within the limit ended (below) |
 | `stepped_forward` | `seconds`, the size of the step, the most it may have been with each reading's uncertainty counted |
 | `reset_applied` | `from_state` (`behind`), `to_state` (`quarantined`), `replaced_high_water`, `reset_object`, `reset_hash` |
 | `quarantine_completed` | `from_state` (`quarantined`), `to_state` |
@@ -405,6 +405,15 @@ The client logs both in `session_opened`, `clock_offset_seconds` and `clock_offs
 | `step_vetoed` | `seconds`, how far the system clock is ahead of the old timeline when a settled step is not adopted ([Limits](#the-worker)) |
 
 The kinds are a closed list, checked by the database, so a mistaken write is refused. `step_vetoed` was in it before anything wrote it, because widening it later would mean rebuilding an append-only table.
+
+### Spells
+
+A reading that runs out of tries ([One sample](#one-sample)) makes the node `unconfirmed`, and the next within the spread limit ends it, so a process starved of CPU can flap at every reading. Such flaps are written as spells, two rows however long the spell lasts, rather than two rows a flap. A `state_changed` row a reading that ran out of tries caused, or the first within the limit after one ended, carries `exhausted_readings`, a count; every other row leaves it empty, as do the rows written before migration 2 added it.
+
+- Such a change is written into the log's latest row rather than appended when that row and the one before it carry a count too, the one before is a change into `unconfirmed` from some state, and the change is between `unconfirmed` and that state, from the state the latest row ends in, no earlier than the latest row and with a mark no lower. The latest row takes its `at`, `high_water`, `from_state`, `to_state` and `seconds`, and a change into `unconfirmed` adds one to the row's `exhausted_readings`.
+- Any other such change is appended, counting one, as is every other event, a restart's `started` among them.
+
+A spell is therefore two rows: its first change into `unconfirmed`, with when the node first became `unconfirmed`, and its latest, with when it last changed, the state it ended in, and in `exhausted_readings` how many times a reading that ran out of tries made it `unconfirmed`, the first included. Any other event ends it, and so does a change that does not fit, such as a return to another state, or one with an earlier time or a lower mark. A reading that runs out of tries while the node is already `unconfirmed` changes nothing and counts nothing: `clock_read_exhausted_total` counts every one ([One sample](#one-sample)). Changes are written at the usual writes of the mark ([The mark](#the-mark)), and the rows are the same whether a spell's changes are written one at a time or together. A trigger refuses any other update: of a row that is not the latest, of one that is not a spell's latest, to another sequence, to an earlier time, a lower mark or a lower count, or to states outside the spell.
 
 ## Settings
 
