@@ -284,7 +284,26 @@ func aRoutesFileItCannotTakeRefusesTheRun(body: String?, reason: String) async t
   #expect(throws: ValidationError.self) { try set.run { nil } }
   #expect(!FileManager.default.fileExists(atPath: CredentialFiles.sealedPath(in: directory.path)))
   let given = try #require(ModelCredential(Data("test-credential-not-real".utf8)))
-  try set.run { given }
+  // Core dumps are off before the key is checked or the value read, and a refusal to turn them off reads nothing.
+  let order = Mutex<[String]>([])
+  try set.run(
+    hardening: { () throws(GatewayStartupError) in
+      try GatewayStartup.disableCoreDumps()
+      order.withLock { $0.append("hardened") }
+    },
+    reading: {
+      order.withLock { $0.append("read") }
+      return given
+    })
+  #expect(order.withLock { $0 } == ["hardened", "read"])
+  #expect(throws: GatewayStartupError.coreDumps(errno: EPERM)) {
+    try set.run(
+      hardening: { () throws(GatewayStartupError) in throw .coreDumps(errno: EPERM) },
+      reading: {
+        Issue.record("the value was read with core dumps on")
+        return nil
+      })
+  }
   #expect(given.headerValue.allSatisfy { $0 == "\0" })
   let sealed = try Data(contentsOf: URL(fileURLWithPath: CredentialFiles.sealedPath(in: directory.path)))
   #expect(sealed.range(of: Data("test-credential-not-real".utf8)) == nil)

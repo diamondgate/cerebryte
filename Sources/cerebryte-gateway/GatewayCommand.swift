@@ -193,8 +193,14 @@ struct SetCredential: ParsableCommand {
 
   /// Turns core dumps off, so no dump of this process holds the value, and checks the key the value is sealed to,
   /// before the value is read.
-  func run(reading: () -> ModelCredential?) throws {
-    try GatewayStartup.disableCoreDumps()
+  /// - Parameter hardening: done first: ``GatewayStartup/disableCoreDumps(setting:)`` but in tests.
+  func run(
+    hardening: () throws(GatewayStartupError) -> Void = { () throws(GatewayStartupError) in
+      try GatewayStartup.disableCoreDumps()
+    },
+    reading: () -> ModelCredential?
+  ) throws {
+    try hardening()
     _ = try CredentialFiles.recipient(in: state.stateDir)
     guard let credential = reading() else {
       throw ValidationError(
