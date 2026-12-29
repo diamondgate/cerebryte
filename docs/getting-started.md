@@ -297,6 +297,7 @@ It logs `listener_started` with `scope` `direct`, and listens there alone: nothi
 | `Sources/CerebryteQueue` | The job queue: state machine, placement, fencing. Linux-portable. |
 | `Sources/CerebryteMetrics` | The metric registry, its closed catalog and the JSON and Prometheus text encoders. Linux-portable. |
 | `Sources/CerebryteScrape` | The metrics scrape listener: its loopback address, its token file and its answers. Linux-portable. |
+| `Sources/CerebryteSessionServer` | The responder's side of sessions, shared by every process that answers them: the session table, its settings, alarms and close reasons, each identity's budgets, the cap on checks of signatures nothing has authenticated yet, the origin a request arrived from, and the alert sink. Linux-portable. |
 | `Sources/CerebryteCoordinator` | Coordinator API handlers and server. Linux-portable. |
 | `Sources/CerebrytePreflight` | A node's preflight: the macOS version floor, network time and the clock's offset from a time server, judged against the coordinator's limits. Linux-portable; the programs it reads them with run on macOS only. |
 | `Sources/cerebryte-coordinator` | Coordinator executable. macOS only. |
