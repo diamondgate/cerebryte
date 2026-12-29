@@ -179,7 +179,8 @@ struct SetCredential: ParsableCommand {
     abstract: "Read the credential from standard input and seal it in place of any there.",
     discussion: """
       Reads one line from standard input; on a terminal it prompts for it and the line is not echoed: the erase \
-      and kill keys edit it, and the interrupt key ends it with nothing set. A credential is never an argument, \
+      and kill keys edit it, and the interrupt key ends it with nothing set. A stop gives the terminal back, and \
+      the line goes on once the command is in the foreground again. A credential is never an argument, \
       since other users' process listings show those. It is 1 to 4096 bytes of printable ASCII, with no space. \
       The gateway must have made its key first: start `cerebryte-gateway run` on the state directory once. Start \
       the gateway again for the credential to take effect.
@@ -211,64 +212,70 @@ struct SetCredential: ParsableCommand {
   }
 
   /// One line from `input`, read into a buffer cleared before it is let go: nil for a line that is not a
-  /// credential, or none. One byte longer than a credential may be, so that a longer one is refused rather than cut
-  /// short. When `input` is a terminal, `prompt` is written to `output` and the line is read a byte at a time with
-  /// echo off and the terminal's own line handling off: the erase key takes back a byte and the kill key the line,
-  /// and the interrupt, quit, suspend and end-of-file keys are read as bytes that end the read with nothing, so no
-  /// signal stops the command with the terminal left quiet, and it is always given back as it was.
+  /// credential, or none. A line that grew longer than a credential may be is refused at its end, even when
+  /// erases brought it back within the most, as what went past was never kept; the kill key starts it again. When
+  /// `input` is a terminal, `prompt` is written to `output` and the line is read a byte at a time with the terminal
+  /// held quiet (``QuietTerminal``): echo and the terminal's own line handling are off, the erase key takes back a
+  /// character, back to its first byte, and the kill key the line, and the interrupt, quit, suspend and end-of-file
+  /// keys are read as bytes that end the read with nothing. On a terminal, a read that gives anything but one byte,
+  /// at its end, on an error, or interrupted, ends the read with nothing too, so a line cut short is never sealed:
+  /// but for one a signal stopped the command during, read again once it is back in the foreground.
   static func readLine(from input: Int32, promptingOn output: Int32, prompt: String = "Credential: ")
     -> ModelCredential?
   {
-    var buffer = [UInt8](repeating: 0, count: ModelCredential.maximumCount + 1)
+    var buffer = [UInt8](repeating: 0, count: ModelCredential.maximumCount)
     var byte: UInt8 = 0
     defer {
       byte = 0
       buffer.withUnsafeMutableBytes { _ = memset_s($0.baseAddress, $0.count, 0, $0.count) }
     }
     var saved = termios()
-    let terminal = isatty(input) == 1 && tcgetattr(input, &saved) == 0
+    let isTerminal = isatty(input) == 1 && tcgetattr(input, &saved) == 0
     var keys = TerminalKeys()
-    if terminal {
-      var quiet = saved
-      quiet.c_lflag &= ~tcflag_t(ECHO | ECHONL | ICANON | ISIG | IEXTEN)
-      withUnsafeMutableBytes(of: &quiet.c_cc) {
-        $0[Int(VMIN)] = 1
-        $0[Int(VTIME)] = 0
-      }
-      // Now, without waiting for what the terminal shows to be read, which a terminal stopped by its stop key never
-      // does; what was typed before is let go, as it may have been shown.
-      guard tcsetattr(input, TCSANOW, &quiet) == 0 else { return nil }
-      _ = tcflush(input, TCIFLUSH)
+    var quiet: QuietTerminal?
+    if isTerminal {
+      quiet = QuietTerminal(input, saved: saved, prompt: Array(prompt.utf8), on: output)
+      guard quiet != nil else { return nil }
       keys = TerminalKeys(saved)
-      _ = prompt.utf8CString.withUnsafeBytes { write(output, $0.baseAddress, $0.count - 1) }
     }
-    defer {
-      if terminal {
-        _ = tcflush(input, TCIFLUSH)
-        _ = tcsetattr(input, TCSANOW, &saved)
-        _ = write(output, "\n", 1)
-      }
-    }
+    defer { quiet = nil }
     var count = 0
+    var overflowed = false
     while true {
+      let stops = quiet?.stops ?? 0
       let read = Darwin.read(input, &byte, 1)
-      if read < 0, errno == EINTR { continue }
-      guard read == 1 else { break }
-      if byte == UInt8(ascii: "\n") || (terminal && byte == UInt8(ascii: "\r")) { break }
+      if isTerminal {
+        if read < 0, quiet?.readsAgain(afterFailingWith: errno, stopsBefore: stops) == true {
+          continue
+        }
+        guard read == 1 else { return nil }
+      } else {
+        if read < 0, errno == EINTR { continue }
+        guard read >= 0 else { return nil }
+        if read == 0 { break }
+      }
+      if byte == UInt8(ascii: "\n") || (isTerminal && byte == UInt8(ascii: "\r")) { break }
       if keys.ending.contains(byte) { return nil }
       if keys.erase.contains(byte) {
-        if count > 0 {
+        // Back to the first byte of the character, so no part of one is left.
+        while count > 0 {
           count -= 1
+          let erased = buffer[count]
           buffer[count] = 0
+          if erased & 0xC0 != 0x80 { break }
         }
       } else if keys.kill == byte {
         buffer.withUnsafeMutableBytes { _ = memset_s($0.baseAddress, $0.count, 0, $0.count) }
         count = 0
+        overflowed = false
       } else if count < buffer.count {
         buffer[count] = byte
         count += 1
+      } else {
+        overflowed = true
       }
     }
+    guard !overflowed else { return nil }
     return buffer.withUnsafeBytes { ModelCredential(UnsafeRawBufferPointer(rebasing: $0[..<count])) }
   }
 }
