@@ -1,6 +1,7 @@
 import CerebryteProtocol
 import CerebryteSession
 import CerebryteSessionServer
+import CerebryteStorage
 import Testing
 
 @testable import CerebryteCoordinator
@@ -22,7 +23,18 @@ private let refusals: [SessionRefusal] =
     SessionRejection.signersNotAuthorized, .responderMismatch, .responderNotRouting, .responderNotServing,
     .initiatorMismatch, .suiteMismatch, .transcriptMismatch, .invalidPublicKey, .invalidEncapsulation,
     .pendingEnded, .keyGenerationFailed, .signingFailed, .sealingFailed,
-  ].map { .handshake($0) }
+  ].map { .handshake(listed($0)) }
+
+/// `rejection`, once an exhaustive switch has named its case: a case added to ``SessionRejection`` does not compile
+/// here until it is named, and so listed above.
+private func listed(_ rejection: SessionRejection) -> SessionRejection {
+  switch rejection {
+  case .object, .body, .frame, .signersNotAuthorized, .responderMismatch, .responderNotRouting,
+    .responderNotServing, .initiatorMismatch, .suiteMismatch, .transcriptMismatch, .invalidPublicKey,
+    .invalidEncapsulation, .pendingEnded, .keyGenerationFailed, .signingFailed, .sealingFailed:
+    rejection
+  }
+}
 
 /// Each of the gateway's own refusals beside the coordinator's that answers the same.
 private let answers: [(GatewayProblem, APIProblem)] =
@@ -32,7 +44,7 @@ private let answers: [(GatewayProblem, APIProblem)] =
     (.notFound, .queue(.notFound)), (.bodyTooLarge, .bodyTooLarge), (.responseTooLarge, .responseTooLarge),
     (.internalError, .unrepresentable),
   ]
-  + ["clock_behind", "clock_unconfirmed", "clock_quarantined"].map {
+  + ClockState.allCases.compactMap(\.refusalReason).map {
     (.clockRefused(reason: $0), .clockRefused(reason: $0))
   }
   + AuthorizationDenial.allCases.map { (.denied($0), .queue(.permissionDenied($0))) }
