@@ -316,9 +316,9 @@ var targets: [Target] = [
     .target(
       name: "CerebryteGateway",
       dependencies: [
-        "CerebryteAPI", "CerebryteDeviceEnrollment", "CerebryteGatewayAPI", "CerebryteJobs", "CerebryteMetrics",
-        "CerebryteProtocol", "CerebryteQueue", "CerebryteSession", "CerebryteSessionClient",
-        "CerebryteSessionServer", "CerebryteStorage",
+        "CerebryteAPI", "CerebryteDeviceEnrollment", "CerebryteGatewayAPI", "CerebryteJobs",
+        "CerebryteMetrics", "CerebryteProtocol", "CerebryteQueue", "CerebryteSession",
+        "CerebryteSessionClient", "CerebryteSessionServer", "CerebryteStorage",
         .product(name: "HTTPTypes", package: "swift-http-types"),
         .product(name: "Logging", package: "swift-log"),
         .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
@@ -392,6 +392,29 @@ var targets: [Target] = [
       dependencies: [
         "CerebryteCommandLine", "CerebryteCore", "CerebryteDeviceEnrollment", "CerebryteEnrollment",
         "CerebrytePreflight", "CerebryteProtocol", "CerebryteScrape", "CerebryteStorage", "CerebryteWorker",
+        .product(name: "ArgumentParser", package: "swift-argument-parser"),
+        .product(name: "Logging", package: "swift-log"),
+      ],
+      swiftSettings: strict
+    ),
+    // Built and tested, and no product yet: nothing can reach a gateway's sessions until its link is built.
+    .executableTarget(
+      name: "cerebryte-gateway",
+      dependencies: [
+        "CerebryteCommandLine", "CerebryteCore", "CerebryteDeviceEnrollment", "CerebryteEnrollment",
+        "CerebryteGateway", "CerebrytePreflight", "CerebryteProtocol", "CerebryteSessionServer",
+        "CerebryteStorage",
+        .product(name: "ArgumentParser", package: "swift-argument-parser"),
+        .product(name: "Logging", package: "swift-log"),
+      ],
+      swiftSettings: strict
+    ),
+    .testTarget(
+      name: "CerebryteGatewayCommandTests",
+      dependencies: [
+        "cerebryte-gateway", "CerebryteDeviceEnrollment", "CerebryteEnrollment", "CerebryteGateway",
+        "CerebrytePreflight", "CerebryteProtocol", "CerebryteSessionServer", "CerebryteStorage",
+        "CerebryteTestSupport",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
         .product(name: "Logging", package: "swift-log"),
       ],

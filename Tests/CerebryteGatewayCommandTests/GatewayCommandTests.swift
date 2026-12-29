@@ -1,0 +1,233 @@
+import ArgumentParser
+import CerebryteDeviceEnrollment
+import CerebryteEnrollment
+import CerebrytePreflight
+import CerebryteProtocol
+import CerebryteStorage
+import CerebryteTestSupport
+import Foundation
+import Logging
+import Synchronization
+import Testing
+
+@testable import CerebryteGateway
+@testable import cerebryte_gateway
+
+// `cerebryte-gateway`: its options, and the refusals of `enroll` and `run`, in process. No test runs a program,
+// reads a setting of this Mac or reaches a coordinator.
+
+private let routes = ["--routes-file", "/private/tmp/routes.json"]
+private let stateDir = ["--state-dir", "/private/tmp/gateway"] + routes
+
+private func settings(of run: Run) -> [String: Int64] {
+  Dictionary(uniqueKeysWithValues: run.settings.values.map { ($0.name, $0.value) })
+}
+
+/// What a test logger was given.
+private final class CapturedLog: LogHandler, @unchecked Sendable {
+  private let entries = Mutex<[(message: String, metadata: Logger.Metadata)]>([])
+  var metadata: Logger.Metadata = [:]
+  var logLevel: Logger.Level = .trace
+
+  var messages: [String] { entries.withLock { $0.map(\.message) } }
+
+  func entries(_ message: String) -> [Logger.Metadata] {
+    entries.withLock { $0.filter { $0.message == message }.map(\.metadata) }
+  }
+
+  subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+    get { metadata[key] }
+    set { metadata[key] = newValue }
+  }
+
+  func log(event: LogEvent) {
+    entries.withLock { $0.append((event.message.description, event.metadata ?? [:])) }
+  }
+
+  var logger: Logger { Logger(label: "test") { _ in self } }
+}
+
+/// Text a command wrote on standard error.
+private final class Printed: Sendable {
+  private let text = Mutex("")
+  var all: String { text.withLock { $0 } }
+  func write(_ more: String) { text.withLock { $0 += more } }
+}
+
+@Test(.timeLimit(.minutes(1))) func theSubcommandsArePreflightEnrollAndRun() {
+  let subcommands = GatewayCommand.configuration.subcommands
+  #expect(subcommands.count == 3)
+  #expect(subcommands.contains { $0 == Preflight.self })
+  #expect(subcommands.contains { $0 == Enroll.self })
+  #expect(subcommands.contains { $0 == Run.self })
+}
+
+/// Every setting has an option named as it is logged, listed in the help, and each reaches the settings the gateway
+/// runs with, changing only its own.
+@Test(.timeLimit(.minutes(1)), arguments: GatewaySettings().values.map(\.name))
+func everySettingHasAnOptionThatReachesTheGateway(name: String) throws {
+  let option = "--" + name.replacing("_", with: "-")
+  #expect(Run.helpMessage(columns: 400).contains(option))
+  let defaults = settings(of: try Run.parse(stateDir))
+  let standard = try #require(defaults[name])
+  // One step from the default, whichever way stays in range.
+  let run =
+    try (try? Run.parse(stateDir + [option, "\(standard + 1)"]))
+    ?? Run.parse(stateDir + [option, "\(standard - 1)"])
+  let changed = try #require(settings(of: run)[name])
+  #expect(changed != standard)
+  var expected = defaults
+  expected[name] = changed
+  #expect(settings(of: run) == expected)
+}
+
+@Test(.timeLimit(.minutes(1))) func withoutOptionsTheGatewayRunsWithTheDefaults() throws {
+  let run = try Run.parse(stateDir)
+  #expect(run.settings == GatewaySettings())
+  #expect(run.routesFile == "/private/tmp/routes.json")
+  #expect(try run.coordinatorAddress == CoordinatorAddress(CoordinatorAddress.standard))
+}
+
+/// A setting outside its range is refused by its name and range, before anything is opened.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    ("--roster-refresh-seconds=29", "roster_refresh_seconds is 29; it must be from 30 to 3600"),
+    ("--sessions-per-identity=1", "sessions_per_identity is 1; it must be from 2 to 16"),
+    ("--clock-step-settle-seconds=3601", "clock_step_settle_seconds is 3601; it must be from 30 to 3600"),
+  ])
+func aSettingOutOfRangeIsRefusedByName(argument: String, message: String) {
+  #expect {
+    try Run.parse(stateDir + [argument])
+  } throws: { error in
+    Run.message(for: error) == message
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func theStateDirectoryAndRoutesFileMustBeAbsoluteAndTheRoutesFileGiven() {
+  #expect(throws: (any Error).self) { try Run.parse(["--state-dir", "gateway"] + routes) }
+  #expect(throws: (any Error).self) { try Run.parse(["--state-dir", "/private/tmp/gateway"]) }
+  #expect(throws: (any Error).self) {
+    try Run.parse(["--state-dir", "/private/tmp/gateway", "--routes-file", "routes.json"])
+  }
+  #expect(throws: (any Error).self) {
+    try Enroll.parse(["--state-dir", "gateway", "--bundle", "-", "--node-id", "gateway-1"])
+  }
+}
+
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: ["localhost:23732", "http://gateway.example.com:23732", "https://192.0.2.1"])
+func aCoordinatorThatIsNotAnAddressIsRefused(address: String) {
+  #expect(throws: (any Error).self) { try Run.parse(stateDir + ["--coordinator", address]) }
+}
+
+@Test(.timeLimit(.minutes(1))) func enrollRefusesANodeIdThatIsNotARosterName() throws {
+  #expect(throws: (any Error).self) {
+    try Enroll.parse(["--state-dir", "/private/tmp/gateway", "--bundle", "-", "--node-id", "gateway 1"])
+  }
+  let plain = try Enroll.parse([
+    "--state-dir", "/private/tmp/gateway", "--bundle", "-", "--node-id", "gateway-1",
+  ])
+  #expect(!plain.softwareKey)
+  #expect(!plain.confirmedAtConsole)
+}
+
+/// Once preflight passes, `enroll` checks the bundle and hands it over; with no service on the directory to take it
+/// up, it stops waiting. A failed check stops it first, with nothing made.
+@Test(.timeLimit(.minutes(1))) func enrollHandsTheBundleOverOncePreflightLetsIt() async throws {
+  let directory = try TemporaryDirectory()
+  let bundle = try EnrollmentScene(fleet: try Fleet(trust: .development)).issue().bundle.line
+  let arguments = [
+    "--state-dir", directory.path, "--bundle", bundle, "--node-id", "gateway-1", "--wait-seconds", "1",
+  ]
+  let written = Printed()
+
+  let refused = try Enroll.parse(arguments)
+  await #expect(throws: PreflightRefusal.self) {
+    try await refused.run(
+      preflight: PreflightMac(networkTime: "Network Time: Off\n").system, logger: CapturedLog().logger,
+      standardError: written.write)
+  }
+  #expect(try contents(ofDirectory: directory.path).isEmpty)
+
+  let malformed = try Enroll.parse(
+    ["--state-dir", directory.path, "--bundle", "not-a-bundle", "--node-id", "gateway-1"])
+  await #expect(throws: ValidationError.self) {
+    try await malformed.run(
+      preflight: PreflightMac().system, logger: CapturedLog().logger, standardError: written.write)
+  }
+  #expect(try contents(ofDirectory: directory.path).isEmpty)
+
+  await #expect(throws: EnrollError.notTakenUp) {
+    try await Enroll.parse(arguments).run(
+      preflight: PreflightMac().system, logger: CapturedLog().logger, standardError: written.write)
+  }
+  #expect(try contents(ofDirectory: directory.path).keys.contains(EnrollmentFiles.handoffName))
+}
+
+/// A trust file that is not a development fleet's refuses the run, logged with its reason, before the database is
+/// made.
+@Test(.timeLimit(.minutes(1))) func aRunUnderProductionTrustIsRefusedAndMakesNoDatabase() async throws {
+  let directory = try TemporaryDirectory()
+  try Fleet(trust: .production).writeTrustFile(in: directory.path)
+  let routesFile = directory.file("routes.json")
+  try Data(#"{"routes":[{"name":"claude-opus","dialect":"anthropic-messages"}]}"#.utf8)
+    .write(to: URL(fileURLWithPath: routesFile))
+  let before = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+  let log = CapturedLog()
+  await #expect(throws: GatewayStartupError.productionTrust) {
+    try await Run.parse(["--state-dir", directory.path, "--routes-file", routesFile]).run(logger: log.logger)
+  }
+  #expect(log.entries("gateway_start_refused") == [["reason": "production_trust"]])
+  #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == before)
+}
+
+/// A routes file that cannot be read, or breaks a rule, refuses the run before the state directory is opened.
+@Test(
+  .timeLimit(.minutes(1)), arguments: [nil, #"{"routes":[]}"#, #"{"routes":[{"name":"a*","dialect":"x"}]}"#])
+func aRoutesFileItCannotTakeRefusesTheRun(body: String?) async throws {
+  let directory = try TemporaryDirectory()
+  try Fleet(trust: .development).writeTrustFile(in: directory.path)
+  let routesFile = directory.file("routes.json")
+  if let body { try Data(body.utf8).write(to: URL(fileURLWithPath: routesFile)) }
+  let before = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+  let log = CapturedLog()
+  let reason = body.map { $0.contains("[]") ? "empty" : "invalid_name" } ?? "unreadable"
+  await #expect(throws: RoutesFileRefused(reason: reason)) {
+    try await Run.parse(["--state-dir", directory.path, "--routes-file", routesFile]).run(logger: log.logger)
+  }
+  #expect(log.entries("gateway_start_refused") == [["reason": "routes_refused", "detail": "\(reason)"]])
+  #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == before)
+}
+
+#if DEBUG
+  /// The clocks cannot be built at an offset under any trust but a development fleet's, or with none, as a gateway
+  /// not yet enrolled holds.
+  @Test(.timeLimit(.minutes(1)), arguments: [Fleet.Trust.production, nil])
+  func aClockOffsetIsRefusedUnlessTheTrustIsADevelopmentFleets(trust: Fleet.Trust?) throws {
+    let directory = try TemporaryDirectory()
+    if let trust { try Fleet(trust: trust).writeTrustFile(in: directory.path) }
+    let parsed = try Run.parse(["--state-dir", directory.path, "--clock-offset-seconds", "-3600"] + routes)
+    #expect {
+      try parsed.clocks
+    } throws: { error in
+      Run.message(for: error).contains("for development fleets only")
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1))) func aClockOffsetIsTakenUnderADevelopmentFleetAndLogged() throws {
+    let directory = try TemporaryDirectory()
+    try Fleet(trust: .development).writeTrustFile(in: directory.path)
+    #expect(!Run.helpMessage(columns: 400).contains("--clock-offset-seconds"))
+    let parsed = try Run.parse(["--state-dir", directory.path, "--clock-offset-seconds", "3600"] + routes)
+    let before = wholeSeconds(Date())
+    #expect(wholeSeconds(try parsed.clocks.system.now()) >= before + 3_600)
+    let log = CapturedLog()
+    parsed.clockGuard.warnOfSystemClockOffset(logger: log.logger)
+    #expect(
+      log.entries("gateway_setting_changed") == [
+        ["setting": "clock_offset_seconds", "value": "3600", "default": "0"]
+      ])
+  }
+#endif

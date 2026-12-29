@@ -6,7 +6,7 @@ import Logging
 
 /// Why the gateway does not start (docs/operations.md, "Model gateway state"). ``reason`` is the token
 /// `gateway_start_refused` logs; none is ever a reason the gateway answers a request with.
-public enum GatewayStartupError: Error, Equatable, Sendable {
+public enum GatewayStartupError: Error, Equatable, Sendable, CustomStringConvertible {
   /// The fleet trust file, or the roster held, is not a development fleet's.
   case productionTrust
   case trust(FleetTrustFileError)
@@ -44,6 +44,25 @@ public enum GatewayStartupError: Error, Equatable, Sendable {
     case .standing(let standing): standing.rawValue
     case .setting: "setting_out_of_range"
     case .handlers: "unlisted_operation"
+    }
+  }
+
+  /// The refusal as an operator reads it: its reason, then what was refused.
+  public var description: String {
+    switch self {
+    case .productionTrust: "\(reason): the gateway runs only in a development fleet for now"
+    case .trust(let error): "\(reason): \(error)"
+    case .storage(let error): "\(reason): gateway database: \(error)"
+    case .clock(let error), .adoption(let error), .handlers(let error): "\(reason): \(error)"
+    case .enrollment(let error): "\(reason): \(error)"
+    case .identity(.notEnrolled):
+      "\(reason): this state directory has a trust file but no node id; enroll into a new, empty state directory"
+    case .identity(let error): "\(reason): node identity: \(error)"
+    case .stopped: "\(reason): stopped before the gateway was enrolled"
+    case .roster(let error): "\(reason): stored \(error); see docs/operations.md, \"Model gateway state\""
+    case .standing:
+      "\(reason): the roster held does not let this gateway serve; see docs/spec/gateway.md, \"The gateway node\""
+    case .setting(let error): "\(reason): \(error)"
     }
   }
 

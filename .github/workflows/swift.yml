@@ -362,6 +362,7 @@ jobs:
           done
           swift build "${release[@]}" --product cerebryte-coordinator
           swift build "${release[@]}" --product cerebryte-worker
+          swift build "${release[@]}" --product cerebryte-gateway
           bin=$(swift build "${release[@]}" --show-bin-path)
           refusal="The command line was not understood."
           # $1 is the development option, $2 its value, and the rest the command.
@@ -387,6 +388,7 @@ jobs:
           refuses_offset --clock-offset-seconds 5 "$bin/cerebryte-coordinator" serve
           refuses_offset --clock-offset-seconds 5 "$bin/cerebryte-worker" run
           refuses_offset --clock-offset-file /nonexistent/clock-offset "$bin/cerebryte-worker" run
+          refuses_offset --clock-offset-seconds 5 "$bin/cerebryte-gateway" run --routes-file /nonexistent/routes.json
       - name: Save the release build
         if: >-
           steps.release-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
