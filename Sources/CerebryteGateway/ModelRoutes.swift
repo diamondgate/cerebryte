@@ -6,7 +6,8 @@ public enum ModelDialect: String, Sendable, CaseIterable {
   case anthropicMessages = "anthropic-messages"
 }
 
-/// A route the gateway serves (docs/spec/gateway.md, "Routes"): the name a `model_routes` grant names, and its dialect.
+/// A route the gateway serves (docs/spec/gateway.md, "Operations"): the name a `model_routes` grant names, and its
+/// dialect.
 public struct ModelRoute: Equatable, Sendable {
   public let name: String
   public let dialect: ModelDialect

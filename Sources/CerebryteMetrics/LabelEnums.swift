@@ -556,7 +556,8 @@ public enum AlertLabel: String, MetricLabelEnum {
   case nodeLivenessCredited = "node_liveness_credited"
   case listenerAddressLost = "listener_address_lost"
   case tuiAuditWriteFailed = "tui_audit_write_failed"
-  /// A model gateway stopped serving, its roster entry no longer letting it (docs/spec/gateway.md, "The gateway").
+  /// A model gateway stopped serving, its roster entry no longer letting it (docs/spec/gateway.md, "The gateway
+  /// node").
   case gatewayNotServing = "gateway_not_serving"
 }
 
