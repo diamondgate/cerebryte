@@ -64,14 +64,18 @@ final class GatewaySessions: Sendable {
     self.interleaving = interleaving
   }
 
-  /// Checks `hello`, which arrived on `origin`, and answers the accept; the session is `origin`'s.
+  /// Checks `hello`, which arrived on `origin`, and answers the accept; the session is `origin`'s. Every hello is
+  /// counted in `handshakes_total` once: one the gateway refuses, before the table takes it or just after, as
+  /// refused here; any other by the table, refused, or opened at its finish.
   func open(_ hello: Data, from origin: RequestOrigin) throws(GatewayProblem) -> Data {
     if let reason = clock.refusalReason {
       store.refused(reason, afterSignature: false)
+      countRefusedHandshake()
       throw .clockRefused(reason: reason)
     }
     guard closingUnlessServing(), roster.isFresh(on: clock.clockGuard.clock) else {
       store.refused(GatewayProblem.sessionUnavailable.reason, afterSignature: false)
+      countRefusedHandshake()
       throw .sessionUnavailable
     }
     interleaving.afterStandingChecked()
@@ -99,6 +103,11 @@ final class GatewaySessions: Sendable {
         nil
       }
     store.refused(GatewayProblem.sessionUnavailable.reason, peer: peer, afterSignature: true)
+    countRefusedHandshake()
+  }
+
+  /// Counts a hello the gateway refused itself, which the table counts nothing for.
+  private func countRefusedHandshake() {
     metrics.increment(MetricCatalog.handshakesTotal, labels: [LabelValue(HandshakeResult.refused)])
   }
 
@@ -117,8 +126,12 @@ final class GatewaySessions: Sendable {
     }
     switch outcome {
     case .opened:
-      // A roster adopted while the finish was checked may have ended the standing: the session ends, refused.
-      guard closingUnlessServing() else { throw .sessionUnavailable }
+      // A roster adopted while the finish was checked may have ended the standing: the session ends, refused, and
+      // logged as a refusal after its signatures. The table counted it opened, so it is counted nothing more.
+      guard closingUnlessServing() else {
+        store.refused(GatewayProblem.sessionUnavailable.reason, afterSignature: true)
+        throw .sessionUnavailable
+      }
       return nil
     case .closed:
       return nil

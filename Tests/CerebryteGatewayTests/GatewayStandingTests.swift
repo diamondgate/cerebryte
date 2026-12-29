@@ -40,13 +40,14 @@ import Testing
   #expect(gateway.roster.held.head.rosterVersion == 3)
   #expect(gateway.metrics.series(MetricCatalog.handshakesTotal)[["result": "opened"]] == nil)
   #expect(gateway.metrics.series(MetricCatalog.handshakesTotal)[["result": "refused"]] == 1)
-  // The device's next hello is refused before anything of it is checked, so with no peer, and counts nothing.
+  // The gateway's line, not the device's own, which names its service: logged as one refused after its
+  // signatures, every time, so with no count of lines suppressed.
+  let refusals = scene.log.entries("session_refused").filter { $0.metadata["service"] == nil }
   #expect(
-    scene.log.entries("session_refused").map {
-      [$0.metadata["reason"]?.description, $0.metadata["peer"]?.description]
-    } == [["session_unavailable", Fleet.phone], ["session_unavailable", nil]])
-  // Logged as one refused after its signatures, every time: with no count of lines suppressed.
-  #expect(scene.log.entries("session_refused").first?.metadata["suppressed"] == nil)
+    refusals.map { [$0.metadata["reason"]?.description, $0.metadata["peer"]?.description] } == [
+      ["session_unavailable", Fleet.phone]
+    ])
+  #expect(refusals.first?.metadata["suppressed"] == nil)
   #expect((gateway.metrics.series(MetricCatalog.sessionsActive)[[:]] ?? 0) == 0)
   #expect(scene.log.entries("gateway_not_serving").count == 1)
   // Swept while not serving, the table still holds none, and logs no change again.
