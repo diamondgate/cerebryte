@@ -22,6 +22,8 @@ cerebryte tui --resume       # list the kept conversations, then /resume <n>
 
 It takes `--state-directory`, `--coordinator`, `--verbose` and `--clock-offset-warning-seconds` ([cli.md](cli.md#options-every-command-takes)); `--continue` and `--resume` cannot be combined. Starting it opens no session with the coordinator. Each tool call opens the state directory and a session, and closes both after, so other `cerebryte` commands run beside it. When another command holds the directory, a read waits briefly and tries again before the model is told `state_directory_busy`; a change is tried once, and nothing is signed without the directory.
 
+It reaches any coordinator the other commands can: one on this Mac, which is the default, or one on another Mac whose coordinator listens beyond loopback ([cli.md](cli.md#options-every-command-takes), [A listener's address](operations.md#a-listeners-address)). It opens the same encrypted session and makes the same roster checks as they do, so the address carries no authority.
+
 It exits 0 when you quit, 2 when there is no terminal (or with `--continue` or `--resume` while transcripts are off), and 4 when the state directory or one of its [files](#files-in-the-state-directory) is not as it must be, or the directory stays busy while the client starts (`state_directory_busy`) ([cli.md](cli.md#exit-codes)). A failed tool call does not change the exit code.
 
 Warnings, and with `--verbose` the info lines of the [client log](operations.md#client-log), are shown in the conversation, on lines starting with `!`. A status line under the input warns when the coordinator's clock is further from this one than `--clock-offset-warning-seconds`, and says when a route [fell back](#routes-and-models).
