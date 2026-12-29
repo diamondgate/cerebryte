@@ -287,15 +287,18 @@ public struct RosterStore: Sendable {
   /// load at start verifies it, and supersedes the one held.
   public func adoptCheckpoint(_ encoded: Data, onto held: HeldRoster) throws(RosterStoreError) -> HeldRoster {
     // Every reply carries the newest checkpoint, expired or not, until a newer one.
-    if try isStoredCheckpoint(encoded) {
-      guard held.checkpoint?.encoded != encoded else { return held }
-      let stored: VerifiedCheckpoint
+    if let stored = try storedCheckpoint(), stored.object == encoded {
+      // One naming an older roster is simply not current, as at start: the node adopted a roster after it.
+      guard held.checkpoint?.encoded != encoded,
+        stored.rosterVersion >= Int64(clamping: held.head.rosterVersion)
+      else { return held }
+      let verified: VerifiedCheckpoint
       do {
-        stored = try checkpointVerifier.reverify(encoded, current: held.head)
+        verified = try checkpointVerifier.reverify(encoded, current: held.head)
       } catch {
         throw .checkpoint(error)
       }
-      return stored.supersedes(held.checkpoint) ? HeldRoster(head: held.head, checkpoint: stored) : held
+      return verified.supersedes(held.checkpoint) ? HeldRoster(head: held.head, checkpoint: verified) : held
     }
     let checked: CheckedCheckpoint
     do {
@@ -320,6 +323,16 @@ public struct RosterStore: Sendable {
     guard let stored = try storedCheckpoint(in: connection), stored.issuedAt > time else { return nil }
     try connection.run("DELETE FROM roster_checkpoint WHERE slot = 1")
     return stored.issuedAt
+  }
+
+  /// The stored checkpoint's row, if any.
+  private func storedCheckpoint() throws(RosterStoreError) -> StoredCheckpoint? {
+    do {
+      return try database.withConnection { connection in try Self.storedCheckpoint(in: connection) }
+    } catch {
+      storeFailed(error)
+      throw .storeUnavailable
+    }
   }
 
   /// Whether `encoded` is the stored checkpoint, byte for byte.
