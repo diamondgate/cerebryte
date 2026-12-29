@@ -1307,6 +1307,42 @@ private final class ForgetfulReplayStore: ReplayStore {
     #expect(throws: SessionRefusal.unknown, "\(ending)") {
       try sessions.receive(try session.seal(SessionRequest(method: "GET", path: "/jobs")), from: .direct)
     }
+    // The hello, whose session ended pending, is counted once, as unfinished, and the eviction's own hello not yet.
+    #expect(
+      sessions.metrics.series(MetricCatalog.handshakesTotal) == [["result": "unfinished"]: 1], "\(ending)")
+  }
+}
+
+/// A finish refused while its pending session ends some other way counts its hello once: as unfinished, by the end
+/// that came first, and not again as refused.
+@Test(.timeLimit(.minutes(1))) func aRefusedFinishRacingTheEndOfItsPendingSessionCountsItsHelloOnce() throws {
+  for ending in ["closeAll", "eviction", "sweep"] {
+    let scene = try SessionScene()
+    var settings = SessionSettings()
+    settings.perIdentity = 1
+    settings.pendingSeconds = 5
+    let held = Mutex<SessionStore?>(nil)
+    let sessions = store(
+      scene, settings, log: CapturedLog(),
+      interleaving: SessionStore.Interleaving(afterFinishRefused: {
+        guard let sessions = held.withLock({ $0 }) else { return }
+        switch ending {
+        case "closeAll": sessions.closeAll(.shutdown)
+        case "eviction":
+          _ = try? sessions.open(try scene.initiator().hello, as: scene.identity, from: .direct)
+        default:
+          scene.clock.advance(by: 6)
+          sessions.sweep()
+        }
+      }))
+    held.withLock { $0 = sessions }
+    let handshake = try scene.initiator()
+    var forged = try handshake.accept(try sessions.open(handshake.hello, as: scene.identity, from: .direct)).1
+    forged[forged.count - 1] ^= 0x01
+    #expect(throws: SessionRefusal.self, "\(ending)") { try sessions.receive(forged, from: .direct) }
+    let counted = sessions.metrics.series(MetricCatalog.handshakesTotal)
+    // The eviction's hello is held pending, and counted at its own end.
+    #expect(counted == [["result": "unfinished"]: 1], "\(ending)")
   }
 }
 

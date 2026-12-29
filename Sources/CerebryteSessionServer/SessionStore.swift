@@ -147,6 +147,8 @@ package final class SessionStore: Sendable {
     var afterHelloChecked: @Sendable () -> Void = {}
     /// After a finish opened its session in the library, before the store holds it as open.
     var afterFinishOpened: @Sendable () -> Void = {}
+    /// After a finish was refused in the library, before the store lets its pending session go.
+    var afterFinishRefused: @Sendable () -> Void = {}
     /// After a frame of an open session opened as a request, before the store holds the request as in flight.
     var beforeRequestHeld: @Sendable () -> Void = {}
     /// After a response was sealed, before the store records it as sent.
@@ -498,8 +500,11 @@ package final class SessionStore: Sendable {
     do {
       session = try pending.pending.finish(frame)
     } catch {
-      state.withLock { _ = $0.pending.removeValue(forKey: id) }
-      rejected(error, peer: pending.peer.id)
+      interleaving.afterFinishRefused()
+      // The pending session may have ended while its finish was checked, and was counted unfinished as it did: the
+      // hello is counted refused only if this finish is what ends it, so it is counted once.
+      let ended = state.withLock { $0.pending.removeValue(forKey: id) != nil }
+      rejected(error, peer: pending.peer.id, countingHandshake: ended)
       throw .handshake(error)
     }
     interleaving.afterFinishOpened()
@@ -755,9 +760,9 @@ package final class SessionStore: Sendable {
   /// A finish that failed its checks: refused, counted, and raised as its alerts say. A pending session takes one
   /// finish, so a copy of one refused after its signatures is refused as `session_unknown`, never for that reason
   /// again: such a refusal is logged every time.
-  private func rejected(_ rejection: SessionRejection, peer: String?) {
+  private func rejected(_ rejection: SessionRejection, peer: String?, countingHandshake: Bool = true) {
     refused(rejection.reason, peer: peer, afterSignature: rejection.followsSignatures)
-    counted(rejection)
+    counted(rejection, countingHandshake: countingHandshake)
   }
 
   /// Logs `session_refused` for a hello refused after its signatures verified. While the session the hello names is
@@ -796,16 +801,19 @@ package final class SessionStore: Sendable {
   }
 
   /// Counts a refused hello or finish, and raises the alerts it brings on.
-  private func counted(_ rejection: SessionRejection) {
+  private func counted(_ rejection: SessionRejection, countingHandshake: Bool = true) {
     if rejection == .object(.replayed) { metrics.increment(MetricCatalog.replayRejectsTotal) }
-    counted(rejection.reason, suiteBelowFloor: rejection == .object(.suiteBelowFloor))
+    counted(
+      rejection.reason, suiteBelowFloor: rejection == .object(.suiteBelowFloor),
+      countingHandshake: countingHandshake)
   }
 
   /// Counts a hello or finish refused for `reason`, and raises `session_handshake_refusals`, and
-  /// `session_suite_below_floor` for one `suiteBelowFloor`, when they are due.
-  private func counted(_ reason: String, suiteBelowFloor: Bool = false) {
+  /// `session_suite_below_floor` for one `suiteBelowFloor`, when they are due. A finish whose hello was already
+  /// counted, as its pending session ended meanwhile, is not counted again under `handshakes_total`.
+  private func counted(_ reason: String, suiteBelowFloor: Bool = false, countingHandshake: Bool = true) {
     let now = self.now
-    countHandshake(.refused)
+    if countingHandshake { countHandshake(.refused) }
     countEnvelopeReject(reason)
     let (refusalsRaised, suiteFloorRaised) = alarms.withLock { alarms -> (Bool, Int?) in
       let suiteFloor = suiteBelowFloor ? alarms.suiteBelowFloor(at: now) : nil
