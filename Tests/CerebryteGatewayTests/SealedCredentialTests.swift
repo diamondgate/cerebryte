@@ -208,6 +208,24 @@ private func keyFile(in directory: TemporaryDirectory, for key: P256.KeyAgreemen
   #expect(FileManager.default.fileExists(atPath: CredentialFiles.keyPath(in: elsewhere.path)))
 }
 
+/// A file of another user is not removed, whatever its name: here a second name, in the state directory, for a
+/// file root owns. Not when the tests run as root, who owns it.
+@Test(.timeLimit(.minutes(1)), .enabled(if: geteuid() != 0))
+func aFileOfAnotherUserIsNotRemoved() throws {
+  let directory = try TemporaryDirectory()
+  let path = CredentialFiles.sealedPath(in: directory.path)
+  let owned = "/private/etc/hosts"
+  try #require(
+    link(owned, path) == 0, "no second name for \(owned) beside the state directory: errno \(errno)")
+  defer { unlink(path) }
+  var info = stat()
+  #expect(lstat(path, &info) == 0 && info.st_uid != geteuid())
+  #expect(throws: CredentialFileError.storage(.wrongOwner(path: path))) {
+    try CredentialFiles.remove(in: directory.path)
+  }
+  #expect(lstat(path, &info) == 0)
+}
+
 /// With a key and no sealed credential, the source reads `missing`; a sealed credential beside a damaged key, or
 /// none, is `unreadable`, and neither reaches the Secure Enclave.
 /// A sealed credential whose key is gone says what to do: remove it, start once, and set it again.

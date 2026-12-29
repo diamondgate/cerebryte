@@ -221,7 +221,7 @@ func aGatewayWithoutACredentialDoesNotStart(error: CredentialReadError) async th
     asked.withLock { $0.append((resource, limit.pointee.rlim_cur, limit.pointee.rlim_max)) }
     return 0
   }
-  #expect(asked.withLock { $0.map { [Int($0.0), Int($0.1), Int($0.2)] } } == [[Int(RLIMIT_CORE), 0, 0]])
+  #expect(asked.withLock { $0.map { [UInt64($0.0), $0.1, $0.2] } } == [[UInt64(RLIMIT_CORE), 0, 0]])
   #expect(throws: GatewayStartupError.coreDumps(errno: EPERM)) {
     try GatewayStartup.disableCoreDumps { _, _ in
       errno = EPERM
