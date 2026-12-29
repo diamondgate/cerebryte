@@ -21,7 +21,7 @@ import Testing
       "index jobs_by_submission",
       "index jobs_by_submitter", "index replay_entries_by_retain_until",
       "table attempts", "table clock_events", "table clock_mark", "table clock_reset_reports",
-      "table clock_resets", "table coordinator_identity",
+      "table clock_resets", "table clock_spell", "table coordinator_identity",
       "table development_key_acceptances",
       "table enrollment_prekey",
       "table enrollment_requests", "table enrollment_tokens", "table job_events", "table job_recipients",
@@ -39,6 +39,7 @@ import Testing
       "trigger clock_mark_quarantined_only_by_its_events", "trigger clock_reset_reports_no_delete",
       "trigger clock_reset_reports_no_replace", "trigger clock_reset_reports_no_update",
       "trigger clock_resets_no_delete", "trigger clock_resets_no_replace", "trigger clock_resets_no_update",
+      "trigger clock_spell_never_lowered", "trigger clock_spell_no_replace",
       "trigger coordinator_identity_no_delete",
       "trigger coordinator_identity_no_replace", "trigger coordinator_identity_no_update",
       "trigger development_key_acceptances_kept_14_days",
@@ -87,19 +88,21 @@ import Testing
     ])
 }
 
-/// The clock guard's migration is the one shipped with it, applied right after the replay store's, before every
-/// other component's, so the mark it seeds is never a time the same upgrade wrote.
+/// The clock guard's first migration is the one shipped with it, applied right after the replay store's, before
+/// every other component's, so the mark it seeds is never a time the same upgrade wrote; its second follows it.
 @Test(.timeLimit(.minutes(1))) func theCoordinatorClockMigrationIsAsShipped() throws {
   let database = try inMemoryCoordinatorDatabase()
   let checksum = try database.withConnection { connection in
-    try connection.row("SELECT lower(hex(checksum)) FROM schema_migrations WHERE component = 'clock'") {
+    try connection.row(
+      "SELECT lower(hex(checksum)) FROM schema_migrations WHERE component = 'clock' AND version = 1"
+    ) {
       try $0.text(0)
     }
   }
   #expect(checksum == "c281e0973945c4c132ad095dc45e23220278443ce19998a150b526ae2e263757")
   #expect(
     CoordinatorDatabase.kind.migrations.map(\.component).drop { $0 == "replay" }.first == "clock")
-  #expect(CoordinatorDatabase.kind.migrations.filter { $0.component == "clock" }.count == 1)
+  #expect(CoordinatorDatabase.kind.migrations.filter { $0.component == "clock" }.map(\.version) == [1, 2])
 }
 
 @Test(.timeLimit(.minutes(1))) func theNodeAndDevelopmentKeyLogsAreAppendOnly() async throws {
@@ -205,7 +208,7 @@ private let fourteenDays: Int64 = 14 * 86_400
         DROP TABLE roster_checkpoint; DROP TABLE rosters; DROP TABLE job_recipients; DROP TABLE node_prekeys;
         DROP TABLE enrollment_prekey; DROP TABLE enrollment_tokens; DROP TABLE enrollment_requests;
         DROP TABLE coordinator_identity; DROP TRIGGER job_events_no_replace; DROP TRIGGER node_events_no_replace;
-        DROP TRIGGER development_key_acceptances_no_replace; DROP TABLE clock_events; DROP TABLE clock_mark;
+        DROP TRIGGER development_key_acceptances_no_replace; DROP TABLE clock_events; DROP TABLE clock_mark; DROP TABLE clock_spell;
         ALTER TABLE attempts DROP COLUMN refused_seconds; DROP TABLE clock_reset_reports; DROP TABLE clock_resets;
         DROP TABLE node_request_floors; DROP TABLE node_request_high_water; DROP TRIGGER jobs_no_replace;
         DROP TRIGGER jobs_no_replacing_update; DROP TRIGGER attempts_no_replace;
@@ -300,7 +303,7 @@ private func schema(of database: Database) throws -> [String] {
         "index sqlite_autoindex_enrollment_requests_1", "index sqlite_autoindex_enrollment_requests_2",
         "index sqlite_autoindex_enrollment_tokens_1", "index sqlite_autoindex_node_prekeys_1",
         "index sqlite_autoindex_rosters_1", "table attempts", "table clock_events", "table clock_mark",
-        "table clock_reset_reports", "table clock_resets", "table coordinator_identity",
+        "table clock_reset_reports", "table clock_resets", "table clock_spell", "table coordinator_identity",
         "table enrollment_prekey",
         "table enrollment_requests", "table enrollment_tokens", "table job_recipients", "table node_prekeys",
         "table node_request_floors", "table node_request_high_water", "table relay_admission",
@@ -312,6 +315,8 @@ private func schema(of database: Database) throws -> [String] {
         "trigger clock_reset_reports_no_delete", "trigger clock_reset_reports_no_replace",
         "trigger clock_reset_reports_no_update", "trigger clock_resets_no_delete",
         "trigger clock_resets_no_replace", "trigger clock_resets_no_update",
+        "trigger clock_spell_never_lowered",
+        "trigger clock_spell_no_replace",
         "trigger coordinator_identity_no_delete",
         "trigger coordinator_identity_no_replace", "trigger coordinator_identity_no_update",
         "trigger development_key_acceptances_no_replace",
@@ -324,7 +329,7 @@ private func schema(of database: Database) throws -> [String] {
         "trigger node_request_high_water_no_delete", "trigger node_request_high_water_no_replace",
         "trigger rosters_chain", "trigger rosters_no_delete", "trigger rosters_no_replace",
         "trigger rosters_no_update", "trigger scheduling_policy_events_no_replace",
-        "trigger scheduling_tunings_no_replace", "clock 1", "queue 4",
+        "trigger scheduling_tunings_no_replace", "clock 1", "clock 2", "queue 4",
         "queue 5", "queue 6", "queue 7", "queue 8", "queue 9", "queue 10", "queue 11", "queue 12",
         "request_floor 1",
         "roster 1", "roster 2",

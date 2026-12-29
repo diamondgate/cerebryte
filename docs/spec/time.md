@@ -96,7 +96,7 @@ Both take new work again by themselves once the state allows it, with nothing do
 
 ## The mark
 
-The mark is stored in the node's state database: one row in `clock_mark`, storage component `clock`, migration 1, beside the append-only `clock_events` log. Like every migration, it applies after a snapshot of a database that already has history ([Operations](../operations.md#going-back-to-an-older-engine)). In such a database it seeds the mark from the latest time a migration was applied there, a time the node's clock has shown, so even the first start after the upgrade has a mark: one whose system clock is `clock_backwards_limit_seconds` or more ahead of it starts `unconfirmed` ([At start](#at-start)).
+The mark is stored in the node's state database: one row in `clock_mark`, storage component `clock`, migration 1, beside the append-only `clock_events` log; migration 2 adds `clock_spell`, which holds an open spell of flaps, and the log's `exhausted_readings` ([Spells](#spells)). Like every migration, it applies after a snapshot of a database that already has history ([Operations](../operations.md#going-back-to-an-older-engine)). In such a database it seeds the mark from the latest time a migration was applied there, a time the node's clock has shown, so even the first start after the upgrade has a mark: one whose system clock is `clock_backwards_limit_seconds` or more ahead of it starts `unconfirmed` ([At start](#at-start)).
 
 Reading guarded time never touches the database. The mark is written:
 
@@ -395,7 +395,7 @@ The client logs both in `session_opened`, `clock_offset_seconds` and `clock_offs
 | `event` | Also |
 |---|---|
 | `started` | `to_state`; `seconds`, the system clock less the stored mark, absent when no mark was stored or seeded |
-| `state_changed` | `from_state`, `to_state`; `seconds`, how far the system clock is behind the mark |
+| `state_changed` | `from_state`, `to_state`; `seconds`, how far the system clock is behind the mark; `exhausted_readings`, on a spell's first change and its summary ([Spells](#spells)) |
 | `stepped_forward` | `seconds`, the size of the step, the most it may have been with each reading's uncertainty counted |
 | `reset_applied` | `from_state` (`behind`), `to_state` (`quarantined`), `replaced_high_water`, `reset_object`, `reset_hash` |
 | `quarantine_completed` | `from_state` (`quarantined`), `to_state` |
@@ -405,6 +405,18 @@ The client logs both in `session_opened`, `clock_offset_seconds` and `clock_offs
 | `step_vetoed` | `seconds`, how far the system clock is ahead of the old timeline when a settled step is not adopted ([Limits](#the-worker)) |
 
 The kinds are a closed list, checked by the database, so a mistaken write is refused. `step_vetoed` was in it before anything wrote it, because widening it later would mean rebuilding an append-only table.
+
+### Spells
+
+A reading that runs out of tries ([One sample](#one-sample)) makes the node `unconfirmed`, and the next within the spread limit ends it, so a process starved of CPU can flap at every reading. Such flaps are kept as spells: however long a spell lasts, it adds two rows to `clock_events`, its first change and, once it ends, its summary, rather than two rows a flap. The spell's open part is the one row of `clock_spell`, which migration 2 added with `exhausted_readings`; the event log stays append-only.
+
+- **First change.** A `state_changed` from `ok`, `holding` or `behind` into `unconfirmed` that a reading that ran out of tries caused, with no spell open, is appended at once, with `exhausted_readings` 1, so the log shows when the node first refused work. It opens the spell: `clock_spell` holds the sequence of that row, the state the spell began from, the spell's latest change (its `at`, `high_water`, states and `seconds`), how many changes it holds, and how many readings that ran out of tries made it `unconfirmed`.
+- **Later flaps.** Each later change a reading that ran out of tries caused, or that the next within the spread limit ended, that goes from the state the spell is in to the other of its two states, no earlier than the spell's latest change and with a mark no lower, becomes the spell's latest change in `clock_spell`, and nothing is appended. A change into `unconfirmed` counts one more reading that ran out of tries.
+- **The close.** Anything else closes the spell first: any other event, a restart's `started` or a reset's `reset_applied` among them, a return to another state, or a change earlier or with a lower mark. The close appends the summary, a `state_changed` with the spell's latest change and its count in `exhausted_readings`, then clears `clock_spell`, and only then is what closed it written. A spell whose first change is all it holds has nothing more to say, so its close appends nothing. The close and the event that caused it are written in one transaction, so a crash never writes the summary twice or loses a count already written: `clock_spell` holds the flaps up to the mark's last write, and flaps still waiting in memory are lost at a crash, as any waiting event is.
+
+A spell's summary therefore directly follows its first change, and holds when the node last changed, the state it was then in, and how many times a reading that ran out of tries made it `unconfirmed`, the first included. A reading that runs out of tries while the node is already `unconfirmed` changes nothing and counts nothing: `clock_read_exhausted_total` counts every one ([One sample](#one-sample)). Every other row leaves `exhausted_readings` empty, as do the rows written before migration 2. Changes are written at the usual writes of the mark ([The mark](#the-mark)), and the rows are the same whether a spell's changes are written one at a time or together.
+
+A spell open at a restart is closed by the restart's first write, its summary before `started`. A restore closes the open spell of the database it restores, as of the snapshot, its summary before `restored`; the replaced database's own open spell goes with everything else it recorded since the snapshot ([Operations](../operations.md#snapshots)). `clock_spell` holds one row at most, and a trigger refuses an update that changes its first row's sequence or the state the spell began from, or lowers its time, mark or counts.
 
 ## Settings
 

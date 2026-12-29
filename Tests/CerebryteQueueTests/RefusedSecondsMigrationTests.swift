@@ -77,7 +77,7 @@ private func releaseBeforeDatabase(in directory: String, fleet: Fleet) async thr
       after.filter {
         !before.contains($0) && !addedByClockMigration.contains($0) && !addedByClockResets.contains($0)
           && !addedByRequestFloors.contains($0) && !addedByPartialReplaceGuards.contains($0)
-          && !addedByRelayAdmission.contains($0)
+          && !addedByRelayAdmission.contains($0) && !addedByClockSpells.contains($0)
       } == addedByRefusedSeconds)
     #expect(
       try database.withConnection { connection in
