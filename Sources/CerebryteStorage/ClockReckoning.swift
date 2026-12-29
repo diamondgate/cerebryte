@@ -98,7 +98,8 @@ public struct ClockEvent: Equatable, Sendable {
     /// the system clock is ahead of the old timeline.
     case stepVetoed = "step_vetoed"
     /// A step held for the settle was adopted (docs/spec/time.md, "Forward steps"): ``ClockEvent/seconds`` is how far
-    /// the mark jumped. The change of state the adoption makes follows it.
+    /// the mark jumped. The change of state the adoption makes follows it, unless the node is quarantined: it stays
+    /// so, and the adoption makes no change.
     case stepAdopted = "step_adopted"
     case resetApplied = "reset_applied"
     case quarantineCompleted = "quarantine_completed"
