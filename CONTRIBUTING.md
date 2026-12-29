@@ -31,6 +31,31 @@ It needs [swiftly](https://www.swift.org/install/macos/) and the two toolchains,
 
 `default-build` needs neither swiftly nor CI's toolchains. It compiles with the `swift` on your PATH, in `.build-ci/default`, and runs no tests. CI does not run it and no check requires it. Run it after a change if your Swift is newer than CI's: a newer compiler can give up on an expression CI's accept.
 
+## Tests that fail only under load
+
+Some failures show only when the CPU is busy, as on a shared CI runner: a wait that runs out, or a process that outlives its test. `scripts/stress_run.py` runs chosen tests many times, side by side, while processes it starts keep the CPU busy. It runs on macOS only, and exits 2 anywhere else:
+
+```sh
+scripts/stress_run.py --filter 'ChildProcess'                                   # the defaults below
+scripts/stress_run.py --filter 'quittingKills' --lanes 8 --burners 32 --runs 100
+scripts/stress_run.py --filter 'ChildProcess' --swift 'swiftly run swift +6.3.3' # CI's macOS Swift, with SDKROOT set as above
+```
+
+| Option | Default | Range | |
+|---|---|---|---|
+| `--filter` | required | | The tests to run, as for `swift test --filter`. |
+| `--lanes` | 4 | 1 to 16 | Test runs side by side. |
+| `--burners` | 16 | 0 to 64 | Processes that keep the CPU busy. |
+| `--runs` | 16 | 1 to 1000 | Batches. |
+| `--time-limit` | 30 | 1 to 240 | Minutes for the whole run, the build included. |
+| `--swift` | `swift` | | The command that runs Swift. |
+
+It builds the tests once in `.build-ci/stress`, then runs the test bundle through the toolchain's testing helper, as CI's test shards do, so the load doesn't land on the compiler. Each run's output is kept in `.build-ci/stress/logs`.
+
+After each batch it lists any process the batch started that is still running, and ends it. A process is known by its id and its start time together, never its id alone or its id and command line: under load an id is reused, and a new process with the same command line is not one left running. The script finds a batch's processes by their parents and their process groups, looking every 100 ms. A process that leaves its parent between two looks is still found while it stays in a group the script has seen; one that also leaves for a group of its own is not. At its time limit, and when it finishes, it ends only the processes it started, each checked by its start time first, and says what it ended.
+
+It prints each failed test with its log, and a summary at the end. It exits 0 when every run passed and left nothing running, and 1 when a test failed, a run left a process running, or the time limit came before every run finished.
+
 ## Sign your commits off (DCO)
 
 Every commit must carry a [Developer Certificate of Origin](https://developercertificate.org/) sign-off, certifying that you have the right to submit the change under the project's license:
