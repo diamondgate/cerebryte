@@ -2251,6 +2251,63 @@ func runGivesUpOnAChildItsKillDoesNotEnd(interrupted: Bool) async throws {
   #expect(outcomes.left == [1])
 }
 
+/// A kept group whose leader is no child any longer, as one reaped elsewhere, is forgotten as the next slot is
+/// reserved, its slot freed and its group not signaled, as its group's id may be another's by then. Here a sleeper
+/// the test kills and reaps itself, whose signals are only recorded.
+@Test(.timeLimit(.minutes(1))) func keptGroupWhoseLeaderWasReapedElsewhereIsForgotten() throws {
+  let recorder = SignalRecorder()
+  let groups = ChildGroups(signals: recorder.signals, groupKillLimit: .milliseconds(20), sweepWatch: .zero)
+  let child = try #require(RunningChild(groups: groups))
+  let sleeper = try spawnChild(["/bin/sleep", "30"], inGroup: 0)
+  defer { killAndReap(sleeper) }
+  child.started(sleeper)
+  child.kill()
+  child.finished()
+  killAndReap(sleeper)
+  let sentBefore = recorder.sent.count
+
+  let reserved = try #require(groups.reserve())
+  groups.release(reserved)
+
+  #expect(everySlotIsFree(in: groups))
+  #expect(recorder.sent.count == sentBefore)
+}
+
+/// The sweep of a kept group watches it for its window from when the group is handed over, once its leader is seen
+/// to exit, not from when the group was kept: here the first kill reaches a process and none after it does, by a
+/// clock that moves as the sweep pauses, within a window of 200 ms, the group handed over 300 ms after it was kept.
+/// The sleeper is killed by the test.
+@Test(.timeLimit(.minutes(1))) func keptGroupsSweepWatchesItFromItsHandOver() throws {
+  let clock = SteppedClock(step: .milliseconds(1), backOff: .milliseconds(10))
+  let handedOver = Atomic(false)
+  let reached = Atomic(false)
+  let groups = ChildGroups(
+    signals: ProcessSignals(
+      process: { _, _ in },
+      group: { _, _ in handedOver.load(ordering: .relaxed) && !reached.exchange(true, ordering: .relaxed) },
+      members: { _ in 0 }),
+    timer: clock.timer, groupKillLimit: .milliseconds(20), sweepWatch: .milliseconds(200))
+  let outcomes = SweepOutcomes()
+  let child = try #require(RunningChild(groups: groups, finishedOff: outcomes.finishedOff))
+  let sleeper = try spawnChild(["/bin/sleep", "30"], inGroup: 0)
+  defer { killAndReap(sleeper) }
+  child.started(sleeper)
+  child.kill()
+  child.finished()
+  _ = kill(sleeper, SIGKILL)
+  try #require(waitUntilExited(sleeper))
+  clock.advance(by: .milliseconds(300))
+  let handOver = clock.now
+  handedOver.store(true, ordering: .relaxed)
+
+  let reserved = try #require(groups.reserve())
+  groups.release(reserved)
+
+  try #require(outcomes.arrived(within: .seconds(45)))
+  #expect(outcomes.finished == 1)
+  #expect(clock.now >= handOver + .milliseconds(200))
+}
+
 /// The sweep takes only the groups handed to it: a kept group, whose leader still runs, stays kept while another
 /// group is swept. The sweep's limit is zero, so that a kept group the sweep took would end in the same round as the
 /// one handed over, before its leader is reaped. The signals are only recorded.
