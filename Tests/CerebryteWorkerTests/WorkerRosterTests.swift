@@ -87,6 +87,56 @@ import Testing
   #expect(setup.alerts.all.isEmpty)
 }
 
+/// A checkpoint already stored, by another writer of the database, but newer than the one held, is held once a
+/// delivery repeats it: the worker does not go stale waiting for a restart or a newer checkpoint.
+@Test(.timeLimit(.minutes(1))) func aStoredCheckpointNewerThanTheOneHeldIsHeldOnItsRepeat() throws {
+  let fleet = try Fleet()
+  let setup = try RosterSetup(fleet)
+  var roster = setup.roster()
+  try roster.load()
+  let older = try fleet.checkpoint(of: fleet.roster, issuedAt: Fleet.start - 100)
+  let first = roster.receive(
+    DeliveredRosters(rosters: [fleet.roster.encoded], rosterVersion: 1, checkpoint: older))
+  #expect(first)
+  #expect(roster.held?.checkpoint?.issuedAt == Fleet.start - 100)
+  let newer = try fleet.checkpoint(of: fleet.roster, issuedAt: Fleet.start)
+  var other = setup.roster()
+  try other.load()
+  // `receive` answers whether the head moved, which a checkpoint never moves.
+  _ = other.receive(DeliveredRosters(rosters: [], rosterVersion: 1, checkpoint: newer))
+  #expect(other.held?.checkpoint?.issuedAt == Fleet.start)
+
+  _ = roster.receive(DeliveredRosters(rosters: [], rosterVersion: 1, checkpoint: newer))
+  #expect(roster.held?.checkpoint?.issuedAt == Fleet.start)
+  #expect(roster.held?.checkpoint?.encoded == newer)
+  #expect(setup.alerts.all.isEmpty)
+  // An older checkpoint delivered again never takes its place.
+  _ = roster.receive(DeliveredRosters(rosters: [], rosterVersion: 1, checkpoint: older))
+  #expect(roster.held?.checkpoint?.issuedAt == Fleet.start)
+}
+
+/// The stored checkpoint of a roster older than the head held, delivered again, is passed over as it is at start:
+/// neither held nor refused nor counted.
+@Test(.timeLimit(.minutes(1))) func aStoredCheckpointOfAnOlderRosterIsPassedOverOnItsRepeat() throws {
+  let fleet = try Fleet()
+  let second = try fleet.successor(of: fleet.roster) { $0.identities[0].labels = ["second"] }
+  let setup = try RosterSetup(fleet)
+  var roster = setup.roster()
+  try roster.load()
+  let first = try fleet.checkpoint(of: fleet.roster)
+  _ = roster.receive(DeliveredRosters(rosters: [fleet.roster.encoded], rosterVersion: 1, checkpoint: first))
+  _ = roster.receive(DeliveredRosters(rosters: [second.encoded], rosterVersion: 2, checkpoint: nil))
+  #expect(roster.held?.head.rosterVersion == 2)
+  #expect(roster.held?.checkpoint == nil)
+
+  for _ in 0..<3 {
+    _ = roster.receive(DeliveredRosters(rosters: [], rosterVersion: 2, checkpoint: first))
+  }
+  #expect(roster.held?.checkpoint == nil)
+  #expect(roster.counters.checkpointRejections.isEmpty)
+  #expect(setup.log.entries("roster_checkpoint_delivery_refused").isEmpty)
+}
+
 /// A delivery that repeats a stored roster and then carries a new one holds the stored roster first, so the new one
 /// chains onto it and is adopted rather than refused as stale.
 @Test(.timeLimit(.minutes(1))) func aStoredRosterIsCaughtUpBeforeANewOneInTheSameDelivery() throws {

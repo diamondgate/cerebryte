@@ -282,10 +282,24 @@ public struct RosterStore: Sendable {
   }
 
   /// Adopts a checkpoint of `held`'s head in its own transaction. The stored checkpoint again, byte for byte,
-  /// is a repeat and changes nothing.
+  /// is a repeat and changes nothing, unless it is not the one held: stored by another writer of the database, or by
+  /// a write that committed but reported failure. That one is held once it verifies again against the head, as the
+  /// load at start verifies it, and supersedes the one held.
   public func adoptCheckpoint(_ encoded: Data, onto held: HeldRoster) throws(RosterStoreError) -> HeldRoster {
     // Every reply carries the newest checkpoint, expired or not, until a newer one.
-    if try isStoredCheckpoint(encoded) { return held }
+    if let stored = try storedCheckpoint(), stored.object == encoded {
+      // One naming an older roster is simply not current, as at start: the node adopted a roster after it.
+      guard held.checkpoint?.encoded != encoded,
+        stored.rosterVersion >= Int64(clamping: held.head.rosterVersion)
+      else { return held }
+      let verified: VerifiedCheckpoint
+      do {
+        verified = try checkpointVerifier.reverify(encoded, current: held.head)
+      } catch {
+        throw .checkpoint(error)
+      }
+      return verified.supersedes(held.checkpoint) ? HeldRoster(head: held.head, checkpoint: verified) : held
+    }
     let checked: CheckedCheckpoint
     do {
       checked = try checkCheckpoint(encoded, of: held.head)
@@ -309,6 +323,16 @@ public struct RosterStore: Sendable {
     guard let stored = try storedCheckpoint(in: connection), stored.issuedAt > time else { return nil }
     try connection.run("DELETE FROM roster_checkpoint WHERE slot = 1")
     return stored.issuedAt
+  }
+
+  /// The stored checkpoint's row, if any.
+  private func storedCheckpoint() throws(RosterStoreError) -> StoredCheckpoint? {
+    do {
+      return try database.withConnection { connection in try Self.storedCheckpoint(in: connection) }
+    } catch {
+      storeFailed(error)
+      throw .storeUnavailable
+    }
   }
 
   /// Whether `encoded` is the stored checkpoint, byte for byte.
