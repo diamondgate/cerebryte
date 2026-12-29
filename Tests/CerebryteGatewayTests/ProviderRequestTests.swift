@@ -425,9 +425,15 @@ func cacheControlIsEphemeralOnly(control: String, allowed: Bool) {
 }
 
 /// What the rules do not read is scanned and never held: a 4 MiB body whose tool schema is two million elements
-/// is checked with little more memory than its bytes, where building it as values cost about a hundred MiB. Other
-/// tests share the process and can only add to what is measured, so the least of three checks is held to the bound.
-@Test(.timeLimit(.minutes(1))) func whatTheRulesDoNotReadIsNeverHeld() throws {
+/// is checked with little more memory than its bytes, where building it as values cost about 75 MiB more. Memory
+/// is the process's, which every test running beside this one shares, so the check is measured in a process of its
+/// own: this test, run again alone by the runner that runs it.
+@Test(.timeLimit(.minutes(1)), .enabled(if: Alone.runner != nil))
+func whatTheRulesDoNotReadIsNeverHeld() throws {
+  guard Alone.isAlone else {
+    try Alone.run("whatTheRulesDoNotReadIsNeverHeld")
+    return
+  }
   let count = 2_000_000
   var schema = #"{"type":"object","enum":["#
   schema.reserveCapacity(count * 2 + 64)
@@ -435,14 +441,50 @@ func cacheControlIsEphemeralOnly(control: String, allowed: Bool) {
   let tools = #"[{"name":"a","description":"b","input_schema":\#(schema)}]"#
   let wide = body(["tools": tools])
   #expect(wide.count > 4_000_000)
-  var growths: [Int] = []
-  for _ in 0..<3 { growths.append(try peakFootprintGrowth { #expect(refusal(wide) == nil) }) }
-  let least = try #require(growths.min())
-  #expect(least < 48 << 20, "grew \(growths.map { $0 >> 20 }) MiB")
+  let growth = try peakFootprintGrowth { #expect(refusal(wide) == nil) }
+  #expect(growth < 24 << 20, "grew \(growth >> 20) MiB")
+}
+
+/// A test run again in a process of its own, by the runner that runs this one, `swift test`'s or CI's: its
+/// arguments name the test bundle, and a filter picks the one test.
+private enum Alone {
+  static let variable = "CEREBRYTE_TEST_ALONE"
+  static var isAlone: Bool { ProcessInfo.processInfo.environment[variable] == "1" }
+
+  /// The runner and the arguments before its filter, when it is one that names its bundle.
+  static let runner: (URL, [String])? = {
+    let arguments = CommandLine.arguments
+    guard let index = arguments.firstIndex(of: "--test-bundle-path"), index + 1 < arguments.count,
+      let first = arguments.first
+    else { return nil }
+    let bundle = arguments[index + 1]
+    return (
+      URL(fileURLWithPath: first),
+      ["--test-bundle-path", bundle, bundle, "--testing-library", "swift-testing"]
+    )
+  }()
+
+  /// Runs the test `name` alone, and records an issue unless it ran and passed.
+  static func run(_ name: String) throws {
+    let (executable, arguments) = try #require(runner)
+    let process = Process()
+    process.executableURL = executable
+    process.arguments = arguments + ["--filter", name]
+    process.environment = ProcessInfo.processInfo.environment.merging([variable: "1"]) { $1 }
+    let output = Pipe()
+    process.standardOutput = output
+    process.standardError = output
+    process.standardInput = FileHandle.nullDevice
+    try process.run()
+    let shown = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    process.waitUntilExit()
+    #expect(process.terminationStatus == 0, "\(shown)")
+    #expect(shown.contains("Test run with 1 test"), "\(shown)")
+  }
 }
 
 /// How far the process's memory footprint rose above where it was while `body` ran, sampled every half
-/// millisecond. Other tests running beside it can only add to it.
+/// millisecond.
 private func peakFootprintGrowth(_ body: () throws -> Void) throws -> Int {
   let before = try #require(footprint())
   let peak = Mutex(before)
