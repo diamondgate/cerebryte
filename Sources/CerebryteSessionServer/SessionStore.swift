@@ -118,6 +118,7 @@ package final class Withdrawal: Sendable {
 /// opens, refuses and ends. It never logs a key, a frame's plaintext or a fingerprint word.
 package final class SessionStore: Sendable {
   let settings: SessionSettings
+  private let service: ResponderService
   private let clock: any VerifyingClock
   /// The coordinator's monotonic clock, which times each session's frames for liveness.
   package let elapsed: @Sendable () -> Duration
@@ -152,13 +153,17 @@ package final class SessionStore: Sendable {
     var afterResponseSealed: @Sendable () -> Void = {}
   }
 
+  /// - Parameter service: the service whose hellos the store answers, which sets their audience: the coordinator's
+  ///   own, or a routed service's, whose audience is the roster id of the identity each hello is answered as.
   package init(
     settings: SessionSettings, clock: any VerifyingClock, signingClock: any SigningClock,
     roster: @escaping @Sendable () -> RosterHolder.Trust?,
     replayStore: any ReplayStore, metrics: MetricRegistry, alerts: AlertSink, logger: Logger,
+    service: ResponderService = .coordinator,
     rateLimits: RateLimits? = nil, verifications: VerificationSlots? = nil,
     elapsed: (@Sendable () -> Duration)? = nil, interleaving: Interleaving = Interleaving()
   ) {
+    self.service = service
     self.settings = settings
     self.clock = clock
     let start = ContinuousClock.now
@@ -306,8 +311,9 @@ package final class SessionStore: Sendable {
       throw .rosterUnavailable
     }
     let responder = SessionResponder(
-      identity: identity, roster: trust.roster, highestEpochSeen: trust.highestEpochSeen, clock: clock,
-      signingClock: signingClock, replayStore: replayStore, maximumAgeSeconds: settings.maximumAgeSeconds)
+      identity: identity, service: service, roster: trust.roster, highestEpochSeen: trust.highestEpochSeen,
+      clock: clock, signingClock: signingClock, replayStore: replayStore,
+      maximumAgeSeconds: settings.maximumAgeSeconds)
     let check = { () throws(SessionRejection) -> PendingSession in try responder.accept(hello) }
     let checked: PendingSession?
     do throws(SessionRejection) {

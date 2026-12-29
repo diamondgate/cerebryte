@@ -7,9 +7,9 @@ Every signed object is judged against the verifier's clock, within a 120 s toler
 ## Two clocks
 
 - **Guarded time** is the system clock, never earlier than the node's **mark**: the latest second this node's clock has shown. Every verifier, the replay store and all time-driven work (expiries, offer timeouts, liveness, pruning) read guarded time. No expiry, signer expiry, prekey validity, checkpoint age or replay record is judged against a time earlier than one already seen.
-- **Raw time** is the system clock itself. Signing uses it, on the coordinator as on a worker (a worker's requests and session handshakes, the coordinator's session accepts, either's directory requests while enrolling), and so does measuring: an object says what the signer's clock reads.
+- **Raw time** is the system clock itself. Signing uses it, on the coordinator as on a worker and a model gateway (a worker's requests and session handshakes, the coordinator's and a gateway's session accepts, a gateway's hellos and directory requests, any of their directory requests while enrolling), and so does measuring: an object says what the signer's clock reads.
 
-The two are kept apart by type: every verifier takes a `VerifyingClock` and every signer a `SigningClock`. On the coordinator and a worker the only clocks of either kind that read the present are the guard's guarded clock, which is no `SigningClock`, and its raw clock, which is no `VerifyingClock`, so handing a verifier the raw clock, or a signer the guarded one, does not compile. The only other verifying clocks are stopped at one second, for checks that are not about the present: the fixed time a restore re-verifies stored rosters at, with the node stopped, and the time a saved enrollment's authority prekey was issued at, re-read only to check its signature. Tests read every source in the package to hold these lists closed, and the package builds no library another package could link. A process without a guard, such as a client, judges and signs by one clock of both kinds.
+The two are kept apart by type: every verifier takes a `VerifyingClock` and every signer a `SigningClock`. On the coordinator, a worker and a model gateway the only clocks of either kind that read the present are the guard's guarded clock, which is no `SigningClock`, and its raw clock, which is no `VerifyingClock`, so handing a verifier the raw clock, or a signer the guarded one, does not compile. The only other verifying clocks are stopped at one second, for checks that are not about the present: the fixed time a restore re-verifies stored rosters at, with the node stopped, and the time a saved enrollment's authority prekey was issued at, re-read only to check its signature. Tests read every source in the package to hold these lists closed, and the package builds no library another package could link. A process without a guard, such as a client, judges and signs by one clock of both kinds.
 
 Guarded time never decreases, including between concurrent readers. The only way the mark goes down is a [reset](#reset).
 
@@ -92,7 +92,12 @@ A worker:
 - still checks a cancel relayed for a running attempt, and obeys and spends it, at guarded time, which never goes back, so no cancel can be obeyed twice. While a forward step settles, a cancel issued on the new time is not yet valid by the old timeline: it is held, neither spent nor refused, logging `stop_not_obeyed` with `clock_unconfirmed`; the same cancel comes with every heartbeat reply and is checked again once the step settles;
 - carries on with everything else: heartbeats, starts already sent, running attempts and their results, and its metrics reports, signed at what its clock reads; a report's `started_at` and `collected_at` are read from that clock too ([metrics.md](metrics.md#worker-reports)).
 
-Both take new work again by themselves once the state allows it, with nothing done by hand.
+A model gateway, which runs the guard as they do on its own state database ([gateway.md](gateway.md#clock)):
+
+- refuses every hello with 503, the reason and `Retry-After`, before anything of it is checked or recorded, and every request in a session with 503 and the reason, once its frame has opened and the request is charged to its peer's budget, as the coordinator does; the response carries no `Retry-After`, as no response in a session does;
+- like the coordinator, feeds its guard no measure, and takes a forward step once it has settled. No reset is delivered to it yet.
+
+All three take new work again by themselves once the state allows it, with nothing done by hand.
 
 ## The mark
 

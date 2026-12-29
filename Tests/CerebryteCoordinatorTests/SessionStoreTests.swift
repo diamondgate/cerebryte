@@ -809,6 +809,159 @@ private func requestTakenAsTheOneBeforeIsAnswered(
   #expect(ceilings.map { defaults[keyPath: $0.keyPath] } == [3_600, 43_200])
 }
 
+// MARK: Services
+
+/// A store for the model service answers a hello whose audience is the roster id it answers as, and carries the
+/// session; it refuses a hello addressed to the coordinator. A store made without a service is the coordinator's, and
+/// refuses the model service's hello.
+@Test(.timeLimit(.minutes(1))) func aModelServiceStoreAnswersItsOwnAudienceOnly() throws {
+  let scene = try SessionScene()
+  try scene.adopt { document in
+    document.roles.append(
+      RosterRole(
+        name: "model-gateway", builtin: true,
+        grants: [Grant(permission: "node.model.serve", scope: GrantScope(), condition: .none)]))
+    for index in document.identities.indices where document.identities[index].id == Fleet.linux {
+      document.identities[index].bindings = [RoleBinding(role: "model-gateway", scope: nil, expires: nil)]
+    }
+  }
+  let trust = try scene.current
+  let gateway = SessionIdentity(id: Fleet.linux, key: scene.fleet.key(Fleet.linux))
+  func hello(_ service: ResponderService, to responder: String) throws -> SessionInitiator {
+    try SessionInitiator(
+      identity: SessionIdentity(id: Fleet.laptop, key: scene.fleet.key(Fleet.laptop)), responder: responder,
+      service: service, roster: trust.roster, highestEpochSeen: trust.highestEpochSeen, clock: scene.clock)
+  }
+  func store(_ service: ResponderService?) -> SessionStore {
+    let roster = scene.roster
+    let logger = Logger(label: "test") { _ in CapturedLog() }
+    let instruments = sessionInstruments(logger)
+    let clock = scene.clock
+    guard let service else {
+      return SessionStore(
+        settings: SessionSettings(), clock: clock, signingClock: clock, roster: { roster.current },
+        replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
+        logger: logger)
+    }
+    return SessionStore(
+      settings: SessionSettings(), clock: clock, signingClock: clock, roster: { roster.current },
+      replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
+      logger: logger, service: service)
+  }
+
+  let model = store(.model)
+  let routed = try hello(.model, to: Fleet.linux)
+  let (session, finish) = try routed.accept(try model.open(routed.hello, as: gateway, from: .direct))
+  guard case .opened = try model.receive(finish, from: .direct) else {
+    throw SessionSceneError.unexpected("not opened")
+  }
+  #expect(try exchange(model, session) == .response(SessionResponse(status: 200)))
+  #expect(throws: SessionRefusal.handshake(.object(.wrongAudience))) {
+    try model.open(try hello(.coordinator, to: Fleet.linux).hello, as: gateway, from: .direct)
+  }
+  #expect(throws: SessionRefusal.handshake(.object(.wrongAudience))) {
+    try store(nil).open(try hello(.model, to: Fleet.linux).hello, as: gateway, from: .direct)
+  }
+}
+
+/// Every hello case of the session vectors (spec/vectors/session.json), its hellos given byte for byte to a store for
+/// the case's service, comes out as the vectors say. The coordinator's cases go to a store made without a service, so
+/// the coordinator's store refuses and accepts exactly as before.
+@Test(.timeLimit(.minutes(1))) func aStoreChecksTheSessionVectorsHellosAsSpecified() throws {
+  let file = try JSONDecoder().decode(
+    HelloVectors.self,
+    from: Data(
+      contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("spec/vectors/session.json")))
+  let clock = ManualClock(file.now)
+  let logger = Logger(label: "test") { _ in CapturedLog() }
+  let instruments = sessionInstruments(logger)
+  var checked: [String: Int] = [:]
+  for vectorCase in file.cases where vectorCase.side == "hello" {
+    let roster = try file.roster(adding: vectorCase.roster, clock: clock)
+    let trust = RosterHolder.Trust(roster: roster, highestEpochSeen: roster.document.epoch)
+    let identity = SessionIdentity(
+      id: vectorCase.responder ?? file.responder, key: try SoftwareCompositeSigningKey())
+    let replayStore = InMemoryReplayStore()
+    let store: SessionStore
+    switch vectorCase.service {
+    case nil:
+      store = SessionStore(
+        settings: SessionSettings(), clock: clock, signingClock: clock, roster: { trust },
+        replayStore: replayStore, metrics: instruments.metrics, alerts: instruments.alerts, logger: logger)
+    case let named?:
+      store = SessionStore(
+        settings: SessionSettings(), clock: clock, signingClock: clock, roster: { trust },
+        replayStore: replayStore, metrics: instruments.metrics, alerts: instruments.alerts, logger: logger,
+        service: try #require(ResponderService(rawValue: named)))
+    }
+    checked[vectorCase.service ?? "default", default: 0] += 1
+    for step in vectorCase.steps {
+      let hello = try #require(file.objects[step.object].flatMap { Data(base64Encoded: $0) })
+      let result: String
+      do {
+        _ = try store.open(hello, as: identity, from: .direct)
+        result = "accepted"
+      } catch {
+        guard case .handshake(let rejection) = error else { throw error }
+        result = rejection.reason
+      }
+      #expect(result == step.expect, "\(vectorCase.name): \(step.object)")
+    }
+  }
+  #expect(checked["default", default: 0] > 0 && checked["model", default: 0] > 0, "\(checked)")
+}
+
+/// The hello cases of the session vectors, and what accepting their rosters needs.
+private struct HelloVectors: Decodable {
+  struct Case: Decodable {
+    let name: String
+    let side: String
+    let responder: String?
+    let service: String?
+    let roster: String?
+    let steps: [Step]
+  }
+
+  struct Step: Decodable {
+    let object: String
+    let expect: String
+  }
+
+  let fleetID: UUID
+  let now: Int64
+  let developmentPublicKey: String
+  let rosters: [String]
+  let responder: String
+  let objects: [String: String]
+  let cases: [Case]
+
+  enum CodingKeys: String, CodingKey {
+    case fleetID = "fleet_id"
+    case now
+    case developmentPublicKey = "development_public_key"
+    case rosters, responder, objects, cases
+  }
+
+  /// The rosters accepted in order under development trust, then `extra` if given, at a fixed engine version, as the
+  /// vectors' own check accepts them.
+  func roster(adding extra: String?, clock: ManualClock) throws -> VerifiedRoster {
+    let verifier = RosterVerifier(
+      fleetID: fleetID, audiences: [RosterVerifier.audience],
+      trust: .insecureDevelopment(
+        developmentKey: try CompositePublicKey(
+          rawRepresentation: try #require(Data(base64Encoded: developmentPublicKey)))),
+      consoleOnlyPermissions: ["roster.change"], clock: clock, replayStore: InMemoryReplayStore(),
+      engineVersion: try #require(SemanticVersion("0.1.1")))
+    var current: VerifiedRoster?
+    for name in rosters + [extra].compactMap({ $0 }) {
+      let encoded = try #require(objects[name].flatMap { Data(base64Encoded: $0) })
+      current = try verifier.verify(encoded, current: current, highestEpochSeen: current?.document.epoch ?? 0)
+    }
+    return try #require(current)
+  }
+}
+
 // MARK: Observability
 
 /// The alerts raised, as `(message, metadata)`: what the coordinator logs at warning.

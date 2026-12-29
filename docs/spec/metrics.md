@@ -46,7 +46,7 @@ A sample that does not fit its family is dropped and counted in every build. Rep
 One snapshot of the registry, two encoders. Both order the output by name, so the same snapshot gives the same bytes.
 
 - **Text** is the Prometheus text exposition format, version 0.0.4, `text/plain; version=0.0.4`. OpenMetrics is not emitted. Each family has one `HELP` and one `TYPE` line, then its samples. A label value escapes backslash, double quote and line feed; help text escapes backslash and line feed. A value is `NaN`, `+Inf`, `-Inf`, an integer without a fraction, or the shortest decimal that reads back the same.
-- **JSON** has `process` (`role`, `node_id`, `version`, `started_at`, `collected_at`) and `families`. `role` is `coordinator`, `worker` or `client`; a client's snapshot stays in its own process ([Client](#client)), so the control API serves only the first two. Each family has `name`, `type`, `help`, an optional `unit` and `samples`. A sample has a `labels` object and either a `value`, or a `count` and a `sum` for a duration. Times are Unix seconds. The coordinator's JSON also has `nodes`, the workers' reports it holds ([Worker reports](#worker-reports)).
+- **JSON** has `process` (`role`, `node_id`, `version`, `started_at`, `collected_at`) and `families`. `role` is `coordinator`, `worker`, `client` or `gateway`; a client's snapshot, and a model gateway's, stays in its own process ([Client](#client), [Gateway](#gateway)), so the control API serves only the first two. Each family has `name`, `type`, `help`, an optional `unit` and `samples`. A sample has a `labels` object and either a `value`, or a `count` and a `sum` for a duration. Times are Unix seconds. The coordinator's JSON also has `nodes`, the workers' reports it holds ([Worker reports](#worker-reports)).
 
 ## Export
 
@@ -115,6 +115,10 @@ The vectors in [`spec/vectors/node-metrics.json`](../../spec/vectors/node-metric
 ## Client
 
 A conversational client (`CerebryteAgent`) keeps a registry of its own, with the role `client`, of the `tui_*` families and of the alerts it raises ([operations.md](../operations.md#the-conversational-client)). `tui_ant_events_total` is the one `tui_*` family the client's own lookup of credentials through `ant` counts, in the same registry; `CerebryteAgent` counts the rest. Its `event` label is `timed_out`, `output_held`, `not_started`, `left_running`, `not_exited` or `swept`; `swept` also counts groups whose killed members were still exiting when the run's 500 ms ended. The registry is in-process only and is not exported: the client opens no scrape listener and sends no reports, and what it counted ends with the process. The `/stats` command of [`cerebryte tui`](../tui.md) shows it. Whether to export it is an open question.
+
+## Gateway
+
+A model gateway (`CerebryteGateway`) keeps a registry of its own, of the session table's, clock guard's, alert and grant-decision families, its decisions and roster gauges under `verifier` `gateway` ([operations.md](../operations.md#gateway-metrics)). It adds no family of its own. Its registry carries the role `gateway`. Nothing exports it yet: the gateway opens no scrape listener and sends no reports, and the control API's `role` does not take `gateway`, since the coordinator serves only its own registry and its workers' reports.
 
 ## Tests
 

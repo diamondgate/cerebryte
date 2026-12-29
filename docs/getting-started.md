@@ -8,7 +8,7 @@ Status: the engine is at its first milestone (M0). What exists today builds, tes
 
 | Requirement | Version | Why |
 |---|---|---|
-| Mac with Apple silicon | any | The coordinator, worker and vault are macOS-only. |
+| Mac with Apple silicon | any | The coordinator, worker, model gateway and vault are macOS-only. |
 | macOS | 26 or later | Post-quantum Secure Enclave keys (CryptoKit) and the build's deployment target. |
 | Swift toolchain | 6.2 or later | Xcode 26 or later from the App Store (recommended), set up as below. The Command Line Tools alone (`xcode-select --install`) can build, but need an extra flag to run the tests, and from M1, the macOS app needs full Xcode. Check with `swift --version`. |
 | git | any recent | Clone and contribute. |
@@ -290,6 +290,7 @@ It logs `listener_started` with `scope` `direct`, and listens there alone: nothi
 | `Sources/CerebryteProtocol` | Signed objects, envelope and roster. Linux-portable. |
 | `Sources/CerebryteAPI` | The OpenAPI spec (source of truth) and generated types, server stubs and client. Linux-portable. |
 | `Sources/CerebryteLocalAPI` | The node-local OpenAPI document, the metrics scrape, and its generated types and server stubs. Linux-portable. |
+| `Sources/CerebryteGatewayAPI` | The model gateway's OpenAPI document and its generated types, server stubs and client. Linux-portable. |
 | `Sources/CSQLite` | Module map for the system SQLite library. |
 | `Sources/CerebryteStorage` | SQLite wrapper, migrations, snapshots, the persistent replay store, the roster chain and the fleet trust file. Linux-portable. |
 | `Sources/CerebryteJobs` | The job objects and their rules, shared by the coordinator and the worker. Linux-portable. |
@@ -305,6 +306,7 @@ It logs `listener_started` with `scope` `direct`, and listens there alone: nothi
 | `Sources/CerebryteDeviceEnrollment` | The device's side of enrollment, shared by the worker and the coordinator: the steps from bundle to adoption, and the node key. macOS only. |
 | `Sources/CerebryteWorker`, `Sources/cerebryte-worker` | Worker agent library and executable. macOS only. |
 | `Sources/CerebryteSessionClient` | The initiator's side of a session with the coordinator, shared by every process that opens one: the session, the carriers that reach the coordinator, the roster it is checked against, and the API's generated client carried inside it. macOS only. |
+| `Sources/CerebryteGateway`, `Sources/cerebryte-gateway` | The model gateway's library and executable: a node of its own that answers routed sessions, for development fleets only: its enrollment and identity, its roster through its own session with the coordinator, its clock guard, its session table and its API's operations ([gateway.md](spec/gateway.md)). macOS only. |
 | `Sources/CerebryteClient` | The client's side: its state and roster, enrollment as an operator device, sealing and signing job requests, and checking results. macOS only. |
 | `Sources/cerebryte` | The `cerebryte` CLI ([cli.md](cli.md)). macOS only. |
 | `Sources/cerebryte-dev` | Insecure development tooling that plays a development fleet's authority: create the fleet, issue enrollment tokens and approve enrollments, set identities' status, and sign rosters, checkpoints and relay admission records with its development key, sending them on request to a coordinator on its own Mac, at a loopback address or an address of one of its interfaces. macOS only; never a release product. |

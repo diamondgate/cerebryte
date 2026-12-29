@@ -47,7 +47,7 @@ private func queueAlert(_ token: AlertLabel) -> QueueAlert? {
     .sessionFrameRejected, .sessionHandshakeRefusals, .sessionCapacityReached, .sessionSuiteBelowFloor,
     .identityRateLimited,
     .enrollmentResponseRefused, .clockBehind, .clockSteppedForward, .clockResetApplied, .tuiAuditWriteFailed,
-    .listenerAddressLost:
+    .listenerAddressLost, .gatewayNotServing:
     nil
   }
 }
