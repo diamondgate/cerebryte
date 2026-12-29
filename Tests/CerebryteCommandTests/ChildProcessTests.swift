@@ -411,7 +411,9 @@ func stoppedChildIsNotTakenForOneThatExited(signal: Int32) async throws {
 
 /// A child its run kills is waited for until it has exited, not only stopped, as the kill stops it first: here the
 /// kill's `SIGKILL` reaches the child a second after its `SIGSTOP`, so a run that took the stop for the exit would
-/// end with the child still stopped. Only the child itself is signaled.
+/// end with the child still stopped. Only the child itself is signaled. The exit wait's limit is 30 s, past the
+/// sleeper's own end, as the delayed `SIGKILL` goes by a queue a starved runner can hold up past the standard 5 s:
+/// the run would then give up on the child, and return before it has exited.
 @Test(.timeLimit(.minutes(1))) func killedChildIsWaitedForPastItsStop() async throws {
   let signals = ProcessSignals(
     process: { pid, signal in
@@ -423,7 +425,7 @@ func stoppedChildIsNotTakenForOneThatExited(signal: Int32) async throws {
     },
     group: { _, _ in false },
     members: { _ in 0 })
-  let groups = ChildGroups(signals: signals)
+  let groups = ChildGroups(signals: signals, exitWaitLimit: .seconds(30))
   defer { groups.killAll() }
   let child = Mutex<pid_t?>(nil)
   let reading = ChildReading(exitGrace: ChildReading.standard.exitGrace) { pid in
@@ -2066,6 +2068,361 @@ func countOfAFullListIsOneMore(listed: Int, counted: Int) {
   #expect(recorder.sent.contains(.group(sleeper, SIGKILL)))
 }
 
+/// A run whose kill does not end its child, as SIGKILL cannot end one stuck in a hung file system, gives up waiting
+/// for the child to exit once the exit wait limit has passed, and tells `notExited` once, whether it timed out or
+/// was interrupted: here a sleeper, whose signals are only recorded, which is still running as the run ends. Without
+/// the limit, the run would wait until the sleeper ended on its own.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func runGivesUpOnAChildItsKillDoesNotEnd(interrupted: Bool) async throws {
+  let groups = ChildGroups(
+    signals: SignalRecorder().signals, groupKillLimit: .milliseconds(20), exitWaitLimit: .milliseconds(50))
+  let told = KillCount()
+  let notExited: @Sendable () -> Void = { told.count.add(1, ordering: .relaxed) }
+  let child = Mutex<pid_t?>(nil)
+  let reading = ChildReading(exitGrace: ChildReading.standard.exitGrace) { pid in
+    child.withLock { $0 = pid }
+  }
+  defer { if let pid = child.withLock({ $0 }) { killAndReap(pid) } }
+
+  let running = Task {
+    try await ChildProcess.run(
+      "/bin/sleep", ["50"], environment: [:], timeout: interrupted ? .seconds(55) : .milliseconds(100),
+      groups: groups, reading: reading, notExited: notExited)
+  }
+  if interrupted {
+    try #require(await eventually { child.withLock { $0 } != nil })
+    running.cancel()
+  }
+  await #expect(throws: interrupted ? ChildProcessFailure.canceled : .timedOut) { try await running.value }
+
+  let pid = try #require(child.withLock { $0 })
+  #expect(kill(pid, 0) == 0 && !hasExited(pid))
+  #expect(told.count.load(ordering: .relaxed) == 1)
+}
+
+/// The wait for a killed child to exit looks again a pause apart at first, then a back-off apart, until its limit:
+/// by a clock of the test's own, 50 pauses of 1 ms, then 15 back-offs of 10 ms, for a limit of 200 ms. The signals
+/// are only recorded, so the sleeper never exits.
+@Test(.timeLimit(.minutes(1))) func waitForAKilledChildPausesThenBacksOff() async throws {
+  let clock = SteppedClock(step: .milliseconds(1), backOff: .milliseconds(10))
+  let groups = ChildGroups(
+    signals: SignalRecorder().signals, timer: clock.timer, groupKillLimit: .milliseconds(20),
+    exitWaitLimit: .milliseconds(200))
+  let child = Mutex<pid_t?>(nil)
+  let reading = ChildReading(exitGrace: ChildReading.standard.exitGrace) { pid in
+    child.withLock { $0 = pid }
+  }
+  defer { if let pid = child.withLock({ $0 }) { killAndReap(pid) } }
+
+  await #expect(throws: ChildProcessFailure.timedOut) {
+    try await ChildProcess.run(
+      "/bin/sleep", ["20"], environment: [:], timeout: .milliseconds(100), groups: groups, reading: reading)
+  }
+
+  #expect(clock.pauses.load(ordering: .relaxed) == 50)
+  #expect(clock.backOffs.load(ordering: .relaxed) == 15)
+}
+
+/// A killed child that exits slowly, but within the exit wait limit, is waited for, and not told of: here one whose
+/// SIGKILL is sent half a second late, as a busy Mac can be slow to end a killed child. The limit is 30 s, past the
+/// sleeper's own end, as the delayed `SIGKILL` goes by a queue a starved runner can hold up past the standard 5 s.
+@Test(.timeLimit(.minutes(1))) func slowExitWithinTheLimitIsNotToldOf() async throws {
+  let signals = ProcessSignals(
+    process: { pid, signal in
+      guard signal == SIGKILL else {
+        _ = kill(pid, signal)
+        return
+      }
+      DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(500)) { _ = kill(pid, SIGKILL) }
+    },
+    group: { _, _ in false },
+    members: { _ in 0 })
+  let groups = ChildGroups(signals: signals, exitWaitLimit: .seconds(30))
+  defer { groups.killAll() }
+  let told = KillCount()
+  let notExited: @Sendable () -> Void = { told.count.add(1, ordering: .relaxed) }
+  let child = Mutex<pid_t?>(nil)
+  let reading = ChildReading(exitGrace: ChildReading.standard.exitGrace) { pid in
+    child.withLock { $0 = pid }
+  }
+
+  await #expect(throws: ChildProcessFailure.timedOut) {
+    try await ChildProcess.run(
+      "/bin/sleep", ["30"], environment: [:], timeout: .milliseconds(200), groups: groups, reading: reading,
+      notExited: notExited)
+  }
+
+  let pid = try #require(child.withLock { $0 })
+  #expect(hasExited(pid))
+  #expect(told.count.load(ordering: .relaxed) == 0)
+}
+
+/// A child its run killed but did not see exit keeps its group held, unreaped, as it may still run: its slot is not
+/// given to another run, and the client's ending kills the group. Here a sleeper, whose signals are only recorded
+/// until the ending, and sent on from then, so that the ending's kill ends it.
+@Test(.timeLimit(.minutes(1))) func childItsKillDoesNotEndKeepsItsGroupHeldForTheEnding() throws {
+  let recorder = SignalRecorder()
+  let groups = ChildGroups(signals: recorder.signals, groupKillLimit: .milliseconds(20))
+  let child = try #require(RunningChild(groups: groups))
+  let sleeper = try spawnChild(["/bin/sleep", "30"], inGroup: 0)
+  defer { killAndReap(sleeper) }
+  child.started(sleeper)
+  child.kill()
+  child.finished()
+
+  let others = (1..<ChildGroups.capacity).compactMap { _ in groups.reserve() }
+  let refused = groups.reserve() == nil
+  others.forEach(groups.release)
+  let sentBefore = recorder.sent.count
+  recorder.startForwarding()
+  groups.killAll()
+
+  #expect(others.count == ChildGroups.capacity - 1)
+  #expect(refused)
+  #expect(recorder.sent.dropFirst(sentBefore).contains(.group(sleeper, SIGKILL)))
+  let deadline = ContinuousClock.now + .seconds(45)
+  while !hasExited(sleeper), ContinuousClock.now < deadline { usleep(1_000) }
+  #expect(hasExited(sleeper))
+}
+
+/// A slot reserved while a kept group's leader has still not exited tells nothing of it, and leaves it kept: here a
+/// sleeper alone in its group, as a parked leader is, whose signals are only recorded.
+@Test(.timeLimit(.minutes(1))) func reserveLeavesAKeptGroupWhoseLeaderRunsAsItIs() throws {
+  let groups = ChildGroups(signals: SignalRecorder().signals, groupKillLimit: .milliseconds(20))
+  let told = KillCount()
+  let notReaped: @Sendable () -> Void = { told.count.add(1, ordering: .relaxed) }
+  let child = try #require(RunningChild(groups: groups, notReaped: notReaped))
+  let sleeper = try spawnChild(["/bin/sleep", "30"], inGroup: 0)
+  defer { killAndReap(sleeper) }
+  child.started(sleeper)
+  child.kill()
+  child.finished()
+
+  for _ in 1...2 {
+    let reserved = groups.reserve(notReaped: notReaped)
+    if let reserved { groups.release(reserved) }
+  }
+
+  #expect(told.count.load(ordering: .relaxed) == 0)
+  #expect(!everySlotIsFree(in: groups))
+  #expect(kill(sleeper, 0) == 0 && !isUnreaped(sleeper))
+}
+
+/// A kept group whose leader is later seen to exit is handed to the sweep as the next slot is reserved, and the sweep
+/// reaps the leader and frees the slot. Here a sleeper the test kills itself, whose signals are only recorded.
+@Test(.timeLimit(.minutes(1))) func keptGroupIsSweptOnceItsLeaderExits() throws {
+  let groups = ChildGroups(
+    signals: SignalRecorder().signals, groupKillLimit: .milliseconds(20), sweepWatch: .zero)
+  let child = try #require(RunningChild(groups: groups))
+  let sleeper = try spawnChild(["/bin/sleep", "30"], inGroup: 0)
+  defer { killAndReap(sleeper) }
+  child.started(sleeper)
+  child.kill()
+  child.finished()
+  _ = kill(sleeper, SIGKILL)
+  try #require(waitUntilExited(sleeper))
+
+  let reserved = try #require(groups.reserve())
+  groups.release(reserved)
+
+  #expect(waitUntilReaped(sleeper))
+  #expect(everySlotIsFree(in: groups))
+}
+
+/// The sweep of a kept group tells whom its run named of what became of it: here a group whose kills are all taken
+/// to reach a process, as one forking without pause would, so that the sweep gives up at its limit and tells
+/// `leftRunning`. The sleeper is killed by the test.
+@Test(.timeLimit(.minutes(1))) func keptGroupsSweepTellsItsRun() throws {
+  let groups = ChildGroups(
+    signals: ProcessSignals(process: { _, _ in }, group: { _, _ in true }, members: { _ in 0 }),
+    groupKillLimit: .milliseconds(20), sweepLimit: .milliseconds(20), sweepWatch: .zero)
+  let outcomes = SweepOutcomes()
+  let child = try #require(
+    RunningChild(groups: groups, leftRunning: outcomes.leftRunning, finishedOff: outcomes.finishedOff))
+  let sleeper = try spawnChild(["/bin/sleep", "30"], inGroup: 0)
+  defer { killAndReap(sleeper) }
+  child.started(sleeper)
+  child.kill()
+  child.finished()
+  _ = kill(sleeper, SIGKILL)
+  try #require(waitUntilExited(sleeper))
+
+  let reserved = try #require(groups.reserve())
+  groups.release(reserved)
+
+  #expect(outcomes.arrived(within: .seconds(45)))
+  #expect(outcomes.left == [1])
+}
+
+/// A kept group whose leader is no child any longer, as one reaped elsewhere, is forgotten as the next slot is
+/// reserved, its slot freed and its group not signaled, as its group's id may be another's by then. Here a sleeper
+/// the test kills and reaps itself, whose signals are only recorded.
+@Test(.timeLimit(.minutes(1))) func keptGroupWhoseLeaderWasReapedElsewhereIsForgotten() throws {
+  let recorder = SignalRecorder()
+  let groups = ChildGroups(signals: recorder.signals, groupKillLimit: .milliseconds(20), sweepWatch: .zero)
+  let child = try #require(RunningChild(groups: groups))
+  let sleeper = try spawnChild(["/bin/sleep", "30"], inGroup: 0)
+  defer { killAndReap(sleeper) }
+  child.started(sleeper)
+  child.kill()
+  child.finished()
+  killAndReap(sleeper)
+  let sentBefore = recorder.sent.count
+
+  let reserved = try #require(groups.reserve())
+  groups.release(reserved)
+
+  #expect(everySlotIsFree(in: groups))
+  #expect(recorder.sent.count == sentBefore)
+}
+
+/// The sweep of a kept group watches it for its window from when the group is handed over, once its leader is seen
+/// to exit, not from when the group was kept: here the first kill reaches a process and none after it does, by a
+/// clock that moves as the sweep pauses, within a window of 200 ms, the group handed over 300 ms after it was kept.
+/// The sleeper is killed by the test.
+@Test(.timeLimit(.minutes(1))) func keptGroupsSweepWatchesItFromItsHandOver() throws {
+  let clock = SteppedClock(step: .milliseconds(1), backOff: .milliseconds(10))
+  let handedOver = Atomic(false)
+  let reached = Atomic(false)
+  let groups = ChildGroups(
+    signals: ProcessSignals(
+      process: { _, _ in },
+      group: { _, _ in handedOver.load(ordering: .relaxed) && !reached.exchange(true, ordering: .relaxed) },
+      members: { _ in 0 }),
+    timer: clock.timer, groupKillLimit: .milliseconds(20), sweepWatch: .milliseconds(200))
+  let outcomes = SweepOutcomes()
+  let child = try #require(RunningChild(groups: groups, finishedOff: outcomes.finishedOff))
+  let sleeper = try spawnChild(["/bin/sleep", "30"], inGroup: 0)
+  defer { killAndReap(sleeper) }
+  child.started(sleeper)
+  child.kill()
+  child.finished()
+  _ = kill(sleeper, SIGKILL)
+  try #require(waitUntilExited(sleeper))
+  clock.advance(by: .milliseconds(300))
+  let handOver = clock.now
+  handedOver.store(true, ordering: .relaxed)
+
+  let reserved = try #require(groups.reserve())
+  groups.release(reserved)
+
+  try #require(outcomes.arrived(within: .seconds(45)))
+  #expect(outcomes.finished == 1)
+  #expect(clock.now >= handOver + .milliseconds(200))
+}
+
+/// The sweep takes only the groups handed to it: a kept group, whose leader still runs, stays kept while another
+/// group is swept. The sweep's limit is zero, so that a kept group the sweep took would end in the same round as the
+/// one handed over, before its leader is reaped. The signals are only recorded.
+@Test(.timeLimit(.minutes(1))) func sweepLeavesAKeptGroupAlone() throws {
+  let groups = ChildGroups(
+    signals: SignalRecorder().signals, groupKillLimit: .milliseconds(20), sweepLimit: .zero,
+    sweepWatch: .zero)
+  let told = KillCount()
+  let notReaped: @Sendable () -> Void = { told.count.add(1, ordering: .relaxed) }
+  let kept = try #require(RunningChild(groups: groups, notReaped: notReaped))
+  let sleeper = try spawnChild(["/bin/sleep", "30"], inGroup: 0)
+  defer { killAndReap(sleeper) }
+  kept.started(sleeper)
+  kept.kill()
+  kept.finished()
+  let outcomes = SweepOutcomes()
+  let swept = try #require(RunningChild(groups: groups, finishedOff: outcomes.finishedOff))
+  let leader = try spawnInThisGroup(["/usr/bin/true"])
+  defer { killAndReap(leader) }
+  swept.started(leader)
+  try #require(waitUntilExited(leader))
+  swept.kill()
+  swept.exited()
+  swept.finished()
+  defer { waitUntilReaped(leader) }
+  try #require(waitUntilReaped(leader))
+
+  let reserved = groups.reserve(notReaped: notReaped)
+  if let reserved { groups.release(reserved) }
+
+  #expect(told.count.load(ordering: .relaxed) == 0)
+  #expect(outcomes.left.isEmpty)
+  #expect(!everySlotIsFree(in: groups))
+}
+
+/// A kept group whose ending came before its run was over is not reaped as the run ends, nor told of, as its leader
+/// may still run. The signals are only recorded.
+@Test(.timeLimit(.minutes(1))) func childKilledWhoseGroupTheEndingKilledIsNotReapedAsItsRunEnds() throws {
+  let groups = ChildGroups(
+    signals: SignalRecorder().signals, groupKillLimit: .milliseconds(20), endingKillLimit: .milliseconds(20))
+  let told = KillCount()
+  let notReaped: @Sendable () -> Void = { told.count.add(1, ordering: .relaxed) }
+  let child = try #require(RunningChild(groups: groups, notReaped: notReaped))
+  let sleeper = try spawnChild(["/bin/sleep", "30"], inGroup: 0)
+  defer { killAndReap(sleeper) }
+  child.started(sleeper)
+  child.kill()
+
+  groups.killAll()
+  child.finished()
+
+  #expect(told.count.load(ordering: .relaxed) == 0)
+  #expect(kill(sleeper, 0) == 0 && !isUnreaped(sleeper))
+}
+
+/// Kept groups can take every slot, and then no run is started; the client's ending kills them all at once, looking
+/// once at each leader rather than waiting for it, as each may still run. The signals are only recorded.
+@Test(.timeLimit(.minutes(1))) func keptGroupsTakeEverySlotAndTheEndingTakesThemAtOnce() throws {
+  let groups = ChildGroups(
+    signals: ProcessSignals(process: { _, _ in }, group: { _, _ in false }, members: { _ in 0 }),
+    groupKillLimit: .milliseconds(1), endingKillLimit: .milliseconds(20))
+  var sleepers: [pid_t] = []
+  defer { sleepers.forEach(killAndReap) }
+  for _ in 0..<ChildGroups.capacity {
+    let child = try #require(RunningChild(groups: groups))
+    let sleeper = try spawnChild(["/bin/sleep", "30"], inGroup: 0)
+    sleepers.append(sleeper)
+    child.started(sleeper)
+    child.kill()
+    child.finished()
+  }
+
+  let refused = RunningChild(groups: groups) == nil
+  let began = ContinuousClock.now
+  groups.killAll()
+  let took = ContinuousClock.now - began
+
+  #expect(refused)
+  // One reap left at its limit for each, as for a parked leader, would take 64 times 50 ms.
+  #expect(took < .seconds(2))
+}
+
+/// A parked group whose leader is left unreaped is told of once: the 50 ms of its reap's limit are spent once, and
+/// later reserves try its reap once, telling nothing, until it is reaped and the slot let go. Here a sleeper the run
+/// was told had exited on its own, though it had not, alone in its group, which the test then kills.
+@Test(.timeLimit(.minutes(1))) func parkedGroupLeftUnreapedIsToldOfOnce() throws {
+  let groups = ChildGroups(signals: SignalRecorder().signals, endingKillLimit: .milliseconds(20))
+  let child = try #require(RunningChild(groups: groups))
+  let sleeper = try spawnChild(["/bin/sleep", "30"], inGroup: 0)
+  defer { killAndReap(sleeper) }
+  child.started(sleeper)
+  child.exited()
+  child.finished()
+  let told = KillCount()
+  let notReaped: @Sendable () -> Void = { told.count.add(1, ordering: .relaxed) }
+
+  for _ in 1...3 {
+    let reserved = groups.reserve(notReaped: notReaped)
+    if let reserved { groups.release(reserved) }
+  }
+  let toldBeforeTheExit = told.count.load(ordering: .relaxed)
+  _ = kill(sleeper, SIGKILL)
+  try #require(waitUntilExited(sleeper))
+  let reserved = try #require(groups.reserve(notReaped: notReaped))
+  groups.release(reserved)
+
+  #expect(toldBeforeTheExit == 1)
+  #expect(told.count.load(ordering: .relaxed) == 1)
+  #expect(!isUnreaped(sleeper))
+  #expect(everySlotIsFree(in: groups))
+}
+
 /// A group the ending has killed already is not parked, so that its leader is reaped by the run; nor is a slot that
 /// holds no group.
 @Test(.timeLimit(.minutes(1))) func onlyAHeldGroupIsParked() throws {
@@ -2425,7 +2782,7 @@ private func spawnInThisGroup(_ arguments: [String]) throws -> pid_t {
 
 /// Starts `arguments` as a child of this process in process group `group`, a group of its own when 0, or in this
 /// process's when nil, with nothing open but `/dev/null` and no signal blocked.
-private func spawnChild(_ arguments: [String], inGroup group: pid_t?) throws -> pid_t {
+func spawnChild(_ arguments: [String], inGroup group: pid_t?) throws -> pid_t {
   var actions: posix_spawn_file_actions_t?
   try #require(posix_spawn_file_actions_init(&actions) == 0)
   defer { posix_spawn_file_actions_destroy(&actions) }
@@ -2453,7 +2810,7 @@ private func spawnChild(_ arguments: [String], inGroup group: pid_t?) throws -> 
 }
 
 /// Kills and reaps a child of this process's that the test has not reaped.
-private func killAndReap(_ pid: pid_t) {
+func killAndReap(_ pid: pid_t) {
   var status: Int32 = 0
   guard waitpid(pid, &status, WNOHANG) == 0 else { return }
   _ = kill(pid, SIGKILL)
@@ -2504,8 +2861,8 @@ private final class StopWatcher: Sendable {
   }
 }
 
-/// The signals a kill sends, in order, sent on to the system only when `forwarding`. One `holdingTheFirst` holds
-/// the first signal until `releaseTheFirst`, as a signal under way.
+/// The signals a kill sends, in order, sent on to the system only when `forwarding`, or once `startForwarding` has
+/// been called. One `holdingTheFirst` holds the first signal until `releaseTheFirst`, as a signal under way.
 private final class SignalRecorder: Sendable {
   enum Sent: Equatable {
     case process(pid_t, Int32)
@@ -2519,16 +2876,19 @@ private final class SignalRecorder: Sendable {
   }
 
   private let record = Mutex<[Sent]>([])
-  private let forwarding: Bool
+  private let forwarding: Atomic<Bool>
   private let holding: Bool
   private let first = Atomic(true)
   private let arrived = DispatchSemaphore(value: 0)
   private let released = DispatchSemaphore(value: 0)
 
   init(forwarding: Bool = false, holdingTheFirst: Bool = false) {
-    self.forwarding = forwarding
+    self.forwarding = Atomic(forwarding)
     holding = holdingTheFirst
   }
+
+  /// Sends every signal from now on to the system.
+  func startForwarding() { forwarding.store(true, ordering: .sequentiallyConsistent) }
 
   var signals: ProcessSignals {
     ProcessSignals(
@@ -2551,7 +2911,7 @@ private final class SignalRecorder: Sendable {
       arrived.signal()
       released.wait()
     }
-    guard forwarding else { return false }
+    guard forwarding.load(ordering: .sequentiallyConsistent) else { return false }
     return switch signal {
     case .process(let pid, let number): kill(pid, number) == 0
     case .group(let group, let number): killpg(group, number) == 0

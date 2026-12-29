@@ -28,6 +28,7 @@ final class AntSource: CredentialSource {
   private let notStartedLogged = Atomic(false)
   private let leftRunningLogged = Atomic(false)
   private let notReapedLogged = Atomic(false)
+  private let notExitedLogged = Atomic(false)
   /// Told of every event it warns of, though each is logged only the first time.
   private let counted: @Sendable (AntEventLabel) -> Void
 
@@ -54,7 +55,8 @@ final class AntSource: CredentialSource {
       ran = try await ChildProcess.run(
         ant, Self.arguments, environment: variables, timeout: timeout, groups: groups,
         leftRunning: { [self] members in logLeftRunning(members) },
-        finishedOff: { [counted] in counted(.swept) }, notReaped: { [self] in logNotReaped() })
+        finishedOff: { [counted] in counted(.swept) }, notReaped: { [self] in logNotReaped() },
+        notExited: { [self] in logNotExited() })
     } catch {
       guard error != .canceled else { throw CancellationError() }
       // Every slot held, as by what earlier runs left still running, or no process to be had.
@@ -98,6 +100,16 @@ final class AntSource: CredentialSource {
   private func logNotReaped() {
     guard !notReapedLogged.exchange(true, ordering: .relaxed) else { return }
     logger.warning("tui_ant_not_reaped")
+  }
+
+  /// Counts that a killed `ant` had still not exited when the client stopped waiting for it, and logs it, once: its
+  /// group stays held, for the client's quit to kill. Names nothing of it.
+  private func logNotExited() {
+    counted(.notExited)
+    guard !notExitedLogged.exchange(true, ordering: .relaxed) else { return }
+    logger.warning(
+      "tui_ant_not_exited",
+      metadata: ["wait_milliseconds": "\(Int(groups.exitWaitLimit / .milliseconds(1)))"])
   }
 
   func invalidate(for provider: String) async {
