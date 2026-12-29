@@ -83,7 +83,36 @@ public struct ClockMarkStore: Sendable {
         CREATE TRIGGER clock_events_no_replace BEFORE INSERT ON clock_events
         WHEN EXISTS (SELECT 1 FROM clock_events WHERE sequence = NEW.sequence)
         BEGIN SELECT RAISE(ABORT, 'clock_events is append-only'); END;
-        """)
+        """),
+    // A spell of flaps between `unconfirmed` and one other state, each caused by a reading that ran out of tries, is
+    // two rows: its first change, and its latest, which each later flap of the spell updates, counting the spell's
+    // flaps into `unconfirmed` (docs/spec/time.md, "The event log").
+    Migration(
+      component: "clock", version: 2,
+      sql: """
+        ALTER TABLE clock_events ADD COLUMN exhausted_readings INTEGER
+          CHECK (exhausted_readings IS NULL OR (event = 'state_changed' AND exhausted_readings > 0));
+
+        DROP TRIGGER clock_events_no_update;
+
+        -- Only the latest row, the latest of a spell whose first change is the row before it, and only as a later flap
+        -- of that spell: between `unconfirmed` and the state the spell began from, no earlier, its mark and count no
+        -- lower. Never its sequence, so an `UPDATE OR REPLACE` cannot take another row's.
+        CREATE TRIGGER clock_events_no_update BEFORE UPDATE ON clock_events
+        WHEN NEW.sequence IS NOT OLD.sequence OR NOT coalesce((
+          OLD.sequence = (SELECT max(sequence) FROM clock_events)
+          AND OLD.event = 'state_changed' AND NEW.event = 'state_changed'
+          AND OLD.exhausted_readings IS NOT NULL AND NEW.exhausted_readings >= OLD.exhausted_readings
+          AND NEW.at >= OLD.at AND NEW.high_water >= OLD.high_water
+          AND NEW.from_state IS NOT NEW.to_state AND 'unconfirmed' IN (NEW.from_state, NEW.to_state)
+          AND EXISTS (
+            SELECT 1 FROM clock_events AS first
+            WHERE first.sequence = OLD.sequence - 1 AND first.event = 'state_changed'
+              AND first.exhausted_readings IS NOT NULL AND first.to_state = 'unconfirmed'
+              AND NEW.from_state IN (first.from_state, 'unconfirmed')
+              AND NEW.to_state IN (first.from_state, 'unconfirmed'))), 0)
+        BEGIN SELECT RAISE(ABORT, 'clock_events is append-only'); END;
+        """),
   ]
 
   private let database: Database

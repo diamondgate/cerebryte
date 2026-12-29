@@ -50,13 +50,14 @@ import Testing
   #expect(
     checksums == [
       "clock 1 c281e0973945c4c132ad095dc45e23220278443ce19998a150b526ae2e263757",
+      "clock 2 c8bf04b928adbbf2eeb4592377da6f987945a2fd55eca14cd4ac27ecea22bee8",
       "worker 1 9b9965ac962821c3dd40a57d70e3adaf6f951428fa70cadd1789b9140ba73e21",
       "worker 2 919828df80386ac68485be6c8cc0ed13be41d0449c7cb25cc4360daf91e5667a",
       "worker 3 7952ef63f6edb345cba5319ea5501a9eed0203c91a036d3fba3815259efd92d9",
     ])
   #expect(
     WorkerDatabase.kind.migrations.map { "\($0.component) \($0.version)" } == [
-      "replay 1", "clock 1", "roster 1", "roster 2", "worker 1", "worker 2", "worker 3",
+      "replay 1", "clock 1", "clock 2", "roster 1", "roster 2", "worker 1", "worker 2", "worker 3",
     ])
 }
 
@@ -64,11 +65,11 @@ import Testing
   let directory = try TemporaryDirectory()
   do {
     let database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start)
-    #expect(try ledgerRows(in: database) == 7)
+    #expect(try ledgerRows(in: database) == 8)
     try database.withConnection { try $0.appendEvent(at: Fleet.start, .admitted, reason: "kept") }
   }
   let reopened = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start + 5)
-  #expect(try ledgerRows(in: reopened) == 7)
+  #expect(try ledgerRows(in: reopened) == 8)
   #expect(try reopened.withConnection { try $0.events() }.map(\.reason) == ["kept"])
   #expect(try Snapshots.list(WorkerDatabase.kind, in: directory.path).isEmpty)
   #expect(WorkerDatabase.applicationID == 0x4342_574B)
@@ -113,12 +114,12 @@ import Testing
   do {
     let database = try StateDatabase.open(beforeWorker, in: directory.path, at: Fleet.start + 2)
     #expect(try tableCount("attempts", in: database) == 0)
-    #expect(try ledgerRows(in: database) == 4)
+    #expect(try ledgerRows(in: database) == 5)
     try database.withConnection { try $0.execute("DROP TABLE worker_events") }
   }
   let database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start + 3)
   #expect(try tableCount("attempts", in: database) == 1)
-  #expect(try ledgerRows(in: database) == 7)
+  #expect(try ledgerRows(in: database) == 8)
 }
 
 @Test(.timeLimit(.minutes(1))) func theEventLogAndThePinnedNodeAreAppendOnly() throws {
@@ -151,7 +152,7 @@ import Testing
       """
       INSERT INTO rosters (version, content_hash, previous_hash, epoch, issued_at, development, object, accepted_at)
       VALUES (1, zeroblob(32), NULL, 1, 0, 1, x'00', 0);
-      INSERT INTO clock_events (at, event, high_water, to_state) VALUES (0, 'started', 0, 'ok')
+      INSERT INTO clock_events (at, event, high_water, to_state) VALUES (0, 'started', 0, 'ok'), (1, 'started', 1, 'ok')
       """)
     for jobID in [sampleJobID, otherJobID] {
       let admitted = try connection.insertAttempt(sampleAttempt(jobID: jobID))

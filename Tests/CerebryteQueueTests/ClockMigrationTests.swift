@@ -37,6 +37,10 @@ let addedByClockMigration = [
   "trigger clock_mark_no_replace", "trigger clock_mark_quarantined_only_by_its_events", "clock 1",
 ]
 
+/// What clock migration 2 adds, as `objects(of:)` lists it: the event log's new column, and a trigger that replaces
+/// one of the same name.
+let addedByClockSpells = ["clock 2"]
+
 private func objects(of database: Database) throws -> [String] {
   try database.withConnection { connection in
     try connection.rows("SELECT type || ' ' || name FROM sqlite_schema ORDER BY type, name") {
@@ -82,7 +86,8 @@ private func releaseBeforeClockDatabase(in directory: String, fleet: Fleet) asyn
     #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).count == 1)
     after = try objects(of: database)
     #expect(before.allSatisfy(after.contains))
-    #expect(after.filter { !before.contains($0) } == addedByClockMigration)
+    #expect(
+      after.filter { !before.contains($0) && !addedByClockSpells.contains($0) } == addedByClockMigration)
     #expect(try highWater(in: database) == Fleet.start)
     let queue = JobQueue(
       database: database, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,

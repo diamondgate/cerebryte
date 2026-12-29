@@ -87,19 +87,21 @@ import Testing
     ])
 }
 
-/// The clock guard's migration is the one shipped with it, applied right after the replay store's, before every
-/// other component's, so the mark it seeds is never a time the same upgrade wrote.
+/// The clock guard's first migration is the one shipped with it, applied right after the replay store's, before
+/// every other component's, so the mark it seeds is never a time the same upgrade wrote; its second follows it.
 @Test(.timeLimit(.minutes(1))) func theCoordinatorClockMigrationIsAsShipped() throws {
   let database = try inMemoryCoordinatorDatabase()
   let checksum = try database.withConnection { connection in
-    try connection.row("SELECT lower(hex(checksum)) FROM schema_migrations WHERE component = 'clock'") {
+    try connection.row(
+      "SELECT lower(hex(checksum)) FROM schema_migrations WHERE component = 'clock' AND version = 1"
+    ) {
       try $0.text(0)
     }
   }
   #expect(checksum == "c281e0973945c4c132ad095dc45e23220278443ce19998a150b526ae2e263757")
   #expect(
     CoordinatorDatabase.kind.migrations.map(\.component).drop { $0 == "replay" }.first == "clock")
-  #expect(CoordinatorDatabase.kind.migrations.filter { $0.component == "clock" }.count == 1)
+  #expect(CoordinatorDatabase.kind.migrations.filter { $0.component == "clock" }.map(\.version) == [1, 2])
 }
 
 @Test(.timeLimit(.minutes(1))) func theNodeAndDevelopmentKeyLogsAreAppendOnly() async throws {
@@ -324,7 +326,7 @@ private func schema(of database: Database) throws -> [String] {
         "trigger node_request_high_water_no_delete", "trigger node_request_high_water_no_replace",
         "trigger rosters_chain", "trigger rosters_no_delete", "trigger rosters_no_replace",
         "trigger rosters_no_update", "trigger scheduling_policy_events_no_replace",
-        "trigger scheduling_tunings_no_replace", "clock 1", "queue 4",
+        "trigger scheduling_tunings_no_replace", "clock 1", "clock 2", "queue 4",
         "queue 5", "queue 6", "queue 7", "queue 8", "queue 9", "queue 10", "queue 11", "queue 12",
         "request_floor 1",
         "roster 1", "roster 2",

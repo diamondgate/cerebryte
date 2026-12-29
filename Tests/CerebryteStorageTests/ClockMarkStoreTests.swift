@@ -59,7 +59,9 @@ import Testing
   #expect(throws: (any Error).self) {
     try Migrator.apply(ClockMarkStore.migrations, to: connection, at: Fleet.start)
   }
-  #expect(try Migrator.pending(clockNodeKind.migrations, in: connection).map(\.component) == ["clock"])
+  #expect(
+    try Migrator.pending(clockNodeKind.migrations, in: connection).map { "\($0.component) \($0.version)" }
+      == ["clock 1", "clock 2"])
   #expect(
     try connection.row("SELECT count(*) FROM sqlite_schema WHERE name = 'clock_mark'") { try $0.integer(0) }
       == 0)
@@ -95,6 +97,7 @@ import Testing
   let directory = try TemporaryDirectory()
   let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
   node.pass(1)
+  node.step(-1)
   _ = try node.clockGuard.flush()
   try node.database.withConnection { connection throws in
     #expect(try appendOnlyTables(in: connection) == ["clock_events", "clock_mark"])
