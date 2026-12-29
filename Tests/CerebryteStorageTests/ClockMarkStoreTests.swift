@@ -92,12 +92,13 @@ import Testing
   #expect(try node.events() == ["started ok"])
 }
 
-/// Both clock tables refuse a replace on every key, read from the schema and tried on stored rows.
+/// Every clock table refuses a replace on every key, read from the schema and tried on stored rows: a spell is open,
+/// so its table holds a row to try.
 @Test(.timeLimit(.minutes(1))) func everyAppendOnlyClockTableRefusesAReplace() throws {
   let directory = try TemporaryDirectory()
   let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
   node.pass(1)
-  node.step(-1)
+  node.exhaustedReading()
   _ = try node.clockGuard.flush()
   try node.database.withConnection { connection throws in
     #expect(try appendOnlyTables(in: connection) == ["clock_events", "clock_mark"])

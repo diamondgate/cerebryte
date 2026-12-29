@@ -85,33 +85,40 @@ public struct ClockMarkStore: Sendable {
         BEGIN SELECT RAISE(ABORT, 'clock_events is append-only'); END;
         """),
     // A spell of flaps between `unconfirmed` and one other state, each caused by a reading that ran out of tries, is
-    // two rows: its first change, and its latest, which each later flap of the spell updates, counting the spell's
-    // flaps into `unconfirmed` (docs/spec/time.md, "Spells").
+    // its first change in the event log and, when it ends, a summary of the rest, counting the spell's flaps into
+    // `unconfirmed`; the spell's open part is the one row of `clock_spell` (docs/spec/time.md, "Spells"). The event
+    // log's own triggers are as clock migration 1 made them.
     Migration(
       component: "clock", version: 2,
       sql: """
         ALTER TABLE clock_events ADD COLUMN exhausted_readings INTEGER
           CHECK (exhausted_readings IS NULL OR (event = 'state_changed' AND exhausted_readings > 0));
 
-        DROP TRIGGER clock_events_no_update;
+        CREATE TABLE clock_spell (
+          slot               INTEGER PRIMARY KEY CHECK (slot = 1),
+          first_sequence     INTEGER NOT NULL,
+          began_from         TEXT    NOT NULL CHECK (began_from IN ('ok', 'holding', 'behind')),
+          at                 INTEGER NOT NULL,
+          high_water         INTEGER NOT NULL,
+          from_state         TEXT    NOT NULL,
+          to_state           TEXT    NOT NULL,
+          seconds            INTEGER,
+          changes            INTEGER NOT NULL CHECK (changes > 0),
+          exhausted_readings INTEGER NOT NULL CHECK (exhausted_readings > 0),
+          CHECK (from_state IS NOT to_state AND from_state IN (began_from, 'unconfirmed')
+            AND to_state IN (began_from, 'unconfirmed'))
+        ) STRICT;
 
-        -- Only the latest row, the latest of a spell whose first change is the row before it, and only as a later flap
-        -- of that spell: between `unconfirmed` and the state the spell began from, no earlier, its mark and count no
-        -- lower. Never its sequence, so an `UPDATE OR REPLACE` cannot take another row's.
-        CREATE TRIGGER clock_events_no_update BEFORE UPDATE ON clock_events
-        WHEN NEW.sequence IS NOT OLD.sequence OR NOT coalesce((
-          OLD.sequence = (SELECT max(sequence) FROM clock_events)
-          AND OLD.event = 'state_changed' AND NEW.event = 'state_changed'
-          AND OLD.exhausted_readings IS NOT NULL AND NEW.exhausted_readings >= OLD.exhausted_readings
-          AND NEW.at >= OLD.at AND NEW.high_water >= OLD.high_water
-          AND NEW.from_state IS NOT NEW.to_state AND 'unconfirmed' IN (NEW.from_state, NEW.to_state)
-          AND EXISTS (
-            SELECT 1 FROM clock_events AS first
-            WHERE first.sequence = OLD.sequence - 1 AND first.event = 'state_changed'
-              AND first.exhausted_readings IS NOT NULL AND first.to_state = 'unconfirmed'
-              AND NEW.from_state IN (first.from_state, 'unconfirmed')
-              AND NEW.to_state IN (first.from_state, 'unconfirmed'))), 0)
-        BEGIN SELECT RAISE(ABORT, 'clock_events is append-only'); END;
+        -- The spell's first row, the state it began from, and its time, mark and counts never go back.
+        CREATE TRIGGER clock_spell_never_lowered BEFORE UPDATE ON clock_spell
+        WHEN NEW.first_sequence IS NOT OLD.first_sequence OR NEW.began_from IS NOT OLD.began_from
+          OR NEW.at < OLD.at OR NEW.high_water < OLD.high_water OR NEW.changes < OLD.changes
+          OR NEW.exhausted_readings < OLD.exhausted_readings
+        BEGIN SELECT RAISE(ABORT, 'the open clock spell never goes back'); END;
+
+        CREATE TRIGGER clock_spell_no_replace BEFORE INSERT ON clock_spell
+        WHEN EXISTS (SELECT 1 FROM clock_spell)
+        BEGIN SELECT RAISE(ABORT, 'the open clock spell never goes back'); END;
         """),
   ]
 
@@ -179,7 +186,7 @@ public struct ClockMarkStore: Sendable {
         guard applied == nil else { throw ResetAlreadyApplied() }
         try Self.raise(to: reset.replacedHighWater, at: reading, in: connection)
         try Self.insert(events, in: connection)
-        try Self.insert(reset.event, object: reset.object, hash: reset.hash, in: connection)
+        try Self.append(reset.event, object: reset.object, hash: reset.hash, in: connection)
         try connection.run(
           "UPDATE clock_mark SET high_water = ?1, quarantined = 1 WHERE slot = 1",
           .integer(reset.event.highWater))
@@ -251,6 +258,10 @@ public struct ClockMarkStore: Sendable {
   /// start cannot take the time since that write as passed.
   static func carry(_ carried: CarriableClock, into connection: Connection, at now: Int64) throws {
     guard try hasClockTables(connection) else { throw StorageError.restoreWouldDropClockMark }
+    // The restored database's own open spell ends at the restore; a snapshot from before clock migration 2 has none.
+    if try hasSpellTable(connection), let spell = try openSpell(in: connection) {
+      try close(spell, in: connection)
+    }
     for reset in carried.resets {
       try connection.run(
         """
@@ -278,6 +289,13 @@ public struct ClockMarkStore: Sendable {
     }
   }
 
+  private static func hasSpellTable(_ connection: Connection) throws -> Bool {
+    try connection.row("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'clock_spell'") { _ in
+      true
+    }
+      ?? false
+  }
+
   private static func hasClockTables(_ connection: Connection) throws -> Bool {
     try connection.row("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'clock_mark'") { _ in true
     }
@@ -285,49 +303,94 @@ public struct ClockMarkStore: Sendable {
   }
 
   private static func insert(_ events: [ClockEvent], in connection: Connection) throws {
-    for event in events {
-      if event.kind == .stateChanged, event.byExhaustedReading, let from = event.from, let to = event.to {
-        try recordFlap(event, from: from, to: to, in: connection)
-      } else {
-        try insert(event, object: nil, hash: nil, in: connection)
-      }
+    for event in events { try append(event, object: nil, hash: nil, in: connection) }
+  }
+
+  /// Appends `event` as the event log keeps a spell of flaps (docs/spec/time.md, "Spells"). A change that continues
+  /// the open spell updates the spell's row instead; any other event closes the spell first, its summary appended
+  /// before the event; and a change into `unconfirmed` that a reading that ran out of tries caused opens a spell.
+  private static func append(_ event: ClockEvent, object: Data?, hash: Data?, in connection: Connection)
+    throws
+  {
+    if let spell = try openSpell(in: connection) {
+      guard !spell.continues(with: event) else { return try extend(with: event, in: connection) }
+      try close(spell, in: connection)
+    }
+    if OpenSpell.begins(with: event), let from = event.from {
+      try open(event, from: from, in: connection)
+    } else {
+      try insert(event, object: object, hash: hash, in: connection)
     }
   }
 
-  /// Records a state change a reading that ran out of tries caused, or that the next reading within the spread limit
-  /// ended (docs/spec/time.md, "Spells"). It is written into the latest row when that row and the one before it carry
-  /// a count, the one before is a change into `unconfirmed` from some state, and the change is between `unconfirmed`
-  /// and that state, from the state the latest row ends in, no earlier and its mark no lower; a change into
-  /// `unconfirmed` adds one to the count. Any other is appended, counting one. The conditions are the trigger's, so
-  /// the update is never refused.
-  private static func recordFlap(
-    _ event: ClockEvent, from: ClockState, to: ClockState, in connection: Connection
-  ) throws {
-    try connection.run(
+  private static func openSpell(in connection: Connection) throws -> OpenSpell? {
+    try connection.row(
       """
-      UPDATE clock_events
-      SET at = ?1, high_water = ?2, from_state = ?3, to_state = ?4, seconds = ?5,
-        exhausted_readings = exhausted_readings + ?6
-      WHERE sequence = (SELECT max(sequence) FROM clock_events) AND event = 'state_changed'
-        AND exhausted_readings IS NOT NULL AND to_state = ?3 AND at <= ?1 AND high_water <= ?2
-        AND EXISTS (
-          SELECT 1 FROM clock_events AS first
-          WHERE first.sequence = clock_events.sequence - 1 AND first.event = 'state_changed'
-            AND first.exhausted_readings IS NOT NULL AND first.to_state = 'unconfirmed'
-            AND clock_events.from_state IN (first.from_state, 'unconfirmed')
-            AND ?3 IN (first.from_state, 'unconfirmed') AND ?4 IN (first.from_state, 'unconfirmed'))
-      """, .integer(event.at), .integer(event.highWater), .text(from.rawValue), .text(to.rawValue),
-      optional(event.seconds, SQLiteValue.integer), .integer(to == .unconfirmed ? 1 : 0))
-    guard connection.changes == 0 else { return }
+      SELECT began_from, at, high_water, from_state, to_state, seconds, changes, exhausted_readings FROM clock_spell
+      WHERE slot = 1
+      """
+    ) { row in
+      OpenSpell(
+        beganFrom: try state(row.text(0)), at: try row.integer(1), highWater: try row.integer(2),
+        from: try state(row.text(3)), to: try state(row.text(4)), seconds: try row.optionalInteger(5),
+        changes: try row.integer(6), exhaustedReadings: try row.integer(7))
+    }
+  }
+
+  private static func state(_ text: String) throws -> ClockState {
+    guard let state = ClockState(rawValue: text) else {
+      throw SQLiteError.misuse("unknown clock state \(text)")
+    }
+    return state
+  }
+
+  /// Appends the spell's first change, counting one reading that ran out of tries, and opens the spell with it.
+  private static func open(_ event: ClockEvent, from: ClockState, in connection: Connection) throws {
     try connection.run(
       """
       INSERT INTO clock_events (at, event, high_water, from_state, to_state, seconds, exhausted_readings)
-      VALUES (?1, 'state_changed', ?2, ?3, ?4, ?5, 1)
-      """, .integer(event.at), .integer(event.highWater), .text(from.rawValue), .text(to.rawValue),
+      VALUES (?1, 'state_changed', ?2, ?3, 'unconfirmed', ?4, 1)
+      """, .integer(event.at), .integer(event.highWater), .text(from.rawValue),
+      optional(event.seconds, SQLiteValue.integer))
+    try connection.run(
+      """
+      INSERT INTO clock_spell (slot, first_sequence, began_from, at, high_water, from_state, to_state, seconds,
+        changes, exhausted_readings)
+      VALUES (1, last_insert_rowid(), ?1, ?2, ?3, ?1, 'unconfirmed', ?4, 1, 1)
+      """, .text(from.rawValue), .integer(event.at), .integer(event.highWater),
       optional(event.seconds, SQLiteValue.integer))
   }
 
-  /// Names no column clock migration 2 added: a restore writes its event with it into a snapshot from before it.
+  /// Takes `event` as the spell's latest change; a change into `unconfirmed` counts one more reading that ran out of
+  /// tries.
+  private static func extend(with event: ClockEvent, in connection: Connection) throws {
+    try connection.run(
+      """
+      UPDATE clock_spell
+      SET at = ?1, high_water = ?2, from_state = ?3, to_state = ?4, seconds = ?5, changes = changes + 1,
+        exhausted_readings = exhausted_readings + ?6
+      WHERE slot = 1
+      """, .integer(event.at), .integer(event.highWater), optional(event.from?.rawValue, SQLiteValue.text),
+      optional(event.to?.rawValue, SQLiteValue.text), optional(event.seconds, SQLiteValue.integer),
+      .integer(event.to == .unconfirmed ? 1 : 0))
+  }
+
+  /// Appends the spell's summary, its latest change with its count, unless its first change is all it holds, and
+  /// clears it: in the caller's transaction, so the count is never lost or written twice.
+  private static func close(_ spell: OpenSpell, in connection: Connection) throws {
+    if spell.changes > 1 {
+      try connection.run(
+        """
+        INSERT INTO clock_events (at, event, high_water, from_state, to_state, seconds, exhausted_readings)
+        VALUES (?1, 'state_changed', ?2, ?3, ?4, ?5, ?6)
+        """, .integer(spell.at), .integer(spell.highWater), .text(spell.from.rawValue),
+        .text(spell.to.rawValue), optional(spell.seconds, SQLiteValue.integer),
+        .integer(spell.exhaustedReadings))
+    }
+    try connection.execute("DELETE FROM clock_spell")
+  }
+
+  /// Names no column clock migration 2 added: a restore writes its events with it into a snapshot from before it.
   private static func insert(
     _ event: ClockEvent, object: Data?, hash: Data?, in connection: Connection
   ) throws {
@@ -349,6 +412,37 @@ public struct ClockMarkStore: Sendable {
 
 /// A reset whose hash is already in the event log.
 struct ResetAlreadyApplied: Error {}
+
+/// The open part of a spell of flaps, as `clock_spell` holds it: the state the spell began from, its latest change,
+/// how many changes it holds, its first included, and how many readings that ran out of tries made it `unconfirmed`.
+struct OpenSpell: Equatable {
+  let beganFrom: ClockState
+  let at: Int64
+  let highWater: Int64
+  let from: ClockState
+  let to: ClockState
+  let seconds: Int64?
+  let changes: Int64
+  let exhaustedReadings: Int64
+
+  /// Whether `event` begins a spell: a change into `unconfirmed`, from a state a spell begins from, that a reading
+  /// that ran out of tries caused.
+  static func begins(with event: ClockEvent) -> Bool {
+    event.kind == .stateChanged && event.byExhaustedReading && event.to == .unconfirmed
+      && event.from.map { [.ok, .holding, .behind].contains($0) } ?? false
+  }
+
+  /// Whether `event` continues the spell: a change a reading that ran out of tries caused, or the next within the
+  /// spread limit ended, from the state the spell is in to the other of its two, no earlier and with a mark no lower.
+  func continues(with event: ClockEvent) -> Bool {
+    guard event.kind == .stateChanged, event.byExhaustedReading, let from = event.from, let to = event.to
+    else {
+      return false
+    }
+    return from == self.to && to != from && [beganFrom, .unconfirmed].contains(to) && event.at >= at
+      && event.highWater >= highWater
+  }
+}
 
 /// What a restore carries of the clock from the database it replaces: its mark, and the columns of each
 /// `reset_applied` event, oldest first.

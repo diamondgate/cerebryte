@@ -37,9 +37,10 @@ let addedByClockMigration = [
   "trigger clock_mark_no_replace", "trigger clock_mark_quarantined_only_by_its_events", "clock 1",
 ]
 
-/// What clock migration 2 adds, as `objects(of:)` lists it: the event log's new column, and a trigger that replaces
-/// one of the same name.
-let addedByClockSpells = ["clock 2"]
+/// What clock migration 2 adds, as `objects(of:)` lists it, besides the event log's new column.
+let addedByClockSpells = [
+  "table clock_spell", "trigger clock_spell_never_lowered", "trigger clock_spell_no_replace", "clock 2",
+]
 
 private func objects(of database: Database) throws -> [String] {
   try database.withConnection { connection in
