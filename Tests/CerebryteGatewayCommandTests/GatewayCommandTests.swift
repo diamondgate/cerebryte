@@ -317,6 +317,8 @@ func aRoutesFileItCannotTakeRefusesTheRun(body: String?, reason: String) async t
 private final class Terminal: Sendable {
   let controller: Int32
   let device: Int32
+  /// Whether `controller` is still open: closed once only, as its number may be another's once it is closed.
+  private let isOpen = Mutex(true)
 
   init() throws {
     var controller: Int32 = -1
@@ -326,8 +328,16 @@ private final class Terminal: Sendable {
   }
 
   deinit {
-    close(controller)
+    hangUp()
     close(device)
+  }
+
+  /// Closes the terminal's end that is typed at, as a terminal that hangs up does.
+  func hangUp() {
+    isOpen.withLock {
+      if $0 { close(controller) }
+      $0 = false
+    }
   }
 
   /// Everything the terminal shows within `seconds`, until `stop` is seen in it.
@@ -565,7 +575,7 @@ func aStoppingKeyEndsTheReadWithNothing(key: UInt8) throws {
   _ = command.prompt()
   command.terminal.type("test-cred")
   usleep(200_000)
-  close(command.terminal.controller)
+  command.terminal.hangUp()
   #expect(command.exit() != nil)
   #expect(command.sealed == nil)
 }

@@ -270,14 +270,15 @@ func aChallengingRefusalIsSentOnce(scheme: String) async throws {
 
 /// An HTTP/1.1 server on the loopback address that answers every request 401, asking for a credential by `scheme`,
 /// and closes the connection, as a server that refuses a request may, and counts the requests that reach it, on as
-/// many connections as come.
+/// many connections as come. Its sockets are closed only by the threads that use them, so no number is closed
+/// while another thread may still use it, and none of them raises `SIGPIPE` in the test process.
 final class CountingServer: Sendable {
   let port: UInt16
-  private let socket: Int32
   private let counted = Counted()
 
   private final class Counted: Sendable {
     let value = Mutex(0)
+    let isStopped = Mutex(false)
   }
 
   init(answering scheme: String) throws {
@@ -298,16 +299,20 @@ final class CountingServer: Sendable {
       close(listening)
       throw POSIXError(.EADDRNOTAVAIL)
     }
-    socket = listening
     port = UInt16(bigEndian: address.sin_port)
     let counted = counted
     let answer = Array(
       ("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: \(scheme)\r\nContent-Type: application/json\r\n"
         + "Content-Length: 16\r\nConnection: close\r\n\r\n{\"type\":\"error\"}").utf8)
     Thread.detachNewThread {
-      while true {
+      defer { close(listening) }
+      while !counted.isStopped.withLock({ $0 }) {
+        var waiting = pollfd(fd: listening, events: Int16(POLLIN), revents: 0)
+        guard poll(&waiting, 1, 20) > 0 else { continue }
         let connection = accept(listening, nil, nil)
-        guard connection >= 0 else { return }
+        guard connection >= 0 else { continue }
+        var on: Int32 = 1
+        _ = setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
         Thread.detachNewThread {
           defer { close(connection) }
           var pending: [UInt8] = []
@@ -339,10 +344,8 @@ final class CountingServer: Sendable {
   /// The requests that reached it so far.
   var requests: Int { counted.value.withLock { $0 } }
 
-  func stop() {
-    shutdown(socket, SHUT_RDWR)
-    close(socket)
-  }
+  /// Takes no more connections; its socket is closed within moments.
+  func stop() { counted.isStopped.withLock { $0 = true } }
 
   private static func headEnd(in bytes: [UInt8]) -> Int? {
     guard bytes.count >= 4 else { return nil }
