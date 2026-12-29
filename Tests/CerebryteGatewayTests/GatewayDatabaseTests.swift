@@ -17,12 +17,14 @@ import Testing
   }
   #expect(
     schema == [
-      "index replay_entries_by_retain_until", "table clock_events", "table clock_mark", "table node",
+      "index replay_entries_by_retain_until", "table clock_events", "table clock_mark", "table clock_spell",
+      "table node",
       "table replay_entries", "table roster_checkpoint", "table rosters", "table schema_migrations",
       "trigger clock_events_no_delete", "trigger clock_events_no_replace", "trigger clock_events_no_update",
       "trigger clock_mark_lowered_only_by_a_reset", "trigger clock_mark_no_delete",
       "trigger clock_mark_no_replace",
-      "trigger clock_mark_quarantined_only_by_its_events", "trigger node_no_delete",
+      "trigger clock_mark_quarantined_only_by_its_events", "trigger clock_spell_never_lowered",
+      "trigger clock_spell_no_replace", "trigger node_no_delete",
       "trigger node_no_replace",
       "trigger node_no_update", "trigger rosters_chain", "trigger rosters_no_delete",
       "trigger rosters_no_replace",
@@ -30,7 +32,7 @@ import Testing
     ])
   #expect(
     GatewayDatabase.kind.migrations.map { "\($0.component) \($0.version)" } == [
-      "replay 1", "clock 1", "roster 1", "roster 2", "gateway 1",
+      "replay 1", "clock 1", "clock 2", "clock 3", "roster 1", "roster 2", "gateway 1",
     ])
   #expect(GatewayDatabase.applicationID == 0x4342_4757)
 }
@@ -94,9 +96,14 @@ private let pinnedGatewayChecksum = "2273974f43f87863d4f0da7a04d281d90ed3e3b50ec
       """
       INSERT INTO rosters (version, content_hash, previous_hash, epoch, issued_at, development, object, accepted_at)
       VALUES (1, zeroblob(32), NULL, 1, 0, 1, x'00', 0);
-      INSERT INTO clock_events (at, event, high_water, to_state) VALUES (0, 'started', 0, 'ok')
+      INSERT INTO clock_events (at, event, high_water, to_state) VALUES (0, 'started', 0, 'ok');
+      INSERT INTO clock_spell (slot, first_sequence, began_from, at, high_water, from_state, to_state, changes,
+        exhausted_readings)
+      VALUES (1, 1, 'ok', 0, 0, 'ok', 'unconfirmed', 1, 1);
       """)
     #expect(try appendOnlyTables(in: connection) == ["clock_events", "clock_mark", "node", "rosters"])
+    #expect(
+      try guardedTables(in: connection) == ["clock_events", "clock_mark", "clock_spell", "node", "rosters"])
     #expect(try checkReplaceGuards(in: connection) == .passed)
   }
 }
