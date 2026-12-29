@@ -3,6 +3,7 @@ import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteStorage
 import Darwin
+import Foundation
 import Logging
 
 /// Why the gateway does not start (docs/operations.md, "Model gateway state"). ``reason`` is the token
@@ -32,6 +33,8 @@ public enum GatewayStartupError: Error, Equatable, Sendable, CustomStringConvert
   case credential(CredentialReadError)
   /// Core dumps could not be turned off, so a dump could hold the credential.
   case coreDumps(errno: Int32)
+  /// `CFNETWORK_DIAGNOSTICS` is set, so CFNetwork could log the credential's header.
+  case networkDiagnostics
 
   public var reason: String {
     switch self {
@@ -51,6 +54,7 @@ public enum GatewayStartupError: Error, Equatable, Sendable, CustomStringConvert
     case .handlers: "unlisted_operation"
     case .credential(let error): error.reason
     case .coreDumps: "core_dumps_on"
+    case .networkDiagnostics: "network_diagnostics_on"
     }
   }
 
@@ -72,6 +76,8 @@ public enum GatewayStartupError: Error, Equatable, Sendable, CustomStringConvert
     case .setting(let error): "\(reason): \(error)"
     case .credential(let error): "\(error)"
     case .coreDumps(let code): "\(reason): setrlimit(RLIMIT_CORE) failed with errno \(code)"
+    case .networkDiagnostics:
+      "\(reason): \(GatewayStartup.networkDiagnostics) is set, and CFNetwork could log the credential: unset it"
     }
   }
 
@@ -90,11 +96,26 @@ public enum GatewayStartupError: Error, Equatable, Sendable, CustomStringConvert
 /// must be a development fleet's, before anything else is opened; the database and the clock guard on it; then, once
 /// enrolled, the pinned identity, the roster chain re-verified from version 1, which must have been accepted under the
 /// development key, and the gateway's standing in it, which must be serving.
-enum GatewayStartup {
-  /// Turns core dumps off for the process, so no dump of it holds the credential: its soft and hard limits both 0.
-  static func disableCoreDumps() throws(GatewayStartupError) {
+package enum GatewayStartup {
+  /// What a start does before it reads the credential: core dumps off, and no CFNetwork diagnostics, which can log
+  /// the headers a request carries, the credential's among them.
+  static func harden(environment: [String: String] = ProcessInfo.processInfo.environment)
+    throws(GatewayStartupError)
+  {
+    try disableCoreDumps()
+    guard environment[networkDiagnostics] == nil else { throw .networkDiagnostics }
+  }
+
+  /// The variable that turns CFNetwork's diagnostic logging on.
+  static let networkDiagnostics = "CFNETWORK_DIAGNOSTICS"
+
+  /// Turns core dumps off for the process, so no dump of it holds the credential: its soft and hard limits both 0,
+  /// set through `setting`, `setrlimit` but in tests.
+  package static func disableCoreDumps(
+    setting: (Int32, UnsafePointer<rlimit>) -> Int32 = { setrlimit($0, $1) }
+  ) throws(GatewayStartupError) {
     var none = rlimit(rlim_cur: 0, rlim_max: 0)
-    guard setrlimit(RLIMIT_CORE, &none) == 0 else { throw .coreDumps(errno: errno) }
+    guard setting(RLIMIT_CORE, &none) == 0 else { throw .coreDumps(errno: errno) }
   }
 
   /// The trust file, when there is one, refused unless a development fleet's.

@@ -594,7 +594,8 @@ A start refuses to run, logging `gateway_start_refused` with its `reason`, one o
 | `unlisted_operation` | An operation was registered that the gateway's table does not list: a defect of the build |
 | `credential_missing` | The gateway is enrolled, but holds no credential: set one with `cerebryte-gateway credential set`; the first start makes the key it is sealed to |
 | `credential_unreadable` | The credential's files cannot be read, are not owner-only files of the gateway's user, or do not open with the gateway's Secure Enclave key, damaged, altered or sealed to another key: set it again |
-| `core_dumps_on` | The gateway could not turn core dumps off (`RLIMIT_CORE` 0) as it starts |
+| `core_dumps_on` | The gateway could not turn core dumps off (`RLIMIT_CORE` 0, soft and hard) as it starts, before anything else |
+| `network_diagnostics_on` | `CFNETWORK_DIAGNOSTICS` is set in the gateway's environment, so CFNetwork could log the headers a request carries, the credential's among them: unset it |
 | `reserved_id`, `not_in_roster`, `not_active`, `key_rotated`, `node_model_serve_not_held`, `node_route_held`, `node_jobs_run_held` | The stored roster does not let the gateway serve: its standing ([gateway.md](spec/gateway.md#the-gateway-node)) |
 
 A start refused for its standing judges the roster it stored, and reads no newer one, since the gateway reads the directory only once it serves: a gateway refused `node_model_serve_not_held`, say, is still refused once the roster grants `node.model.serve` again. To bring it back, enroll it again on a new state directory. A gateway stopped while it waits to enroll logs none: its next start resumes the enrollment. Enrollment refuses the same standings, and production trust, as `enrollment_failed` with the token as its `reason` ([Enrollment](#enrollment)). None of these reasons is ever answered to a request.

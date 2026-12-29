@@ -18,12 +18,11 @@ public enum GatewayServer {
   static let clockOffsetRefuseMilliseconds: Int64 = 5_000
 
   /// Runs the gateway in `stateDirectory` against the coordinator at `coordinator` until the task is canceled, with
-  /// core dumps off and the credential sealed in the state directory.
+  /// the credential sealed in the state directory.
   public static func run(
     stateDirectory: String, coordinator: CoordinatorAddress, routes: ModelRoutes, settings: GatewaySettings,
     clocks: NodeClocks, logger: Logger
   ) async throws(GatewayStartupError) {
-    try GatewayStartup.disableCoreDumps()
     try await run(
       stateDirectory: stateDirectory, carrier: APICarrier(address: coordinator, logger: logger),
       serverURL: coordinator.url, routes: routes, settings: settings,
@@ -36,13 +35,19 @@ public enum GatewayServer {
   ///     session with it.
   ///   - credentials: where the credential the gateway sends to the provider comes from, read once the gateway is
   ///     enrolled and its state loaded; a start without one is refused.
+  ///   - hardening: done first, before anything is read: ``GatewayStartup/harden(environment:)`` but in tests.
   ///   - serving: handed the gateway once it serves, as what carries sessions to it.
   static func run(
     stateDirectory: String, carrier: any SessionCarrier & EnrollmentTransport, serverURL: URL,
     routes: ModelRoutes, settings: GatewaySettings, credentials: any CredentialSource, clocks: NodeClocks,
     logger: Logger,
-    sleeper: any Clock<Duration>, serving: (@Sendable (Gateway) -> Void)? = nil
+    sleeper: any Clock<Duration>,
+    hardening: () throws(GatewayStartupError) -> Void = { () throws(GatewayStartupError) in
+      try GatewayStartup.harden()
+    },
+    serving: (@Sendable (Gateway) -> Void)? = nil
   ) async throws(GatewayStartupError) {
+    try hardening()
     do {
       try settings.validate()
     } catch {
