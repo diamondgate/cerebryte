@@ -75,6 +75,7 @@ import Testing
       """
     ) { try $0.text(0) }
   }
+  #expect(!keys.isEmpty)
   #expect(!keys.contains("clock_events"))
 }
 
