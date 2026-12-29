@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Runs chosen tests many times, side by side, under load it makes itself, to bring out failures that only show
-on a busy Mac. It builds the tests once, then runs batches of the test bundle through the toolchain's testing
-helper, as CI's shard job does. While it runs, processes busy-loop on the CPU (the burners).
+on a busy Mac. It runs on macOS only. It builds the tests once, then runs batches of the test bundle through the
+toolchain's testing helper, as CI's shard job does. While it runs, processes busy-loop on the CPU (the burners).
 
 After each batch it lists every process the batch started that is still running. A process is known by its id and
 its start time together: an id alone, or an id with its command line, is reused under load, and a new process with
-the same command line is not one left running. A process is found by its parent while the batch runs, looked at
-every 100 ms, so one that starts and loses its parent between two looks is not seen.
+the same command line is not one left running. A process is found by its parent or its process group while the batch
+runs, looked at every 100 ms, so one that leaves both its parent and every group seen between two looks is missed.
 
 It stops at its time limit. Whether it stops there or finishes, it ends only the processes it started (its
 burners, its test runs and the processes they started), each checked by its start time first, and says what it
@@ -18,7 +18,7 @@ Usage:
   scripts/stress_run.py --filter 'Suite' --swift 'swiftly run swift +6.3.3'
 
 It exits 0 when every run passed and left nothing running, 1 when a test failed, a run left a process running, or
-the time limit came before every run finished, and 2 for a usage error.
+the time limit came before every run finished, and 2 for a usage error or when it is not run on macOS.
 """
 
 import argparse
@@ -79,18 +79,18 @@ def parse_args(argv):
 
 
 def read_table(text):
-    """{pid: (parent pid, start time)} from `ps -A -o pid=,ppid=,lstart=`."""
+    """{pid: (parent pid, process group, start time)} from `ps -A -o pid=,ppid=,pgid=,lstart=`."""
     table = {}
     for line in text.splitlines():
-        parts = line.split(None, 2)
-        if len(parts) == 3:
-            table[int(parts[0])] = (int(parts[1]), parts[2].strip())
+        parts = line.split(None, 3)
+        if len(parts) == 4:
+            table[int(parts[0])] = (int(parts[1]), int(parts[2]), parts[3].strip())
     return table
 
 
 def snapshot():
     output = subprocess.run(
-        ["ps", "-A", "-o", "pid=,ppid=,lstart="],
+        ["ps", "-A", "-o", "pid=,ppid=,pgid=,lstart="],
         capture_output=True,
         text=True,
         check=True,
@@ -100,11 +100,17 @@ def snapshot():
 
 
 def descendants(table, roots):
-    """The (pid, start) of every process in the table below one of the root pids."""
+    """The (pid, start) of every process in the table below one of the root pids, or in the process group of one
+    of them or of a process found: a group keeps its id after its leader's parent changes, so a process that leaves
+    its parent between two looks is still found by its group."""
     found = set()
     parents = set(roots)
     while True:
-        new = {(pid, start) for pid, (ppid, start) in table.items() if ppid in parents} - found
+        new = {
+            (pid, start)
+            for pid, (ppid, pgid, start) in table.items()
+            if (ppid in parents or pgid in parents) and pid not in parents
+        } - found
         if not new:
             return found
         found |= new
@@ -113,7 +119,7 @@ def descendants(table, roots):
 
 def still_running(keys, table):
     """The keys whose process is in the table with the same start time: a reused id does not match."""
-    return {(pid, start) for pid, start in keys if pid in table and table[pid][1] == start}
+    return {(pid, start) for pid, start in keys if pid in table and table[pid][2] == start}
 
 
 def failed_tests(output):
@@ -152,12 +158,12 @@ class Result:
         return 1 if self.failures or self.left_running or self.timed_out else 0
 
 
-def start_child(command, output):
+def start_child(command, output, env=None):
     process = subprocess.Popen(
-        command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True
+        command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True, env=env
     )
     # Our own child: its id is not reused before we reap it, so its start time now is its own.
-    start = snapshot().get(process.pid, (None, None))[1]
+    start = snapshot().get(process.pid, (None, None, None))[2]
     return process, (process.pid, start)
 
 
@@ -173,7 +179,8 @@ def end_children(processes):
 
 
 def run(lane_command, lanes, burners, runs, seconds, work, say, env=None):
-    """Runs `runs` batches of `lanes` copies of lane_command beside `burners` burners, for at most `seconds`."""
+    """Runs `runs` batches of `lanes` copies of lane_command, in the environment `env` (this one's when None),
+    beside `burners` burners, for at most `seconds`."""
     deadline = time.monotonic() + seconds
     result = Result()
     os.makedirs(work, exist_ok=True)
@@ -186,7 +193,7 @@ def run(lane_command, lanes, burners, runs, seconds, work, say, env=None):
             logs = [os.path.join(work, f"run-{batch}-lane-{lane}.log") for lane in range(1, lanes + 1)]
             files = [open(path, "wb") for path in logs]
             try:
-                started = [start_child(lane_command, f) for f in files]
+                started = [start_child(lane_command, f, env) for f in files]
             finally:
                 for f in files:
                     f.close()
@@ -215,7 +222,8 @@ def run(lane_command, lanes, burners, runs, seconds, work, say, env=None):
                     say(f"run {batch}: failed: {name} (log {path})")
             if left:
                 result.left_running += left
-                say(f"run {batch}: {len(left)} process(es) left running: " + ", ".join(f"{p} started {s}" for p, s in left))
+                listed = ", ".join(f"{pid} started {start}" for pid, start in left)
+                say(f"run {batch}: {len(left)} process(es) left running: {listed}")
                 ended = end(left)
                 result.ended += ended
                 if ended:
@@ -240,7 +248,9 @@ def resolve_bundle(swift, scratch):
     env = {
         **os.environ,
         "NO_COLOR": "1",
-        "DYLD_FRAMEWORK_PATH": f"{platform}/Developer/Library/Frameworks:{platform}/Developer/Library/PrivateFrameworks",
+        "DYLD_FRAMEWORK_PATH": (
+            f"{platform}/Developer/Library/Frameworks:{platform}/Developer/Library/PrivateFrameworks"
+        ),
         "DYLD_LIBRARY_PATH": f"{usr}/lib/swift/macosx/testing:{platform}/Developer/usr/lib",
     }
     return helper, bundle, env
@@ -248,6 +258,9 @@ def resolve_bundle(swift, scratch):
 
 def main(argv):
     options = parse_args(argv)
+    if sys.platform != "darwin":
+        print("stress_run: runs on macOS only: it finds the test bundle and its frameworks with xcrun", file=sys.stderr)
+        return 2
     seconds = options.time_limit * 60
     started = time.monotonic()
     swift = shlex.split(options.swift)
@@ -266,8 +279,8 @@ def main(argv):
         if not os.access(path, os.X_OK):
             say(f"there is no {what} at {path}")
             return 1
-    lane = [helper, "--test-bundle-path", bundle, bundle, "--testing-library", "swift-testing", "--filter", options.filter]
-    os.environ.update(env)
+    lane = [helper, "--test-bundle-path", bundle, bundle, "--testing-library", "swift-testing"]
+    lane += ["--filter", options.filter]
     result = run(
         lane_command=lane,
         lanes=options.lanes,
@@ -276,6 +289,7 @@ def main(argv):
         seconds=max(1, seconds - (time.monotonic() - started)),
         work=os.path.join(SCRATCH, "logs"),
         say=say,
+        env=env,
     )
     say(
         f"{result.runs} of {options.runs} runs, {len(result.failures)} failure(s), "
