@@ -282,10 +282,21 @@ public struct RosterStore: Sendable {
   }
 
   /// Adopts a checkpoint of `held`'s head in its own transaction. The stored checkpoint again, byte for byte,
-  /// is a repeat and changes nothing.
+  /// is a repeat and changes nothing, unless it is not the one held: stored by another writer of the database, or by
+  /// a write that committed but reported failure. That one is held once it verifies again against the head, as the
+  /// load at start verifies it, and supersedes the one held.
   public func adoptCheckpoint(_ encoded: Data, onto held: HeldRoster) throws(RosterStoreError) -> HeldRoster {
     // Every reply carries the newest checkpoint, expired or not, until a newer one.
-    if try isStoredCheckpoint(encoded) { return held }
+    if try isStoredCheckpoint(encoded) {
+      guard held.checkpoint?.encoded != encoded else { return held }
+      let stored: VerifiedCheckpoint
+      do {
+        stored = try checkpointVerifier.reverify(encoded, current: held.head)
+      } catch {
+        throw .checkpoint(error)
+      }
+      return stored.supersedes(held.checkpoint) ? HeldRoster(head: held.head, checkpoint: stored) : held
+    }
     let checked: CheckedCheckpoint
     do {
       checked = try checkCheckpoint(encoded, of: held.head)

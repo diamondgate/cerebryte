@@ -79,6 +79,24 @@ import Testing
     ])
 }
 
+/// A gateway whose database stores a checkpoint newer than the one it holds, as another writer would leave it, holds
+/// that checkpoint when a delivery repeats it, and stays fresh.
+@Test(.timeLimit(.minutes(1))) func aCheckpointStoredButNotHeldIsHeldWhenItIsDeliveredAgain() async throws {
+  let scene = try GatewayScene()
+  let gateway = try scene.gateway(on: try scene.enrolled())
+  let held = gateway.roster.held
+  let issuedAt = (held.checkpoint?.issuedAt ?? 0) + 60
+  let newer = try scene.fleet.checkpoint(of: held.head, issuedAt: issuedAt)
+  let store = RosterStore(database: gateway.database, trust: scene.fleet.fleetTrust, clock: scene.clock)
+  #expect(try store.adoptCheckpoint(newer, onto: held).checkpoint?.issuedAt == issuedAt)
+  #expect(gateway.roster.held.checkpoint?.issuedAt != issuedAt)
+
+  #expect(
+    try gateway.roster.receive(
+      DeliveredRosters(rosters: [], rosterVersion: held.head.rosterVersion, checkpoint: newer)))
+  #expect(gateway.roster.held.checkpoint?.issuedAt == issuedAt)
+}
+
 /// The work the gateway's roster freshness is bounded for. The model-request operation must decide what it is for
 /// a model call, which is tracked in #336; until then the listing is bounded as any other work.
 @Test(.timeLimit(.minutes(1))) func theRostersBoundIsForOtherWork() {
