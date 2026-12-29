@@ -53,25 +53,40 @@ import Testing
     checksums == [
       "clock 1 c281e0973945c4c132ad095dc45e23220278443ce19998a150b526ae2e263757",
       "clock 2 4ad6455a82b69239fec50be10dc58900ec398998d19acfee10bdf96d108bbe0f",
+      "clock 3 4be3666259c6c760a50cded8dff87c1269b12acaf40bb6385a4825a74ac0d0a7",
       "worker 1 9b9965ac962821c3dd40a57d70e3adaf6f951428fa70cadd1789b9140ba73e21",
       "worker 2 919828df80386ac68485be6c8cc0ed13be41d0449c7cb25cc4360daf91e5667a",
       "worker 3 7952ef63f6edb345cba5319ea5501a9eed0203c91a036d3fba3815259efd92d9",
     ])
   #expect(
     WorkerDatabase.kind.migrations.map { "\($0.component) \($0.version)" } == [
-      "replay 1", "clock 1", "clock 2", "roster 1", "roster 2", "worker 1", "worker 2", "worker 3",
+      "replay 1", "clock 1", "clock 2", "clock 3", "roster 1", "roster 2", "worker 1", "worker 2", "worker 3",
     ])
+}
+
+/// No table of the worker's database has a foreign key into the clock event log, so clock migration 3 drops the old
+/// log with no row of another table pointing at it.
+@Test(.timeLimit(.minutes(1))) func noWorkerTableHasAForeignKeyIntoTheClockEventLog() throws {
+  let keys = try inMemoryWorkerDatabase().withConnection { connection in
+    try connection.rows(
+      """
+      SELECT key."table" FROM sqlite_schema, pragma_foreign_key_list(sqlite_schema.name) AS key
+      WHERE sqlite_schema.type = 'table'
+      """
+    ) { try $0.text(0) }
+  }
+  #expect(!keys.contains("clock_events"))
 }
 
 @Test(.timeLimit(.minutes(1))) func theWorkerDatabaseIsStampedAndReopeningAppliesNothing() throws {
   let directory = try TemporaryDirectory()
   do {
     let database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start)
-    #expect(try ledgerRows(in: database) == 8)
+    #expect(try ledgerRows(in: database) == 9)
     try database.withConnection { try $0.appendEvent(at: Fleet.start, .admitted, reason: "kept") }
   }
   let reopened = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start + 5)
-  #expect(try ledgerRows(in: reopened) == 8)
+  #expect(try ledgerRows(in: reopened) == 9)
   #expect(try reopened.withConnection { try $0.events() }.map(\.reason) == ["kept"])
   #expect(try Snapshots.list(WorkerDatabase.kind, in: directory.path).isEmpty)
   #expect(WorkerDatabase.applicationID == 0x4342_574B)
@@ -116,12 +131,12 @@ import Testing
   do {
     let database = try StateDatabase.open(beforeWorker, in: directory.path, at: Fleet.start + 2)
     #expect(try tableCount("attempts", in: database) == 0)
-    #expect(try ledgerRows(in: database) == 5)
+    #expect(try ledgerRows(in: database) == 6)
     try database.withConnection { try $0.execute("DROP TABLE worker_events") }
   }
   let database = try StateDatabase.open(WorkerDatabase.kind, in: directory.path, at: Fleet.start + 3)
   #expect(try tableCount("attempts", in: database) == 1)
-  #expect(try ledgerRows(in: database) == 8)
+  #expect(try ledgerRows(in: database) == 9)
 }
 
 @Test(.timeLimit(.minutes(1))) func theEventLogAndThePinnedNodeAreAppendOnly() throws {
