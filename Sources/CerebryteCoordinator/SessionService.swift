@@ -41,7 +41,7 @@ final class SessionService: Sendable {
       identity = try await responder.current()
     } catch {
       store.refused(error.reason, afterSignature: false)
-      // Refused before the table sees it, so counted here: every hello is counted once, under one result.
+      // Refused before the table sees it, so counted here, as the table counts the refusals it makes itself.
       store.metrics.increment(MetricCatalog.handshakesTotal, labels: [LabelValue(HandshakeResult.refused)])
       throw .sessionUnavailable
     }
