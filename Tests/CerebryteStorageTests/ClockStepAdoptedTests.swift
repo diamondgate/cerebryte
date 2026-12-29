@@ -66,6 +66,30 @@ private func adoptionRows(of database: Database) throws -> [String] {
     ])
 }
 
+/// A step adopted while the node is quarantined is recorded alone: the node stays `quarantined`, so the adoption makes
+/// no change of state, and no `state_changed` follows it.
+@Test(.timeLimit(.minutes(1))) func aStepAdoptedDuringAQuarantineIsRecordedWithNoStateChange() throws {
+  let directory = try TemporaryDirectory()
+  let corrected = try CorrectedNode(in: directory)
+  let node = corrected.node
+  try corrected.apply(try corrected.reset())
+  node.step(1000)
+  #expect(node.state == .quarantined)
+  #expect(try node.clockGuard.flush().map(\.kind) == [.steppedForward])
+  node.pass(119)
+  _ = try node.clockGuard.flush()
+  let held = try #require(try node.storedMark()).highWater
+  node.pass(1)
+  #expect(node.state == .quarantined)
+  #expect(try node.clockGuard.flush().map(\.kind) == [.stepAdopted])
+  let adopted = try #require(try node.storedMark()).highWater
+
+  #expect(adopted - held == 1001)
+  #expect(try adoptionRows(of: node.database).last == "step_adopted \(adopted - held) \(adopted)")
+  #expect(
+    try node.events().suffix(3) == ["reset_applied behind quarantined", "stepped_forward", "step_adopted"])
+}
+
 /// An adoption is logged `clock_step_adopted`, info, with how far the mark jumped and the mark, before the change back
 /// to `ok` it makes; it raises nothing, as the step it adopts already did.
 @Test(.timeLimit(.minutes(1))) func anAdoptionIsLoggedBeforeItsChangeAndRaisesNothing() {
