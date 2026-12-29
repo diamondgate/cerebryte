@@ -235,7 +235,10 @@ private final class EndToEnd {
           sleeper: ContinuousClock(),
           alerts: { _ in }, metrics: .forTests(), logger: Self.quiet)
         return true
-      } catch .storage(.alreadyOpenInThisProcess) {
+      } catch {
+        // Matched by a guard, not by a `catch` pattern: Swift 6.2's ownership verifier crashes on the pattern form,
+        // which rethrows the unmatched error from inside its borrow.
+        guard error == .storage(.alreadyOpenInThisProcess) else { throw error }
         return false
       }
     }
@@ -250,7 +253,8 @@ private final class EndToEnd {
         opened = try StateDatabase.open(
           CoordinatorDatabase.kind, in: coordinatorDirectory.path, at: fleet.clock.unixSeconds)
         return true
-      } catch .alreadyOpenInThisProcess {
+      } catch {
+        guard error == .alreadyOpenInThisProcess else { throw error }
         return false
       }
     }
@@ -271,7 +275,8 @@ private final class EndToEnd {
           CoordinatorDatabase.kind, in: coordinatorDirectory.path, snapshot: snapshot,
           at: fleet.clock.unixSeconds, trust: fleet.fleetTrust)
         return true
-      } catch .alreadyOpenInThisProcess {
+      } catch {
+        guard error == .alreadyOpenInThisProcess else { throw error }
         return false
       }
     }
@@ -332,7 +337,8 @@ private final class EndToEnd {
             clocks: .worker(following: fleet.clock), clock: workerClock, logger: workerLog.logger)
         }
         return true
-      } catch .storage(.alreadyOpenInThisProcess) {
+      } catch {
+        guard error == .storage(.alreadyOpenInThisProcess) else { throw error }
         return false
       }
     }
