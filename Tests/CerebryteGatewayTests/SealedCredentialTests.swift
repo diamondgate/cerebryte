@@ -203,7 +203,7 @@ private func keyFile(in directory: TemporaryDirectory, for key: P256.KeyAgreemen
 /// On this Mac's Secure Enclave: the first read makes the key and reads `missing`; a credential set then reads
 /// back, a sealed file altered or sealed to another key is `unreadable`, and a key file replaced by another's is
 /// refused.
-@Test(.tags(.hardware), .enabled(if: hardwareTestsEnabled), .timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(1)), .tags(.hardware), .enabled(if: hardwareTestsEnabled))
 func theSecureEnclaveKeyOpensWhatIsSealedToIt() throws {
   let directory = try TemporaryDirectory()
   let source = SealedCredentialSource(stateDirectory: directory.path)
