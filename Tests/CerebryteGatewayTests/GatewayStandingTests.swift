@@ -165,7 +165,8 @@ private func repositoryFile(_ path: String) -> URL {
 /// any sweep, opens a session that ends at once: the table holds none after it.
 @Test(.timeLimit(.minutes(1))) func aFinishAfterTheServingBindingExpiresHoldsNoSession() async throws {
   let scene = try GatewayScene()
-  let expires = scene.clock.unixSeconds + 30
+  // Within the pending session's own limit, so only the binding ends it.
+  let expires = scene.clock.unixSeconds + 2
   let expiring = try scene.changingGateway(of: scene.roster) { identity in
     identity.bindings = [GatewayScene.binding("model-gateway", expires: expires)]
   }
@@ -174,7 +175,7 @@ private func repositoryFile(_ path: String) -> URL {
   let (clock, metrics) = (scene.clock, gateway.metrics)
   let held = Mutex<[Double?]>([])
   let carrier = SteppingCarrier(
-    InProcessGatewayCarrier(gateway.sessions), afterOpen: { clock.advance(by: 60) },
+    InProcessGatewayCarrier(gateway.sessions), afterOpen: { clock.advance(by: 5) },
     afterExchange: { held.withLock { $0.append(metrics.series(MetricCatalog.sessionsActive)[[:]]) } })
   let phone = try scene.device(
     Fleet.phone, chain: chain, carrier: carrier, clock: ManualClock(scene.clock.unixSeconds))
