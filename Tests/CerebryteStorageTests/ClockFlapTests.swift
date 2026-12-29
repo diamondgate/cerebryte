@@ -208,12 +208,16 @@ private func releaseBeforeClockSpellsDatabase(in directory: TemporaryDirectory) 
   #expect(try !tables(of: back).contains("clock_spell"))
 }
 
-/// After clock migration 2 the event log's triggers are exactly as clock migration 1 made them, and it refuses every
-/// update, replace and delete, as before. `exhausted_readings` is only ever a positive count on a state change.
+/// After clock migration 2 every clock trigger but `clock_spell`'s own is exactly as clock migration 1 made it: the
+/// event log's, and the mark's that read the log. The log refuses every update, replace and delete, as before.
+/// `exhausted_readings` is only ever a positive count on a state change.
 @Test(.timeLimit(.minutes(1))) func theEventLogStaysAppendOnly() throws {
   let triggers = { (connection: Connection) in
     try connection.rows(
-      "SELECT name || ': ' || sql FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = 'clock_events' ORDER BY name"
+      """
+      SELECT name || ': ' || sql FROM sqlite_schema
+      WHERE type = 'trigger' AND name GLOB 'clock_*' AND name NOT GLOB 'clock_spell_*' ORDER BY name
+      """
     ) { try $0.text(0) }
   }
   let first = try Connection.openInMemory()
@@ -221,6 +225,8 @@ private func releaseBeforeClockSpellsDatabase(in directory: TemporaryDirectory) 
   let connection = try Connection.openInMemory()
   try Migrator.apply(ClockMarkStore.migrations, to: connection, at: Fleet.start)
   #expect(try triggers(connection) == triggers(first))
+  #expect(try triggers(first).contains { $0.hasPrefix("clock_mark") })
+  #expect(try triggers(first).contains { $0.hasPrefix("clock_events") })
   #expect(try appendOnlyTables(in: connection) == ["clock_events", "clock_mark"])
 
   try connection.execute(
