@@ -1,4 +1,5 @@
 import CerebryteAPI
+import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteSession
 import CerebryteSessionServer
@@ -40,6 +41,8 @@ final class SessionService: Sendable {
       identity = try await responder.current()
     } catch {
       store.refused(error.reason, afterSignature: false)
+      // Refused before the table sees it, so counted here: every hello is counted once, under one result.
+      store.metrics.increment(MetricCatalog.handshakesTotal, labels: [LabelValue(HandshakeResult.refused)])
       throw .sessionUnavailable
     }
     do {

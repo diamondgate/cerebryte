@@ -144,6 +144,7 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
       #expect(response.headers[.retryAfter] == "5")
     }
   }
+  #expect(coordinator.queue.metrics.series(MetricCatalog.handshakesTotal) == [["result": "refused"]: 1])
 }
 
 @Test(.timeLimit(.minutes(1))) func onceEnrolledTheCoordinatorNamesItselfAsTheResponder() async throws {
@@ -178,6 +179,8 @@ func sessionOperationsAreUnavailableBeforeTheCoordinatorEnrolls() async throws {
   }
   #expect(
     log.lines("session_refused").map { $0["reason"]?.description } == ["key_unusable", "identity_not_active"])
+  // Each hello is counted refused, though the table never saw it.
+  #expect(scene.coordinator.queue.metrics.series(MetricCatalog.handshakesTotal) == [["result": "refused"]: 2])
 }
 
 /// Reads answer inside a session, for its peer: its own jobs only, and only what its grants allow.
