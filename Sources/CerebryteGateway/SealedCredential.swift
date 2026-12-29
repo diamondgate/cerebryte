@@ -19,32 +19,39 @@ enum SealedCredential {
   private static let publicKeyCount = 65
   private static let nonceCount = 12
   private static let tagCount = 16
-  /// The longest `credential.sealed` there is: the longest credential, sealed.
-  static let sizeLimit = tag.count + publicKeyCount + nonceCount + ModelCredential.maximumCount + tagCount
+  /// What is sealed: the value's length as a 2-byte big-endian integer, the value, and zero bytes after it up to the
+  /// longest credential, so every sealed file has the one size, and none tells the length of its value.
+  static let plaintextCount = 2 + ModelCredential.maximumCount
+  /// The size of every `credential.sealed`.
+  static let size = tag.count + publicKeyCount + nonceCount + plaintextCount + tagCount
 
   /// `credential.sealed` for `credential`, sealed to `recipient` under a fresh ephemeral key:
   ///
   /// ```
-  /// tag || ephemeral public key (X9.63, 65 bytes) || AES-GCM nonce (12) || ciphertext || GCM tag (16)
+  /// tag || ephemeral public key (X9.63, 65 bytes) || AES-GCM nonce (12) || ciphertext (4098) || GCM tag (16)
   /// ```
   static func seal(_ credential: ModelCredential, to recipient: P256.KeyAgreement.PublicKey) throws -> Data {
     let ephemeral = P256.KeyAgreement.PrivateKey()
     let key = symmetricKey(try ephemeral.sharedSecretFromKeyAgreement(with: recipient))
     let header = tag + ephemeral.publicKey.x963Representation
     let box = try credential.withValue { value in
-      try AES.GCM.seal(value, using: key, authenticating: header + recipient.x963Representation)
+      var plaintext = [UInt8](repeating: 0, count: plaintextCount)
+      defer { plaintext.withUnsafeMutableBytes { _ = memset_s($0.baseAddress, $0.count, 0, $0.count) } }
+      plaintext[0] = UInt8(value.count >> 8)
+      plaintext[1] = UInt8(value.count & 0xFF)
+      plaintext.replaceSubrange(2..<(2 + value.count), with: value)
+      return try AES.GCM.seal(plaintext, using: key, authenticating: header + recipient.x963Representation)
     }
     guard let combined = box.combined else { throw CryptoKitError.incorrectParameterSize }
     return header + combined
   }
 
-  /// The credential `contents` holds, opened with `key`; nil for a file of another form, one sealed to another key,
-  /// one altered in any byte, or one whose value is not a credential.
+  /// The credential `contents` holds, opened with `key`; nil for a file of another form or size, one sealed to
+  /// another key, one altered in any byte, or one whose length, padding or value is not a credential's.
   static func open(_ contents: Data, with key: some CredentialOpeningKey) -> ModelCredential? {
     let bytes = [UInt8](contents)
     let headerCount = tag.count + publicKeyCount
-    guard bytes.count >= headerCount + nonceCount + 1 + tagCount, bytes.count <= sizeLimit,
-      bytes.starts(with: tag),
+    guard bytes.count == size, bytes.starts(with: tag),
       let ephemeral = try? P256.KeyAgreement.PublicKey(x963Representation: bytes[tag.count..<headerCount]),
       let secret = try? key.sharedSecret(with: ephemeral),
       let box = try? AES.GCM.SealedBox(combined: bytes[headerCount...]),
@@ -53,7 +60,11 @@ enum SealedCredential {
         authenticating: Data(bytes[..<headerCount]) + key.publicKey.x963Representation)
     else { return nil }
     defer { value.resetBytes(in: 0..<value.count) }
-    return ModelCredential(value)
+    guard value.count == plaintextCount else { return nil }
+    let count = Int(value[value.startIndex]) << 8 | Int(value[value.startIndex + 1])
+    let end = value.startIndex + 2 + count
+    guard count <= ModelCredential.maximumCount, value[end...].allSatisfy({ $0 == 0 }) else { return nil }
+    return ModelCredential(value[(value.startIndex + 2)..<end])
   }
 
   /// HKDF-SHA256 over the agreed secret, under the fixed salt and info.
@@ -180,6 +191,8 @@ enum CredentialKeyFile {
 package enum CredentialFileError: Error, Equatable, CustomStringConvertible {
   /// There is no `credential-key` yet: the gateway makes it.
   case noKey
+  /// There is a `credential.sealed`, but not the `credential-key` it was sealed to, so it opens no more.
+  case sealedWithoutKey
   /// `credential-key` cannot be used, for the reason given.
   case keyUnusable(String)
   case storage(StorageError)
@@ -191,6 +204,9 @@ package enum CredentialFileError: Error, Equatable, CustomStringConvertible {
     case .noKey:
       "no_credential_key: start cerebryte-gateway run on this state directory once: it makes its key, then "
         + "stops with credential_missing"
+    case .sealedWithoutKey:
+      "no_credential_key: credential.sealed is there without the key it was sealed to: run cerebryte-gateway "
+        + "credential remove, start cerebryte-gateway run once so it makes a new key, then credential set again"
     case .keyUnusable(let reason): "credential_key_unusable: \(reason)"
     case .storage(let error): "storage: \(error)"
     case .sealing: "sealing_failed: the credential could not be sealed"
@@ -203,17 +219,35 @@ package enum CredentialFiles {
   static func keyPath(in stateDirectory: String) -> String { "\(stateDirectory)/credential-key" }
   static func sealedPath(in stateDirectory: String) -> String { "\(stateDirectory)/credential.sealed" }
 
-  /// Seals `credential` to the state directory's key and puts it in place of any credential there: written beside
-  /// it, then renamed over it, so a reader finds the old file or the new one.
-  package static func write(_ credential: ModelCredential, in stateDirectory: String)
-    throws(CredentialFileError)
+  /// The public half of the state directory's key, which a credential is sealed to, once the directory and the key
+  /// file are checked: read before the value is, so a value is never asked for that could not be sealed.
+  package static func recipient(in stateDirectory: String) throws(CredentialFileError)
+    -> P256.KeyAgreement.PublicKey
   {
     do {
       try OwnerOnlyPath.checkDirectory(stateDirectory)
     } catch {
       throw .storage(error)
     }
-    let recipient = try CredentialKeyFile.publicKey(at: keyPath(in: stateDirectory))
+    do {
+      return try CredentialKeyFile.publicKey(at: keyPath(in: stateDirectory))
+    } catch .noKey {
+      throw isFile(at: sealedPath(in: stateDirectory)) ? .sealedWithoutKey : .noKey
+    }
+  }
+
+  /// Whether anything is at `path`, a link or not.
+  static func isFile(at path: String) -> Bool {
+    var info = stat()
+    return lstat(path, &info) == 0
+  }
+
+  /// Seals `credential` to the state directory's key and puts it in place of any credential there: written beside
+  /// it, then renamed over it, so a reader finds the old file or the new one.
+  package static func write(_ credential: ModelCredential, in stateDirectory: String)
+    throws(CredentialFileError)
+  {
+    let recipient = try recipient(in: stateDirectory)
     let sealed: Data
     do {
       sealed = try SealedCredential.seal(credential, to: recipient)
@@ -227,18 +261,28 @@ package enum CredentialFiles {
     }
   }
 
-  /// Removes the sealed credential and the key that opens it, each only when it is an owner-only file, never a link.
-  /// Either missing is no error.
+  /// Removes the sealed credential and the key that opens it, from an owner-only state directory, each only when it
+  /// is a regular file of this user, whatever its mode, so a file a start refused for its mode can be removed. A
+  /// symbolic link is refused, never followed. Either missing is no error.
   package static func remove(in stateDirectory: String) throws(CredentialFileError) {
+    do {
+      try OwnerOnlyPath.checkDirectory(stateDirectory)
+    } catch {
+      throw .storage(error)
+    }
     for path in [sealedPath(in: stateDirectory), keyPath(in: stateDirectory)] {
-      do {
-        let identity = try OwnerOnlyPath.contentsAndIdentity(of: path, limit: 0).identity
-        try OwnerOnlyPath.remove(path, ifStill: identity)
-      } catch .io(_, errno: ENOENT) {
+      var info = stat()
+      guard lstat(path, &info) == 0 else {
+        guard errno == ENOENT else { throw .storage(.io(path: path, errno: errno)) }
         continue
-      } catch {
-        throw .storage(error)
       }
+      switch info.st_mode & S_IFMT {
+      case S_IFREG: break
+      case S_IFLNK: throw .storage(.symbolicLinkInPath(path: path))
+      default: throw .storage(.notARegularFile(path: path))
+      }
+      guard info.st_uid == geteuid() else { throw .storage(.wrongOwner(path: path)) }
+      guard unlink(path) == 0 || errno == ENOENT else { throw .storage(.io(path: path, errno: errno)) }
     }
   }
 }
@@ -256,7 +300,7 @@ public struct SealedCredentialSource: CredentialSource {
     let sealed: Data?
     do {
       sealed = try OwnerOnlyPath.contents(
-        of: CredentialFiles.sealedPath(in: stateDirectory), limit: SealedCredential.sizeLimit)
+        of: CredentialFiles.sealedPath(in: stateDirectory), limit: SealedCredential.size)
     } catch .io(_, errno: ENOENT) {
       try makeKeyIfNone(at: keyPath)
       throw .missing
@@ -267,6 +311,8 @@ public struct SealedCredentialSource: CredentialSource {
     let key: SecureEnclave.P256.KeyAgreement.PrivateKey
     do {
       key = try CredentialKeyFile.load(at: keyPath)
+    } catch .noKey {
+      throw .unreadable(detail: "\(CredentialFileError.sealedWithoutKey)")
     } catch {
       throw .unreadable(detail: "\(error)")
     }

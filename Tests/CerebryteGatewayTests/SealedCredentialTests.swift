@@ -45,20 +45,23 @@ private func keyFile(in directory: TemporaryDirectory, for key: P256.KeyAgreemen
 }
 
 /// A sealed credential opens with the key it was sealed to, to the value sealed, in the spec's layout, and with no
-/// other key. Each seal is fresh.
+/// other key. Each seal is fresh, and every one has the same size, whatever the value's length.
 @Test(.timeLimit(.minutes(1))) func aSealedCredentialOpensOnlyWithItsKey() throws {
   let key = P256.KeyAgreement.PrivateKey()
   let sealed = try SealedCredential.seal(try credential(), to: key.publicKey)
   #expect(value(of: SealedCredential.open(sealed, with: key)) == fakeCredential)
   #expect(sealed.starts(with: SealedCredential.tag))
-  #expect(sealed.count == SealedCredential.tag.count + 65 + 12 + fakeCredential.utf8.count + 16)
+  #expect(sealed.count == SealedCredential.tag.count + 65 + 12 + 2 + 4096 + 16)
   #expect(sealed.range(of: Data(fakeCredential.utf8)) == nil)
   #expect(SealedCredential.open(sealed, with: P256.KeyAgreement.PrivateKey()) == nil)
   #expect(try SealedCredential.seal(try credential(), to: key.publicKey) != sealed)
   let longest = try credential(String(repeating: "a", count: ModelCredential.maximumCount))
   let sealedLongest = try SealedCredential.seal(longest, to: key.publicKey)
-  #expect(sealedLongest.count == SealedCredential.sizeLimit)
-  #expect(SealedCredential.open(sealedLongest, with: key) != nil)
+  #expect(sealedLongest.count == sealed.count)
+  #expect(value(of: SealedCredential.open(sealedLongest, with: key)) == String(repeating: "a", count: 4096))
+  let shortest = try SealedCredential.seal(try credential("a"), to: key.publicKey)
+  #expect(shortest.count == sealed.count)
+  #expect(value(of: SealedCredential.open(shortest, with: key)) == "a")
 }
 
 /// A change to any byte of a sealed credential, the tag and the ephemeral key included, is refused, as is one cut
@@ -77,10 +80,11 @@ private func keyFile(in directory: TemporaryDirectory, for key: P256.KeyAgreemen
     #expect(SealedCredential.open(sealed.prefix(count), with: key) == nil, "\(count) bytes")
   }
   #expect(SealedCredential.open(sealed + Data([0]), with: key) == nil)
-  #expect(SealedCredential.open(Data(repeating: 0, count: SealedCredential.sizeLimit + 1), with: key) == nil)
+  #expect(SealedCredential.open(Data(repeating: 0, count: SealedCredential.size + 1), with: key) == nil)
 }
 
-/// A sealed value that is not a credential, say one with a newline in it, opens to nothing.
+/// A sealed value that is not a credential, say one with a newline in it, opens to nothing, as does one whose length
+/// is more than a credential's or the padding after it is not zeros, or one not padded to the one size.
 @Test(.timeLimit(.minutes(1))) func aSealedValueThatIsNoCredentialIsRefused() throws {
   let key = P256.KeyAgreement.PrivateKey()
   let ephemeral = P256.KeyAgreement.PrivateKey()
@@ -92,8 +96,21 @@ private func keyFile(in directory: TemporaryDirectory, for key: P256.KeyAgreemen
       value, using: symmetric, authenticating: header + key.publicKey.x963Representation)
     return header + (try #require(box.combined))
   }
-  #expect(value(of: SealedCredential.open(try built(Data(fakeCredential.utf8)), with: key)) == fakeCredential)
-  #expect(SealedCredential.open(try built(Data("test credential\n".utf8)), with: key) == nil)
+  let padded = { (value: Data, count: Int) -> Data in
+    var plaintext = Data([UInt8(count >> 8), UInt8(count & 0xFF)]) + value
+    plaintext.append(Data(repeating: 0, count: 4098 - plaintext.count))
+    return plaintext
+  }
+  let fake = Data(fakeCredential.utf8)
+  #expect(value(of: SealedCredential.open(try built(padded(fake, fake.count)), with: key)) == fakeCredential)
+  #expect(SealedCredential.open(try built(padded(Data("test credential\n".utf8), 16)), with: key) == nil)
+  #expect(SealedCredential.open(try built(padded(fake, 0)), with: key) == nil)
+  #expect(SealedCredential.open(try built(padded(fake, 4097)), with: key) == nil)
+  #expect(SealedCredential.open(try built(padded(fake, fake.count - 1)), with: key) == nil)
+  var nonzero = padded(fake, fake.count)
+  nonzero[4097] = 1
+  #expect(SealedCredential.open(try built(nonzero), with: key) == nil)
+  #expect(SealedCredential.open(try built(fake), with: key) == nil)
 }
 
 /// The key file gives its public key back when its tag, length and digest are right, and refuses it otherwise,
@@ -166,6 +183,17 @@ private func keyFile(in directory: TemporaryDirectory, for key: P256.KeyAgreemen
 
 /// Removing the credential removes both files, and is no error when they are gone; a link is never followed.
 @Test(.timeLimit(.minutes(1))) func removingTheCredentialRemovesBothFiles() throws {
+  // A file a start refused for its mode is removed all the same.
+  let loose = try TemporaryDirectory()
+  try keyFile(in: loose, for: P256.KeyAgreement.PrivateKey())
+  try CredentialFiles.write(try credential(), in: loose.path)
+  #expect(chmod(CredentialFiles.keyPath(in: loose.path), 0o644) == 0)
+  #expect(chmod(CredentialFiles.sealedPath(in: loose.path), 0o666) == 0)
+  try CredentialFiles.remove(in: loose.path)
+  #expect(try contents(ofDirectory: loose.path).isEmpty)
+  #expect(mkdir(CredentialFiles.keyPath(in: loose.path), 0o700) == 0)
+  #expect(throws: CredentialFileError.self) { try CredentialFiles.remove(in: loose.path) }
+
   let directory = try TemporaryDirectory()
   try keyFile(in: directory, for: P256.KeyAgreement.PrivateKey())
   try CredentialFiles.write(try credential(), in: directory.path)
@@ -182,6 +210,24 @@ private func keyFile(in directory: TemporaryDirectory, for key: P256.KeyAgreemen
 
 /// With a key and no sealed credential, the source reads `missing`; a sealed credential beside a damaged key, or
 /// none, is `unreadable`, and neither reaches the Secure Enclave.
+/// A sealed credential whose key is gone says what to do: remove it, start once, and set it again.
+@Test(.timeLimit(.minutes(1))) func aSealedCredentialWithoutItsKeySaysHowToRecover() throws {
+  let directory = try TemporaryDirectory()
+  try keyFile(in: directory, for: P256.KeyAgreement.PrivateKey())
+  try CredentialFiles.write(try credential(), in: directory.path)
+  #expect(unlink(CredentialFiles.keyPath(in: directory.path)) == 0)
+  #expect(throws: CredentialFileError.sealedWithoutKey) {
+    try CredentialFiles.write(try credential(), in: directory.path)
+  }
+  #expect(throws: CredentialReadError.unreadable(detail: "\(CredentialFileError.sealedWithoutKey)")) {
+    try SealedCredentialSource(stateDirectory: directory.path).read()
+  }
+  let said = "\(CredentialFileError.sealedWithoutKey)"
+  for step in ["credential remove", "cerebryte-gateway run", "credential set"] {
+    #expect(said.contains(step))
+  }
+}
+
 @Test(.timeLimit(.minutes(1))) func theSourceTellsMissingFromUnreadable() throws {
   let directory = try TemporaryDirectory()
   let source = SealedCredentialSource(stateDirectory: directory.path)
