@@ -122,6 +122,44 @@ The gateway runs the backwards-clock guard on its own state database, as the coo
 
 The gateway answers its sessions as the responder of the model service, so the audience of each hello it accepts and of each finish is its own roster id ([session.md](session.md#routed-sessions)): a hello for the coordinator's audience, or for another node's, is `wrong_audience`. It applies the coordinator's session and rate-limit settings again, by the same names and in the same ranges ([operations.md](../operations.md#gateway-settings)): the pending, idle and age limits, `sessions_per_identity`, the total and pending limits, each identity's handshake and request budgets, and the cap on checks of hellos. A hello through a relay is refused `relay_not_allowed` unless its signer's roster entry is marked `client`, as the coordinator refuses one. Its sessions are held in memory only, so a restart ends them all, and every session ends as it stops (`shutdown`).
 
+## Routes
+
+The gateway reads its routes from a file it is given, once, at start: strict I-JSON `{"routes": [...]}`, from 1 to 64 routes (`too_many_routes` past them), with no member the format does not define, so a later field is added on purpose, never ignored. Each route is an object of these members:
+
+| Member | Type | Rule |
+|---|---|---|
+| `name` | string | The name a `model_routes` grant names: a token without `*`, listed once in the file |
+| `dialect` | string | The provider request format the route takes: `anthropic-messages` |
+| `model` | string | The provider's model id, a token: a request's `model` must be exactly this |
+| `max_tokens` | integer | The most output tokens a request may ask for: 1 to 128000 |
+| `prices` | object | What the model's tokens cost: `input`, `output`, `cache_write` and `cache_read`, each an integer of millionths of a USD per million tokens, from 0 to 10^9 (1,000 USD per million tokens). Every one is required, so no route runs unpriced |
+| `versions` | array of strings | The `anthropic-version` values a request may name: tokens, at least one |
+| `betas` | array of strings | The `anthropic-beta` values a request may name: tokens without a comma, since one header carries them all; may be empty |
+| `fallbacks` | boolean | Optional, false when absent: whether a request may ask the provider to answer with another model when the route's model declines (`"fallbacks": "default"` in the request) |
+| `fallback_prices` | object | Required with `fallbacks`, and refused without it: an object from each other model id that may answer, a token other than `model`, to its prices, in the shape of `prices`. At least one |
+
+A route without `fallbacks` lists no beta that starts `server-side-fallback-`, the provider's betas for answering with another model, so no request on it carries one. The gateway cannot know which models the provider may answer with: the file is the operator's statement that `fallback_prices` names every one.
+
+The price bound keeps any reservation the gateway computes from a route within the range of `max_cost`: a 4 MiB request read as two million tokens, at 10^9 per million, is far below 2^53 millionths of a USD.
+
+A file that breaks a rule stops the start, logged with the rule ([operations.md](../operations.md#model-gateway-state)): `invalid_name`, `duplicate_name`, `unknown_dialect`, `invalid_model`, `max_tokens_out_of_range`, `price_out_of_range`, `no_versions`, `invalid_version`, `invalid_beta`, `fallback_prices_missing`, `fallback_prices_without_fallbacks`, `invalid_fallback_model`, `fallback_beta_without_fallbacks`, or the strict I-JSON reason of a file that is not of the format (`unknown_field` for a member it does not define, `malformed_body` for a member missing or of another type). The file holds no credential and no destination.
+
+```json
+{"routes": [{
+  "name": "claude-large",
+  "dialect": "anthropic-messages",
+  "model": "<provider model id>",
+  "max_tokens": 32000,
+  "prices": {"input": 5000000, "output": 25000000, "cache_write": 6250000, "cache_read": 500000},
+  "versions": ["2023-06-01"],
+  "betas": ["server-side-fallback-2026-07-01"],
+  "fallbacks": true,
+  "fallback_prices": {
+    "<another provider model id>": {"input": 3000000, "output": 15000000, "cache_write": 3750000, "cache_read": 300000}
+  }
+}]}
+```
+
 ## Operations
 
 The gateway's operations are described by `Sources/CerebryteGatewayAPI/openapi.yaml`, a document of its own, since they travel only inside a routed session with a gateway and are never asked of the coordinator ([permissions.md](../permissions.md#model-gateway-operations)). Every operation is a request inside a session, from any origin, checked by the gateway for the session's peer under the roster it holds. Responses may gain members in a later release: a client ignores members it does not know.
@@ -132,7 +170,7 @@ The gateway's operations are described by `Sources/CerebryteGatewayAPI/openapi.y
 
 The gateway first asks whether the peer holds a live `model.invoke` grant whose condition a session meets, whatever its scope (`GrantEvaluator.holds`, with no route and no evidence): when it does not, the listing is 403 with the evaluator's reason, `permission_not_granted` for a peer with no binding to it, `binding_expired` for one whose bindings to it have all expired, and `presence_required` for one whose only grant of it carries `condition: device`, since a session carries no presence. When it does, each route is evaluated with its name as the request's `model_routes` attribute ([grants.md](grants.md#steps)), and the answer is 200 with the routes allowed: an exact entry, a `prefix*` entry, or a grant with no `model_routes`, which covers every route. A peer that covers none of them is answered 200 with an empty list. Past the roster's bound it is 503 `roster_stale`. Each decision that settles the answer is counted in `authz_decisions_total`, with `verifier` `gateway`: the refusal, or each route's.
 
-The routes come from the routes file the gateway is given, strict I-JSON `{"routes": [{"name", "dialect"}]}`: from 1 to 64 routes (`too_many_routes` past them); each name a token without `*`, listed once; each dialect `anthropic-messages`; and no member the format does not define, so a later field is added on purpose, never ignored. A file that breaks a rule stops the start. Prices and a suggested `max_cost` are not listed yet.
+The routes come from the routes file the gateway is given ([Routes](#routes)). The listing names each route and its dialect only: its model, prices and a suggested `max_cost` are not listed yet.
 
 ### Refusals
 

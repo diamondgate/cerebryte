@@ -216,8 +216,8 @@ struct Run: AsyncParsableCommand {
 
   @Option(
     help: """
-      The routes file: strict JSON {"routes": [{"name", "dialect"}]}, read once at start (docs/spec/gateway.md, \
-      "Operations"). An absolute path.
+      The routes file: strict JSON {"routes": [...]}, each route with its name, dialect, model, max_tokens, \
+      prices, versions and betas, read once at start (docs/spec/gateway.md, "Routes"). An absolute path.
       """)
   var routesFile: String
 
@@ -384,7 +384,7 @@ struct Run: AsyncParsableCommand {
 struct RoutesFileRefused: Error, Equatable, CustomStringConvertible {
   let reason: String
 
-  var description: String { "--routes-file is refused: \(reason); see docs/spec/gateway.md, \"Operations\"" }
+  var description: String { "--routes-file is refused: \(reason); see docs/spec/gateway.md, \"Routes\"" }
 }
 
 /// The clock guard's settings (docs/spec/time.md), each refused outside its range.

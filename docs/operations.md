@@ -572,13 +572,13 @@ A model gateway ([gateway.md](spec/gateway.md)) is built as a library, `Cerebryt
 - `fleet-trust.json`: the fleet's trust file, written by enrollment. A start refuses one that is not a development fleet's before it opens anything else (`production_trust`).
 - While it enrolls: the enrollment files a worker keeps.
 
-The gateway is also given a routes file, which it reads at start and does not change: strict I-JSON `{"routes": [{"name", "dialect"}]}` ([gateway.md](spec/gateway.md#operations)). It holds route names only, never a credential.
+The gateway is also given a routes file, which it reads at start and does not change: strict I-JSON `{"routes": [...]}`, each route with its name, dialect, provider model, output cap, prices, allowed versions and betas, and whether the provider may answer with another model ([gateway.md](spec/gateway.md#routes)). It holds no credential and no destination.
 
 A start refuses to run, logging `gateway_start_refused` with its `reason`, one of:
 
 | Start refusal | Refused when |
 |---|---|
-| `routes_refused` | The routes file cannot be read, breaks a rule, or lists more than 64 routes; the rule is the line's `detail` |
+| `routes_refused` | The routes file cannot be read, breaks a rule ([gateway.md](spec/gateway.md#routes)), or lists more than 64 routes; the rule is the line's `detail` |
 | `setting_out_of_range` | A setting is outside its range |
 | `production_trust` | The trust file, or the roster held, is not a development fleet's |
 | `trust_unreadable` | The trust file cannot be read |

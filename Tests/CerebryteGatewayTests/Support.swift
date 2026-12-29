@@ -51,10 +51,21 @@ struct GatewayScene {
   static let coordinator = "coordinator-1"
   static let tablet = "tablet"
   static let routesFile = """
-    {"routes":[{"name":"claude-opus","dialect":"anthropic-messages"},\
-    {"name":"local-small","dialect":"anthropic-messages"},\
-    {"name":"claude-haiku","dialect":"anthropic-messages"}]}
+    {"routes":[\(route("claude-opus", model: "model-large")),\
+    \(route("local-small", model: "model-small")),\
+    \(route("claude-haiku", model: "model-fast"))]}
     """
+
+  /// A route of the routes file named `name`, sending to `model`, its other members as given.
+  static func route(
+    _ name: String, model: String, maxTokens: Int = 32_000, versions: String = #"["2023-06-01"]"#,
+    betas: String = "[]", more: String = ""
+  ) -> String {
+    #"{"name":"\#(name)","dialect":"anthropic-messages","model":"\#(model)","max_tokens":\#(maxTokens),"#
+      + #""prices":{"input":3000000,"output":15000000,"cache_write":3750000,"cache_read":300000},"#
+      + #""versions":\#(versions),"betas":\#(betas)\#(more)}"#
+  }
+
   static var routes: ModelRoutes { get throws { try ModelRoutes(parsing: Data(routesFile.utf8)) } }
 
   let fleet: Fleet

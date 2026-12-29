@@ -19,6 +19,12 @@ import Testing
 private let routes = ["--routes-file", "/private/tmp/routes.json"]
 private let stateDir = ["--state-dir", "/private/tmp/gateway"] + routes
 
+/// A route of a routes file the gateway takes, named `name`.
+private func route(_ name: String) -> String {
+  #"{"name":"\#(name)","dialect":"anthropic-messages","model":"model-large","max_tokens":1024,"#
+    + #""prices":{"input":1,"output":2,"cache_write":3,"cache_read":4},"versions":["2023-06-01"],"betas":[]}"#
+}
+
 private func settings(of run: Run) -> [String: Int64] {
   Dictionary(uniqueKeysWithValues: run.settings.values.map { ($0.name, $0.value) })
 }
@@ -178,8 +184,7 @@ func aCoordinatorThatIsNotAnAddressIsRefused(address: String) {
   let directory = try TemporaryDirectory()
   try Fleet(trust: .production).writeTrustFile(in: directory.path)
   let routesFile = directory.file("routes.json")
-  try Data(#"{"routes":[{"name":"claude-opus","dialect":"anthropic-messages"}]}"#.utf8)
-    .write(to: URL(fileURLWithPath: routesFile))
+  try Data(#"{"routes":[\#(route("claude-opus"))]}"#.utf8).write(to: URL(fileURLWithPath: routesFile))
   let before = try FileManager.default.contentsOfDirectory(atPath: directory.path)
   let log = CapturedLog()
   await #expect(throws: GatewayStartupError.productionTrust) {
@@ -191,15 +196,17 @@ func aCoordinatorThatIsNotAnAddressIsRefused(address: String) {
 
 /// A routes file that cannot be read, or breaks a rule, refuses the run before the state directory is opened.
 @Test(
-  .timeLimit(.minutes(1)), arguments: [nil, #"{"routes":[]}"#, #"{"routes":[{"name":"a*","dialect":"x"}]}"#])
-func aRoutesFileItCannotTakeRefusesTheRun(body: String?) async throws {
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (nil, "unreadable"), (#"{"routes":[]}"#, "empty"), (#"{"routes":[\#(route("a*"))]}"#, "invalid_name"),
+  ] as [(String?, String)])
+func aRoutesFileItCannotTakeRefusesTheRun(body: String?, reason: String) async throws {
   let directory = try TemporaryDirectory()
   try Fleet(trust: .development).writeTrustFile(in: directory.path)
   let routesFile = directory.file("routes.json")
   if let body { try Data(body.utf8).write(to: URL(fileURLWithPath: routesFile)) }
   let before = try FileManager.default.contentsOfDirectory(atPath: directory.path)
   let log = CapturedLog()
-  let reason = body.map { $0.contains("[]") ? "empty" : "invalid_name" } ?? "unreadable"
   await #expect(throws: RoutesFileRefused(reason: reason)) {
     try await Run.parse(["--state-dir", directory.path, "--routes-file", routesFile]).run(logger: log.logger)
   }

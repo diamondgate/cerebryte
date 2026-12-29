@@ -9,6 +9,55 @@ import Testing
   let routes = try GatewayScene.routes
   #expect(routes.routes.map(\.name) == ["claude-opus", "local-small", "claude-haiku"])
   #expect(routes.routes.allSatisfy { $0.dialect == .anthropicMessages })
+  #expect(routes.routes.map(\.model) == ["model-large", "model-small", "model-fast"])
+}
+
+/// Every member of a route is read as written; `fallbacks` is false unless the route sets it.
+@Test(.timeLimit(.minutes(1))) func aRouteIsReadWithEveryMember() throws {
+  let plain = try ModelRoutes(parsing: file(GatewayScene.route("a", model: "m", betas: #"["b-1","b-2"]"#)))
+  #expect(
+    plain.routes == [
+      ModelRoute(
+        name: "a", dialect: .anthropicMessages, model: "m", maxTokens: 32_000,
+        prices: ModelPrices(input: 3_000_000, output: 15_000_000, cacheWrite: 3_750_000, cacheRead: 300_000),
+        versions: ["2023-06-01"], betas: ["b-1", "b-2"])
+    ])
+  let priced = #"{"input":1,"output":2,"cache_write":3,"cache_read":4}"#
+  let falling = try ModelRoutes(
+    parsing: file(
+      GatewayScene.route(
+        "a", model: "m", betas: #"["server-side-fallback-2026-07-01"]"#,
+        more: #","fallbacks":true,"fallback_prices":{"m-2":\#(priced)}"#)))
+  let route = try #require(falling.routes.first)
+  #expect(route.fallbacks)
+  #expect(route.fallbackPrices == ["m-2": ModelPrices(input: 1, output: 2, cacheWrite: 3, cacheRead: 4)])
+  let stated = try ModelRoutes(
+    parsing: file(GatewayScene.route("a", model: "m", more: #","fallbacks":false"#)))
+  #expect(stated.routes.map(\.fallbacks) == [false])
+  #expect(stated.routes.map(\.fallbackPrices) == [[:]])
+}
+
+/// The bounds of a route's numbers: `max_tokens` from 1 to 128000, each price from 0 to 10^9.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (1, 0, nil), (128_000, 1_000_000_000, nil), (0, 0, ModelRoutesError.maxTokensOutOfRange),
+    (128_001, 0, .maxTokensOutOfRange), (-1, 0, .maxTokensOutOfRange), (1, -1, .priceOutOfRange),
+    (1, 1_000_000_001, .priceOutOfRange),
+  ] as [(Int, Int, ModelRoutesError?)])
+func aRoutesNumbersAreBounded(maxTokens: Int, price: Int, refusal: ModelRoutesError?) {
+  for member in ["input", "output", "cache_write", "cache_read"] {
+    let prices = ["input", "output", "cache_write", "cache_read"].map {
+      #""\#($0)":\#($0 == member ? price : 7)"#
+    }
+    let route = GatewayScene.route("a", model: "m", maxTokens: maxTokens)
+      .replacing(/"prices":\{[^}]*\}/, with: #""prices":{\#(prices.joined(separator: ","))}"#)
+    if let refusal {
+      #expect(throws: refusal, "\(member)") { try ModelRoutes(parsing: file(route)) }
+    } else {
+      #expect(throws: Never.self, "\(member)") { try ModelRoutes(parsing: file(route)) }
+    }
+  }
 }
 
 /// A routes file is refused for anything but the format it defines.
@@ -16,22 +65,71 @@ import Testing
   .timeLimit(.minutes(1)),
   arguments: [
     (#"{"routes":[]}"#, ModelRoutesError.empty),
+    (routes(GatewayScene.route("a", model: "m"), GatewayScene.route("a", model: "m")), .duplicateName),
+    (one(name: "claude-*"), .invalidName), (one(name: "two words"), .invalidName),
+    (one(name: ""), .invalidName),
+    (one(edit: ("anthropic-messages", "openai-chat")), .unknownDialect),
+    (one(model: "two words"), .invalidModel), (one(model: ""), .invalidModel),
+    (one(versions: "[]"), .noVersions), (one(versions: #"["2023 06 01"]"#), .invalidVersion),
+    (one(betas: #"["a,b"]"#), .invalidBeta), (one(betas: #"[""]"#), .invalidBeta),
+    (one(#","fallbacks":true"#), .fallbackPricesMissing),
+    (one(#","fallbacks":true,"fallback_prices":{}"#), .fallbackPricesMissing),
+    (one(#","fallback_prices":{"m-2":\#(priced)}"#), .fallbackPricesWithoutFallbacks),
+    (one(#","fallbacks":false,"fallback_prices":{}"#), .fallbackPricesWithoutFallbacks),
+    (one(#","fallbacks":true,"fallback_prices":{"m":\#(priced)}"#), .invalidFallbackModel),
+    (one(#","fallbacks":true,"fallback_prices":{"m 2":\#(priced)}"#), .invalidFallbackModel),
     (
-      #"{"routes":[{"name":"a","dialect":"anthropic-messages"},{"name":"a","dialect":"anthropic-messages"}]}"#,
-      .duplicateName
+      one(#","fallbacks":true,"fallback_prices":{"m-2":\#(priced)}"#, edit: (#""input":1"#, #""input":-1"#)),
+      .priceOutOfRange
     ),
-    (#"{"routes":[{"name":"claude-*","dialect":"anthropic-messages"}]}"#, .invalidName),
-    (#"{"routes":[{"name":"two words","dialect":"anthropic-messages"}]}"#, .invalidName),
-    (#"{"routes":[{"name":"","dialect":"anthropic-messages"}]}"#, .invalidName),
-    (#"{"routes":[{"name":"a","dialect":"openai-chat"}]}"#, .unknownDialect),
-    (#"{"routes":[{"name":"a","dialect":"anthropic-messages","price":1}]}"#, .body(.unknownField)),
-    (#"{"routes":[{"name":"a","dialect":"anthropic-messages"}],"upstream":"x"}"#, .body(.unknownField)),
-    (#"{"routes":[{"name":"a","name":"b","dialect":"anthropic-messages"}]}"#, .body(.duplicateMemberName)),
-    (#"{"routes":[{"name":"a"}]}"#, .body(.malformedBody)),
+    (one(betas: #"["server-side-fallback-2026-07-01"]"#), .fallbackBetaWithoutFallbacks),
+    (one(#","price":1"#), .body(.unknownField)),
+    (one(#","url":"https://example.com/v1/messages""#), .body(.unknownField)),
+    (one(#","fallbacks":null"#), .body(.unknownField)),
+    (one(edit: (#""cache_read":300000"#, #""cache_read":300000,"batch":1"#)), .body(.unknownField)),
+    (one().replacing("]}", with: #"],"upstream":"x"}"#), .body(.unknownField)),
+    (one(edit: (#""name":"a""#, #""name":"a","name":"b""#)), .body(.duplicateMemberName)),
+    (#"{"routes":[{"name":"a","dialect":"anthropic-messages"}]}"#, .body(.malformedBody)),
+    (one(edit: (#","cache_read":300000"#, "")), .body(.malformedBody)),
+    (one(edit: (#","betas":[]"#, "")), .body(.malformedBody)),
+    (one(edit: (#""max_tokens":32000"#, #""max_tokens":32000.0"#)), .body(.nonIntegerNumber)),
+    (one(edit: (#""input":3000000"#, #""input":9223372036854775808"#)), .body(.malformedBody)),
     (#"[]"#, .body(.malformedBody)),
   ] as [(String, ModelRoutesError)])
 func aRoutesFileOutsideItsFormatIsRefused(file: String, refusal: ModelRoutesError) {
   #expect(throws: refusal) { try ModelRoutes(parsing: Data(file.utf8)) }
+}
+
+/// Each refusal's reason, as `gateway_start_refused` logs it.
+@Test(.timeLimit(.minutes(1))) func eachRefusalHasItsReason() {
+  let reasons: [(ModelRoutesError, String)] = [
+    (.invalidModel, "invalid_model"), (.maxTokensOutOfRange, "max_tokens_out_of_range"),
+    (.priceOutOfRange, "price_out_of_range"), (.noVersions, "no_versions"),
+    (.invalidVersion, "invalid_version"),
+    (.invalidBeta, "invalid_beta"), (.fallbackPricesMissing, "fallback_prices_missing"),
+    (.fallbackPricesWithoutFallbacks, "fallback_prices_without_fallbacks"),
+    (.invalidFallbackModel, "invalid_fallback_model"),
+    (.fallbackBetaWithoutFallbacks, "fallback_beta_without_fallbacks"),
+  ]
+  for (error, reason) in reasons { #expect(error.reason == reason) }
+}
+
+private let priced = #"{"input":1,"output":2,"cache_write":3,"cache_read":4}"#
+
+/// A routes file of these routes.
+private func routes(_ routes: String...) -> String { #"{"routes":[\#(routes.joined(separator: ","))]}"# }
+
+/// A routes file of one route, by default `a` sending to `m`, with `more` members after its own and `edit` made.
+private func one(
+  _ more: String = "", name: String = "a", model: String = "m", versions: String = #"["2023-06-01"]"#,
+  betas: String = "[]", edit: (String, String)? = nil
+) -> String {
+  let route = GatewayScene.route(name, model: model, versions: versions, betas: betas, more: more)
+  return routes(edit.map { route.replacing($0.0, with: $0.1) } ?? route)
+}
+
+private func file(_ routes: String...) -> Data {
+  Data(#"{"routes":[\#(routes.joined(separator: ","))]}"#.utf8)
 }
 
 @Test(.timeLimit(.minutes(1))) func aRoutesFileThatCannotBeReadIsRefused() throws {
@@ -44,7 +142,7 @@ func aRoutesFileOutsideItsFormatIsRefused(file: String, refusal: ModelRoutesErro
 /// At most 64 routes: one more is refused, so a listing and the decisions it counts stay bounded.
 @Test(.timeLimit(.minutes(1))) func aRoutesFileOfMoreThanItsMaximumIsRefused() throws {
   func file(_ count: Int) -> Data {
-    let routes = (0..<count).map { #"{"name":"route-\#($0)","dialect":"anthropic-messages"}"# }
+    let routes = (0..<count).map { GatewayScene.route("route-\($0)", model: "m") }
     return Data(#"{"routes":[\#(routes.joined(separator: ","))]}"#.utf8)
   }
   #expect(try ModelRoutes(parsing: file(ModelRoutes.maximumCount)).routes.count == 64)
@@ -68,10 +166,12 @@ func aRoutesFileOutsideItsFormatIsRefused(file: String, refusal: ModelRoutesErro
     return value.count <= length && pattern.firstMatch(in: value, range: range)?.range == range
   }
   func accepted(_ name: String) -> Bool {
-    let file = ["routes": [["name": name, "dialect": ModelDialect.anthropicMessages.rawValue]]]
     let encoder = JSONEncoder()
     encoder.outputFormatting = .withoutEscapingSlashes
-    return (try? ModelRoutes(parsing: try encoder.encode(file))) != nil
+    guard let quoted = try? encoder.encode(name) else { return false }
+    let route = GatewayScene.route("NAME", model: "m")
+      .replacing(#""NAME""#, with: String(decoding: quoted, as: UTF8.self))
+    return (try? ModelRoutes(parsing: Data(#"{"routes":[\#(route)]}"#.utf8))) != nil
   }
   let names =
     (UInt8(0x20)...UInt8(0x7F)).map { String(UnicodeScalar($0)) } + [
