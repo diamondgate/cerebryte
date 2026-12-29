@@ -40,6 +40,18 @@ private func storedRow(_ harness: Harness) throws -> (issuedAt: Int64, object: D
   }
 }
 
+/// Every column of the stored row, in one string, to see that a change to it changed something.
+private func storedColumns(_ harness: Harness) throws -> String? {
+  try harness.database.withConnection { connection in
+    try connection.row(
+      """
+      SELECT hex(object) || '|' || roster_version || '|' || issued_at || '|' || hex(content_hash) || '|' || expires_at
+      FROM relay_admission WHERE slot = 1
+      """
+    ) { try $0.text(0) }
+  }
+}
+
 /// A queue started again on `harness`'s database, with the alerts it raises.
 private func restarted(_ harness: Harness) async throws -> (JobQueue, AlertLog) {
   let alerts = AlertLog()
@@ -570,8 +582,12 @@ enum StoredRowChange: CaseIterable, Sendable {
 
   var sql: StaticString {
     switch self {
+    // The last byte is swapped for another, never set to a fixed value it may already have.
     case .signature:
-      "UPDATE relay_admission SET object = CAST(substr(object, 1, length(object) - 1) || x'00' AS BLOB)"
+      """
+      UPDATE relay_admission SET object = CAST(substr(object, 1, length(object) - 1)
+        || CASE WHEN substr(object, -1) = x'00' THEN x'01' ELSE x'00' END AS BLOB)
+      """
     case .rosterVersion: "UPDATE relay_admission SET roster_version = roster_version + 1"
     case .issuedAt: "UPDATE relay_admission SET issued_at = issued_at - 1"
     case .contentHash: "UPDATE relay_admission SET content_hash = zeroblob(32)"
@@ -587,7 +603,9 @@ enum StoredRowChange: CaseIterable, Sendable {
 func aStoredRecordThatFailsAtStartIsDroppedAndRaised(change: StoredRowChange) async throws {
   let (harness, relay) = try await relayHarness(trust: .production)
   _ = try await harness.queue.publishRelayAdmission(try harness.fleet.relayAdmission(of: relay))
+  let before = try storedColumns(harness)
   try harness.database.withConnection { try $0.execute(change.sql) }
+  #expect(try storedColumns(harness) != before)
   let (queue, alerts) = try await restarted(harness)
   #expect(await queue.heldRelayAdmission() == nil)
   #expect(try storedRow(harness) == nil)
