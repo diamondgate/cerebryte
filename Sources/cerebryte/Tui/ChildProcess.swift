@@ -825,8 +825,8 @@ final class ChildGroups: Sendable {
   /// Added to a group's id for a group kept as its run gave up waiting for its leader, which it killed, to exit
   /// (``keepUnseen(_:leftRunning:finishedOff:notReaped:)``): the leader may still run, is unreaped, and is no run's.
   private static let killedUnseen = 3 << 32
-  /// Added to a group's id for a parked group whose leader, though it was seen to exit, was left unreaped at the
-  /// reap's limit, and told of (``reserve(notReaped:)``): it may still run, and is no run's.
+  /// Added to a group's id for a parked group whose leader was reported exited but could not be reaped at the reap's
+  /// limit, and was told of (``reserve(notReaped:)``): its group may still hold members, and it is no run's.
   private static let parkedUnseen = 4 << 32
 
   private let slots: Slots
@@ -1219,9 +1219,10 @@ final class ChildGroups: Sendable {
 
   /// Looks again at each group held after its run whose leader may be done with, without waiting. A parked group with
   /// no member left but its leader is let go, and the leader reaped, as there is nothing left in it to kill; a group
-  /// still with members stays parked. One whose leader is left unreaped at the reap's limit is told to `notReaped`,
-  /// once, and kept as not seen to exit (``parkedUnseen``), as that leader has not exited, so the client's ending
-  /// must still kill it: from then on, it is let go only once a reap, tried once, takes its leader, then alone in it.
+  /// still with members stays parked. One whose leader was reported exited but could not be reaped at the reap's
+  /// limit is told to `notReaped`, once, and kept (``parkedUnseen``), as its group may still hold members, so the
+  /// client's ending must still kill it: from then on, it is let go only once a reap, tried once, takes its leader,
+  /// then alone in it.
   /// A group kept as its run gave up waiting for its leader to exit is handed to the sweep once the leader is seen to
   /// exit, and forgotten when the leader is no child any longer.
   private func lookAgainAtHeldGroups(notReaped: () -> Void) {
@@ -1244,8 +1245,8 @@ final class ChildGroups: Sendable {
   }
 
   /// What the slot of a parked group led by `leader` holds next: free once the leader, alone in its group, is reaped;
-  /// kept as not seen to exit, and told to `notReaped`, when that reap is left at its limit; nil while members are
-  /// left.
+  /// kept, as its group may still hold members, and told to `notReaped`, when that reap is left at its limit; nil
+  /// while members are left.
   private func lookAgain(atParked leader: pid_t, notReaped: () -> Void) -> Int? {
     guard ChildProcess.hasNoMemberBut(leader) else { return nil }
     guard ChildProcess.reapExited(leader) else {
