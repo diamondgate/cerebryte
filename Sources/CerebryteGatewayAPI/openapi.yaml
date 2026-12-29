@@ -99,6 +99,8 @@ components:
       properties:
         routes:
           type: array
+          description: At most 64, the most routes a gateway serves.
+          maxItems: 64
           items:
             $ref: "#/components/schemas/ModelRoute"
     ModelRoute:
@@ -108,12 +110,17 @@ components:
         name:
           type: string
           description: |
-            The route's name: a token without `*`, which a `model_routes`
-            grant names.
+            The route's name: a token without `*`, 1 to 255 bytes of
+            printable ASCII (docs/spec/signed-object.md, "Conventions"),
+            which a `model_routes` grant names.
+          pattern: "^[!-)+-~]+$"
+          maxLength: 255
         dialect:
           type: string
+          pattern: "^[!-~]+$"
+          maxLength: 255
           description: |
-            The provider request format the route takes:
+            The provider request format the route takes, a token:
             `anthropic-messages`. More may come; a client skips a route
             whose dialect it does not know.
     Problem:

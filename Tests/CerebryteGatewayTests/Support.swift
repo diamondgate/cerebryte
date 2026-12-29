@@ -280,3 +280,9 @@ func refusedReason(_ error: any Error) -> String? {
   default: nil
   }
 }
+
+/// A file of the repository, found from this one.
+func repositoryFile(_ path: String) -> URL {
+  URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().appendingPathComponent(path)
+}

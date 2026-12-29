@@ -188,14 +188,8 @@ import Testing
   #expect(documented == logged)
 }
 
-/// A file of the repository, found from this one.
-private func repositoryFile(_ path: String) -> URL {
-  URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-    .deletingLastPathComponent().appendingPathComponent(path)
-}
-
 /// A finish that arrives once the gateway's `model-gateway` binding expired, after its hello was taken and before
-/// any sweep, opens a session that ends at once: the table holds none after it.
+/// any sweep, opens a session that ends at once, and is refused `session_unavailable`: the table holds none after it.
 @Test(.timeLimit(.minutes(1))) func aFinishAfterTheServingBindingExpiresHoldsNoSession() async throws {
   let scene = try GatewayScene()
   // Within the pending session's own limit, so only the binding ends it.
