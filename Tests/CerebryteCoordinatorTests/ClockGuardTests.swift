@@ -342,6 +342,9 @@ func whileTheClockRefusesWorkAnOperationOnlyASessionCarriesIsRefusedForItsSessio
   let refusedForTheClock = Set(
     metrics.series(MetricCatalog.clockWorkRefusedTotal).keys.compactMap { $0["operation"] })
   #expect(refusedForTheClock.isDisjoint(with: required))
+  // The hello the clock refused never reached the session table: it is counted refused all the same.
+  #expect(refusedForTheClock.contains("openSession"))
+  #expect(metrics.series(MetricCatalog.handshakesTotal) == [["result": "refused"]: 1])
   #expect(metrics.value(MetricCatalog.sessionRequiredTotal, ["operation": "listJobs"]) == 1)
   #expect(metrics.series(MetricCatalog.metricsReadsTotal).isEmpty)
 }
