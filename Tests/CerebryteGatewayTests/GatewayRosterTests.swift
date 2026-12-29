@@ -77,6 +77,117 @@ import Testing
     scene.log.entries("gateway_standing_changed").map { $0.metadata["standing"]?.description } == [
       "node_model_serve_not_held"
     ])
+  // Once held, the same delivery changes nothing, and the store, no further ahead, isn't read again: a stored roster
+  // that would now fail its load goes unnoticed until a restart reads it.
+  try tamper(gateway.database, "UPDATE rosters SET issued_at = issued_at + 1 WHERE version = 1")
+  #expect(
+    !(try gateway.roster.receive(
+      DeliveredRosters(rosters: [worker.encoded], rosterVersion: worker.rosterVersion, checkpoint: nil))))
+  #expect(scene.log.entries("roster_adopted").filter { $0.metadata["source"] == "store" }.count == 1)
+  #expect(scene.log.entries("roster_load_failed").isEmpty)
+}
+
+/// A repeat of the roster held, with nothing newer stored, reads only the newest stored version: the chain is not
+/// loaded again, so one that would now fail its load is not noticed, and nothing is logged.
+@Test(.timeLimit(.minutes(1))) func aRepeatOfTheRosterHeldDoesNotLoadTheChainAgain() async throws {
+  let scene = try GatewayScene()
+  let gateway = try scene.gateway(on: try scene.enrolled())
+  let head = gateway.roster.held.head
+  try tamper(gateway.database, "UPDATE rosters SET issued_at = issued_at + 1 WHERE version = 1")
+  for _ in 0..<2 {
+    #expect(
+      !(try gateway.roster.receive(
+        DeliveredRosters(
+          rosters: [scene.roster.encoded], rosterVersion: scene.roster.rosterVersion, checkpoint: nil)
+      )))
+  }
+  #expect(gateway.roster.held.head.contentHash == head.contentHash)
+  #expect(scene.log.entries("roster_load_failed").isEmpty)
+  #expect(scene.log.entries("roster_store_unavailable").isEmpty)
+  #expect(scene.log.entries("roster_adopted").filter { $0.metadata["source"] == "store" }.isEmpty)
+}
+
+/// A stored chain ahead of the roster held that fails its load is logged, and the roster held is kept.
+@Test(.timeLimit(.minutes(1))) func aStoredChainThatFailsItsLoadIsLoggedAndTheRosterHeldIsKept() async throws
+{
+  let scene = try GatewayScene()
+  let (gateway, worker) = try storedNotHeld(scene)
+  // The successor is the newest roster stored.
+  try tamper(
+    gateway.database,
+    "UPDATE rosters SET issued_at = issued_at + 1 WHERE version = (SELECT max(version) FROM rosters)")
+
+  #expect(
+    !(try gateway.roster.receive(
+      DeliveredRosters(rosters: [worker.encoded], rosterVersion: worker.rosterVersion, checkpoint: nil))))
+  #expect(gateway.roster.held.head.contentHash == scene.roster.contentHash)
+  let failed = scene.log.entries("roster_load_failed")
+  #expect(failed.count == 1)
+  #expect(failed.first?.level == .error)
+  #expect(failed.first?.metadata["version"]?.description == "\(worker.rosterVersion)")
+  #expect(failed.first?.metadata["reason"]?.description == "stored_columns_disagree")
+  #expect(failed.first?.metadata["source"]?.description == "store")
+  #expect(scene.log.entries("roster_adopted").filter { $0.metadata["source"] == "store" }.isEmpty)
+}
+
+/// A store whose newest version cannot be read is logged, and the roster held is kept.
+@Test(.timeLimit(.minutes(1))) func aStoreThatCannotBeReadOnARepeatIsLoggedAndTheRosterHeldIsKept()
+  async throws
+{
+  let scene = try GatewayScene()
+  let (gateway, worker) = try storedNotHeld(scene)
+  // The rows are still found by content hash, so the repeat is still a repeat; only the version is unreadable.
+  try gateway.database.withConnection {
+    try $0.execute("ALTER TABLE rosters RENAME COLUMN version TO renamed")
+  }
+
+  #expect(
+    !(try gateway.roster.receive(
+      DeliveredRosters(rosters: [worker.encoded], rosterVersion: worker.rosterVersion, checkpoint: nil))))
+  #expect(gateway.roster.held.head.contentHash == scene.roster.contentHash)
+  let unavailable = scene.log.entries("roster_store_unavailable")
+  #expect(unavailable.map { $0.metadata["source"]?.description } == ["store"])
+  #expect(unavailable.first?.level == .warning)
+  #expect(scene.log.entries("roster_load_failed").isEmpty)
+  #expect(scene.log.entries("roster_adopted").filter { $0.metadata["source"] == "store" }.isEmpty)
+}
+
+/// A stored roster caught up whose stored checkpoint the load refuses is held without it, and the refusal is logged
+/// as the load at start logs it.
+@Test(.timeLimit(.minutes(1))) func aStoredCheckpointTheCatchUpRefusesIsLogged() async throws {
+  let scene = try GatewayScene()
+  let (gateway, worker) = try storedNotHeld(scene)
+  let store = RosterStore(database: gateway.database, trust: scene.fleet.fleetTrust, clock: scene.clock)
+  let stored = try #require(try store.load().held)
+  _ = try store.adoptCheckpoint(try scene.fleet.checkpoint(of: worker), onto: stored)
+  try tamper(gateway.database, "UPDATE roster_checkpoint SET object = X'00'")
+
+  #expect(
+    try gateway.roster.receive(
+      DeliveredRosters(rosters: [worker.encoded], rosterVersion: worker.rosterVersion, checkpoint: nil)))
+  #expect(gateway.roster.held.head.contentHash == worker.contentHash)
+  #expect(gateway.roster.held.checkpoint == nil)
+  let refused = scene.log.entries("roster_checkpoint_refused")
+  #expect(refused.map { $0.metadata["source"]?.description } == ["store"])
+  #expect(refused.first?.metadata["reason"] != nil)
+  #expect(refused.first?.level == .warning)
+}
+
+/// A gateway at the scene's roster whose database also stores a successor it does not hold.
+private func storedNotHeld(_ scene: GatewayScene) throws -> (ComposedGateway, VerifiedRoster) {
+  let worker = try scene.changingGateway(of: scene.roster) { $0.bindings = [GatewayScene.binding("worker")] }
+  let gateway = try scene.gateway(on: try scene.enrolled())
+  let store = RosterStore(database: gateway.database, trust: scene.fleet.fleetTrust, clock: scene.clock)
+  #expect(try store.adopt(worker.encoded, onto: gateway.roster.held).adopted)
+  return (gateway, worker)
+}
+
+/// Changes a stored roster's row past the table's append-only trigger, as only damage to the file could.
+private func tamper(_ database: Database, _ update: StaticString) throws {
+  try database.withConnection { connection in
+    try connection.execute("DROP TRIGGER IF EXISTS rosters_no_update")
+    try connection.execute(update)
+  }
 }
 
 /// The work the gateway's roster freshness is bounded for. The model-request operation must decide what it is for
