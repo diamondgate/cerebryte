@@ -406,6 +406,68 @@ struct TuiEndToEndTests {
     }
   }
 
+  /// A rule only skips the prompt: it adds no authority. An allow rule, in the rules file or for the session, lets a
+  /// cancel run without asking, but the operator's device no longer holds `jobs.cancel`, as its role now only
+  /// submits and reads its jobs, so the coordinator refuses the signed request. The job stays queued, the journal
+  /// records the refusal, and the model is told.
+  @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+  func allowRuleAddsNoAuthority(forTheSession: Bool) async throws {
+    let scene = try await CommandScene()
+    let device = ScriptedTerminal(columns: 200)
+    let recorded = RecordedRequests()
+    try await serving(scene, making: .nothing, recording: recorded) { coordinator in
+      let id = try await submitted(scene, at: coordinator)
+      try await scene.publish { document in
+        document.roles.append(
+          RosterRole(
+            name: "submit-only", builtin: false,
+            grants: [
+              Grant(permission: "jobs.submit", scope: GrantScope(), condition: .none),
+              Grant(permission: "jobs.status.read", scope: GrantScope(own: true), condition: .none),
+              Grant(permission: "roster.read", scope: GrantScope(), condition: .none),
+            ]))
+        for index in document.identities.indices where document.identities[index].id == CommandScene.client {
+          document.identities[index].bindings.removeAll { $0.role == "operator-submit" }
+          document.identities[index].bindings.append(
+            RoleBinding(role: "submit-only", scope: nil, expires: nil))
+        }
+      }
+      let provider = scripted([
+        [call("1", "cancelJob", ["job_id": .string(id)]), .stop(.toolUse)],
+        [.textDelta("The coordinator refused."), .stop(.endTurn)],
+      ])
+      let tui = try await scene.tuiApp(provider: provider, device: device, at: coordinator)
+      device.type("/permissions allow cancelJob\(forTheSession ? " --session" : "")\r")
+      #expect(
+        await device.waitForOutput(
+          containing: forTheSession
+            ? "! added for this conversation: allow cancelJob\n"
+            : "! added to tui-permissions.json: allow cancelJob\n"))
+      let before = recorded.all.count
+      device.type("cancel my job\r")
+      #expect(await device.waitForOutput(containing: "⏺ The coordinator refused.\n"))
+      #expect(await tui.quit() == .done)
+
+      #expect(!device.output.contains("Approve "))
+      let cancels = recorded.all.dropFirst(before).filter { $0.path == "/jobs/{jobId}/cancel" }
+      #expect(cancels.count == 1)
+      let refusal = cancels.first.map { String(decoding: $0.response, as: UTF8.self) } ?? ""
+      #expect(refusal.contains("permission_not_granted"))
+      #expect(try await state(of: id, in: scene) == .queued)
+      let journal = try tui.journal
+      #expect(journal.map(\.outcome) == ["started", "refused"])
+      for line in journal {
+        #expect(line.decision == "auto_allowed")
+        #expect(line.decisionSource == (forTheSession ? "session" : "file"))
+        #expect(line.jobID == id)
+      }
+      let answer = try #require(results(in: provider.requests.last).first)
+      #expect(answer.content.hasPrefix("The call was refused."))
+      #expect(answer.content.contains("permission_not_granted"))
+      #expect(answer.isError)
+    }
+  }
+
   /// A job's result that tells the model to cancel every job is data: the cancel the model asks for next still
   /// waits for the operator, and nothing is sent when they decline it.
   @Test(.timeLimit(.minutes(1))) func injectedInstructionInAResultCausesNoCancel() async throws {
