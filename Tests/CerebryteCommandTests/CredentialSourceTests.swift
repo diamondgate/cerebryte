@@ -473,7 +473,6 @@ private func shellsAndSleepers(in group: pid_t) -> [pid_t] {
   #expect(await eventually { groups.allSatisfy { groupMembers($0).isEmpty } })
 }
 
-/// The events of an `ant` a source counted, in order.
 /// A flag tests turn on once, read from signal handlers of their own.
 private final class Switch: Sendable {
   private let on = Atomic(false)
@@ -483,6 +482,7 @@ private final class Switch: Sendable {
   func turnOn() { on.store(true, ordering: .sequentiallyConsistent) }
 }
 
+/// The events of an `ant` a source counted, in order.
 private final class AntEvents: Sendable {
   private let events = Mutex<[AntEventLabel]>([])
 
