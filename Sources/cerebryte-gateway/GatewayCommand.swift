@@ -229,13 +229,17 @@ struct SetCredential: ParsableCommand {
         $0[Int(VMIN)] = 1
         $0[Int(VTIME)] = 0
       }
-      guard tcsetattr(input, TCSAFLUSH, &quiet) == 0 else { return nil }
+      // Now, without waiting for what the terminal shows to be read, which a terminal stopped by its stop key never
+      // does; what was typed before is let go, as it may have been shown.
+      guard tcsetattr(input, TCSANOW, &quiet) == 0 else { return nil }
+      _ = tcflush(input, TCIFLUSH)
       keys = TerminalKeys(saved)
       _ = prompt.utf8CString.withUnsafeBytes { write(output, $0.baseAddress, $0.count - 1) }
     }
     defer {
       if terminal {
-        _ = tcsetattr(input, TCSAFLUSH, &saved)
+        _ = tcflush(input, TCIFLUSH)
+        _ = tcsetattr(input, TCSANOW, &saved)
         _ = write(output, "\n", 1)
       }
     }

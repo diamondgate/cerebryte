@@ -352,6 +352,35 @@ private final class Terminal {
   #expect(terminal.echoes)
 }
 
+/// The terminal is set and given back at once, without waiting for what it shows to be read: a terminal stopped
+/// by its stop key, or one nobody reads, does not hold the command, with echo off, until it is.
+@Test(.timeLimit(.minutes(1))) func theTerminalIsGivenBackWithoutWaitingForItToBeRead() async throws {
+  let terminal = try Terminal()
+  let device = terminal.device
+  let read = Mutex<String??>(nil)
+  let reading = Task.detached {
+    let value = SetCredential.readLine(from: device, promptingOn: device)?.headerValue
+    read.withLock { $0 = .some(value) }
+  }
+  // The prompt is left unread on the terminal while the line is typed and read, once echo is off and what was
+  // typed before is let go.
+  let quiet = Date().addingTimeInterval(10)
+  while terminal.echoes, Date() < quiet { try await Task.sleep(for: .milliseconds(5)) }
+  try await Task.sleep(for: .milliseconds(100))
+  terminal.type(Array("test-credential-not-real\n".utf8))
+  let end = Date().addingTimeInterval(10)
+  while read.withLock({ $0 }) == nil, Date() < end { try await Task.sleep(for: .milliseconds(10)) }
+  #expect(read.withLock { $0 } == .some("test-credential-not-real"), "the read waited for the terminal")
+  // Whatever happened, the reader is let go before the test ends: what the terminal shows is read, and a line
+  // typed for a read still waiting.
+  while read.withLock({ $0 }) == nil {
+    _ = terminal.shown(within: 0.1)
+    terminal.type(Array("\n".utf8))
+  }
+  await reading.value
+  #expect(terminal.echoes)
+}
+
 /// The interrupt, quit, suspend and end-of-file keys end the read with nothing at once, mid-line, and the terminal
 /// is given back as it was.
 @Test(.timeLimit(.minutes(1)), arguments: [UInt8(0x03), 0x1C, 0x1A, 0x04])
