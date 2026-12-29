@@ -226,11 +226,14 @@ private func stubbed(_ protocolClass: AnyClass) -> URLSessionUpstreamTransport {
 /// together, so only the bound is held: everything before the last chunk is within the most.
 @Test(.timeLimit(.minutes(1))) func aReplyPastItsMostIsLetGoAsItArrives() async throws {
   let url = try #require(ModelDialect.anthropicMessages.destination)
-  let reply = try await stubbed(LongReplyProtocol.self).send(URLRequest(url: url), atMost: 2_500)
+  // The transport is held while the reply is read: letting it go ends its session, and the reply with it.
+  let transport = stubbed(LongReplyProtocol.self)
+  let reply = try await transport.send(URLRequest(url: url), atMost: 2_500)
   var counts: [Int] = []
   await #expect(throws: UpstreamTransportError.replyTooLarge) {
     for try await chunk in reply.body { counts.append(chunk.count) }
   }
+  withExtendedLifetime(transport) {}
   let total = counts.reduce(0, +)
   #expect(total > 2_500)
   #expect(total - (counts.last ?? 0) <= 2_500)
