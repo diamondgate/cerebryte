@@ -570,9 +570,10 @@ A model gateway ([gateway.md](spec/gateway.md)) is built as a library, `Cerebryt
 - `node-hardware-key` or `node-key`: the gateway's identity key, made by its enrollment, mode 0600, as a worker's.
 - `gateway.sqlite`: the node id pinned at enrollment with its key, the roster chain from version 1, the newest checkpoint, the replay records of the objects it accepted, and its clock's mark and event log. It is a database kind of its own, stamped `CBGW` in its header, so a worker's or a coordinator's database is never opened as a gateway's. No earlier release has a gateway database, so there is nothing to go back to: to undo the gateway, stop it and remove its state directory.
 - `fleet-trust.json`: the fleet's trust file, written by enrollment. A start refuses one that is not a development fleet's before it opens anything else (`production_trust`).
+- `credential-key` and `credential.sealed`: the provider credential, sealed to a key in this Mac's Secure Enclave, which the gateway makes itself as it first starts, each mode 0600 ([gateway.md](spec/gateway.md#credential)). Set the credential with `cerebryte-gateway credential set --state-dir <dir>`, which reads one line from standard input, without echo on a terminal, and remove it with `cerebryte-gateway credential remove --state-dir <dir>`. A credential set takes effect at the next start.
 - While it enrolls: the enrollment files a worker keeps.
 
-The gateway is also given a routes file, which it reads at start and does not change: strict I-JSON `{"routes": [...]}`, each route with its name, dialect, provider model, output cap, prices, allowed versions and betas, and whether the provider may answer with another model ([gateway.md](spec/gateway.md#routes)). It holds no credential and no destination.
+The gateway is also given a routes file, which it reads at start and does not change: strict I-JSON `{"routes": [...]}`, each route with its name, dialect, provider model, output cap, prices, allowed versions and betas, and whether the provider may answer with another model ([gateway.md](spec/gateway.md#routes)). It holds no credential and no destination: each dialect's destination is fixed in the gateway ([gateway.md](spec/gateway.md#the-provider)).
 
 A start refuses to run, logging `gateway_start_refused` with its `reason`, one of:
 
@@ -591,6 +592,9 @@ A start refuses to run, logging `gateway_start_refused` with its `reason`, one o
 | `key_unreadable` | The key file cannot be read or used |
 | `roster_unverified` | The stored chain fails re-verification, or cannot be read |
 | `unlisted_operation` | An operation was registered that the gateway's table does not list: a defect of the build |
+| `credential_missing` | The gateway is enrolled, but holds no credential: set one with `cerebryte-gateway credential set`; the first start makes the key it is sealed to |
+| `credential_unreadable` | The credential's files cannot be read, are not owner-only files of the gateway's user, or do not open with the gateway's Secure Enclave key, damaged, altered or sealed to another key: set it again |
+| `core_dumps_on` | The gateway could not turn core dumps off (`RLIMIT_CORE` 0) as it starts |
 | `reserved_id`, `not_in_roster`, `not_active`, `key_rotated`, `node_model_serve_not_held`, `node_route_held`, `node_jobs_run_held` | The stored roster does not let the gateway serve: its standing ([gateway.md](spec/gateway.md#the-gateway-node)) |
 
 A start refused for its standing judges the roster it stored, and reads no newer one, since the gateway reads the directory only once it serves: a gateway refused `node_model_serve_not_held`, say, is still refused once the roster grants `node.model.serve` again. To bring it back, enroll it again on a new state directory. A gateway stopped while it waits to enroll logs none: its next start resumes the enrollment. Enrollment refuses the same standings, and production trust, as `enrollment_failed` with the token as its `reason` ([Enrollment](#enrollment)). None of these reasons is ever answered to a request.

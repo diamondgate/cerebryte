@@ -5,6 +5,7 @@ import CerebrytePreflight
 import CerebryteProtocol
 import CerebryteStorage
 import CerebryteTestSupport
+import CryptoKit
 import Foundation
 import Logging
 import Synchronization
@@ -60,12 +61,17 @@ private final class Printed: Sendable {
   func write(_ more: String) { text.withLock { $0 += more } }
 }
 
-@Test(.timeLimit(.minutes(1))) func theSubcommandsArePreflightEnrollAndRun() {
+@Test(.timeLimit(.minutes(1))) func theSubcommandsArePreflightEnrollRunAndCredential() {
   let subcommands = GatewayCommand.configuration.subcommands
-  #expect(subcommands.count == 3)
+  #expect(subcommands.count == 4)
   #expect(subcommands.contains { $0 == Preflight.self })
   #expect(subcommands.contains { $0 == Enroll.self })
   #expect(subcommands.contains { $0 == Run.self })
+  #expect(subcommands.contains { $0 == Credential.self })
+  let credential = Credential.configuration.subcommands
+  #expect(credential.count == 2)
+  #expect(credential.contains { $0 == SetCredential.self })
+  #expect(credential.contains { $0 == RemoveCredential.self })
 }
 
 /// Every setting has an option named as it is logged, listed in the help, and each reaches the settings the gateway
@@ -252,3 +258,33 @@ func aRoutesFileItCannotTakeRefusesTheRun(body: String?, reason: String) async t
       ])
   }
 #endif
+
+/// `credential set` seals the line it reads to the gateway's key, never taking it as an argument, and refuses a
+/// line that is not a credential; `credential remove` removes both files. Each takes an absolute state directory.
+@Test(.timeLimit(.minutes(1))) func theCredentialIsSetFromALineAndRemoved() throws {
+  #expect(throws: (any Error).self) { try SetCredential.parse(["--state-dir", "gateway"]) }
+  #expect(throws: (any Error).self) { try RemoveCredential.parse(["--state-dir", "gateway"]) }
+  #expect(throws: (any Error).self) {
+    try SetCredential.parse(["--state-dir", "/private/tmp/gateway", "test-credential-not-real"])
+  }
+  let command = try GatewayCommand.parseAsRoot(["credential", "set", "--state-dir", "/private/tmp/gateway"])
+  #expect(command is SetCredential)
+  let directory = try TemporaryDirectory()
+  let set = try SetCredential.parse(["--state-dir", directory.path])
+  #expect(throws: CredentialFileError.noKey) {
+    try set.run { ModelCredential(Data("test-credential-not-real".utf8)) }
+  }
+  try CredentialKeyFile.write(
+    blob: Data(repeating: 0x5A, count: 300), publicKey: P256.KeyAgreement.PrivateKey().publicKey,
+    at: CredentialFiles.keyPath(in: directory.path))
+  #expect(throws: ValidationError.self) { try set.run { nil } }
+  #expect(!FileManager.default.fileExists(atPath: CredentialFiles.sealedPath(in: directory.path)))
+  let given = try #require(ModelCredential(Data("test-credential-not-real".utf8)))
+  try set.run { given }
+  #expect(given.headerValue.allSatisfy { $0 == "\0" })
+  let sealed = try Data(contentsOf: URL(fileURLWithPath: CredentialFiles.sealedPath(in: directory.path)))
+  #expect(sealed.range(of: Data("test-credential-not-real".utf8)) == nil)
+  #expect(try directory.mode(of: CredentialFiles.sealedPath(in: directory.path)) == 0o600)
+  try RemoveCredential.parse(["--state-dir", directory.path]).run()
+  #expect(try contents(ofDirectory: directory.path).isEmpty)
+}

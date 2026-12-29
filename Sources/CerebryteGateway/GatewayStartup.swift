@@ -2,6 +2,7 @@ import CerebryteDeviceEnrollment
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteStorage
+import Darwin
 import Logging
 
 /// Why the gateway does not start (docs/operations.md, "Model gateway state"). ``reason`` is the token
@@ -27,6 +28,10 @@ public enum GatewayStartupError: Error, Equatable, Sendable, CustomStringConvert
   case setting(GatewaySettingOutOfRange)
   /// An operation of the API was registered that the gateway's table does not list: a build defect.
   case handlers(String)
+  /// No credential to send to the provider, or one that cannot be read.
+  case credential(CredentialReadError)
+  /// Core dumps could not be turned off, so a dump could hold the credential.
+  case coreDumps(errno: Int32)
 
   public var reason: String {
     switch self {
@@ -44,6 +49,8 @@ public enum GatewayStartupError: Error, Equatable, Sendable, CustomStringConvert
     case .standing(let standing): standing.rawValue
     case .setting: "setting_out_of_range"
     case .handlers: "unlisted_operation"
+    case .credential(let error): error.reason
+    case .coreDumps: "core_dumps_on"
     }
   }
 
@@ -63,6 +70,8 @@ public enum GatewayStartupError: Error, Equatable, Sendable, CustomStringConvert
     case .standing:
       "\(reason): the roster held does not let this gateway serve; see docs/spec/gateway.md, \"The gateway node\""
     case .setting(let error): "\(reason): \(error)"
+    case .credential(let error): "\(error)"
+    case .coreDumps(let code): "\(reason): setrlimit(RLIMIT_CORE) failed with errno \(code)"
     }
   }
 
@@ -82,6 +91,12 @@ public enum GatewayStartupError: Error, Equatable, Sendable, CustomStringConvert
 /// enrolled, the pinned identity, the roster chain re-verified from version 1, which must have been accepted under the
 /// development key, and the gateway's standing in it, which must be serving.
 enum GatewayStartup {
+  /// Turns core dumps off for the process, so no dump of it holds the credential: its soft and hard limits both 0.
+  static func disableCoreDumps() throws(GatewayStartupError) {
+    var none = rlimit(rlim_cur: 0, rlim_max: 0)
+    guard setrlimit(RLIMIT_CORE, &none) == 0 else { throw .coreDumps(errno: errno) }
+  }
+
   /// The trust file, when there is one, refused unless a development fleet's.
   static func developmentTrust(in stateDirectory: String) throws(GatewayStartupError) -> FleetTrust? {
     let trust: FleetTrust

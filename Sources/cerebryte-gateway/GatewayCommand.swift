@@ -18,7 +18,7 @@ struct GatewayCommand: AsyncParsableCommand {
     commandName: "cerebryte-gateway",
     abstract: "Run a Cerebryte model gateway, for development fleets only.",
     version: CerebryteVersion.current,
-    subcommands: [Preflight.self, Enroll.self, Run.self]
+    subcommands: [Preflight.self, Enroll.self, Run.self, Credential.self]
   )
 
   static func main() async { await mainQuotingNothing() }
@@ -28,8 +28,8 @@ struct GatewayCommand: AsyncParsableCommand {
 struct StateDirectoryOption: ParsableArguments {
   @Option(
     help: """
-      Directory holding the gateway's node key (node-hardware-key, or node-key), its database (gateway.sqlite) \
-      and its fleet trust (fleet-trust.json). Must exist, be owned by this user with no group or other \
+      Directory holding the gateway's node key (node-hardware-key, or node-key), its database (gateway.sqlite), \
+      its fleet trust (fleet-trust.json) and its sealed credential (credential-key, credential.sealed). Must exist, be owned by this user with no group or other \
       permissions, and have no symbolic links in its path.
       """)
   var stateDir: String
@@ -159,6 +159,71 @@ enum EnrollError: Error, CustomStringConvertible {
       trying until the token closes
       """
     }
+  }
+}
+
+struct Credential: ParsableCommand {
+  static let configuration = CommandConfiguration(
+    abstract: "Set or remove the credential the gateway sends to the model provider.",
+    discussion: """
+      The credential is sealed in the state directory to a key the gateway keeps in this Mac's Secure Enclave, \
+      which `cerebryte-gateway run` makes as it starts the first time (docs/spec/gateway.md, "Credential"). The \
+      gateway reads it as it starts, and once more when the provider refuses it.
+      """,
+    subcommands: [SetCredential.self, RemoveCredential.self])
+}
+
+struct SetCredential: ParsableCommand {
+  static let configuration = CommandConfiguration(
+    commandName: "set",
+    abstract: "Read the credential from standard input and seal it in place of any there.",
+    discussion: """
+      Reads one line, without echoing it on a terminal; a credential is never an argument, since other users' \
+      process listings show those. It is 1 to 4096 bytes of printable ASCII, with no space. Start the gateway \
+      again for it to take effect.
+      """)
+
+  @OptionGroup var state: StateDirectoryOption
+
+  func run() throws {
+    try run(reading: Self.readStandardInput)
+  }
+
+  func run(reading: () -> ModelCredential?) throws {
+    guard let credential = reading() else {
+      throw ValidationError(
+        "the credential is refused: it must be one line of 1 to 4096 bytes of printable ASCII, with no space."
+      )
+    }
+    defer { credential.clear() }
+    try CredentialFiles.write(credential, in: state.stateDir)
+  }
+
+  /// One line from standard input, without echo when it is a terminal, read into a buffer cleared before it is let
+  /// go: nil for a line that is not a credential, or none. One byte longer than a credential may be, so that a
+  /// longer one is refused rather than cut short.
+  static func readStandardInput() -> ModelCredential? {
+    var buffer = [CChar](repeating: 0, count: ModelCredential.maximumCount + 2)
+    defer { buffer.withUnsafeMutableBytes { _ = memset_s($0.baseAddress, $0.count, 0, $0.count) } }
+    let prompt = isatty(STDIN_FILENO) == 1 ? "Credential: " : ""
+    guard readpassphrase(prompt, &buffer, buffer.count, RPP_STDIN) != nil else { return nil }
+    let count = strlen(buffer)
+    return buffer.withUnsafeBytes { ModelCredential(UnsafeRawBufferPointer(rebasing: $0[..<count])) }
+  }
+}
+
+struct RemoveCredential: ParsableCommand {
+  static let configuration = CommandConfiguration(
+    commandName: "remove",
+    abstract: "Remove the sealed credential and the key that opens it.",
+    discussion: """
+      The gateway refuses to start without a credential once it is removed, and makes a new key as it does.
+      """)
+
+  @OptionGroup var state: StateDirectoryOption
+
+  func run() throws {
+    try CredentialFiles.remove(in: state.stateDir)
   }
 }
 

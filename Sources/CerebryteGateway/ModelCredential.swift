@@ -37,11 +37,16 @@ public final class ModelCredential: Sendable, CustomStringConvertible, CustomDeb
     }
   }
 
+  /// `body` given the value itself, never a copy of it, to seal it.
+  func withValue<Result: Sendable>(_ body: ([UInt8]) throws -> Result) throws -> Result {
+    try bytes.withLock { try body($0) }
+  }
+
   /// The value as a header carries it: a copy that cannot be cleared.
   var headerValue: String { bytes.withLock { String(decoding: $0, as: UTF8.self) } }
 
   /// Zeroes the value held, which leaves it of no use: done as the gateway stops.
-  func clear() {
+  package func clear() {
     bytes.withLock { bytes in
       bytes.withUnsafeMutableBytes { buffer in
         _ = memset_s(buffer.baseAddress, buffer.count, 0, buffer.count)

@@ -108,7 +108,8 @@ private func running(_ scene: GatewayScene, against coordinator: FakeCoordinator
   let run = Task {
     try await GatewayServer.run(
       stateDirectory: directory, carrier: coordinator, serverURL: GatewayScene.serverURL, routes: routes,
-      settings: GatewaySettings(), clocks: clocks, logger: logger, sleeper: ContinuousClock(),
+      settings: GatewaySettings(), credentials: FakeCredentials([fakeCredential]), clocks: clocks,
+      logger: logger, sleeper: ContinuousClock(),
       serving: { gateway in served.withLock { $0 = gateway } })
   }
   var gateway: Gateway?
@@ -187,8 +188,37 @@ private func running(_ scene: GatewayScene, against coordinator: FakeCoordinator
       stateDirectory: scene.directory.path,
       carrier: FakeCoordinator(scene, chain: [scene.roster], checkpoint: nil),
       serverURL: GatewayScene.serverURL, routes: try GatewayScene.routes, settings: settings,
-      clocks: scene.clocks,
+      credentials: FakeCredentials([fakeCredential]), clocks: scene.clocks,
       logger: scene.log.logger, sleeper: ContinuousClock())
   }
   #expect(!FileManager.default.fileExists(atPath: scene.directory.file("gateway.sqlite")))
+}
+
+/// An enrolled gateway with no credential, or one it cannot read, does not start, and logs nothing of it.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [CredentialReadError.missing, .unreadable(detail: "credential.sealed does not open")])
+func aGatewayWithoutACredentialDoesNotStart(error: CredentialReadError) async throws {
+  let scene = try GatewayScene()
+  try scene.enrolled()
+  await #expect(throws: GatewayStartupError.credential(error)) {
+    try await GatewayServer.run(
+      stateDirectory: scene.directory.path,
+      carrier: FakeCoordinator(scene, chain: [scene.fleet.roster, scene.roster], checkpoint: nil),
+      serverURL: GatewayScene.serverURL, routes: try GatewayScene.routes, settings: GatewaySettings(),
+      credentials: FakeCredentials([], thenThrows: error), clocks: scene.clocks, logger: scene.log.logger,
+      sleeper: ContinuousClock())
+  }
+  #expect(GatewayStartupError.credential(error).reason == error.reason)
+  #expect(scene.log.entries("gateway_started").isEmpty)
+}
+
+/// Core dumps are off once the gateway turns them off: no dump of it can hold the credential.
+@Test(.timeLimit(.minutes(1))) func coreDumpsAreTurnedOff() throws {
+  try GatewayStartup.disableCoreDumps()
+  var limit = rlimit()
+  #expect(getrlimit(RLIMIT_CORE, &limit) == 0)
+  #expect(limit.rlim_cur == 0)
+  #expect(limit.rlim_max == 0)
+  #expect(GatewayStartupError.coreDumps(errno: EPERM).reason == "core_dumps_on")
 }
