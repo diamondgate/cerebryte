@@ -117,6 +117,7 @@ enum StrictJSON {
 
     private mutating func object(depth: Int) throws(Problem) {
       guard depth <= maximumDepth else { throw .malformed }
+      let objectStart = index
       index += 1
       let records = depth == 1 && recordsTopLevelMembers
       if records { topLevelMembers = [] }
@@ -125,13 +126,13 @@ enum StrictJSON {
         index += 1
         return
       }
-      var seen = Names.Seen()
+      var seen = Names.Seen(objectAt: objectStart)
       while true {
         skipWhitespace()
         guard current == UInt8(ascii: "\"") else { throw .malformed }
         let start = index
         let name = try string()
-        try seen.insert(name, under: names)
+        try seen.insert(name, at: start, under: names, in: bytes)
         skipWhitespace()
         try expect(UInt8(ascii: ":"))
         skipWhitespace()
@@ -266,22 +267,59 @@ enum StrictJSON {
 }
 
 extension StrictJSON.Names {
-  /// The names of one object seen so far, held to the rules.
+  /// The names of one object seen so far, held to the rules. Only a hash of each is kept, under this process's
+  /// seed, so an object of many names costs a word for each rather than a copy of each: a name whose hash was seen
+  /// is compared with the names before it, by scanning the object again from its start, and is refused only when
+  /// one of them is the same. A hash two names share by chance refuses neither.
   fileprivate struct Seen {
-    private var names: Set<[UInt8]> = []
+    private var hashes: Set<Int> = []
+    private let objectStart: Int
 
-    mutating func insert(_ name: [UInt8], under rules: StrictJSON.Names) throws(StrictJSON.Problem) {
+    /// The names of the object whose `{` is at `objectStart`.
+    init(objectAt objectStart: Int) { self.objectStart = objectStart }
+
+    /// Holds `name`, the member name whose opening quote is at `start` in `bytes`, to `rules`.
+    mutating func insert(_ name: [UInt8], at start: Int, under rules: StrictJSON.Names, in bytes: [UInt8])
+      throws(StrictJSON.Problem)
+    {
+      let key: [UInt8]
       switch rules {
       case .unchecked: return
       case .ascii:
         guard name.allSatisfy({ $0 < 0x80 }) else { throw .nonASCIIMemberName }
-        guard names.insert(name).inserted else { throw .duplicateMemberName }
+        key = name
       case .asciiPrintableIgnoringCase:
         guard name.allSatisfy({ $0 < 0x80 }) else { throw .nonASCIIMemberName }
         guard name.allSatisfy({ $0 >= 0x20 && $0 != 0x7F }) else { throw .controlInMemberName }
-        let folded = name.map { (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains($0) ? $0 | 0x20 : $0 }
-        guard names.insert(folded).inserted else { throw .duplicateMemberName }
+        key = Self.folded(name)
       }
+      guard !hashes.insert(key.hashValue).inserted else { return }
+      guard try !isEarlier(key, before: start, under: rules, in: bytes) else { throw .duplicateMemberName }
+    }
+
+    /// Whether a member before `end` has the name `key`, under `rules`.
+    private func isEarlier(_ key: [UInt8], before end: Int, under rules: StrictJSON.Names, in bytes: [UInt8])
+      throws(StrictJSON.Problem) -> Bool
+    {
+      var scanner = StrictJSON.Scanner(
+        bytes: bytes, integersOnly: false, names: .unchecked, at: objectStart + 1)
+      while true {
+        scanner.skipWhitespace()
+        guard scanner.index < end else { return false }
+        let name = try scanner.string()
+        if (rules == .asciiPrintableIgnoringCase ? Self.folded(name) : name) == key { return true }
+        scanner.skipWhitespace()
+        try scanner.expect(UInt8(ascii: ":"))
+        scanner.skipWhitespace()
+        try scanner.value(depth: 0)
+        scanner.skipWhitespace()
+        try scanner.expect(UInt8(ascii: ","))
+      }
+    }
+
+    /// `name` with ASCII capitals made small.
+    private static func folded(_ name: [UInt8]) -> [UInt8] {
+      name.map { (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains($0) ? $0 | 0x20 : $0 }
     }
   }
 }

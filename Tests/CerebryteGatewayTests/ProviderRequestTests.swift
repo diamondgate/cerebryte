@@ -428,7 +428,7 @@ func cacheControlIsEphemeralOnly(control: String, allowed: Bool) {
 /// is checked with little more memory than its bytes, where building it as values cost about 75 MiB more. Memory
 /// is the process's, which every test running beside this one shares, so the check is measured in a process of its
 /// own: this test, run again alone by the runner that runs it.
-@Test(.timeLimit(.minutes(1)), .enabled(if: Alone.runner != nil))
+@Test(.timeLimit(.minutes(1)), .enabled(if: Alone.isPossible))
 func whatTheRulesDoNotReadIsNeverHeld() throws {
   guard Alone.isAlone else {
     try Alone.run("whatTheRulesDoNotReadIsNeverHeld")
@@ -445,11 +445,49 @@ func whatTheRulesDoNotReadIsNeverHeld() throws {
   #expect(growth < 24 << 20, "grew \(growth >> 20) MiB")
 }
 
+/// An object of many names costs a word for each, not a copy of each: a 4 MiB body whose tool schema is one object
+/// of some 460 thousand names, each unique ignoring case, is checked within the same bound, where holding each name
+/// cost 25 MiB. Measured alone, as above.
+@Test(.timeLimit(.minutes(1)), .enabled(if: Alone.isPossible))
+func manyNamesCostAWordEach() throws {
+  guard Alone.isAlone else {
+    try Alone.run("manyNamesCostAWordEach")
+    return
+  }
+  let alphabet = Array("abcdefghijklmnopqrstuvwxyz0123456789".utf8)
+  var schema = Array(#"{"type":"object""#.utf8)
+  schema.reserveCapacity(4_200_000)
+  var names = 0
+  for a in alphabet {
+    for b in alphabet {
+      for c in alphabet {
+        for d in alphabet where schema.count < 4_150_000 {
+          schema += [
+            UInt8(ascii: ","), UInt8(ascii: "\""), a, b, c, d, UInt8(ascii: "\""), UInt8(ascii: ":"), 0x30,
+          ]
+          names += 1
+        }
+      }
+    }
+  }
+  schema.append(UInt8(ascii: "}"))
+  let tools =
+    #"[{"name":"a","description":"b","input_schema":"# + String(decoding: schema, as: UTF8.self) + "}]"
+  let wide = body(["tools": tools])
+  #expect(names > 450_000)
+  let growth = try peakFootprintGrowth { #expect(refusal(wide) == nil) }
+  #expect(growth < 24 << 20, "grew \(growth >> 20) MiB")
+}
+
 /// A test run again in a process of its own, by the runner that runs this one, `swift test`'s or CI's: its
 /// arguments name the test bundle, and a filter picks the one test.
 private enum Alone {
   static let variable = "CEREBRYTE_TEST_ALONE"
   static var isAlone: Bool { ProcessInfo.processInfo.environment[variable] == "1" }
+
+  /// Whether the test can run alone: under CI it always runs, so a runner whose arguments are not recognized fails
+  /// it rather than skipping it unseen.
+  static var isPossible: Bool { runner != nil || ProcessInfo.processInfo.environment["CI"] != nil }
 
   /// The runner and the arguments before its filter, when it is one that names its bundle.
   static let runner: (URL, [String])? = {
