@@ -72,7 +72,7 @@ public enum WorkerAlert: Equatable, Sendable {
 
 /// Where the worker took a roster or checkpoint from.
 public enum WorkerRosterSource: String, Equatable, Sendable {
-  /// Its own store, at start.
+  /// Its own store: at start, or when a delivery repeats a roster stored past the one held.
   case load
   /// A heartbeat reply, or a heartbeat refused after its signatures verified.
   case heartbeat
