@@ -171,12 +171,33 @@ struct WorkerRoster {
     }
   }
 
-  /// Holds the stored chain's head when it is newer than the roster held, logged as adopted from the store. A store
-  /// that can't be read leaves the roster held as it is, for the next delivery to try again.
+  /// Holds the stored chain's head when it is newer than the roster held, logged as adopted from the store. The
+  /// newest stored version is read first, so the whole chain is verified again only when it is ahead of the roster
+  /// held. A store that can't be read, or a chain that fails, is logged and leaves the roster held as it is.
   private mutating func catchUpFromStore() {
-    guard let stored = try? store.load().held,
-      stored.head.rosterVersion > held?.head.rosterVersion ?? 0
-    else { return }
+    let heldVersion = Int64(clamping: held?.head.rosterVersion ?? 0)
+    do {
+      guard try store.storedHeadVersion() > heldVersion else { return }
+    } catch {
+      logger.warning("roster_store_unavailable", metadata: ["source": "store"])
+      return
+    }
+    let loaded: RosterLoad
+    do {
+      loaded = try store.load()
+    } catch {
+      logger.error(
+        "roster_load_failed",
+        metadata: [
+          "version": "\(error.version.map(String.init) ?? "none")", "reason": "\(error.token)",
+          "source": "store",
+        ])
+      return
+    }
+    guard let stored = loaded.held, stored.head.rosterVersion > held?.head.rosterVersion ?? 0 else { return }
+    if let refusal = loaded.checkpointRefusal {
+      alerts(.rosterCheckpointRefused(reason: refusal.reason, source: .load))
+    }
     logAdoption(of: stored.head, from: "store")
     hold(stored)
   }

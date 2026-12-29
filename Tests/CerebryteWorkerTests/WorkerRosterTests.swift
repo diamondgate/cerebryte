@@ -76,12 +76,82 @@ import Testing
   #expect(roster.verifier?.roster.contentHash == second.contentHash)
   let caughtUp = setup.log.entries("roster_adopted").filter { $0.metadata["source"] == "store" }
   #expect(caughtUp.map { $0.metadata["version"]?.description } == ["2"])
-  // Once held, the same delivery changes nothing and reads the store no more.
+  // Once held, the same delivery changes nothing, and the store, no further ahead, isn't read again: a stored roster
+  // that would now fail its load goes unnoticed until a restart reads it.
+  try tamperStoredRoster(setup, "UPDATE rosters SET issued_at = issued_at + 1 WHERE version = 1")
   let movedAgain = roster.receive(
     DeliveredRosters(rosters: [second.encoded], rosterVersion: 2, checkpoint: checkpoint))
   #expect(!movedAgain)
   #expect(setup.log.entries("roster_adopted").filter { $0.metadata["source"] == "store" }.count == 1)
+  #expect(setup.log.entries("roster_load_failed").isEmpty)
   #expect(setup.alerts.all.isEmpty)
+}
+
+/// A delivery that repeats a stored roster and then carries a new one holds the stored roster first, so the new one
+/// chains onto it and is adopted rather than refused as stale.
+@Test(.timeLimit(.minutes(1))) func aStoredRosterIsCaughtUpBeforeANewOneInTheSameDelivery() throws {
+  let fleet = try Fleet()
+  let second = try fleet.successor(of: fleet.roster) { $0.identities[0].labels = ["second"] }
+  let third = try fleet.successor(of: second) { $0.identities[0].labels = ["third"] }
+  let setup = try RosterSetup(fleet)
+  var roster = setup.roster()
+  try roster.load()
+  let first = roster.receive(
+    DeliveredRosters(rosters: [fleet.roster.encoded], rosterVersion: 1, checkpoint: nil))
+  #expect(first)
+  var other = setup.roster()
+  try other.load()
+  let storedByOther = other.receive(
+    DeliveredRosters(rosters: [second.encoded], rosterVersion: 2, checkpoint: nil))
+  #expect(storedByOther)
+
+  let moved = roster.receive(
+    DeliveredRosters(rosters: [second.encoded, third.encoded], rosterVersion: 3, checkpoint: nil))
+  #expect(moved)
+  #expect(roster.held?.head.contentHash == third.contentHash)
+  #expect(roster.counters.adoptions == [.heartbeat: 2])
+  let adopted = setup.log.entries("roster_adopted").map {
+    [$0.metadata["version"]?.description, $0.metadata["source"]?.description]
+  }
+  // The log is shared with the other writer, whose own adoption of the second roster comes second.
+  #expect(adopted == [["1", "heartbeat"], ["2", "heartbeat"], ["2", "store"], ["3", "heartbeat"]])
+  #expect(setup.alerts.all.isEmpty)
+}
+
+/// A stored chain ahead of the roster held that fails its load is logged, and the roster held is kept.
+@Test(.timeLimit(.minutes(1))) func aStoredChainThatFailsItsLoadIsLoggedAndTheRosterHeldIsKept() throws {
+  let fleet = try Fleet()
+  let second = try fleet.successor(of: fleet.roster) { $0.identities[0].labels = ["second"] }
+  let setup = try RosterSetup(fleet)
+  var roster = setup.roster()
+  try roster.load()
+  let first = roster.receive(
+    DeliveredRosters(rosters: [fleet.roster.encoded], rosterVersion: 1, checkpoint: nil))
+  #expect(first)
+  var other = setup.roster()
+  try other.load()
+  let storedByOther = other.receive(
+    DeliveredRosters(rosters: [second.encoded], rosterVersion: 2, checkpoint: nil))
+  #expect(storedByOther)
+  try tamperStoredRoster(setup, "UPDATE rosters SET issued_at = issued_at + 1 WHERE version = 2")
+
+  let moved = roster.receive(DeliveredRosters(rosters: [second.encoded], rosterVersion: 2, checkpoint: nil))
+  #expect(!moved)
+  #expect(roster.held?.head.contentHash == fleet.roster.contentHash)
+  let failed = setup.log.entries("roster_load_failed")
+  #expect(failed.count == 1)
+  #expect(failed.first?.metadata["version"]?.description == "2")
+  #expect(failed.first?.metadata["reason"]?.description == "stored_columns_disagree")
+  #expect(failed.first?.metadata["source"]?.description == "store")
+  #expect(setup.log.entries("roster_adopted").filter { $0.metadata["source"] == "store" }.isEmpty)
+}
+
+/// Changes a stored roster's row past the table's append-only trigger, as only damage to the file could.
+private func tamperStoredRoster(_ setup: RosterSetup, _ update: StaticString) throws {
+  try setup.database.withConnection { connection in
+    try connection.execute("DROP TRIGGER rosters_no_update")
+    try connection.execute(update)
+  }
 }
 
 /// A reply carries at most a budget of rosters: the worker takes what it carries, and the checkpoint only once it
