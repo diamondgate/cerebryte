@@ -37,6 +37,15 @@ let addedByClockMigration = [
   "trigger clock_mark_no_replace", "trigger clock_mark_quarantined_only_by_its_events", "clock 1",
 ]
 
+/// What clock migration 2 adds, as `objects(of:)` lists it, besides the event log's new column.
+let addedByClockSpells = [
+  "table clock_spell", "trigger clock_spell_never_lowered", "trigger clock_spell_no_replace", "clock 2",
+]
+
+/// What clock migration 3 adds, as `objects(of:)` lists it: its ledger row. The event log it rebuilds has the same
+/// objects.
+let addedByStepAdopted = ["clock 3"]
+
 private func objects(of database: Database) throws -> [String] {
   try database.withConnection { connection in
     try connection.rows("SELECT type || ' ' || name FROM sqlite_schema ORDER BY type, name") {
@@ -82,7 +91,10 @@ private func releaseBeforeClockDatabase(in directory: String, fleet: Fleet) asyn
     #expect(try Snapshots.list(CoordinatorDatabase.kind, in: directory.path).count == 1)
     after = try objects(of: database)
     #expect(before.allSatisfy(after.contains))
-    #expect(after.filter { !before.contains($0) } == addedByClockMigration)
+    #expect(
+      after.filter {
+        !before.contains($0) && !addedByClockSpells.contains($0) && !addedByStepAdopted.contains($0)
+      } == addedByClockMigration)
     #expect(try highWater(in: database) == Fleet.start)
     let queue = JobQueue(
       database: database, roster: RosterHolder(fleet: fleet.fleetTrust), clock: fleet.clock,
@@ -185,4 +197,19 @@ private func releaseBeforeClockDatabase(in directory: String, fleet: Fleet) asyn
   let clockGuard = try NodeClocks.coordinator(following: fleet.clock).clockGuard(on: database)
   #expect(clockGuard.status.state == .unconfirmed)
   #expect(clockGuard.status.state.refusesWork)
+}
+
+/// No table of the coordinator's database has a foreign key into the clock event log, so clock migration 3 drops the
+/// old log with no row of another table pointing at it.
+@Test(.timeLimit(.minutes(1))) func noCoordinatorTableHasAForeignKeyIntoTheClockEventLog() throws {
+  let keys = try inMemoryCoordinatorDatabase().withConnection { connection in
+    try connection.rows(
+      """
+      SELECT sqlite_schema.name || ' ' || key."table" FROM sqlite_schema, pragma_foreign_key_list(sqlite_schema.name) AS key
+      WHERE sqlite_schema.type = 'table'
+      """
+    ) { try $0.text(0) }
+  }
+  #expect(!keys.isEmpty)
+  #expect(!keys.contains { $0.hasSuffix(" clock_events") })
 }

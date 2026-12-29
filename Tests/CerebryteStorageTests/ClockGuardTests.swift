@@ -314,10 +314,11 @@ func aForwardStepIsAdoptedOnlyAfterSettling(settle: Int64) throws {
   node.pass(1)
   #expect(node.now == Fleet.start + 1010 + settle)
   #expect(node.state == .ok)
-  #expect(try node.clockGuard.flush().map(\.kind) == [.stateChanged])
+  #expect(try node.clockGuard.flush().map(\.kind) == [.stepAdopted, .stateChanged])
   #expect(
     try node.events() == [
-      "started ok", "stepped_forward", "state_changed ok unconfirmed", "state_changed unconfirmed ok",
+      "started ok", "stepped_forward", "state_changed ok unconfirmed", "step_adopted",
+      "state_changed unconfirmed ok",
     ])
 }
 

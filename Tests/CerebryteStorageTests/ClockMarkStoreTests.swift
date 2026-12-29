@@ -59,7 +59,9 @@ import Testing
   #expect(throws: (any Error).self) {
     try Migrator.apply(ClockMarkStore.migrations, to: connection, at: Fleet.start)
   }
-  #expect(try Migrator.pending(clockNodeKind.migrations, in: connection).map(\.component) == ["clock"])
+  #expect(
+    try Migrator.pending(clockNodeKind.migrations, in: connection).map { "\($0.component) \($0.version)" }
+      == ["clock 1", "clock 2", "clock 3"])
   #expect(
     try connection.row("SELECT count(*) FROM sqlite_schema WHERE name = 'clock_mark'") { try $0.integer(0) }
       == 0)
@@ -90,11 +92,13 @@ import Testing
   #expect(try node.events() == ["started ok"])
 }
 
-/// Both clock tables refuse a replace on every key, read from the schema and tried on stored rows.
+/// Every clock table refuses a replace on every key, read from the schema and tried on stored rows: a spell is open,
+/// so its table holds a row to try.
 @Test(.timeLimit(.minutes(1))) func everyAppendOnlyClockTableRefusesAReplace() throws {
   let directory = try TemporaryDirectory()
   let node = try GuardedNode(in: directory, system: ManualClock(Fleet.start))
   node.pass(1)
+  node.exhaustedReading()
   _ = try node.clockGuard.flush()
   try node.database.withConnection { connection throws in
     #expect(try appendOnlyTables(in: connection) == ["clock_events", "clock_mark"])
@@ -151,6 +155,8 @@ import Testing
     ("INSERT INTO clock_events (at, event, high_water) VALUES (0, 'step_vetoed', 0)", true),
     ("INSERT INTO clock_events (at, event, high_water, seconds) VALUES (0, 'drift_detected', 0, 5)", true),
     ("INSERT INTO clock_events (at, event, high_water) VALUES (0, 'drift_detected', 0)", false),
+    ("INSERT INTO clock_events (at, event, high_water, seconds) VALUES (0, 'step_adopted', 0, 1000)", true),
+    ("INSERT INTO clock_events (at, event, high_water) VALUES (0, 'step_adopted', 0)", false),
     ("INSERT INTO clock_events (at, event, high_water) VALUES (0, 'clock_moved', 0)", false),
     ("INSERT INTO clock_events (at, event, high_water) VALUES (0, 'started', 0)", false),
     ("INSERT INTO clock_events (at, event, high_water, to_state) VALUES (0, 'restored', 0, 'ok')", false),

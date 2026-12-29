@@ -97,6 +97,10 @@ public struct ClockEvent: Equatable, Sendable {
     /// it stays `unconfirmed`, and settles again from the next agreeing measure. ``ClockEvent/seconds`` is how far
     /// the system clock is ahead of the old timeline.
     case stepVetoed = "step_vetoed"
+    /// A step held for the settle was adopted (docs/spec/time.md, "Forward steps"): ``ClockEvent/seconds`` is how far
+    /// the mark jumped. The change of state the adoption makes follows it, unless the node is quarantined: it stays
+    /// so, and the adoption makes no change.
+    case stepAdopted = "step_adopted"
     case resetApplied = "reset_applied"
     case quarantineCompleted = "quarantine_completed"
   }
@@ -512,6 +516,7 @@ struct ClockReckoning: Sendable {
     latest = reading
     let settlingStep: Settling? = if case .unconfirmed(let settling) = condition { settling } else { nil }
     let track = settlingStep?.track(at: monotonic)
+    var adoptedFrom: Int64?
     // Back inside the limit of the old timeline, each reading's uncertainty counted, a step is undone; otherwise it
     // is adopted once settled. The rounding allowance leans this check to keeping the step, as it leans the step's
     // own check to seeing one; no case is known where it changes the result here, as a step is seen only past the
@@ -561,6 +566,7 @@ struct ClockReckoning: Sendable {
         return highWater
       }
       drift = level
+      adoptedFrom = mark
     } else if settlingStep == nil, step + uncertainty >= limit, system >= highWater + limit {
       // The floor is the mark as it stood, exact; the old timeline, which may raise it, is as uncertain as the
       // baseline.
@@ -597,6 +603,7 @@ struct ClockReckoning: Sendable {
       }
     }
     highWater = max(highWater, reached)
+    if let adoptedFrom { pending.append(event(.stepAdopted, seconds: difference(mark, adoptedFrom))) }
     condition = Self.standing(
       of: system, against: highWater, limit: backwardsLimit, wasBehind: condition == .behind)
     noteChange(from: before, byExhaustedReading: byExhaustedReading)

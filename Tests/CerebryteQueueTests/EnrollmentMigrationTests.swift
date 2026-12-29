@@ -66,6 +66,7 @@ private func fifthReleaseDatabase(in directory: String, fleet: Fleet) async thro
     let later = [
       addedByCoordinatorIdentity, addedByReplaceRefusal, addedByRefusedSeconds, addedByClockMigration,
       addedByClockResets, addedByRequestFloors, addedByPartialReplaceGuards, addedByRelayAdmission,
+      addedByClockSpells, addedByStepAdopted,
     ]
     .flatMap { $0 }
     #expect(after.filter { !before.contains($0) && !later.contains($0) } == addedByEnrollment)

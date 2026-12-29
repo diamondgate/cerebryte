@@ -310,7 +310,8 @@ public enum MetricCatalog {
     "clock_behind_seconds", .gauge, unit: .seconds, "How far the system clock is behind the mark; 0 when not."
   )
   public static let clockEventsTotal = MetricFamily(
-    "clock_events_total", .counter, "Clock guard events written to its event log, by kind.",
+    "clock_events_total", .counter,
+    "Clock guard events, by kind; each flap of a spell counts, though the event log keeps only its first change and summary.",
     labels: [.enumeration("event", ClockEventLabel.self)])
   public static let clockReadRetriesTotal = MetricFamily(
     "clock_read_retries_total", .counter,
