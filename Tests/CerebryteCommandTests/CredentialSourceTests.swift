@@ -448,10 +448,14 @@ private func shellsAndSleepers(in group: pid_t) -> [pid_t] {
 /// A quit ends the client through `exit`, which kills the process groups of its credential helpers: here one
 /// that answered and left a process in its group, and one still running and starting more, so that the kill
 /// falls while one is being started. The client is the exit test's process, which holds them in the client's
-/// own registry, and tells each group and its fake's directory on its standard output. Every sleep is 120 s,
-/// longer than the test's limit, so only that kill empties a group in time. The kill must empty them itself, so it
-/// warns of nothing it left, though the client sends itself SIGINT as it kills, as a Ctrl-C once the terminal is let
-/// go would.
+/// own registry, and tells each group and its fake's directory on its standard output, with when its ending began
+/// and finished. Every sleep is 120 s, longer than the test's limit, so only that kill empties a group in time.
+/// Though the client sends itself SIGINT as it kills, as a Ctrl-C once the terminal is let go would, the quit holds
+/// to what docs/tui.md promises. Without `tui_quit_left_running`, the groups are empty. With it, as on a Mac too busy
+/// for the kill to empty them, the ending had used its whole limit of repeated kills first, and the warning counts at
+/// least one process, and no fewer than are still running in the groups once the client has exited. Fewer may be
+/// left later, as killed processes go on exiting, and more, as forks under way at the last kill land: neither is
+/// asserted.
 @Test(.timeLimit(.minutes(1))) func quittingKillsTheCredentialHelpersGroups() async throws {
   let client = try #require(
     await #expect(
@@ -459,20 +463,51 @@ private func shellsAndSleepers(in group: pid_t) -> [pid_t] {
     ) {
       try await holdHelpersThenQuit()
     })
-  let told = String(decoding: client.standardOutputContent, as: UTF8.self)
-    .matches(of: /helper (\d+) ([^\n]+)\n/)
+  let exited = microsecondsSince1970()
+  let output = String(decoding: client.standardOutputContent, as: UTF8.self)
+  let told = output.matches(of: /helper (\d+) ([^\n]+)\n/)
   let groups = told.compactMap { pid_t($0.1) }
+  // As close to the warning as the test can read it, by pid and start time: one started once the client had exited
+  // is in a group whose id is another's by now.
+  let running = groups.flatMap(groupMembers).compactMap { NotedProcess($0, startedBy: exited) }
+    .filter { ChildProcess.hasNotExited($0.pid) }
   defer {
-    // Only a group that still holds one of the fakes' sleepers: an emptied group's id may be another's by now.
-    for group in groups where groupMembers(group).contains(where: { isRunning($0, as: "/bin/sleep") }) {
-      _ = killpg(group, SIGKILL)
+    for group in groups {
+      for pid in groupMembers(group) { NotedProcess(pid, startedBy: exited)?.killIfStillIt() }
     }
     for helper in told { try? FileManager.default.removeItem(atPath: String(helper.2)) }
   }
 
   try #require(groups.count == 2)
-  #expect(!String(decoding: client.standardErrorContent, as: UTF8.self).contains("tui_quit_left_running"))
-  #expect(await eventually { groups.allSatisfy { groupMembers($0).isEmpty } })
+  let warning = String(decoding: client.standardErrorContent, as: UTF8.self)
+    .firstMatch(of: /tui_quit_left_running members=(\d+)/)
+  guard let warning else {
+    #expect(await eventually { groups.allSatisfy { groupMembers($0).isEmpty } })
+    return
+  }
+  let began = try #require(output.firstMatch(of: /\nending began after (\d+)\n/).flatMap { Int64($0.1) })
+  let finished = try #require(output.firstMatch(of: /\nending finished by (\d+)\n/).flatMap { Int64($0.1) })
+  // Both times bound the ending from outside, so the span is never shorter than the ending was: the tolerance is
+  // only for the wall clock they are read by against the ending's own.
+  #expect(
+    .microseconds(finished - began) >= ChildGroups.standardEndingKillLimit - .milliseconds(50),
+    "warned after \(finished - began) µs")
+  let members = try #require(Int(warning.1))
+  #expect(members >= 1)
+  #expect(members >= running.count, "warned of \(members), \(running.count) running once the client exited")
+}
+
+/// Tells, on standard output, a time by which the client's ending had finished, as an exit handler that runs after
+/// it: or that it had not yet begun, as a handler that ran before it would find a slot still given.
+private func tellWhenTheEndingFinished() {
+  let line: String
+  if let slot = ChildGroups.running.reserve() {
+    ChildGroups.running.release(slot)
+    line = "\nending not yet begun\n"
+  } else {
+    line = "\nending finished by \(microsecondsSince1970())\n"
+  }
+  _ = line.withCString { write(STDOUT_FILENO, $0, strlen($0)) }
 }
 
 /// A flag tests turn on once, read from signal handlers of their own.
@@ -497,6 +532,8 @@ private final class AntEvents: Sendable {
 /// TUI does, then exits while one helper's leftover and another helper still run, sending itself SIGINT once its
 /// exit handler's ending has begun, which it tells by a slot no longer being given.
 private func holdHelpersThenQuit() async throws {
+  // Before the client's registry is first used, which registers its ending at exit, so that this runs after it.
+  _ = atexit { tellWhenTheEndingFinished() }
   func tell(_ group: pid_t, _ ant: FakeAnt) throws {
     try #require(!groupMembers(group).isEmpty)
     try FileHandle.standardOutput.write(contentsOf: Data("\nhelper \(group) \(ant.directory.path)\n".utf8))
@@ -517,10 +554,14 @@ private func holdHelpersThenQuit() async throws {
   try #require(await eventually { groupMembers(running).contains { isRunning($0, as: "/bin/sleep") } })
   try tell(running, hung)
   Thread.detachNewThread {
+    var given = microsecondsSince1970()
     while let slot = ChildGroups.running.reserve() {
       ChildGroups.running.release(slot)
+      given = microsecondsSince1970()
       usleep(100)
     }
+    // The last time a slot was given, so before the ending began.
+    try? FileHandle.standardOutput.write(contentsOf: Data("\nending began after \(given)\n".utf8))
     _ = kill(getpid(), SIGINT)
   }
   withExtendedLifetime(asking) { exit(EXIT_SUCCESS) }
