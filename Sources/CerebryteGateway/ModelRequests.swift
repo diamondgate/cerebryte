@@ -47,6 +47,8 @@ final class ModelRequests: Sendable {
     var reading = 0
     /// On the elapsed clock: when a read first gave its end.
     var endRead: Duration?
+    /// When the last answer to a read of it is due: each answer takes its time under the lock, as it is about to be
+    /// given, at least ``ModelRequests/readSpacing`` after the one before.
     var lastAnswer: ContinuousClock.Instant?
   }
 
@@ -322,18 +324,19 @@ final class ModelRequests: Sendable {
     return .success(found)
   }
 
-  /// Waits as a read does, keeping the request read while it waits.
+  /// Waits as a read does, keeping the request read while it waits. Once it has bytes, the end, or waited `wait`, it
+  /// takes its answer's time under the lock, ``readSpacing`` after the last one taken, so reads that answer together
+  /// are spaced all the same, and reads again at that time.
   private func waitForReply(
     of key: Key, in log: ModelReplyLog, from offset: Int, for wait: Duration
   ) async -> ModelReplyRead {
     let clock = ContinuousClock()
     let deadline = clock.now + wait
-    let spacedUntil = table.withLock { table -> ContinuousClock.Instant? in
+    let started = clockGuard.elapsed
+    table.withLock { table in
       table.held[key]?.reading += 1
-      table.held[key]?.lastRead = clockGuard.elapsed
-      return table.held[key]?.lastAnswer.map { $0 + Self.readSpacing }
+      table.held[key]?.lastRead = started
     }
-    if let spacedUntil { try? await clock.sleep(until: spacedUntil) }
     var read = log.read(from: offset, atMost: Self.readMaximum)
     while let pending = read, pending.bytes.isEmpty, pending.end == nil, clock.now < deadline,
       !Task.isCancelled
@@ -341,12 +344,20 @@ final class ModelRequests: Sendable {
       try? await clock.sleep(for: Self.pollInterval)
       read = log.read(from: offset, atMost: Self.readMaximum)
     }
-    let answered = clock.now
+    let slot = table.withLock { table -> ContinuousClock.Instant in
+      let now = clock.now
+      let slot = table.held[key]?.lastAnswer.map { max(now, $0 + Self.readSpacing) } ?? now
+      table.held[key]?.lastAnswer = slot
+      return slot
+    }
+    if slot > clock.now {
+      try? await clock.sleep(until: slot)
+      read = log.read(from: offset, atMost: Self.readMaximum)
+    }
     let elapsed = clockGuard.elapsed
     table.withLock { table in
       table.held[key]?.reading -= 1
       table.held[key]?.lastRead = elapsed
-      table.held[key]?.lastAnswer = answered
       if read?.end != nil, table.held[key]?.endRead == nil { table.held[key]?.endRead = elapsed }
     }
     // A log only grows, so an offset it held once it holds still.

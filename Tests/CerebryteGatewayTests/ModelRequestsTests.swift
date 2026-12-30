@@ -518,6 +518,39 @@ private func holding(_ gate: Gate = Gate()) -> FakeTransport { FakeTransport([],
       == .failure(.invalidQuery(detail: "offset past the reply")))
 }
 
+/// Reads of one request in flight together are answered 250 ms apart all the same: those that answer at once, and
+/// those that wait for the same bytes.
+@Test(.timeLimit(.minutes(1))) func readsInFlightTogetherAreSpacedAllTheSame() async throws {
+  let scene = try GatewayScene()
+  let gate = Gate()
+  let gateway = try scene.gateway(
+    on: try scene.enrolled(), transport: FakeTransport([completedReply], gate: gate))
+  let id = try gateway.start(try scene.start()).get()
+  let text = ModelRequests.text(of: id)
+  let clock = ContinuousClock()
+  func together(waiting wait: Int64, opening: Bool) async -> Duration {
+    async let first: ContinuousClock.Instant = {
+      _ = await gateway.requests.read(text, from: 0, waiting: wait, by: Fleet.laptop)
+      return clock.now
+    }()
+    async let second: ContinuousClock.Instant = {
+      _ = await gateway.requests.read(text, from: 0, waiting: wait, by: Fleet.laptop)
+      return clock.now
+    }()
+    if opening {
+      try? await Task.sleep(for: .milliseconds(100))
+      gate.open()
+    }
+    let (one, other) = await (first, second)
+    return one > other ? one - other : other - one
+  }
+  // Both wait for the reply's first bytes, which come at once.
+  #expect(await together(waiting: 5, opening: true) >= ModelRequests.readSpacing - .milliseconds(10))
+  #expect(try await gateway.readToEnd(id).end == .completed)
+  // Both answer at once, the reply at its end.
+  #expect(await together(waiting: 0, opening: false) >= ModelRequests.readSpacing - .milliseconds(10))
+}
+
 /// A request a presence signature started keeps that credit: a grant that needs presence lets it start, and its
 /// repeat, and its reads and cancel go on in the session, which carries none; a start without the signature is
 /// refused for it.
