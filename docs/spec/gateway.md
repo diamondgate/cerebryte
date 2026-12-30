@@ -1,6 +1,6 @@
 # Model gateway
 
-Status: the `model-request` object and the start body that carries it are implemented in `CerebryteProtocol` (`ModelRequestObject`, `ModelStart`, `ModelRequestVerifier`), with test vectors in [`spec/vectors/model-request.json`](../../spec/vectors/model-request.json). The gateway's library, `CerebryteGateway`, and its executable, `cerebryte-gateway` ([operations.md](../operations.md#model-gateway-state)), are built for development fleets only: its identity and enrollment as a node, its roster through its own session with the coordinator, its clock guard, its session table as a routed responder, its routes, the check of a provider request, its client of the provider and its credential, and its operations, described by a document of their own ([Operations](#operations)): the route listing, the start, read and cancel of a model request ([Model requests](#model-requests)), with each identity's starts a minute, the budgets, the settlement of each request and the usage journal, and reading the journal; its metrics of what requests spend and its alerts. Nothing reaches its sessions yet: its link to the coordinator is still to come ([Not yet](#not-yet)).
+Status: the `model-request` object and the start body that carries it are implemented in `CerebryteProtocol` (`ModelRequestObject`, `ModelStart`, `ModelRequestVerifier`), with test vectors in [`spec/vectors/model-request.json`](../../spec/vectors/model-request.json). The gateway's library, `CerebryteGateway`, and its executable, `cerebryte-gateway` ([operations.md](../operations.md#model-gateway-state)), are built for development fleets only: its identity and enrollment as a node, its roster through its own session with the coordinator, its clock guard, its session table as a routed responder, its routes, the check of a provider request, its client of the provider and its credential, and its operations, described by a document of their own ([Operations](#operations)): the route listing, the start, read and cancel of a model request ([Model requests](#model-requests)), with each identity's starts a minute, the budgets, the settlement of each request and the usage journal, and reading the journal; its metrics of what requests spend, its alerts and its scrape listener. Nothing reaches its sessions yet: its link to the coordinator is still to come ([Not yet](#not-yet)).
 
 A model gateway is a node of its own that holds a model provider's credential and ends its own sessions. A device reaches a model through it, in a session with it. The gateway holds `node.model.serve`, and a device that may use a route holds `model.invoke` for it ([grants.md](grants.md#catalog)). A model request debits a persisted budget and is journaled, so each one is signed by the device that sends it, as every state-changing or journaled operation is.
 
@@ -406,7 +406,7 @@ Every refusal is a `Problem` with a stable `reason`, each one the control API al
 
 ## Not yet
 
-The vault's holding of the credential; the gateway's scrape listener; its link to the coordinator, through which sessions reach it; and the delivery of a clock reset to it.
+The vault's holding of the credential; its link to the coordinator, through which sessions reach it; and the delivery of a clock reset to it.
 
 ## Test vectors
 

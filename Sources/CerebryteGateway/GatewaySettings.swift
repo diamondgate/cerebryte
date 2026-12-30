@@ -245,10 +245,11 @@ public struct GatewaySettings: Equatable, Sendable {
   }
 
   /// Warns of each setting not at its default, so a change to one is seen in the log: a budget without a limit as
-  /// `unlimited`.
-  func warnOfChanges(_ logger: Logger) {
+  /// `unlimited`, and each of `others`, the scrape listener's, as its own.
+  func warnOfChanges(_ logger: Logger, others: [(name: String, value: Int64, standard: Int64)] = []) {
     let given = budgets.map { ($0.name, Self.text(of: $0.value), Self.text(of: $0.standard)) }
-    for (name, value, standard) in values.map({ ($0.name, "\($0.value)", "\($0.standard)") }) + given
+    for (name, value, standard) in (values + others).map({ ($0.name, "\($0.value)", "\($0.standard)") })
+      + given
     where value != standard {
       logger.warning(
         "gateway_setting_changed",

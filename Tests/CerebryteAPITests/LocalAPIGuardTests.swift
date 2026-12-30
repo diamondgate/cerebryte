@@ -51,7 +51,8 @@ struct LocalAPIGuardTests {
       #expect(op.authz?["condition"] as? String == "none", "\(op.id) names a condition")
       let verifiers = op.authz?["verifiers"] as? [String] ?? []
       #expect(!verifiers.isEmpty, "\(op.id) names no verifier")
-      #expect(Set(verifiers).isSubset(of: ["coordinator", "worker"]), "\(op.id) names another verifier")
+      #expect(
+        Set(verifiers).isSubset(of: ["coordinator", "worker", "gateway"]), "\(op.id) names another verifier")
     }
   }
 
