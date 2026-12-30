@@ -552,7 +552,9 @@ private func holdHelpersThenQuit() async throws {
   _ = atexit { tellWhenTheEndingFinished() }
   func tell(_ group: pid_t, _ ant: FakeAnt) throws {
     try #require(!groupMembers(group).isEmpty)
-    // The leader's start, for the test to tell this group from another given its id once the ending has reaped it.
+    // The leader's start, for the test to tell this group from another given its id once the ending has reaped it:
+    // "-" for a leader that has exited, as the answered helper's has, whose zombie has no start to read. The test
+    // then takes any process running with that pid as another group's.
     let started = startTime(of: group).map(String.init) ?? "-"
     try FileHandle.standardOutput.write(
       contentsOf: Data("\nhelper \(group) \(started) \(ant.directory.path)\n".utf8))
