@@ -1006,3 +1006,54 @@ extension SessionRefusal {
   try sessions.settleRouted(admitted, opened: false)
   #expect(!sessions.isOut(admitted))
 }
+
+/// A routed finish is charged one unit of its initiator's handshake budget before it counts toward the session's rate,
+/// as its hello was. Over the budget it is refused with the budget's wait and never forwarded: its pending session is
+/// let go with no `session_closed` and no `ended`, its hello counted refused, and a close it had out is answered at
+/// once.
+@Test(.timeLimit(.minutes(1))) func aRoutedFinishOverItsInitiatorsBudgetLetsItsPendingSessionGo() throws {
+  let scene = try routedScene()
+  let log = CapturedLog()
+  let ends = RoutedEnds()
+  var budget = RateLimitSettings()
+  budget.handshakesPerMinute = 3
+  let sessions = store(scene, log: log, ends: ends, rateLimits: budget)
+  // A hello and its finish spend two of the three.
+  try openRouted(sessions, scene, requestID: 1)
+  let pending = try forwarded(sessions, scene, requestID: 2).sessionID
+  #expect(sessions.routedAccepted(pending))
+  let close = try sessions.admitRouted(frame(.close, pending, counter: 0), from: .direct)
+  #expect {
+    try sessions.admitRouted(frame(.finish, pending, counter: 0), from: .direct)
+  } throws: { error in
+    guard case .overBudget(let seconds) = error as? RoutedFrameRefusal else { return false }
+    return seconds > 0
+  }
+  #expect(
+    ends.all == [
+      RoutedEnd(sessionID: pending, responder: gateway, requestID: 2, reason: nil, tickets: [close.ticket])
+    ])
+  #expect(throws: RoutedFrameRefusal.unknown) {
+    try sessions.admitRouted(frame(.finish, pending, counter: 0), from: .direct)
+  }
+  #expect(log.closeReasons.isEmpty)
+  #expect(sessions.metrics.value(MetricCatalog.handshakesTotal, ["result": "refused"]) == 1)
+  #expect(sessions.metrics.value(MetricCatalog.rateLimitRefusalsTotal, ["scope": "handshake"]) == 1)
+  #expect(log.lines("rate_limited").first?["peer"]?.description == Fleet.laptop)
+  // Only the first session's finish: the refused one counted toward no result.
+  #expect(sessions.metrics.series(MetricCatalog.routedFramesTotal) == [["result": "opened"]: 1])
+}
+
+/// Every session ending at once leaves the tickets counting on, so a frame taken after never shares a ticket, and so a
+/// waiter, with one taken before.
+@Test(.timeLimit(.minutes(1))) func routedTicketsKeepCountingAcrossEveryEnd() throws {
+  let scene = try routedScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  let before = try sessions.admitRouted(
+    frame(.request, try openRouted(sessions, scene, requestID: 1), counter: 1), from: .direct)
+  sessions.closeAll(.clockReset)
+  let after = try sessions.admitRouted(
+    frame(.request, try openRouted(sessions, scene, requestID: 2), counter: 1), from: .direct)
+  #expect(after.ticket > before.ticket)
+}

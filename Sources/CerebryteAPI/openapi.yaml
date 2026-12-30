@@ -1211,6 +1211,9 @@ paths:
         no link, or its link did not answer in time or answered with neither
         an accept nor a Problem. A Problem the responder answers with is
         passed back with its status, and only its `reason` and `detail`.
+        The coordinator records a routed hello against replay before it
+        forwards it, so after any later refusal, the responder's included,
+        send a newly signed hello.
       x-cerebryte-authz:
         permission: handshake-signers
         scopes: []
@@ -1268,12 +1271,17 @@ paths:
         coordinator takes one frame of the session at a time, a `close`
         excepted, and at most `routed_frames_per_second` a second; a frame
         past either, or whose counter has passed, is answered 400
-        `frame_refused` without being forwarded, so the same bytes may be
-        sent again. 503 `responder_unavailable`, with `Retry-After`, when the
-        responder holds no link, or its link did not answer in time or
-        answered with a frame that is not the session's next: the frame
-        moved no counter, so the same bytes may be sent again. 401
-        `session_unknown` when the session ended while the frame waited. The
+        `frame_refused` without being forwarded. A frame refused because one
+        was in flight, or over the rate, never reached the responder, so the
+        same bytes may be sent again. 503 `responder_unavailable`, with
+        `Retry-After`, when the responder holds no link, or its link did not
+        answer in time or answered with a frame that is not the session's
+        next. Such a frame may have reached the responder, so the same bytes
+        are not promised to open: open a new session. 401
+        `session_unknown` when the session ended while the frame waited. 429
+        `rate_limited`, with `Retry-After`, for a routed finish over its
+        initiator's handshake budget: it is not forwarded and its pending
+        session is let go. The
         responder's close, and its `session_unknown`, end the session at the
         coordinator too.
       x-cerebryte-authz:
@@ -1295,7 +1303,7 @@ paths:
               contentEncoding: binary
       responses:
         "200":
-          description: The coordinator's frame.
+          description: The coordinator's or, for a routed session, the responder's frame.
           content:
             application/vnd.cerebryte.session-frame:
               schema:

@@ -150,7 +150,7 @@ package final class SessionStore: Sendable {
   let verifications: VerificationSlots?
   private let interleaving: Interleaving
   /// Where the ends of routed sessions go, each to be told its link.
-  private let routedEnded: @Sendable ([RoutedEnd]) -> Void
+  let routedEnded: @Sendable ([RoutedEnd]) -> Void
   /// Whether a routed responder holds a link to the coordinator now.
   let holdsLink: @Sendable (_ responder: String) -> Bool
 
@@ -815,7 +815,10 @@ package final class SessionStore: Sendable {
         state.pending.map { Ended($0.key, $0.value, reason) }
         + state.open.map { Ended($0.key, $0.value, reason) }
         + state.routed.map { Ended($0.key, $0.value, reason) }
+      // Tickets keep counting up, so a waiter on a frame taken before never shares one with a frame taken after.
+      let tickets = state.routedTickets
       state = State()
+      state.routedTickets = tickets
       return ended
     }
     log(ended)

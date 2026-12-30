@@ -73,11 +73,13 @@ package enum RoutedFrameRefusal: Error, Equatable, Sendable {
   case rate
   /// The session has an exchange in flight already: its hello's, or a frame other than a close.
   case inFlight
+  /// The finish of a pending session found its initiator over its handshake budget: the session was let go.
+  case overBudget(retryAfterSeconds: Int64)
 
   /// The result the refusal is counted under, when it is one of a routed session the store holds.
   var result: RoutedFrameResult? {
     switch self {
-    case .malformed, .unknown: nil
+    case .malformed, .unknown, .overBudget: nil
     case .counter: .refusedCounter
     case .rate: .refusedRate
     case .inFlight: .refusedInFlight
@@ -316,7 +318,9 @@ extension SessionStore {
   ///    `origin` that need not end as the frame arrives (``RoutedFrameRefusal/unknown``): one that must is ended
   ///    first;
   /// 2. its counter is the one the initiator's direction has reached, or, for a `close` sent while a frame is in
-  ///    flight, the one after (``RoutedFrameRefusal/counter``);
+  ///    flight, the one after (``RoutedFrameRefusal/counter``); then the finish of a pending session with no frame in
+  ///    flight is charged one unit of its initiator's handshake budget, and over it the session is let go, its
+  ///    responder told nothing (``RoutedFrameRefusal/overBudget(retryAfterSeconds:)``);
   /// 3. fewer than `routed_frames_per_second` of the session's frames were forwarded in this second of the monotonic
   ///    clock (``RoutedFrameRefusal/rate``);
   /// 4. the session has no exchange in flight: its hello's, as no frame of it can be sealed before its accept, or a
@@ -346,14 +350,24 @@ extension SessionStore {
     let second = elapsed().components.seconds
     let trust = roster()
     // The initiator to name in `routed_frames_refused` when this refusal raises it.
-    let (outcome, ended, alerting) = state.withLock {
-      state -> (Result<AdmittedRoutedFrame, RoutedFrameRefusal>, [Ended], String?) in
+    let (outcome, ended, alerting, overBudget) = state.withLock {
+      state -> (Result<AdmittedRoutedFrame, RoutedFrameRefusal>, [Ended], String?, OverBudgetFinish?) in
       guard var routed = state.routed[id], routed.origin == origin else {
-        return (.failure(.unknown), [], nil)
+        return (.failure(.unknown), [], nil, nil)
       }
       if let reason = closure(of: routed, at: now, under: trust) {
         state.routed[id] = nil
-        return (.failure(.unknown), [Ended(id, routed, reason)], nil)
+        return (.failure(.unknown), [Ended(id, routed, reason)], nil, nil)
+      }
+      // Charged before it counts toward the rate (docs/spec/session.md, "Routed sessions"), as its hello was.
+      if header.type == .finish, routed.phase == .pending, routed.inFlight == nil,
+        header.counter == routed.toResponder, let refusal = rateLimits?.spend(.handshake, by: routed.peer.id)
+      {
+        state.routed[id] = nil
+        let tickets = Ended(id, routed, .pendingExpired).routedEnd
+        return (
+          .failure(.overBudget(retryAfterSeconds: refusal.wait)), [], nil, OverBudgetFinish(refusal, tickets)
+        )
       }
       state.routedTickets += 1
       let outcome = Self.admission(
@@ -366,9 +380,15 @@ extension SessionStore {
             window: linkSettings.routedFramesRefusedAlertWindowSeconds)
         } else { false }
       state.routed[id] = routed
-      return (outcome, [], raises ? routed.peer.id : nil)
+      return (outcome, [], raises ? routed.peer.id : nil, nil)
     }
     log(ended)
+    if let overBudget {
+      // Let go as a refused finish lets its pending session go: no `session_closed`, and its hello counted refused.
+      rateLimits?.report(overBudget.refusal)
+      countHandshake(.refused)
+      if let end = overBudget.closes, !end.tickets.isEmpty { routedEnded([end]) }
+    }
     switch outcome {
     case .success(let admitted): return admitted
     case .failure(let refusal):
@@ -392,6 +412,18 @@ extension SessionStore {
 
   /// The closes one routed session may have out at once: one, and a copy sent again before the first was answered.
   static let closesOut = 2
+
+  /// A pending routed session let go as its finish found its initiator over budget: the refusal, and the closes it had
+  /// out, whose waiters are answered at once, with no `ended`.
+  private struct OverBudgetFinish {
+    let refusal: RateLimits.Refusal
+    let closes: RoutedEnd?
+
+    init(_ refusal: RateLimits.Refusal, _ closes: RoutedEnd?) {
+      self.refusal = refusal
+      self.closes = closes
+    }
+  }
 
   /// Steps 2 to 4 of ``admitRouted(_:from:)`` for the frame `header` begins, which charge it to `routed`'s rate and
   /// put it out, as `ticket`, when it passes.

@@ -147,7 +147,7 @@ public enum CoordinatorServer {
       routedEnded: { ends in
         links.tell(ends)
         waiters.ended(ends)
-      }, holdsLink: { links.link(for: $0) != nil })
+      }, holdsLink: { links.forwarding(to: $0) != nil })
     let sessions = SessionService(
       store: store,
       responder: ResponderIdentity(

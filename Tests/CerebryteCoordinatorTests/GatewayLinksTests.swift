@@ -725,27 +725,14 @@ private struct RoutedOverLink {
   {
     let scene = try LinkScene()
     let link = try await scene.signedIn(exchangeSeconds: exchangeSeconds)
-    let coordinator = scene.coordinator
-    let key = coordinator.fleet.key(SessionScene.coordinatorID)
-    let logger = Logger(label: "test") { [log = scene.log] _ in log }
-    let service = SessionService(
-      store: scene.store,
-      responder: ResponderIdentity(
-        queue: coordinator.queue, loadKey: { _ in key }, clock: coordinator.clockGuard.clock, logger: logger,
-        failureLogWindow: SessionSettings().refusalAlertWindowSeconds),
-      handlers: RecordedHandlers(), links: scene.links, waiters: scene.waiters, logger: logger)
+    let service = Self.service(scene)
     let roster = scene.scene.roster
     let gatewayTable = SessionStore(
       settings: gatewaySessions, clock: scene.scene.clock, signingClock: scene.scene.clock,
       roster: { roster.current }, replayStore: InMemoryReplayStore(), metrics: .forTests(),
       alerts: alertSink(Logger(label: "gateway")), logger: Logger(label: "gateway"), service: .model)
     let gatewayIdentity = SessionIdentity(id: Fleet.linux, key: scene.scene.fleet.key(Fleet.linux))
-    let trust = try scene.scene.current
-    let initiator = try SessionInitiator(
-      identity: SessionIdentity(id: Fleet.laptop, key: scene.scene.fleet.key(Fleet.laptop)),
-      responder: Fleet.linux,
-      service: .model, roster: trust.roster, highestEpochSeen: trust.highestEpochSeen,
-      clock: scene.scene.clock)
+    let initiator = try Self.initiator(scene)
     let opening = Task {
       try await service.openRouted(
         initiator.hello, as: scene.scene.identity, from: .direct, over: scene.links)
@@ -760,6 +747,29 @@ private struct RoutedOverLink {
   }
 
   var id: SessionID { session.sessionID }
+
+  /// A session service wired as the coordinator's, over `scene`'s store and links.
+  static func service(_ scene: LinkScene) -> SessionService {
+    let coordinator = scene.coordinator
+    let key = coordinator.fleet.key(SessionScene.coordinatorID)
+    let logger = Logger(label: "test") { [log = scene.log] _ in log }
+    return SessionService(
+      store: scene.store,
+      responder: ResponderIdentity(
+        queue: coordinator.queue, loadKey: { _ in key }, clock: coordinator.clockGuard.clock, logger: logger,
+        failureLogWindow: SessionSettings().refusalAlertWindowSeconds),
+      handlers: RecordedHandlers(), links: scene.links, waiters: scene.waiters, logger: logger)
+  }
+
+  /// A handshake by the laptop toward the gateway for the model service.
+  static func initiator(_ scene: LinkScene) throws -> SessionInitiator {
+    let trust = try scene.scene.current
+    return try SessionInitiator(
+      identity: SessionIdentity(id: Fleet.laptop, key: scene.scene.fleet.key(Fleet.laptop)),
+      responder: Fleet.linux,
+      service: .model, roster: trust.roster, highestEpochSeen: trust.highestEpochSeen,
+      clock: scene.scene.clock)
+  }
 
   /// Forwards `frame` through the service, returning the task its initiator waits in and the frame's link request id.
   func forward(_ frame: Data) async throws -> (answer: Task<Data?, any Error>, requestID: UInt64) {
@@ -893,4 +903,53 @@ func anAnswerSettledAfterItsSessionsEndedIsPassedBackAndEndsNothingMore(reply ki
   #expect(try await refusal(of: answer) == "verification_busy")
   #expect(routed.closes.isEmpty)
   #expect(routed.scene.metrics.value(MetricCatalog.routedSessionsActive) == 1)
+}
+
+/// A 200 answering a routed hello passes back only what is laid out as a `session-accept` within the largest an accept
+/// may be: anything else, junk or another signed object such as the hello itself, is `responder_unavailable`, and the
+/// hello holds nothing.
+@Test(.timeLimit(.minutes(1)), arguments: ["junk", "the hello"])
+func aHelloAnsweredWithWhatIsNoAcceptIsUnavailable(answer: String) async throws {
+  let scene = try LinkScene()
+  let link = try await scene.signedIn()
+  let service = RoutedOverLink.service(scene)
+  let initiator = try RoutedOverLink.initiator(scene)
+  let links = scene.links
+  let opening = Task {
+    try await service.openRouted(initiator.hello, as: scene.scene.identity, from: .direct, over: links)
+  }
+  guard case .hello(let helloID, .direct, let hello) = try await link.next() else {
+    throw SessionSceneError.unexpected("no hello")
+  }
+  let body = answer == "junk" ? Data("not an accept".utf8) : hello
+  try await link.send(.accept(requestID: helloID, LinkReply(status: 200, body: body)))
+  #expect(try await refusal(of: Task { try await value(of: opening) }) == "responder_unavailable")
+  let sessionID = Transcript.sessionID(of: try SignedObject(parsing: hello))
+  #expect(!scene.store.routes(junk(.finish, sessionID, counter: 0), from: .direct))
+  #expect(scene.log.lines("session_refused").last?["reason"]?.description == "responder_unavailable")
+  #expect(!SessionService.isAccept(Data(count: SessionService.acceptLimit + 1)))
+}
+
+/// A held link whose gateway the roster now gives another identity key forwards nothing, before its next check closes
+/// it: a routed hello to the gateway is `responder_unavailable`, and nothing is written on the link.
+@Test(.timeLimit(.minutes(1))) func aLinkSignedInWithAKeyTheRosterNoLongerGivesForwardsNothing() async throws
+{
+  let scene = try LinkScene()
+  let link = try await scene.signedIn()
+  let rotated = try SoftwareCompositeSigningKey()
+  try scene.scene.adopt { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.linux {
+      document.identities[index].identityKey.publicKey = rotated.publicKey.rawRepresentation
+    }
+  }
+  #expect(scene.links.link(for: Fleet.linux) === link.handle)
+  #expect(scene.links.forwarding(to: Fleet.linux) == nil)
+  let service = RoutedOverLink.service(scene)
+  let hello = try RoutedOverLink.initiator(scene).hello
+  let links = scene.links
+  let opening = Task {
+    try await service.openRouted(hello, as: scene.scene.identity, from: .direct, over: links)
+  }
+  #expect(try await refusal(of: Task { try await value(of: opening) }) == "responder_unavailable")
+  #expect(try await link.nothingWritten())
 }

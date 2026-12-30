@@ -61,6 +61,16 @@ final class GatewayLinks: Sendable {
   /// The link held for `gateway`, if any.
   func link(for gateway: String) -> LinkHandle? { held.withLock { $0[gateway]?.link } }
 
+  /// The link to forward `gateway`'s routed hellos and frames on: the one held for it, unless the roster held now
+  /// gives it another identity key than the one its sign-in was checked under, which its next check closes.
+  func forwarding(to gateway: String) -> LinkHandle? {
+    let key = roster()?.roster.document.identities.first { $0.id == gateway }?.identityKey
+    return held.withLock { held in
+      guard let entry = held[gateway], let key, entry.identityKey == key else { return nil }
+      return entry.link
+    }
+  }
+
   /// Holds `link` for the signer of `signIn`, checked under `checked` with `identityKey`, replacing the link held for
   /// it, which is closed.
   func hold(

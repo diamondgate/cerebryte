@@ -61,8 +61,9 @@ extension SessionService {
   /// Checks routed `hello`, which arrived on `origin`, as the session table does, then forwards it unchanged on its
   /// responder's link and answers what the responder answered: its accept, or its refusal when that is a well-formed
   /// Problem. `responder_unavailable` when the responder holds no link, its link takes no more, or no answer comes
-  /// within `link_exchange_seconds`, and for an answer that is neither. The hello's link request id is recorded before
-  /// it is written, so an `ended` raised meanwhile carries it.
+  /// within `link_exchange_seconds`, and for an answer that is neither: a 200 must hold a `session-accept` within
+  /// ``acceptLimit``. The hello's link request id is recorded before it is written, so an `ended` raised meanwhile
+  /// carries it.
   func openRouted(
     _ hello: Data, as identity: SessionIdentity, from origin: RequestOrigin, over links: GatewayLinks
   ) async throws(APIProblem) -> Data {
@@ -73,7 +74,7 @@ extension SessionService {
       throw APIProblem(error)
     }
     let id = routed.sessionID
-    guard let link = links.link(for: routed.responder) else {
+    guard let link = links.forwarding(to: routed.responder) else {
       store.routedHelloRefused(id, reason: Reason.responderUnavailable.rawValue, checkedHere: true)
       throw .responderUnavailable
     }
@@ -82,6 +83,10 @@ extension SessionService {
         _ = store.routedHelloForwarded(id, requestID: requestID)
       })
     guard case .answered(let reply) = outcome else {
+      store.routedHelloRefused(id, reason: Reason.responderUnavailable.rawValue, checkedHere: true)
+      throw .responderUnavailable
+    }
+    guard reply.status != 200 || Self.isAccept(reply.body) else {
       store.routedHelloRefused(id, reason: Reason.responderUnavailable.rawValue, checkedHere: true)
       throw .responderUnavailable
     }
@@ -97,6 +102,15 @@ extension SessionService {
     }
     store.routedHelloRefused(id, reason: problem.reason, checkedHere: false)
     throw .routed(problem)
+  }
+
+  /// The most an accept a responder answers with may hold (docs/spec/link.md, "Size").
+  static let acceptLimit = 64 << 10
+
+  /// Whether `body` is laid out as a `session-accept` within ``acceptLimit``: the initiator checks the rest, as only it
+  /// can.
+  static func isAccept(_ body: Data) -> Bool {
+    body.count <= acceptLimit && (try? SignedObject(parsing: body))?.header.objectType == .sessionAccept
   }
 
   /// Takes `frame` of a routed session, from `origin`, and forwards it unchanged on its responder's link, answering
@@ -115,7 +129,7 @@ extension SessionService {
     } catch {
       throw APIProblem(error)
     }
-    guard let link = links.link(for: admitted.responder) else {
+    guard let link = links.forwarding(to: admitted.responder) else {
       count(.refusedUnavailable)
       try settle(admitted, opened: false)
       throw .responderUnavailable
@@ -222,6 +236,7 @@ extension APIProblem {
     case .unknown: self = .sessionUnknown
     case .counter: self = .frame(.counterOutOfOrder)
     case .rate, .inFlight: self = .frame(.unexpectedType)
+    case .overBudget(let seconds): self = .rateLimited(retryAfterSeconds: seconds)
     }
   }
 }
