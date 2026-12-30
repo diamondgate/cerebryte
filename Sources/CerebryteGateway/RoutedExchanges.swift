@@ -71,10 +71,12 @@ enum RoutedClose: Equatable, Sendable {
 ///   opened, not answered; the frames of other sessions do not wait for them.
 /// - **Ends.** Each end of a session the table makes is told in an `ended`, under its hello's request id, after the
 ///   answer to every exchange of the session in flight is written, unless it is one the gateway does not tell:
-///   ``endReason(for:)``. One of a session the link never accepted, or no longer holds, is told nothing. An `ended`
-///   from the coordinator ends the gateway's copy and is told nothing back. It frees the places of the session's
-///   exchanges whose answers are not yet handed to the link, which are then not written; an answer handed over is
-///   written, and holds its place until it is. One of a reason only the gateway sends is a protocol error.
+///   ``endReason(for:)``. One of a session the link never accepted, or no longer holds, is told nothing. A frame of the
+///   session read as its `ended` is written can be answered after it, even at once: the coordinator, which waits for
+///   that answer no longer, ignores it (docs/spec/link.md, "Link drops"). An `ended` from the coordinator ends the
+///   gateway's copy and is told nothing back. It frees the places of the session's exchanges whose answers are not yet
+///   handed to the link, which are then not written; an answer handed over is written, and holds its place until it is.
+///   One of a reason only the gateway sends is a protocol error.
 /// - **Drops.** As a link ends, every session with an exchange read on it whose answer was not written whole ends,
 ///   `link_closed`, and nothing is sent; every other session goes on over the next link. A frame answered at once
 ///   still names its session, so one whose answer is not written whole as its link ends ends its session too.
@@ -458,6 +460,7 @@ final class RoutedExchanges: Sendable {
       }
       return now
     }
+    // Written outside the lock: an answer to a frame of the session taken meanwhile may come after it, and is ignored.
     for (ended, writer) in now { writer.write(ended) { _ in } }
   }
 

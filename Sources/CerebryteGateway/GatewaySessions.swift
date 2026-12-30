@@ -40,20 +40,28 @@ final class GatewaySessions: Sendable {
   private let interleaving: Interleaving
   private let observers: Observers
 
-  /// Who is told of the table's ends and of the standing's changes: what carries the sessions.
+  /// Who is told of the table's ends and of the standing's changes: what carries the sessions, one of each, set once.
   private final class Observers: Sendable {
     private let held = Mutex<
       (ended: (@Sendable ([OwnEnd]) -> Void)?, standing: (@Sendable (GatewayStanding) -> Void)?)
     >((nil, nil))
 
-    var ended: (@Sendable ([OwnEnd]) -> Void)? {
-      get { held.withLock { $0.ended } }
-      set { held.withLock { $0.ended = newValue } }
+    var ended: (@Sendable ([OwnEnd]) -> Void)? { held.withLock { $0.ended } }
+
+    var standing: (@Sendable (GatewayStanding) -> Void)? { held.withLock { $0.standing } }
+
+    func observeEnds(_ observer: @escaping @Sendable ([OwnEnd]) -> Void) {
+      held.withLock {
+        precondition($0.ended == nil, "the table's ends are observed once")
+        $0.ended = observer
+      }
     }
 
-    var standing: (@Sendable (GatewayStanding) -> Void)? {
-      get { held.withLock { $0.standing } }
-      set { held.withLock { $0.standing = newValue } }
+    func observeStanding(_ observer: @escaping @Sendable (GatewayStanding) -> Void) {
+      held.withLock {
+        precondition($0.standing == nil, "the standing is observed once")
+        $0.standing = observer
+      }
     }
   }
 
@@ -125,15 +133,20 @@ final class GatewaySessions: Sendable {
     return opened
   }
 
-  /// Tells `observer`, in place of any told before, of each of the table's sessions that ends, as it ends and before
-  /// the call that ended it returns: a session a frame ends is told before the frame's answer is given.
-  func observeEnds(_ observer: @escaping @Sendable ([OwnEnd]) -> Void) { observers.ended = observer }
+  /// Tells `observer` of each of the table's sessions that ends, as it ends and before the call that ended it returns:
+  /// a session a frame ends is told before the frame's answer is given. What carries the sessions sets it, once; a
+  /// second is a programming error.
+  func observeEnds(_ observer: @escaping @Sendable ([OwnEnd]) -> Void) { observers.observeEnds(observer) }
 
-  /// Tells `observer`, in place of any told before, of each change of the standing, in the order the changes are
-  /// judged. It is called under the standing's lock, so it must not call back into the sessions.
+  /// Tells `observer` of each change of the standing, once the standing's lock is let go, so it may call back into the
+  /// sessions. Two changes judged at once may be told in either order: what the observer does is best judged on
+  /// ``standingNow``, which is the latest. What carries the sessions sets it, once; a second is a programming error.
   func observeStanding(_ observer: @escaping @Sendable (GatewayStanding) -> Void) {
-    observers.standing = observer
+    observers.observeStanding(observer)
   }
+
+  /// The standing as last judged.
+  var standingNow: GatewayStanding { standing.withLock { $0 } }
 
   /// Logs `session_refused` for `hello`, every time. The table counts it, as its session ended unfinished.
   private func refusedAfterSignatures(_ hello: Data) {
@@ -260,13 +273,13 @@ final class GatewaySessions: Sendable {
   /// ends every model request, `standing_ended`; coming back to it lets them start again.
   private func judge() -> GatewayStanding {
     let key = identity.key.publicKey.rawRepresentation
-    return standing.withLock { standing in
+    let (now, changed) = standing.withLock { standing -> (GatewayStanding, Bool) in
       let held = roster.held.head
       let now = GatewayStanding(
         of: identity.id, key: key, in: held, on: clock.clockGuard.clock)
       let before = standing
       standing = now
-      guard now != before else { return now }
+      guard now != before else { return (now, false) }
       let metadata: Logger.Metadata = [
         "standing": "\(now.rawValue)", "previous": "\(before.rawValue)",
         "roster_version": "\(held.rosterVersion)", "content_hash": "\(held.contentHash.lowercaseHex)",
@@ -276,7 +289,6 @@ final class GatewaySessions: Sendable {
       } else {
         logger.warning("gateway_standing_changed", metadata: metadata)
       }
-      observers.standing?(now)
       if before == .serving {
         alerts.raise(
           .gatewayNotServing, ["standing": "\(now.rawValue)", "roster_version": "\(held.rosterVersion)"])
@@ -284,7 +296,9 @@ final class GatewaySessions: Sendable {
       } else if now == .serving {
         requests.resume()
       }
-      return now
+      return (now, true)
     }
+    if changed { observers.standing?(now) }
+    return now
   }
 }

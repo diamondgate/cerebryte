@@ -263,15 +263,21 @@ func anEndedForASessionNotHeldIsCountedAndNothingElse(reason: String) async thro
   #expect(link.harness.ends.isEmpty)
 }
 
-/// The standing's observer is told each change of the standing once, as it is judged.
+/// The standing's observer is told each change of the standing once, as it is judged, with the standing's lock let
+/// go: it may call back into the sessions, and reads the standing it was told.
 @Test(.timeLimit(.minutes(1))) func theStandingsObserverIsToldEachChange() throws {
   let scene = try GatewayScene()
   let worker = try scene.changingGateway(of: scene.roster) {
     $0.bindings.append(GatewayScene.binding("worker"))
   }
   let gateway = try scene.gateway(on: try scene.enrolled())
+  let sessions = gateway.sessions
   let told = Mutex<[GatewayStanding]>([])
-  gateway.sessions.observeStanding { standing in told.withLock { $0.append(standing) } }
+  sessions.observeStanding { standing in
+    sessions.sweep()
+    #expect(sessions.standingNow == standing)
+    told.withLock { $0.append(standing) }
+  }
   gateway.sessions.sweep()
   #expect(told.withLock { $0 }.isEmpty)
   _ = try gateway.roster.receive(
