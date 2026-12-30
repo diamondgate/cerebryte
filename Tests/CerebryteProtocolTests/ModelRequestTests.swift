@@ -168,6 +168,7 @@ struct ModelRequestTests {
     let verified = try requests.verifier.commit(try requests.new(start), reservation: 0)
     let repeated = try requests.repeated(start)
     #expect(repeated.signer == "laptop")
+    #expect(repeated.route == "example-route")
     #expect(repeated.uniqueID == verified.object.header.uniqueID)
     #expect(repeated.contentHash == verified.object.contentHash)
     try repeated.confirm(againstRecorded: verified.object.contentHash)

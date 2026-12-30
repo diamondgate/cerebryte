@@ -148,6 +148,8 @@ public struct CheckedModelRequest: Sendable {
   public var maxCost: Int64 { pending.maxCost }
   public var body: Data { pending.body }
   public var object: SignedObject { pending.object }
+  /// What the request proves for the signer's grant: a presence signature by the signer, under the roster checked.
+  public var evidence: AuthorizationEvidence { AuthorizationEvidence(checked) }
 
   /// Refuses a reservation, in millionths of a USD, over `max_cost`: ``ModelRequestRejection/maxCostExceeded(reservation:)``,
   /// naming the reservation. A reservation of exactly `max_cost` passes.
@@ -161,6 +163,10 @@ public struct CheckedModelRequest: Sendable {
 public struct RepeatedModelRequest: Sendable {
   /// The signer's roster id: the session's peer.
   public let signer: String
+  /// The route the copy received names, which the signer's grant is evaluated for again.
+  public let route: String
+  /// What the copy received proves for the signer's grant, its signatures verified again.
+  public let evidence: AuthorizationEvidence
   /// With the signer, names the request.
   public let uniqueID: UUID
   /// ``SignedObject/contentHash`` of the copy received.
@@ -239,8 +245,8 @@ public struct ModelRequestVerifier: Sendable {
       let signer = try Self.signer(of: repeated.object.header, peer: peer)
       return .repeat(
         RepeatedModelRequest(
-          signer: signer, uniqueID: repeated.object.header.uniqueID, contentHash: repeated.object.contentHash)
-      )
+          signer: signer, route: body.decoded.route, evidence: AuthorizationEvidence(repeated),
+          uniqueID: repeated.object.header.uniqueID, contentHash: repeated.object.contentHash))
     } catch {
       throw .object(error)
     }
