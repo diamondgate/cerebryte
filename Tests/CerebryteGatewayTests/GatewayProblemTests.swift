@@ -2,6 +2,7 @@ import CerebryteProtocol
 import CerebryteSession
 import CerebryteSessionServer
 import CerebryteStorage
+import Foundation
 import Testing
 
 @testable import CerebryteCoordinator
@@ -43,6 +44,7 @@ private let answers: [(GatewayProblem, APIProblem)] =
     (.sessionUnavailable, .sessionUnavailable), (.rosterStale, .queue(.object(.rosterStale))),
     (.notFound, .queue(.notFound)), (.bodyTooLarge, .bodyTooLarge), (.responseTooLarge, .responseTooLarge),
     (.internalError, .unrepresentable),
+    (.invalidBody(detail: "unknown_member metadata"), .queue(.invalidBody("unknown_member metadata"))),
   ]
   + ClockState.allCases.compactMap(\.refusalReason).map {
     (.clockRefused(reason: $0), .clockRefused(reason: $0))
@@ -54,9 +56,20 @@ private let answers: [(GatewayProblem, APIProblem)] =
     #expect(gateway.status == coordinator.status, "\(gateway)")
     #expect(gateway.reason == coordinator.reason, "\(gateway)")
     #expect(gateway.retryAfterSeconds == coordinator.response.headers.Retry_hyphen_After, "\(gateway)")
-    #expect(gateway.sessionResponse == SessionDispatcher.problem(coordinator), "\(gateway)")
+    #expect(sameAnswer(gateway.sessionResponse, SessionDispatcher.problem(coordinator)), "\(gateway)")
   }
   #expect(answers.count > 80)
+}
+
+/// Whether two session responses say the same: status, content type, and a body of the same JSON, whatever the
+/// order of its members, which a JSON encoder does not fix once there are two.
+private func sameAnswer(_ one: SessionResponse, _ other: SessionResponse) -> Bool {
+  guard one.status == other.status, one.contentType == other.contentType else { return false }
+  guard !one.body.isEmpty || !other.body.isEmpty else { return true }
+  guard let first = try? JSONSerialization.jsonObject(with: one.body) as? NSDictionary,
+    let second = try? JSONSerialization.jsonObject(with: other.body) as? NSDictionary
+  else { return false }
+  return first == second
 }
 
 /// The listing's refusal for no `model.invoke` binding at all is the control API's for a grant not held.

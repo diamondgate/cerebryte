@@ -61,6 +61,26 @@ public enum StrictJSONBody {
     return value
   }
 
+  /// The value of `body`, to be read where it stands, once the whole of it is scanned under the rules a signed body's
+  /// bytes are checked by, but with numbers of any form and stricter member names: JSON text, one value, valid
+  /// UTF-8, member names of printable ASCII, no two in one object the same ignoring case, and nesting at most
+  /// ``StrictJSON/maximumDepth`` deep. For a body the engine carries but does not sign, such as a model provider's
+  /// request, whose numbers are the provider's to read. Nothing of it is built: reading it costs no memory beyond
+  /// the values read.
+  package static func view(_ body: Data) throws(StrictJSONViewError) -> StrictJSONView {
+    do {
+      return try StrictJSON.view(body)
+    } catch .duplicateMemberName {
+      throw .duplicateMemberName
+    } catch .nonASCIIMemberName {
+      throw .nonASCIIMemberName
+    } catch .controlInMemberName {
+      throw .controlInMemberName
+    } catch {
+      throw .malformedBody
+    }
+  }
+
   /// The bytes `text` spells as a byte member of a signed JSON body: canonical base64 (docs/spec/signed-object.md,
   /// "Conventions"), the standard alphabet, padded, with zero unused bits and no whitespace. Nil for any other
   /// spelling. `Data(base64Encoded:)` alone also takes one whose unused bits are not zero, such as `AR==` for the
@@ -114,4 +134,14 @@ func keys(of value: Any, areWithin known: Any) -> Bool {
     return zip(array, knownArray).allSatisfy { keys(of: $0, areWithin: $1) }
   }
   return true
+}
+
+/// Why ``StrictJSONBody/view(_:)`` refused a body. Raw values are stable tokens, the first three a signed body's.
+package enum StrictJSONViewError: String, Error, Equatable, Sendable {
+  case malformedBody = "malformed_body"
+  /// Two members of one object have names the same ignoring case.
+  case duplicateMemberName = "duplicate_member_name"
+  case nonASCIIMemberName = "non_ascii_member_name"
+  /// A member name has a control byte, below `0x20` or `0x7F`.
+  case controlInMemberName = "control_member_name"
 }

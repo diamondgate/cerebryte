@@ -4,7 +4,8 @@ import Logging
 
 /// The gateway's settings (docs/operations.md, "Gateway settings"): the coordinator's session, rate-limit and clock
 /// guard settings, by the same names and in the same ranges, which the gateway applies again to the sessions it
-/// answers, and how often it reads the directory.
+/// answers, how often it reads the directory, the most of a provider's reply it holds, and how long a request to the
+/// provider may take.
 public struct GatewaySettings: Equatable, Sendable {
   public var sessions = SessionSettings()
   public var rateLimits = RateLimitSettings()
@@ -14,6 +15,28 @@ public struct GatewaySettings: Equatable, Sendable {
 
   public static let rosterRefreshName = "roster_refresh_seconds"
   public static let rosterRefreshRange: ClosedRange<Int64> = 30...3_600
+
+  /// Bytes of a provider's reply the gateway holds for a model request at most; past them it cuts the reply
+  /// (docs/spec/gateway.md, "The reply").
+  public var modelReplyMaxBytes: Int64 = 32 << 20
+
+  public static let modelReplyMaxName = "model_reply_max_bytes"
+  public static let modelReplyMaxRange: ClosedRange<Int64> = (1 << 20)...(128 << 20)
+
+  /// Seconds a request to the provider may take at most, from when it is sent to its reply's last byte; past them the
+  /// request ends (docs/spec/gateway.md, "The provider"). 1800 gives a reply of 64,000 output tokens about 36 tokens
+  /// a second.
+  public var modelRequestMaxSeconds: Int64 = 1_800
+
+  public static let modelRequestMaxName = "model_request_max_seconds"
+  public static let modelRequestMaxRange: ClosedRange<Int64> = 60...3_600
+
+  /// Seconds a request to the provider may wait at most for its next byte: for the reply's head once it is sent,
+  /// then between the reply's bytes; past them the request ends.
+  public var modelRequestIdleSeconds: Int64 = 300
+
+  public static let modelRequestIdleName = "model_request_idle_seconds"
+  public static let modelRequestIdleRange: ClosedRange<Int64> = 30...600
 
   public init() {}
 
@@ -38,12 +61,29 @@ public struct GatewaySettings: Equatable, Sendable {
       throw GatewaySettingOutOfRange(
         name: Self.rosterRefreshName, value: rosterRefreshSeconds, range: Self.rosterRefreshRange)
     }
+    guard Self.modelReplyMaxRange.contains(modelReplyMaxBytes) else {
+      throw GatewaySettingOutOfRange(
+        name: Self.modelReplyMaxName, value: modelReplyMaxBytes, range: Self.modelReplyMaxRange)
+    }
+    guard Self.modelRequestMaxRange.contains(modelRequestMaxSeconds) else {
+      throw GatewaySettingOutOfRange(
+        name: Self.modelRequestMaxName, value: modelRequestMaxSeconds, range: Self.modelRequestMaxRange)
+    }
+    guard Self.modelRequestIdleRange.contains(modelRequestIdleSeconds) else {
+      throw GatewaySettingOutOfRange(
+        name: Self.modelRequestIdleName, value: modelRequestIdleSeconds, range: Self.modelRequestIdleRange)
+    }
   }
 
   /// Each setting with its value and default.
   var values: [(name: String, value: Int64, standard: Int64)] {
     sessions.values + rateLimits.values + clock.values
-      + [(Self.rosterRefreshName, rosterRefreshSeconds, GatewaySettings().rosterRefreshSeconds)]
+      + [
+        (Self.rosterRefreshName, rosterRefreshSeconds, GatewaySettings().rosterRefreshSeconds),
+        (Self.modelReplyMaxName, modelReplyMaxBytes, GatewaySettings().modelReplyMaxBytes),
+        (Self.modelRequestMaxName, modelRequestMaxSeconds, GatewaySettings().modelRequestMaxSeconds),
+        (Self.modelRequestIdleName, modelRequestIdleSeconds, GatewaySettings().modelRequestIdleSeconds),
+      ]
   }
 
   /// Warns of each setting not at its default, so a change to one is seen in the log.

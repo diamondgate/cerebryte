@@ -18,7 +18,7 @@ struct GatewayCommand: AsyncParsableCommand {
     commandName: "cerebryte-gateway",
     abstract: "Run a Cerebryte model gateway, for development fleets only.",
     version: CerebryteVersion.current,
-    subcommands: [Preflight.self, Enroll.self, Run.self]
+    subcommands: [Preflight.self, Enroll.self, Run.self, Credential.self]
   )
 
   static func main() async { await mainQuotingNothing() }
@@ -28,8 +28,8 @@ struct GatewayCommand: AsyncParsableCommand {
 struct StateDirectoryOption: ParsableArguments {
   @Option(
     help: """
-      Directory holding the gateway's node key (node-hardware-key, or node-key), its database (gateway.sqlite) \
-      and its fleet trust (fleet-trust.json). Must exist, be owned by this user with no group or other \
+      Directory holding the gateway's node key (node-hardware-key, or node-key), its database (gateway.sqlite), \
+      its fleet trust (fleet-trust.json) and its sealed credential (credential-key, credential.sealed). Must exist, be owned by this user with no group or other \
       permissions, and have no symbolic links in its path.
       """)
   var stateDir: String
@@ -162,6 +162,174 @@ enum EnrollError: Error, CustomStringConvertible {
   }
 }
 
+struct Credential: ParsableCommand {
+  static let configuration = CommandConfiguration(
+    abstract: "Set or remove the credential the gateway sends to the model provider.",
+    discussion: """
+      The credential is sealed in the state directory to a key the gateway keeps in this Mac's Secure Enclave, \
+      which `cerebryte-gateway run` makes as it starts the first time (docs/spec/gateway.md, "Credential"). The \
+      gateway reads it as it starts, and once more when the provider refuses it.
+      """,
+    subcommands: [SetCredential.self, RemoveCredential.self])
+}
+
+struct SetCredential: ParsableCommand {
+  static let configuration = CommandConfiguration(
+    commandName: "set",
+    abstract: "Read the credential from standard input and seal it in place of any there.",
+    discussion: """
+      Reads one line from standard input; on a terminal it prompts for it and the line is not echoed: the erase \
+      and kill keys edit it, and the interrupt key ends it with nothing set. A stop gives the terminal back, and \
+      the line goes on once the command is in the foreground again. A credential is never an argument, \
+      since other users' process listings show those. It is 1 to 4096 bytes of printable ASCII, with no space. \
+      The gateway must have made its key first: start `cerebryte-gateway run` on the state directory once. Start \
+      the gateway again for the credential to take effect.
+      """)
+
+  @OptionGroup var state: StateDirectoryOption
+
+  func run() throws {
+    try run(reading: { () throws(ValidationError) in
+      try Self.readLine(from: STDIN_FILENO, promptingOn: STDERR_FILENO)
+    })
+  }
+
+  /// Turns core dumps off, so no dump of this process holds the value, and checks the key the value is sealed to,
+  /// before the value is read.
+  /// - Parameter hardening: done first: ``GatewayStartup/disableCoreDumps(setting:)`` but in tests.
+  func run(
+    hardening: () throws(GatewayStartupError) -> Void = { () throws(GatewayStartupError) in
+      try GatewayStartup.disableCoreDumps()
+    },
+    reading: () throws(ValidationError) -> ModelCredential?
+  ) throws {
+    try hardening()
+    _ = try CredentialFiles.recipient(in: state.stateDir)
+    guard let credential = try reading() else {
+      throw ValidationError(
+        "no credential is set: give one line of 1 to 4096 bytes of printable ASCII, with no space.")
+    }
+    defer { credential.clear() }
+    try CredentialFiles.write(credential, in: state.stateDir)
+  }
+
+  /// One line from `input`, read into a buffer cleared before it is let go: nil for a line that is not a
+  /// credential, or none. A line that grew longer than a credential may be is refused at its end, even when
+  /// erases brought it back within the most, as what went past was never kept; the kill key starts it again. When
+  /// `input` is a terminal, `prompt` is written to `output` and the line is read a byte at a time with the terminal
+  /// held quiet (``QuietTerminal``): echo and the terminal's own line handling are off, the erase key takes back a
+  /// character, back to its first byte, and the kill key the line, and the interrupt, quit, suspend and end-of-file
+  /// keys are read as bytes that end the read with nothing. On a terminal, a read that gives anything but one byte,
+  /// at its end, on an error, or interrupted, ends the read with nothing too, so a line cut short is never sealed:
+  /// but for one a signal stopped the command during, read again once it is back in the foreground. Input that is
+  /// no terminal is read to its first line feed or its end, so a last line with no line feed is taken as it is; a
+  /// line that ends with a carriage return throws, saying so.
+  static func readLine(from input: Int32, promptingOn output: Int32, prompt: String = "Credential: ")
+    throws(ValidationError) -> ModelCredential?
+  {
+    var buffer = [UInt8](repeating: 0, count: ModelCredential.maximumCount)
+    var byte: UInt8 = 0
+    defer {
+      byte = 0
+      buffer.withUnsafeMutableBytes { _ = memset_s($0.baseAddress, $0.count, 0, $0.count) }
+    }
+    var saved = termios()
+    let isTerminal = isatty(input) == 1 && tcgetattr(input, &saved) == 0
+    var keys = TerminalKeys()
+    var quiet: QuietTerminal?
+    if isTerminal {
+      quiet = QuietTerminal(input, saved: saved, prompt: Array(prompt.utf8), on: output)
+      guard quiet != nil else { return nil }
+      keys = TerminalKeys(saved)
+    }
+    defer { quiet = nil }
+    var count = 0
+    var overflowed = false
+    while true {
+      let stops = quiet?.stops ?? 0
+      let read = Darwin.read(input, &byte, 1)
+      if isTerminal {
+        if read < 0, quiet?.readsAgain(afterFailingWith: errno, stopsBefore: stops) == true {
+          continue
+        }
+        guard read == 1 else { return nil }
+      } else {
+        if read < 0, errno == EINTR { continue }
+        guard read >= 0 else { return nil }
+        if read == 0 { break }
+      }
+      if byte == UInt8(ascii: "\n") || (isTerminal && byte == UInt8(ascii: "\r")) { break }
+      if keys.ending.contains(byte) { return nil }
+      if keys.erase.contains(byte) {
+        // Back to the first byte of the character, so no part of one is left.
+        while count > 0 {
+          count -= 1
+          let erased = buffer[count]
+          buffer[count] = 0
+          if erased & 0xC0 != 0x80 { break }
+        }
+      } else if keys.kill == byte {
+        buffer.withUnsafeMutableBytes { _ = memset_s($0.baseAddress, $0.count, 0, $0.count) }
+        count = 0
+        overflowed = false
+      } else if count < buffer.count {
+        buffer[count] = byte
+        count += 1
+      } else {
+        overflowed = true
+      }
+    }
+    guard !overflowed else { return nil }
+    // A line from a file written with CRLF ends with a carriage return, which is no part of a credential: it is
+    // refused by name, never taken off.
+    guard count == 0 || buffer[count - 1] != UInt8(ascii: "\r") else {
+      throw ValidationError(
+        "no credential is set: the line ends with a carriage return; give one line of 1 to 4096 bytes of "
+          + "printable ASCII, with no space, ended by a line feed alone.")
+    }
+    return buffer.withUnsafeBytes { ModelCredential(UnsafeRawBufferPointer(rebasing: $0[..<count])) }
+  }
+}
+
+/// The keys a terminal's settings name for editing a line and for stopping, which
+/// ``SetCredential/readLine(from:promptingOn:prompt:)`` handles itself while the terminal's own handling is off.
+/// None for input that is no terminal.
+private struct TerminalKeys {
+  var erase: Set<UInt8> = []
+  var kill: UInt8?
+  var ending: Set<UInt8> = []
+
+  init() {}
+
+  /// The value of a key that is off: `_POSIX_VDISABLE` in `<sys/unistd.h>`, a macro Swift does not import.
+  private static let disabled: UInt8 = 0xFF
+
+  init(_ settings: termios) {
+    func key(_ index: Int32) -> UInt8? {
+      let value = withUnsafeBytes(of: settings.c_cc) { $0[Int(index)] }
+      return value == Self.disabled ? nil : value
+    }
+    erase = Set([key(VERASE), 0x7F, 0x08].compactMap { $0 })
+    kill = key(VKILL)
+    ending = Set([key(VINTR), key(VQUIT), key(VSUSP), key(VEOF)].compactMap { $0 })
+  }
+}
+
+struct RemoveCredential: ParsableCommand {
+  static let configuration = CommandConfiguration(
+    commandName: "remove",
+    abstract: "Remove the sealed credential and the key that opens it.",
+    discussion: """
+      The gateway refuses to start without a credential once it is removed, and makes a new key as it does.
+      """)
+
+  @OptionGroup var state: StateDirectoryOption
+
+  func run() throws {
+    try CredentialFiles.remove(in: state.stateDir)
+  }
+}
+
 /// The time server option `preflight` and `enroll` take, refused when it is not a host name or an address.
 struct TimeServerOption: ParsableArguments {
   @Option(name: .customLong("time-server"), help: ArgumentHelp(PreflightHelp.timeServer, valueName: "host"))
@@ -216,8 +384,8 @@ struct Run: AsyncParsableCommand {
 
   @Option(
     help: """
-      The routes file: strict JSON {"routes": [{"name", "dialect"}]}, read once at start (docs/spec/gateway.md, \
-      "Operations"). An absolute path.
+      The routes file: strict JSON {"routes": [...]}, each route with its name, dialect, model, max_tokens, \
+      prices, versions and betas, read once at start (docs/spec/gateway.md, "Routes"). An absolute path.
       """)
   var routesFile: String
 
@@ -281,6 +449,27 @@ struct Run: AsyncParsableCommand {
   )
   var rosterRefreshSeconds = GatewaySettings().rosterRefreshSeconds
 
+  @Option(
+    help: """
+      Bytes of a provider's reply the gateway holds for a model request at most; past them it cuts the reply. \
+      From 1048576 (1 MiB) to 134217728 (128 MiB).
+      """)
+  var modelReplyMaxBytes = GatewaySettings().modelReplyMaxBytes
+
+  @Option(
+    help: """
+      Seconds a request to the model provider may take at most, from when it is sent to its reply's last byte; \
+      past them the request ends. From 60 to 3600.
+      """)
+  var modelRequestMaxSeconds = GatewaySettings().modelRequestMaxSeconds
+
+  @Option(
+    help: """
+      Seconds a request to the model provider may wait at most for its reply's head, and then between the \
+      reply's bytes; past them the request ends. From 30 to 600.
+      """)
+  var modelRequestIdleSeconds = GatewaySettings().modelRequestIdleSeconds
+
   /// The settings as given.
   var settings: GatewaySettings {
     var settings = GatewaySettings()
@@ -297,6 +486,9 @@ struct Run: AsyncParsableCommand {
     settings.rateLimits.verificationsMaximum = verificationsMax
     settings.clock = clockGuard.settings
     settings.rosterRefreshSeconds = rosterRefreshSeconds
+    settings.modelReplyMaxBytes = modelReplyMaxBytes
+    settings.modelRequestMaxSeconds = modelRequestMaxSeconds
+    settings.modelRequestIdleSeconds = modelRequestIdleSeconds
     return settings
   }
 
@@ -384,7 +576,7 @@ struct Run: AsyncParsableCommand {
 struct RoutesFileRefused: Error, Equatable, CustomStringConvertible {
   let reason: String
 
-  var description: String { "--routes-file is refused: \(reason); see docs/spec/gateway.md, \"Operations\"" }
+  var description: String { "--routes-file is refused: \(reason); see docs/spec/gateway.md, \"Routes\"" }
 }
 
 /// The clock guard's settings (docs/spec/time.md), each refused outside its range.

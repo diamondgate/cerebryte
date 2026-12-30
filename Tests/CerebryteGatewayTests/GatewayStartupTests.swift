@@ -108,7 +108,8 @@ private func running(_ scene: GatewayScene, against coordinator: FakeCoordinator
   let run = Task {
     try await GatewayServer.run(
       stateDirectory: directory, carrier: coordinator, serverURL: GatewayScene.serverURL, routes: routes,
-      settings: GatewaySettings(), clocks: clocks, logger: logger, sleeper: ContinuousClock(),
+      settings: GatewaySettings(), credentials: FakeCredentials([fakeCredential]), clocks: clocks,
+      logger: logger, sleeper: ContinuousClock(),
       serving: { gateway in served.withLock { $0 = gateway } })
   }
   var gateway: Gateway?
@@ -187,8 +188,110 @@ private func running(_ scene: GatewayScene, against coordinator: FakeCoordinator
       stateDirectory: scene.directory.path,
       carrier: FakeCoordinator(scene, chain: [scene.roster], checkpoint: nil),
       serverURL: GatewayScene.serverURL, routes: try GatewayScene.routes, settings: settings,
-      clocks: scene.clocks,
+      credentials: FakeCredentials([fakeCredential]), clocks: scene.clocks,
       logger: scene.log.logger, sleeper: ContinuousClock())
   }
   #expect(!FileManager.default.fileExists(atPath: scene.directory.file("gateway.sqlite")))
+}
+
+/// An enrolled gateway with no credential, or one it cannot read, does not start, and logs nothing of it.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [CredentialReadError.missing, .unreadable(detail: "credential.sealed does not open")])
+func aGatewayWithoutACredentialDoesNotStart(error: CredentialReadError) async throws {
+  let scene = try GatewayScene()
+  try scene.enrolled()
+  await #expect(throws: GatewayStartupError.credential(error)) {
+    try await GatewayServer.run(
+      stateDirectory: scene.directory.path,
+      carrier: FakeCoordinator(scene, chain: [scene.fleet.roster, scene.roster], checkpoint: nil),
+      serverURL: GatewayScene.serverURL, routes: try GatewayScene.routes, settings: GatewaySettings(),
+      credentials: FakeCredentials([], thenThrows: error), clocks: scene.clocks, logger: scene.log.logger,
+      sleeper: ContinuousClock())
+  }
+  #expect(GatewayStartupError.credential(error).reason == error.reason)
+  #expect(scene.log.entries("gateway_started").isEmpty)
+}
+
+/// Core dumps are off once the gateway turns them off, the hard limit too, so nothing it runs can turn them back
+/// on: no dump of it can hold the credential. A refusal to turn them off refuses the start.
+@Test(.timeLimit(.minutes(1))) func coreDumpsAreTurnedOff() throws {
+  let asked = Mutex<[(Int32, rlim_t, rlim_t)]>([])
+  try GatewayStartup.disableCoreDumps { resource, limit in
+    asked.withLock { $0.append((resource, limit.pointee.rlim_cur, limit.pointee.rlim_max)) }
+    return 0
+  }
+  #expect(asked.withLock { $0.map { [UInt64($0.0), $0.1, $0.2] } } == [[UInt64(RLIMIT_CORE), 0, 0]])
+  #expect(throws: GatewayStartupError.coreDumps(errno: EPERM)) {
+    try GatewayStartup.disableCoreDumps { _, _ in
+      errno = EPERM
+      return -1
+    }
+  }
+  try GatewayStartup.harden(environment: [:])
+  var limit = rlimit()
+  #expect(getrlimit(RLIMIT_CORE, &limit) == 0)
+  #expect(limit.rlim_cur == 0)
+  #expect(limit.rlim_max == 0)
+  #expect(GatewayStartupError.coreDumps(errno: EPERM).reason == "core_dumps_on")
+}
+
+/// CFNetwork's diagnostics would log what a request carries, the credential's header among it, so a gateway whose
+/// environment turns them on, to any level, is refused.
+@Test(.timeLimit(.minutes(1))) func aGatewayWithNetworkDiagnosticsOnDoesNotStart() throws {
+  for value in ["1", "3", "0", ""] {
+    #expect(throws: GatewayStartupError.networkDiagnostics) {
+      try GatewayStartup.harden(environment: ["CFNETWORK_DIAGNOSTICS": value])
+    }
+  }
+  try GatewayStartup.harden(environment: ["CFNETWORK_DIAGNOSTICS_OTHER": "1", "PATH": "/usr/bin"])
+  #expect(GatewayStartupError.networkDiagnostics.reason == "network_diagnostics_on")
+}
+
+/// A fixed hash seed would let a client choose member names whose hashes collide, so a gateway whose environment
+/// sets one, to any value, is refused.
+@Test(.timeLimit(.minutes(1))) func aGatewayWithDeterministicHashingDoesNotStart() throws {
+  for value in ["1", "0", ""] {
+    #expect(throws: GatewayStartupError.deterministicHashing) {
+      try GatewayStartup.harden(environment: ["SWIFT_DETERMINISTIC_HASHING": value])
+    }
+  }
+  #expect(GatewayStartupError.deterministicHashing.reason == "deterministic_hashing_on")
+}
+
+/// The gateway hardens itself first, before anything is read: by the time it reads the credential, core dumps are
+/// off and the environment is checked.
+@Test(.timeLimit(.minutes(1))) func theGatewayHardensItselfBeforeItReadsTheCredential() async throws {
+  let scene = try GatewayScene()
+  try scene.enrolled()
+  let hardened = Mutex(false)
+  let readHardened = Mutex<[Bool]>([])
+  let credentials = FakeCredentials([]) {
+    var limit = rlimit()
+    let off = getrlimit(RLIMIT_CORE, &limit) == 0 && limit.rlim_cur == 0 && limit.rlim_max == 0
+    readHardened.withLock { $0.append(hardened.withLock { $0 } && off) }
+  }
+  await #expect(throws: GatewayStartupError.credential(.missing)) {
+    try await GatewayServer.run(
+      stateDirectory: scene.directory.path,
+      carrier: FakeCoordinator(scene, chain: [scene.fleet.roster, scene.roster], checkpoint: nil),
+      serverURL: GatewayScene.serverURL, routes: try GatewayScene.routes, settings: GatewaySettings(),
+      credentials: credentials, clocks: scene.clocks, logger: scene.log.logger, sleeper: ContinuousClock(),
+      hardening: { () throws(GatewayStartupError) in
+        try GatewayStartup.harden(environment: [:])
+        hardened.withLock { $0 = true }
+      })
+  }
+  #expect(readHardened.withLock { $0 } == [true])
+  // A refusal to harden ends the start before the credential, or anything else, is read.
+  let unread = FakeCredentials([]) { Issue.record("the credential was read by a start that was refused") }
+  await #expect(throws: GatewayStartupError.networkDiagnostics) {
+    try await GatewayServer.run(
+      stateDirectory: scene.directory.path,
+      carrier: FakeCoordinator(scene, chain: [scene.fleet.roster, scene.roster], checkpoint: nil),
+      serverURL: GatewayScene.serverURL, routes: try GatewayScene.routes, settings: GatewaySettings(),
+      credentials: unread, clocks: scene.clocks, logger: scene.log.logger, sleeper: ContinuousClock(),
+      hardening: { () throws(GatewayStartupError) in throw .networkDiagnostics })
+  }
+  #expect(unread.reads == 0)
 }

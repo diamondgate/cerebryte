@@ -5,6 +5,7 @@ import CerebrytePreflight
 import CerebryteProtocol
 import CerebryteStorage
 import CerebryteTestSupport
+import CryptoKit
 import Foundation
 import Logging
 import Synchronization
@@ -18,6 +19,12 @@ import Testing
 
 private let routes = ["--routes-file", "/private/tmp/routes.json"]
 private let stateDir = ["--state-dir", "/private/tmp/gateway"] + routes
+
+/// A route of a routes file the gateway takes, named `name`.
+private func route(_ name: String) -> String {
+  #"{"name":"\#(name)","dialect":"anthropic-messages","model":"model-large","max_tokens":1024,"#
+    + #""prices":{"input":1,"output":2,"cache_write":3,"cache_read":4},"versions":["2023-06-01"],"betas":[]}"#
+}
 
 private func settings(of run: Run) -> [String: Int64] {
   Dictionary(uniqueKeysWithValues: run.settings.values.map { ($0.name, $0.value) })
@@ -54,12 +61,17 @@ private final class Printed: Sendable {
   func write(_ more: String) { text.withLock { $0 += more } }
 }
 
-@Test(.timeLimit(.minutes(1))) func theSubcommandsArePreflightEnrollAndRun() {
+@Test(.timeLimit(.minutes(1))) func theSubcommandsArePreflightEnrollRunAndCredential() {
   let subcommands = GatewayCommand.configuration.subcommands
-  #expect(subcommands.count == 3)
+  #expect(subcommands.count == 4)
   #expect(subcommands.contains { $0 == Preflight.self })
   #expect(subcommands.contains { $0 == Enroll.self })
   #expect(subcommands.contains { $0 == Run.self })
+  #expect(subcommands.contains { $0 == Credential.self })
+  let credential = Credential.configuration.subcommands
+  #expect(credential.count == 2)
+  #expect(credential.contains { $0 == SetCredential.self })
+  #expect(credential.contains { $0 == RemoveCredential.self })
 }
 
 /// Every setting has an option named as it is logged, listed in the help, and each reaches the settings the gateway
@@ -95,6 +107,18 @@ func everySettingHasAnOptionThatReachesTheGateway(name: String) throws {
     ("--roster-refresh-seconds=29", "roster_refresh_seconds is 29; it must be from 30 to 3600"),
     ("--sessions-per-identity=1", "sessions_per_identity is 1; it must be from 2 to 16"),
     ("--clock-step-settle-seconds=3601", "clock_step_settle_seconds is 3601; it must be from 30 to 3600"),
+    (
+      "--model-reply-max-bytes=1048575",
+      "model_reply_max_bytes is 1048575; it must be from 1048576 to 134217728"
+    ),
+    (
+      "--model-reply-max-bytes=134217729",
+      "model_reply_max_bytes is 134217729; it must be from 1048576 to 134217728"
+    ),
+    ("--model-request-max-seconds=59", "model_request_max_seconds is 59; it must be from 60 to 3600"),
+    ("--model-request-max-seconds=3601", "model_request_max_seconds is 3601; it must be from 60 to 3600"),
+    ("--model-request-idle-seconds=29", "model_request_idle_seconds is 29; it must be from 30 to 600"),
+    ("--model-request-idle-seconds=601", "model_request_idle_seconds is 601; it must be from 30 to 600"),
   ])
 func aSettingOutOfRangeIsRefusedByName(argument: String, message: String) {
   #expect {
@@ -178,8 +202,7 @@ func aCoordinatorThatIsNotAnAddressIsRefused(address: String) {
   let directory = try TemporaryDirectory()
   try Fleet(trust: .production).writeTrustFile(in: directory.path)
   let routesFile = directory.file("routes.json")
-  try Data(#"{"routes":[{"name":"claude-opus","dialect":"anthropic-messages"}]}"#.utf8)
-    .write(to: URL(fileURLWithPath: routesFile))
+  try Data(#"{"routes":[\#(route("claude-opus"))]}"#.utf8).write(to: URL(fileURLWithPath: routesFile))
   let before = try FileManager.default.contentsOfDirectory(atPath: directory.path)
   let log = CapturedLog()
   await #expect(throws: GatewayStartupError.productionTrust) {
@@ -191,15 +214,17 @@ func aCoordinatorThatIsNotAnAddressIsRefused(address: String) {
 
 /// A routes file that cannot be read, or breaks a rule, refuses the run before the state directory is opened.
 @Test(
-  .timeLimit(.minutes(1)), arguments: [nil, #"{"routes":[]}"#, #"{"routes":[{"name":"a*","dialect":"x"}]}"#])
-func aRoutesFileItCannotTakeRefusesTheRun(body: String?) async throws {
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (nil, "unreadable"), (#"{"routes":[]}"#, "empty"), (#"{"routes":[\#(route("a*"))]}"#, "invalid_name"),
+  ] as [(String?, String)])
+func aRoutesFileItCannotTakeRefusesTheRun(body: String?, reason: String) async throws {
   let directory = try TemporaryDirectory()
   try Fleet(trust: .development).writeTrustFile(in: directory.path)
   let routesFile = directory.file("routes.json")
   if let body { try Data(body.utf8).write(to: URL(fileURLWithPath: routesFile)) }
   let before = try FileManager.default.contentsOfDirectory(atPath: directory.path)
   let log = CapturedLog()
-  let reason = body.map { $0.contains("[]") ? "empty" : "invalid_name" } ?? "unreadable"
   await #expect(throws: RoutesFileRefused(reason: reason)) {
     try await Run.parse(["--state-dir", directory.path, "--routes-file", routesFile]).run(logger: log.logger)
   }
@@ -237,3 +262,503 @@ func aRoutesFileItCannotTakeRefusesTheRun(body: String?) async throws {
       ])
   }
 #endif
+
+/// `credential set` seals the line it reads to the gateway's key, never taking it as an argument, and refuses a
+/// line that is not a credential; `credential remove` removes both files. Each takes an absolute state directory.
+@Test(.timeLimit(.minutes(1))) func theCredentialIsSetFromALineAndRemoved() throws {
+  #expect(throws: (any Error).self) { try SetCredential.parse(["--state-dir", "gateway"]) }
+  #expect(throws: (any Error).self) { try RemoveCredential.parse(["--state-dir", "gateway"]) }
+  #expect(throws: (any Error).self) {
+    try SetCredential.parse(["--state-dir", "/private/tmp/gateway", "test-credential-not-real"])
+  }
+  let command = try GatewayCommand.parseAsRoot(["credential", "set", "--state-dir", "/private/tmp/gateway"])
+  #expect(command is SetCredential)
+  let directory = try TemporaryDirectory()
+  let set = try SetCredential.parse(["--state-dir", directory.path])
+  // The key is checked before the value is read: no value is asked for that could not be sealed.
+  #expect(throws: CredentialFileError.noKey) {
+    try set.run {
+      Issue.record("the value was read with no key to seal it to")
+      return nil
+    }
+  }
+  try CredentialKeyFile.write(
+    blob: Data(repeating: 0x5A, count: 300), publicKey: P256.KeyAgreement.PrivateKey().publicKey,
+    at: CredentialFiles.keyPath(in: directory.path))
+  #expect(throws: ValidationError.self) { try set.run { nil } }
+  #expect(!FileManager.default.fileExists(atPath: CredentialFiles.sealedPath(in: directory.path)))
+  let given = try #require(ModelCredential(Data("test-credential-not-real".utf8)))
+  // Core dumps are off before the key is checked or the value read, and a refusal to turn them off reads nothing.
+  let order = Mutex<[String]>([])
+  try set.run(
+    hardening: { () throws(GatewayStartupError) in
+      try GatewayStartup.disableCoreDumps()
+      order.withLock { $0.append("hardened") }
+    },
+    reading: {
+      order.withLock { $0.append("read") }
+      return given
+    })
+  #expect(order.withLock { $0 } == ["hardened", "read"])
+  #expect(throws: GatewayStartupError.coreDumps(errno: EPERM)) {
+    try set.run(
+      hardening: { () throws(GatewayStartupError) in throw .coreDumps(errno: EPERM) },
+      reading: {
+        Issue.record("the value was read with core dumps on")
+        return nil
+      })
+  }
+  #expect(given.headerValue.allSatisfy { $0 == "\0" })
+  let sealed = try Data(contentsOf: URL(fileURLWithPath: CredentialFiles.sealedPath(in: directory.path)))
+  #expect(sealed.range(of: Data("test-credential-not-real".utf8)) == nil)
+  #expect(try directory.mode(of: CredentialFiles.sealedPath(in: directory.path)) == 0o600)
+  try RemoveCredential.parse(["--state-dir", directory.path]).run()
+  #expect(try contents(ofDirectory: directory.path).isEmpty)
+}
+
+/// A terminal and the end a program reads and writes, opened in this process: what is written to `controller` is
+/// what was typed, and what is read from it is what the terminal shows.
+private final class Terminal: Sendable {
+  let controller: Int32
+  let device: Int32
+  /// Whether `controller` is still open: closed once only, as its number may be another's once it is closed.
+  private let isOpen = Mutex(true)
+
+  init() throws {
+    var controller: Int32 = -1
+    var device: Int32 = -1
+    // openpty can fail for a moment while many tests open terminals at once (ENXIO), so it is tried again a while.
+    var attempts = 0
+    while openpty(&controller, &device, nil, nil, nil) != 0 {
+      let code = errno
+      attempts += 1
+      guard code == ENXIO || code == EAGAIN, attempts < 100 else {
+        throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+      }
+      usleep(20_000)
+    }
+    (self.controller, self.device) = (controller, device)
+  }
+
+  deinit {
+    hangUp()
+    close(device)
+  }
+
+  /// Closes the terminal's end that is typed at, as a terminal that hangs up does.
+  func hangUp() {
+    isOpen.withLock {
+      if $0 { close(controller) }
+      $0 = false
+    }
+  }
+
+  /// Everything the terminal shows within `seconds`, until `stop` is seen in it.
+  func shown(within seconds: Double, until stop: String? = nil) -> String {
+    var shown = [UInt8]()
+    let end = Date().addingTimeInterval(seconds)
+    var buffer = [UInt8](repeating: 0, count: 256)
+    while Date() < end {
+      var wait = pollfd(fd: controller, events: Int16(POLLIN), revents: 0)
+      guard poll(&wait, 1, 20) > 0 else { continue }
+      let count = read(controller, &buffer, buffer.count)
+      guard count > 0 else { break }
+      shown += buffer[0..<count]
+      if let stop, String(decoding: shown, as: UTF8.self).contains(stop) { break }
+    }
+    return String(decoding: shown, as: UTF8.self)
+  }
+
+  func type(_ text: [UInt8]) { _ = text.withUnsafeBytes { write(controller, $0.baseAddress, $0.count) } }
+  func type(_ text: String) { type(Array(text.utf8)) }
+
+  /// The terminal's modes, every field of them, to compare: but for `PENDIN`, which is no mode but the terminal's
+  /// note that input is to be shown again, set whenever its line handling is turned on and cleared at the next read.
+  var modes: [UInt64] {
+    var settings = termios()
+    guard tcgetattr(device, &settings) == 0 else { return [] }
+    settings.c_lflag &= ~tcflag_t(PENDIN)
+    let flags = [settings.c_iflag, settings.c_oflag, settings.c_cflag, settings.c_lflag].map { UInt64($0) }
+    let keys = withUnsafeBytes(of: settings.c_cc) { $0.map { UInt64($0) } }
+    return flags + keys + [UInt64(settings.c_ispeed), UInt64(settings.c_ospeed)]
+  }
+
+  var echoes: Bool {
+    var settings = termios()
+    return tcgetattr(device, &settings) == 0 && settings.c_lflag & tcflag_t(ECHO) != 0
+  }
+
+  /// How many bytes typed are left for whatever reads the terminal next: read, and so taken, with its line handling
+  /// off, as with it on only whole lines are, and no wait, then the handling put back.
+  var unread: Int {
+    var settings = termios()
+    guard tcgetattr(device, &settings) == 0 else { return -1 }
+    var raw = settings
+    raw.c_lflag &= ~tcflag_t(ICANON)
+    withUnsafeMutableBytes(of: &raw.c_cc) {
+      $0[Int(VMIN)] = 0
+      $0[Int(VTIME)] = 0
+    }
+    guard tcsetattr(device, TCSANOW, &raw) == 0 else { return -1 }
+    defer { _ = tcsetattr(device, TCSANOW, &settings) }
+    var buffer = [UInt8](repeating: 0, count: 256)
+    var count = 0
+    while true {
+      let read = Darwin.read(device, &buffer, buffer.count)
+      guard read > 0 else { return read == 0 ? count : -1 }
+      count += read
+    }
+  }
+}
+
+/// A software key that opens what is sealed to its public half, as the Secure Enclave's key does in the gateway.
+private struct SoftwareKey: CredentialOpeningKey {
+  let key = P256.KeyAgreement.PrivateKey()
+  var publicKey: P256.KeyAgreement.PublicKey { key.publicKey }
+  func sharedSecretFromKeyAgreement(with publicKeyShare: P256.KeyAgreement.PublicKey) throws -> SharedSecret {
+    try key.sharedSecretFromKeyAgreement(with: publicKeyShare)
+  }
+}
+
+/// `cerebryte-gateway credential set`, the built command, run on a terminal of the test's own, in a process group
+/// of its own, with the caught signals at their defaults: signals sent to it, and the terminal's modes once it
+/// exits, are what a shell would see. Its state directory holds a key file for a software key's public half, so
+/// what it seals opens here.
+private final class SetOnATerminal {
+  let terminal: Terminal
+  let directory: TemporaryDirectory
+  let process: pid_t
+  private let key = SoftwareKey()
+  /// The terminal's modes before the command ran.
+  let modesBefore: [UInt64]
+  private var reaped: Int32?
+
+  /// Starts the command, writing its standard error to `errors` when given, else to the terminal, and with the
+  /// signals `ignoring` ignored, as `nohup` starts a command, through a shell that ignores them and runs it in its
+  /// own place.
+  init(errors: Int32? = nil, ignoring: [Int32] = []) throws {
+    terminal = try Terminal()
+    directory = try TemporaryDirectory()
+    try CredentialKeyFile.write(
+      blob: Data(repeating: 0x5A, count: 300), publicKey: key.publicKey,
+      at: CredentialFiles.keyPath(in: directory.path))
+    modesBefore = terminal.modes
+    let path = try LaunchedExecutable.path(of: "cerebryte-gateway")
+    var actions: posix_spawn_file_actions_t?
+    posix_spawn_file_actions_init(&actions)
+    defer { posix_spawn_file_actions_destroy(&actions) }
+    posix_spawn_file_actions_adddup2(&actions, terminal.device, 0)
+    posix_spawn_file_actions_adddup2(&actions, terminal.device, 1)
+    posix_spawn_file_actions_adddup2(&actions, errors ?? terminal.device, 2)
+    var attributes: posix_spawnattr_t?
+    posix_spawnattr_init(&attributes)
+    defer { posix_spawnattr_destroy(&attributes) }
+    posix_spawnattr_setflags(
+      &attributes,
+      Int16(
+        POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT))
+    posix_spawnattr_setpgroup(&attributes, 0)
+    var defaults = sigset_t()
+    sigemptyset(&defaults)
+    for signal in [
+      SIGINT, SIGQUIT, SIGTERM, SIGHUP, SIGPIPE, SIGUSR1, SIGUSR2, SIGALRM, SIGVTALRM, SIGPROF, SIGXCPU,
+      SIGXFSZ, SIGTSTP, SIGTTIN, SIGTTOU,
+    ] {
+      sigaddset(&defaults, signal)
+    }
+    posix_spawnattr_setsigdefault(&attributes, &defaults)
+    var mask = sigset_t()
+    sigemptyset(&mask)
+    posix_spawnattr_setsigmask(&attributes, &mask)
+    let command = [path, "credential", "set", "--state-dir", directory.path]
+    let shell = "/bin/sh"
+    let traps = ignoring.map { "trap '' \($0); " }.joined()
+    let words = ignoring.isEmpty ? command : [shell, "-c", traps + #"exec "$0" "$@""#] + command
+    let arguments: [UnsafeMutablePointer<CChar>?] = words.map { strdup($0) } + [nil]
+    defer { arguments.forEach { free($0) } }
+    var process: pid_t = 0
+    let spawned = posix_spawn(
+      &process, ignoring.isEmpty ? path : shell, &actions, &attributes, arguments, environ)
+    guard spawned == 0 else { throw POSIXError(POSIXErrorCode(rawValue: spawned) ?? .EINVAL) }
+    self.process = process
+  }
+
+  deinit {
+    if reaped == nil {
+      kill(process, SIGKILL)
+      var status: Int32 = 0
+      waitpid(process, &status, 0)
+    }
+  }
+
+  /// The prompt, once shown.
+  func prompt() -> String { terminal.shown(within: 10, until: "Credential: ") }
+
+  /// The command's wait status once it exits, within 10 seconds; nil, and the command killed, if it has not.
+  func exit() -> Int32? {
+    if let reaped { return reaped }
+    let end = Date().addingTimeInterval(10)
+    var status: Int32 = 0
+    while Date() < end {
+      if waitpid(process, &status, WNOHANG) == process {
+        reaped = status
+        return status
+      }
+      usleep(10_000)
+    }
+    kill(process, SIGKILL)
+    waitpid(process, &status, 0)
+    reaped = -1
+    return nil
+  }
+
+  /// Whether the command stops within 10 seconds.
+  func stops() -> Bool {
+    let end = Date().addingTimeInterval(10)
+    var status: Int32 = 0
+    while Date() < end {
+      if waitpid(process, &status, WNOHANG | WUNTRACED) == process { return status & 0xFF == 0x7F }
+      usleep(10_000)
+    }
+    return false
+  }
+
+  /// The value sealed, or nil for none.
+  var sealed: String? {
+    guard let contents = FileManager.default.contents(atPath: CredentialFiles.sealedPath(in: directory.path))
+    else { return nil }
+    return SealedCredential.open(contents, with: key)?.headerValue
+  }
+}
+
+private func exitCode(_ status: Int32?) -> Int32? {
+  guard let status, status & 0x7F == 0 else { return nil }
+  return (status >> 8) & 0xFF
+}
+
+private func killingSignal(_ status: Int32?) -> Int32? {
+  guard let status, status & 0x7F != 0, status & 0x7F != 0x7F else { return nil }
+  return status & 0x7F
+}
+
+/// The tests that drive `credential set` on a terminal of their own, one at a time: run together, they ask for
+/// so many terminals at once that opening one can fail.
+@Suite(.timeLimit(.minutes(1)), .serialized) struct OnATerminal {
+  /// On a terminal, `credential set` prompts, reads the line with echo off, seals it, and gives the terminal back as
+  /// it was: the value typed is never shown.
+  @Test(.timeLimit(.minutes(1))) func aCredentialTypedAtATerminalIsNotShown() throws {
+    let command = try SetOnATerminal()
+    let prompt = command.prompt()
+    #expect(prompt.contains("Credential: "))
+    #expect(!command.terminal.echoes)
+    command.terminal.type("test-credential-not-real\n")
+    #expect(exitCode(command.exit()) == 0)
+    let after = command.terminal.shown(within: 0.3)
+    #expect(!(prompt + after).contains("test-credential"), "\(prompt + after)")
+    #expect(command.terminal.modes == command.modesBefore)
+    #expect(command.sealed == "test-credential-not-real")
+  }
+
+  /// The terminal is set and given back at once, without waiting for what it shows to be read: a terminal stopped
+  /// by its stop key, or one nobody reads, does not hold the command, with echo off, until it is.
+  @Test(.timeLimit(.minutes(1))) func theTerminalIsGivenBackWithoutWaitingForItToBeRead() throws {
+    let command = try SetOnATerminal()
+    // The prompt is left unread on the terminal while the line is typed and read, once echo is off and what was
+    // typed before is let go.
+    let quiet = Date().addingTimeInterval(10)
+    while command.terminal.echoes, Date() < quiet { usleep(5_000) }
+    usleep(100_000)
+    command.terminal.type("test-credential-not-real\n")
+    #expect(exitCode(command.exit()) == 0, "the read waited for the terminal")
+    #expect(command.terminal.modes == command.modesBefore)
+    #expect(command.sealed == "test-credential-not-real")
+  }
+
+  /// The interrupt, quit, suspend and end-of-file keys end the read with nothing at once, mid-line, and the terminal
+  /// is given back as it was.
+  @Test(.timeLimit(.minutes(1)), arguments: [UInt8(0x03), 0x1C, 0x1A, 0x04])
+  func aStoppingKeyEndsTheReadWithNothing(key: UInt8) throws {
+    let command = try SetOnATerminal()
+    _ = command.prompt()
+    command.terminal.type(Array("test-cred".utf8) + [key])
+    #expect(exitCode(command.exit()).map { $0 != 0 } == true)
+    #expect(command.terminal.modes == command.modesBefore)
+    #expect(!command.terminal.shown(within: 0.3).contains("test-cred"))
+    #expect(command.sealed == nil)
+  }
+
+  /// The erase key takes back a character, every byte of it, and the kill key the whole line, as the terminal's own
+  /// line handling would; a carriage return ends the line.
+  @Test(.timeLimit(.minutes(1))) func theEraseAndKillKeysEditTheLine() throws {
+    let command = try SetOnATerminal()
+    _ = command.prompt()
+    command.terminal.type(Array("wrong".utf8) + [0x15] + Array("test-credential-é".utf8) + [0x7F])
+    command.terminal.type(Array("not-reax".utf8) + [0x7F, 0x08] + Array("al\r".utf8))
+    #expect(exitCode(command.exit()) == 0)
+    #expect(command.sealed == "test-credential-not-real")
+  }
+
+  /// A line that went past the most a credential may be is refused, even once erases bring it back within it, as
+  /// what went past was never kept; the kill key starts the line again.
+  @Test(.timeLimit(.minutes(1))) func aLineThatWentPastTheMostIsRefused() throws {
+    let past = try SetOnATerminal()
+    _ = past.prompt()
+    past.terminal.type(String(repeating: "a", count: 4_000) + String(repeating: "b", count: 200))
+    past.terminal.type(Array(repeating: 0x7F, count: 200) + [0x0A])
+    #expect(exitCode(past.exit()).map { $0 != 0 } == true)
+    #expect(past.sealed == nil)
+
+    let again = try SetOnATerminal()
+    _ = again.prompt()
+    again.terminal.type(String(repeating: "a", count: 4_200))
+    again.terminal.type([0x15] + Array("test-credential-not-real\n".utf8))
+    #expect(exitCode(again.exit()) == 0)
+    #expect(again.sealed == "test-credential-not-real")
+  }
+
+  /// A read that ends without a line, as when the terminal hangs up, seals nothing of what was typed.
+  @Test(.timeLimit(.minutes(1))) func aLineCutShortIsNeverSealed() throws {
+    let command = try SetOnATerminal()
+    _ = command.prompt()
+    command.terminal.type("test-cred")
+    usleep(200_000)
+    command.terminal.hangUp()
+    #expect(command.exit() != nil)
+    #expect(command.sealed == nil)
+  }
+
+  /// A signal from outside that ends the command mid-line ends it as it would have, by that signal, with nothing
+  /// sealed and the terminal given back as it was.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      SIGTERM, SIGHUP, SIGQUIT, SIGINT, SIGUSR1, SIGUSR2, SIGALRM, SIGVTALRM, SIGPROF, SIGXCPU, SIGXFSZ,
+    ])
+  func aSignalThatEndsTheCommandGivesTheTerminalBack(signal: Int32) throws {
+    let command = try SetOnATerminal()
+    _ = command.prompt()
+    command.terminal.type("test-cred")
+    usleep(200_000)
+    #expect(!command.terminal.echoes)
+    kill(command.process, signal)
+    #expect(killingSignal(command.exit()) == signal)
+    #expect(command.terminal.modes == command.modesBefore)
+    #expect(command.sealed == nil)
+  }
+
+  /// A prompt written where no one reads, a pipe whose reader is gone, ends the command by `SIGPIPE`, with the
+  /// terminal given back as it was.
+  @Test(.timeLimit(.minutes(1))) func aPromptNoOneReadsGivesTheTerminalBack() throws {
+    var ends: [Int32] = [-1, -1]
+    try #require(pipe(&ends) == 0)
+    close(ends[0])
+    let command = try SetOnATerminal(errors: ends[1])
+    close(ends[1])
+    #expect(killingSignal(command.exit()) == SIGPIPE)
+    #expect(command.terminal.modes == command.modesBefore)
+    #expect(command.sealed == nil)
+  }
+
+  /// A command stopped mid-line gives the terminal back while it is stopped, each time it is. Once continued it makes
+  /// the terminal quiet again and prompts again, and the line goes on where it was: nothing typed is ever shown, and
+  /// the line is sealed whole once it ends.
+  @Test(.timeLimit(.minutes(1))) func aCommandStoppedMidLineGoesOnOnceContinued() throws {
+    let command = try SetOnATerminal()
+    _ = command.prompt()
+    var shown = ""
+    for part in ["test-cred", "-not"] {
+      command.terminal.type(part)
+      usleep(200_000)
+      kill(command.process, SIGTSTP)
+      #expect(command.stops())
+      #expect(command.terminal.modes == command.modesBefore)
+      kill(command.process, SIGCONT)
+      let again = command.prompt()
+      #expect(again.contains("Credential: "))
+      #expect(!command.terminal.echoes)
+      shown += again
+    }
+    command.terminal.type("-real\n")
+    #expect(exitCode(command.exit()) == 0)
+    shown += command.terminal.shown(within: 0.3)
+    #expect(!shown.contains("-not") && !shown.contains("-real"), "\(shown)")
+    #expect(command.terminal.modes == command.modesBefore)
+    #expect(command.sealed == "test-cred-not-real")
+  }
+
+  /// A signal the command was started ignoring stays ignored, and the line goes on.
+  @Test(.timeLimit(.minutes(1)), arguments: [SIGHUP, SIGUSR1, SIGALRM])
+  func aSignalIgnoredAtTheStartStaysIgnored(signal: Int32) throws {
+    let command = try SetOnATerminal(ignoring: [signal])
+    _ = command.prompt()
+    command.terminal.type("test-cred")
+    usleep(200_000)
+    kill(command.process, signal)
+    usleep(200_000)
+    #expect(!command.terminal.echoes)
+    command.terminal.type("-not-real\n")
+    #expect(exitCode(command.exit()) == 0)
+    #expect(command.sealed == "test-cred-not-real")
+  }
+
+  /// What is typed after the line is let go as the terminal is given back, so none of it reaches what reads the
+  /// terminal next, as a shell would, to run it.
+  @Test(.timeLimit(.minutes(1))) func whatFollowsTheLineIsLetGo() throws {
+    let command = try SetOnATerminal()
+    _ = command.prompt()
+    command.terminal.type("test-credential-not-real\nrm -rf important\n")
+    #expect(exitCode(command.exit()) == 0)
+    #expect(command.sealed == "test-credential-not-real")
+    #expect(command.terminal.unread == 0)
+  }
+}
+
+/// Input that is no terminal is read as it comes, with no prompt; a line longer than a credential is refused.
+@Test(.timeLimit(.minutes(1))) func aLineFromAPipeIsReadWithNoPrompt() throws {
+  for (line, expected) in [
+    ("test-credential-not-real\nmore", "test-credential-not-real"),
+    ("test-credential-not-real", "test-credential-not-real"),
+    (String(repeating: "a", count: 4097) + "\n", nil), ("a b\n", nil), ("\n", nil),
+  ] {
+    var ends: [Int32] = [-1, -1]
+    #expect(pipe(&ends) == 0)
+    let output = Pipe()
+    let bytes = Array(line.utf8)
+    _ = bytes.withUnsafeBytes { write(ends[1], $0.baseAddress, $0.count) }
+    close(ends[1])
+    let read = try SetCredential.readLine(
+      from: ends[0], promptingOn: output.fileHandleForWriting.fileDescriptor)
+    close(ends[0])
+    try output.fileHandleForWriting.close()
+    #expect(read?.headerValue == expected)
+    #expect(try output.fileHandleForReading.readToEnd() == nil)
+  }
+}
+
+/// A piped line that ends with a carriage return, as one written with CRLF does, is refused with an error that
+/// names it; the carriage return is never taken off. One elsewhere in the line is refused as any byte that is not
+/// printable is.
+@Test(.timeLimit(.minutes(1))) func aPipedLineEndingInACarriageReturnIsRefusedByName() throws {
+  let named =
+    "no credential is set: the line ends with a carriage return; give one line of 1 to 4096 bytes of printable "
+    + "ASCII, with no space, ended by a line feed alone."
+  for line in ["test-credential-not-real\r\n", "test-credential-not-real\r", "\r\n"] {
+    var ends: [Int32] = [-1, -1]
+    #expect(pipe(&ends) == 0)
+    let bytes = Array(line.utf8)
+    _ = bytes.withUnsafeBytes { write(ends[1], $0.baseAddress, $0.count) }
+    close(ends[1])
+    defer { close(ends[0]) }
+    #expect("\(Array(line.utf8))") {
+      try SetCredential.readLine(from: ends[0], promptingOn: STDERR_FILENO)
+    } throws: { error in
+      (error as? ValidationError)?.message == named
+    }
+  }
+  var ends: [Int32] = [-1, -1]
+  #expect(pipe(&ends) == 0)
+  _ = Array("test-\rcredential\n".utf8).withUnsafeBytes { write(ends[1], $0.baseAddress, $0.count) }
+  close(ends[1])
+  defer { close(ends[0]) }
+  #expect(try SetCredential.readLine(from: ends[0], promptingOn: STDERR_FILENO) == nil)
+}

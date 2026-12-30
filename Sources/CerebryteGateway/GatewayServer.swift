@@ -17,26 +17,37 @@ public enum GatewayServer {
   /// How far the gateway's clock may be from the coordinator's as it enrolls: a worker's refuse limit.
   static let clockOffsetRefuseMilliseconds: Int64 = 5_000
 
-  /// Runs the gateway in `stateDirectory` against the coordinator at `coordinator` until the task is canceled.
+  /// Runs the gateway in `stateDirectory` against the coordinator at `coordinator` until the task is canceled, with
+  /// the credential sealed in the state directory.
   public static func run(
     stateDirectory: String, coordinator: CoordinatorAddress, routes: ModelRoutes, settings: GatewaySettings,
     clocks: NodeClocks, logger: Logger
   ) async throws(GatewayStartupError) {
     try await run(
       stateDirectory: stateDirectory, carrier: APICarrier(address: coordinator, logger: logger),
-      serverURL: coordinator.url, routes: routes, settings: settings, clocks: clocks, logger: logger,
+      serverURL: coordinator.url, routes: routes, settings: settings,
+      credentials: SealedCredentialSource(stateDirectory: stateDirectory), clocks: clocks, logger: logger,
       sleeper: ContinuousClock())
   }
 
   /// - Parameters:
   ///   - carrier: what reaches the coordinator: the enrollment, the directory outside a session, and the gateway's
   ///     session with it.
+  ///   - credentials: where the credential the gateway sends to the provider comes from, read once the gateway is
+  ///     enrolled and its state loaded; a start without one is refused.
+  ///   - hardening: done first, before anything is read: ``GatewayStartup/harden(environment:)`` but in tests.
   ///   - serving: handed the gateway once it serves, as what carries sessions to it.
   static func run(
     stateDirectory: String, carrier: any SessionCarrier & EnrollmentTransport, serverURL: URL,
-    routes: ModelRoutes, settings: GatewaySettings, clocks: NodeClocks, logger: Logger,
-    sleeper: any Clock<Duration>, serving: (@Sendable (Gateway) -> Void)? = nil
+    routes: ModelRoutes, settings: GatewaySettings, credentials: any CredentialSource, clocks: NodeClocks,
+    logger: Logger,
+    sleeper: any Clock<Duration>,
+    hardening: () throws(GatewayStartupError) -> Void = { () throws(GatewayStartupError) in
+      try GatewayStartup.harden()
+    },
+    serving: (@Sendable (Gateway) -> Void)? = nil
   ) async throws(GatewayStartupError) {
+    try hardening()
     do {
       try settings.validate()
     } catch {
@@ -56,6 +67,15 @@ public enum GatewayServer {
     let gateway = try Gateway(
       stateDirectory: stateDirectory, database: database, clock: clock, routes: routes, settings: settings,
       metrics: metrics, alerts: alerts, logger: logger)
+    let upstream: UpstreamClient
+    do {
+      upstream = try UpstreamClient(
+        credentials: credentials, settings: settings, alerts: alerts, logger: logger)
+    } catch {
+      throw .credential(error)
+    }
+    // Zeroed however the run ends; nothing sends with it yet, until the operation that starts a model request.
+    defer { upstream.close() }
     settings.warnOfChanges(logger)
     let identity = gateway.identity.session
     let (roster, sessions) = (gateway.roster, gateway.sessions)

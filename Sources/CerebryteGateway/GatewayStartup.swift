@@ -2,6 +2,8 @@ import CerebryteDeviceEnrollment
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteStorage
+import Darwin
+import Foundation
 import Logging
 
 /// Why the gateway does not start (docs/operations.md, "Model gateway state"). ``reason`` is the token
@@ -27,6 +29,15 @@ public enum GatewayStartupError: Error, Equatable, Sendable, CustomStringConvert
   case setting(GatewaySettingOutOfRange)
   /// An operation of the API was registered that the gateway's table does not list: a build defect.
   case handlers(String)
+  /// No credential to send to the provider, or one that cannot be read.
+  case credential(CredentialReadError)
+  /// Core dumps could not be turned off, so a dump could hold the credential.
+  case coreDumps(errno: Int32)
+  /// `CFNETWORK_DIAGNOSTICS` is set, so CFNetwork could log the credential's header.
+  case networkDiagnostics
+  /// `SWIFT_DETERMINISTIC_HASHING` is set, so hashes are the same in every run and a client could choose member
+  /// names that collide.
+  case deterministicHashing
 
   public var reason: String {
     switch self {
@@ -44,6 +55,10 @@ public enum GatewayStartupError: Error, Equatable, Sendable, CustomStringConvert
     case .standing(let standing): standing.rawValue
     case .setting: "setting_out_of_range"
     case .handlers: "unlisted_operation"
+    case .credential(let error): error.reason
+    case .coreDumps: "core_dumps_on"
+    case .networkDiagnostics: "network_diagnostics_on"
+    case .deterministicHashing: "deterministic_hashing_on"
     }
   }
 
@@ -63,6 +78,12 @@ public enum GatewayStartupError: Error, Equatable, Sendable, CustomStringConvert
     case .standing:
       "\(reason): the roster held does not let this gateway serve; see docs/spec/gateway.md, \"The gateway node\""
     case .setting(let error): "\(reason): \(error)"
+    case .credential(let error): "\(error)"
+    case .coreDumps(let code): "\(reason): setrlimit(RLIMIT_CORE) failed with errno \(code)"
+    case .networkDiagnostics:
+      "\(reason): \(GatewayStartup.networkDiagnostics) is set, and CFNetwork could log the credential: unset it"
+    case .deterministicHashing:
+      "\(reason): \(GatewayStartup.deterministicHashing) is set, so a request's member names could be chosen to collide: unset it"
     }
   }
 
@@ -81,7 +102,32 @@ public enum GatewayStartupError: Error, Equatable, Sendable, CustomStringConvert
 /// must be a development fleet's, before anything else is opened; the database and the clock guard on it; then, once
 /// enrolled, the pinned identity, the roster chain re-verified from version 1, which must have been accepted under the
 /// development key, and the gateway's standing in it, which must be serving.
-enum GatewayStartup {
+package enum GatewayStartup {
+  /// What a start does before it reads the credential: core dumps off, no CFNetwork diagnostics, which can log
+  /// the headers a request carries, the credential's among them, and no fixed hash seed, under which a client could
+  /// choose member names whose hashes collide and make checking a request slow.
+  static func harden(environment: [String: String] = ProcessInfo.processInfo.environment)
+    throws(GatewayStartupError)
+  {
+    try disableCoreDumps()
+    guard environment[networkDiagnostics] == nil else { throw .networkDiagnostics }
+    guard environment[deterministicHashing] == nil else { throw .deterministicHashing }
+  }
+
+  /// The variable that turns CFNetwork's diagnostic logging on.
+  static let networkDiagnostics = "CFNETWORK_DIAGNOSTICS"
+  /// The variable that gives Swift's hashing the same seed in every run.
+  static let deterministicHashing = "SWIFT_DETERMINISTIC_HASHING"
+
+  /// Turns core dumps off for the process, so no dump of it holds the credential: its soft and hard limits both 0,
+  /// set through `setting`, `setrlimit` but in tests.
+  package static func disableCoreDumps(
+    setting: (Int32, UnsafePointer<rlimit>) -> Int32 = { setrlimit($0, $1) }
+  ) throws(GatewayStartupError) {
+    var none = rlimit(rlim_cur: 0, rlim_max: 0)
+    guard setting(RLIMIT_CORE, &none) == 0 else { throw .coreDumps(errno: errno) }
+  }
+
   /// The trust file, when there is one, refused unless a development fleet's.
   static func developmentTrust(in stateDirectory: String) throws(GatewayStartupError) -> FleetTrust? {
     let trust: FleetTrust

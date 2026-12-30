@@ -105,7 +105,14 @@ components:
             $ref: "#/components/schemas/ModelRoute"
     ModelRoute:
       type: object
-      required: [name, dialect]
+      description: |
+        A route as the routes file gives it (docs/spec/gateway.md, "Routes"),
+        so a client can build a request the route takes: its `model`,
+        `max_tokens` up to the route's, an `anthropic-version` from
+        `versions`, betas from `betas`, an `output_config.effort` only from
+        `efforts`, and fallbacks only when `fallbacks` is true. A client
+        skips a member it does not know.
+      required: [name, dialect, model, max_tokens, prices, versions, betas, fallbacks, efforts]
       properties:
         name:
           type: string
@@ -123,6 +130,91 @@ components:
             The provider request format the route takes, a token:
             `anthropic-messages`. More may come; a client skips a route
             whose dialect it does not know.
+        model:
+          type: string
+          pattern: "^[!-~]+$"
+          maxLength: 255
+          description: The provider's model id, which a request's `model` must be exactly.
+        max_tokens:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 128000
+          description: The most a request's `max_tokens` may be.
+        prices:
+          $ref: "#/components/schemas/ModelPrices"
+        versions:
+          type: array
+          minItems: 1
+          maxItems: 32
+          description: The `anthropic-version` values a request may name.
+          items:
+            type: string
+            pattern: "^[!-~]+$"
+            maxLength: 255
+        betas:
+          type: array
+          maxItems: 32
+          description: The `anthropic-beta` values a request may name; may be empty.
+          items:
+            type: string
+            # A token without a comma, written by code point: in a regular expression `--` is set difference.
+            pattern: '^[\x21-\x2B\x2D-\x7E]+$'
+            maxLength: 255
+        efforts:
+          type: array
+          description: |
+            The `output_config.effort` values a request may name; may be
+            empty, and then a request names none.
+          maxItems: 32
+          items:
+            type: string
+            pattern: "^[!-~]+$"
+            maxLength: 255
+        fallbacks:
+          type: boolean
+          description: |
+            Whether a request may ask the provider to answer with another
+            model (`"fallbacks": "default"`), with the route's fallback beta.
+        fallback_prices:
+          type: object
+          description: |
+            Present only when `fallbacks` is true: each other model id that may
+            answer, to its prices.
+          minProperties: 1
+          maxProperties: 32
+          propertyNames:
+            pattern: "^[!-~]+$"
+            maxLength: 255
+          additionalProperties:
+            $ref: "#/components/schemas/ModelPrices"
+    ModelPrices:
+      type: object
+      description: |
+        What a model's tokens cost, each an integer of millionths of a USD per
+        million tokens, from 0 to 10^9.
+      required: [input, output, cache_write, cache_read]
+      properties:
+        input:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 1000000000
+        output:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 1000000000
+        cache_write:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 1000000000
+        cache_read:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 1000000000
     Problem:
       type: object
       required: [reason]
@@ -130,3 +222,11 @@ components:
         reason:
           type: string
           description: Stable reason code, suitable as a metric label.
+        detail:
+          type: string
+          description: |
+            With `invalid_body`: the rule the body breaks, a stable token
+            from the table of details in docs/spec/gateway.md, "The provider
+            request", which lists every one, followed for some rules by a
+            space and the name it found, when that name is 1 to 64 bytes of
+            `[A-Za-z0-9_.-]`. Never a metric label.

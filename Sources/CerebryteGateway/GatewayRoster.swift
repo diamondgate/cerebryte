@@ -189,10 +189,33 @@ final class GatewayRoster: SessionRoster {
     return false
   }
 
-  /// Holds the chain and checkpoint the database stores, re-verified, when its head is newer than `held`'s.
+  /// Holds the chain and checkpoint the database stores, re-verified, when its head is newer than `held`'s. The
+  /// newest stored version is read first, so the whole chain is verified again only when it is ahead of the roster
+  /// held. A store that can't be read, or a chain that fails, is logged and leaves `held` as it is; a stored
+  /// checkpoint the load refuses is logged as the load at start logs it.
   private func catchUp(_ held: inout HeldRoster) {
-    guard let stored = try? store.load().held, stored.head.rosterVersion > held.head.rosterVersion else {
+    do {
+      guard try store.storedHeadVersion() > Int64(clamping: held.head.rosterVersion) else { return }
+    } catch {
+      logger.warning("roster_store_unavailable", metadata: ["source": "store"])
       return
+    }
+    let loaded: RosterLoad
+    do {
+      loaded = try store.load()
+    } catch {
+      logger.error(
+        "roster_load_failed",
+        metadata: [
+          "version": "\(error.version.map(String.init) ?? "none")", "reason": "\(error.token)",
+          "source": "store",
+        ])
+      return
+    }
+    guard let stored = loaded.held, stored.head.rosterVersion > held.head.rosterVersion else { return }
+    if let refusal = loaded.checkpointRefusal {
+      logger.warning(
+        "roster_checkpoint_refused", metadata: ["reason": "\(refusal.reason)", "source": "store"])
     }
     logAdoption(of: stored.head, from: "store")
     held = stored

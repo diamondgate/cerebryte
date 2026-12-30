@@ -19,6 +19,9 @@ enum GatewayProblem: Error, Equatable {
   case rosterStale
   /// The peer's grants do not allow the request, for this reason of the evaluator's.
   case denied(AuthorizationDenial)
+  /// A request's body breaks a rule of its own, which `detail` names: a provider request the route does not allow
+  /// (``ProviderBodyRefusal``), for one.
+  case invalidBody(detail: String)
   /// A frame over the largest a frame may be.
   case bodyTooLarge
   /// A request for no operation of the gateway's API.
@@ -45,6 +48,7 @@ enum GatewayProblem: Error, Equatable {
     case .clockRefused(let reason): reason
     case .rosterStale: SignedObjectRejection.rosterStale.rawValue
     case .denied(let denial): denial.rawValue
+    case .invalidBody: "invalid_body"
     case .bodyTooLarge: "body_too_large"
     case .notFound: "not_found"
     case .responseTooLarge: "response_too_large"
@@ -55,7 +59,7 @@ enum GatewayProblem: Error, Equatable {
   var status: Int {
     switch self {
     case .session(.handshake(let rejection)): Self.status(of: rejection)
-    case .session(.frame): 400
+    case .session(.frame), .invalidBody: 400
     case .session(.unknown): 401
     case .session(.relayNotAllowed), .denied: 403
     case .notFound: 404
@@ -107,15 +111,22 @@ enum GatewayProblem: Error, Equatable {
     }
   }
 
+  /// The rule a refusal of a request's body names; nil for every other refusal.
+  var detail: String? {
+    guard case .invalidBody(let detail) = self else { return nil }
+    return detail
+  }
+
   var response: Components.Responses.Problem {
     Components.Responses.Problem(
       headers: .init(Retry_hyphen_After: retryAfterSeconds),
-      body: .json(Components.Schemas.Problem(reason: reason)))
+      body: .json(Components.Schemas.Problem(reason: reason, detail: detail)))
   }
 
   /// The problem as a session response: its status and its JSON body.
   var sessionResponse: SessionResponse {
-    guard let encoded = try? JSONEncoder().encode(Components.Schemas.Problem(reason: reason)) else {
+    guard let encoded = try? JSONEncoder().encode(Components.Schemas.Problem(reason: reason, detail: detail))
+    else {
       return SessionResponse(status: status)
     }
     return SessionResponse(status: status, contentType: "application/json; charset=utf-8", body: encoded)

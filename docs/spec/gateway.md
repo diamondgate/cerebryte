@@ -1,6 +1,6 @@
 # Model gateway
 
-Status: the `model-request` object and the start body that carries it are implemented in `CerebryteProtocol` (`ModelRequestObject`, `ModelStart`, `ModelRequestVerifier`), with test vectors in [`spec/vectors/model-request.json`](../../spec/vectors/model-request.json). The gateway's library, `CerebryteGateway`, and its executable, `cerebryte-gateway` ([operations.md](../operations.md#model-gateway-state)), are built for development fleets only: its identity and enrollment as a node, its roster through its own session with the coordinator, its clock guard, its session table as a routed responder, and the route listing, described by a document of their own ([Operations](#operations)). Nothing reaches its sessions yet: its link to the coordinator is still to come, as are the start of a model request, its budgets and its usage journal ([Not yet](#not-yet)).
+Status: the `model-request` object and the start body that carries it are implemented in `CerebryteProtocol` (`ModelRequestObject`, `ModelStart`, `ModelRequestVerifier`), with test vectors in [`spec/vectors/model-request.json`](../../spec/vectors/model-request.json). The gateway's library, `CerebryteGateway`, and its executable, `cerebryte-gateway` ([operations.md](../operations.md#model-gateway-state)), are built for development fleets only: its identity and enrollment as a node, its roster through its own session with the coordinator, its clock guard, its session table as a routed responder, its routes, the check of a provider request, its client of the provider and its credential, and the route listing, described by a document of their own ([Operations](#operations)). Nothing reaches its sessions yet: its link to the coordinator is still to come, as are the start of a model request, its budgets and its usage journal ([Not yet](#not-yet)).
 
 A model gateway is a node of its own that holds a model provider's credential and ends its own sessions. A device reaches a model through it, in a session with it. The gateway holds `node.model.serve`, and a device that may use a route holds `model.invoke` for it ([grants.md](grants.md#catalog)). A model request debits a persisted budget and is journaled, so each one is signed by the device that sends it, as every state-changing or journaled operation is.
 
@@ -122,17 +122,165 @@ The gateway runs the backwards-clock guard on its own state database, as the coo
 
 The gateway answers its sessions as the responder of the model service, so the audience of each hello it accepts and of each finish is its own roster id ([session.md](session.md#routed-sessions)): a hello for the coordinator's audience, or for another node's, is `wrong_audience`. It applies the coordinator's session and rate-limit settings again, by the same names and in the same ranges ([operations.md](../operations.md#gateway-settings)): the pending, idle and age limits, `sessions_per_identity`, the total and pending limits, each identity's handshake and request budgets, and the cap on checks of hellos. A hello through a relay is refused `relay_not_allowed` unless its signer's roster entry is marked `client`, as the coordinator refuses one. Its sessions are held in memory only, so a restart ends them all, and every session ends as it stops (`shutdown`).
 
+## Routes
+
+The gateway reads its routes from a file it is given, once, at start: strict I-JSON `{"routes": [...]}`, from 1 to 64 routes (`too_many_routes` past them), with no member the format does not define, so a later field is added on purpose, never ignored. Each route is an object of these members:
+
+| Member | Type | Rule |
+|---|---|---|
+| `name` | string | The name a `model_routes` grant names: a token without `*`, listed once in the file |
+| `dialect` | string | The provider request format the route takes: `anthropic-messages` |
+| `model` | string | The provider's model id, a token: a request's `model` must be exactly this |
+| `max_tokens` | integer | The most output tokens a request may ask for: 1 to 128000 |
+| `prices` | object | What the model's tokens cost: `input`, `output`, `cache_write` and `cache_read`, each an integer of millionths of a USD per million tokens, from 0 to 10^9 (1,000 USD per million tokens). Every one is required, so no route runs unpriced |
+| `versions` | array of strings | The `anthropic-version` values a request may name: tokens, at least one and at most 32 |
+| `betas` | array of strings | The `anthropic-beta` values a request may name: tokens without a comma, since one header carries them all; at most 32, and may be empty |
+| `efforts` | array of strings | Optional, none when absent: the `output_config.effort` values a request may name, tokens, each listed once, at most 32, compared byte for byte. A route that lists none takes no request that names an effort, so a request on it runs at the model's default |
+| `fallbacks` | boolean | Optional, false when absent: whether a request may ask the provider to answer with another model when the route's model declines (`"fallbacks": "default"` in the request) |
+| `fallback_prices` | object | Required with `fallbacks`, and refused without it: an object from each other model id that may answer, a token other than `model`, to its prices, in the shape of `prices`. At least one and at most 32 |
+
+A route without `fallbacks` lists no beta that starts `server-side-fallback-`, in any case, the provider's betas for answering with another model, so no request on it carries one. The gateway cannot know which models the provider may answer with: the file is the operator's statement that `fallback_prices` names every one.
+
+The price bound keeps any reservation the gateway computes from a route within the range of `max_cost`: a 4 MiB request read as two million tokens, at 10^9 per million, is far below 2^53 millionths of a USD.
+
+A file that breaks a rule stops the start, logged with the rule ([operations.md](../operations.md#model-gateway-state)): `invalid_name`, `duplicate_name`, `unknown_dialect`, `invalid_model`, `max_tokens_out_of_range`, `price_out_of_range`, `no_versions`, `invalid_version`, `invalid_beta`, `invalid_effort` (an effort that is not a token, or is listed twice), `fallback_prices_missing`, `fallback_prices_without_fallbacks`, `invalid_fallback_model`, `fallback_beta_without_fallbacks`, or the strict I-JSON reason of a file that is not of the format (`unknown_field` for a member it does not define, `malformed_body` for a member missing or of another type). The file holds no credential and no destination. Every member of a route is listed to each peer that may use it (`listModelRoutes`), so the file is no place for anything a device should not see.
+
+```json
+{"routes": [{
+  "name": "claude-large",
+  "dialect": "anthropic-messages",
+  "model": "<provider model id>",
+  "max_tokens": 32000,
+  "prices": {"input": 5000000, "output": 25000000, "cache_write": 6250000, "cache_read": 500000},
+  "versions": ["2026-10-21"],
+  "betas": ["server-side-fallback-2026-07-01"],
+  "efforts": ["low", "medium", "high"],
+  "fallbacks": true,
+  "fallback_prices": {
+    "<another provider model id>": {"input": 3000000, "output": 15000000, "cache_write": 3750000, "cache_read": 300000}
+  }
+}]}
+```
+
+## The provider request
+
+The provider request a start body carries is checked against its route before anything is sent, and refused unless every part of it is one the route's dialect allows: deny by default. The check reads the request and never changes it: the bytes the gateway sends the provider are exactly the bytes it received, so spacing, escapes, member order and the spelling of numbers all reach the provider as the client wrote them. A request refused is 400 `invalid_body`, with a `detail` naming the first rule it breaks, from the table below; no other reason is answered for it.
+
+The request is scanned once, by the rules of a signed body's bytes ([roster.md](roster.md)): JSON text of one value, valid UTF-8, member names of ASCII only (`non_ascii_member_name`), and nesting at most 64 levels deep. Two more hold for every object in it, at any depth: no member name with a control byte (`control_member_name`), `0x7F` written as itself or any of `0x00` to `0x1F` and `0x7F` written as an escape, such as `\u0000` or `\t`, and no two members whose names are the same ignoring ASCII case (`duplicate_member_name`), so `type` and `Type` are not both in one object. A byte below `0x20` written as itself is `malformed_body` wherever it is, in a member name too, since JSON allows it in no string. Numbers of any form pass, fractions and exponents among them, since they are the provider's to read; anything else is `malformed_body`, as is a request that is not an object. Then come the version and betas the start names, then the members. Every value a rule names is compared byte for byte, with escapes resolved, and never as Unicode text: a string canonically equivalent to the one named but of other bytes, `model-\u212A` for a model `model-K`, say, is not it. The check reads one copy of the request's bytes and builds nothing of what the rules do not read. Every string is checked where it stands, its escapes, its UTF-8 and its control bytes, and is decoded only when a rule reads it and it is short: a member name of at most 255 bytes, or a type or other value a detail may repeat, of at most 64; a longer one is compared where it stands, or not read. A tool's schema or a tool call's input is checked as it is passed over and not held, and of each object's member names only a hash of each is kept while the object is scanned. So checking a request costs the one copy of its bytes, a word for each member name of the object being scanned, and the short strings the rules read: never a copy of a long string.
+
+These rules hold for the whole request, the history it sends back included. A tool call the provider wrote earlier in the conversation, whose `input` has a member name outside ASCII, a control byte, or two names the same ignoring case, makes the request that carries it back refused, and so every later request of that conversation: the conversation cannot go on through the gateway, and a client that wants it to must start another one without that turn. A tool whose input names are ASCII, as tool schemas almost always are, never meets this.
+
+A `detail` that names what it found, a member or a type, is the rule's token, a space and the name, when the name is 1 to 64 bytes of ASCII letters, digits, `_`, `.` and `-` (`[A-Za-z0-9_.-]`), as the provider's block and tool types are: `unsupported_tool web_search_20250305`, say. Any other name, one with any other character, such as a space, a quote, `<`, `*`, a control character or a byte outside ASCII, an empty one, one longer than 64 bytes, or a type that is not a string, is left out, and the detail is the rule's token alone: `unsupported_content`, say. So a client can tell the provider added a block type it does not know, and a detail never carries what a sender chose to put there beyond a short name of those characters.
+
+Every `detail` begins with one of these tokens, the rule's; those marked with a name repeat what they found, by the rule above:
+
+| Detail | Refused when |
+|---|---|
+| `malformed_body` | The request is not JSON text of one object: its grammar, its UTF-8, a byte below `0x20` written as itself in a string, or nesting past 64 levels |
+| `duplicate_member_name` | Two members of one object have names the same ignoring ASCII case |
+| `non_ascii_member_name` | A member name has a byte outside ASCII |
+| `control_member_name` | A member name has a control byte: `0x7F` written as itself, or any control byte written as an escape |
+| `version_not_allowed` | The `anthropic-version` the start names is not one of the route's `versions` |
+| `beta_not_allowed` | An `anthropic-beta` the start names is not one of the route's `betas` |
+| `unknown_member` | A top-level member the dialect does not allow, with its name |
+| `fallbacks_not_allowed` | `fallbacks` on a route without `fallbacks` |
+| `missing_member` | A required top-level member is missing, with its name |
+| `invalid_member` | A top-level member is not of its form, with its name |
+| `model_not_route` | `model` is not the route's |
+| `stream_required` | `stream` is not `true` |
+| `max_tokens_out_of_range` | `max_tokens` is an integer outside 1 to the route's `max_tokens` |
+| `effort_not_allowed` | `output_config.effort` is not one of the route's `efforts`, or the route lists none |
+| `invalid_tool` | A tool is not of a client tool's form |
+| `unsupported_tool` | A tool has a `type`, so the provider would run it, with the type |
+| `invalid_message` | A turn is not of its form |
+| `unsupported_content` | A block is of a type not allowed where it is, with the type |
+| `invalid_content` | A block of an allowed type is not of its form, with the type |
+| `invalid_cache_control` | A `cache_control` is not of its form |
+
+### `anthropic-messages`
+
+| Part | Allowed | Refused as |
+|---|---|---|
+| `anthropic-version` | One of the route's `versions`, byte for byte | `version_not_allowed` |
+| `anthropic-beta` | Each one of the route's `betas`, byte for byte; none is fine. A route without `fallbacks` lists no `server-side-fallback-` beta, in any case ([Routes](#routes)) | `beta_not_allowed` |
+| Top-level members | `model`, `max_tokens`, `stream`, `thinking`, `output_config`, `system`, `messages`, `tools`, `tool_choice`, and `fallbacks` on a route with `fallbacks`. `metadata`, `temperature`, `top_p`, `top_k`, `stop_sequences`, `service_tier`, `container`, `mcp_servers`, `context_management` and every other member are refused | `unknown_member <name>`; `fallbacks` on a route without it, `fallbacks_not_allowed` |
+| `model` | Required: the route's `model`, byte for byte | `missing_member model`, `model_not_route` |
+| `stream` | Required: `true` | `stream_required` |
+| `max_tokens` | Required: an integer from 1 to the route's `max_tokens` | `missing_member max_tokens`; a number with a fraction or exponent, or not a number, `invalid_member max_tokens`; any other integer, `max_tokens_out_of_range` |
+| `fallbacks` | `"default"` | `invalid_member fallbacks` |
+| `thinking` | `{"type": "adaptive"}`, with nothing else: no `display`, which no client sends | `invalid_member thinking` |
+| `output_config` | `{"effort": <string>}`, with nothing else, and the effort one of the route's `efforts`, byte for byte: none on a route that lists none. No `format` and no other member | `invalid_member output_config`; an effort the route does not list, `effort_not_allowed` |
+| `tool_choice` | `{"type": "auto"}`, with nothing else | `invalid_member tool_choice` |
+| `system` | A string, or an array of text blocks | `invalid_member system`, or as a block below |
+| `tools` | An array of client tools: each exactly `name` (a string), `description` (a string) and `input_schema` (an object, whose contents are not checked), with `strict` and `eager_input_streaming` (booleans) if it likes. A tool with a `type` is one the provider runs, and is refused, whatever else it holds | `invalid_member tools`; `unsupported_tool <type>`; any other, `invalid_tool` |
+| `messages` | Required: an array of turns, each exactly `role`, `user` or `assistant`, and `content`, a string or an array of blocks | `missing_member messages`, `invalid_member messages`; a turn, `invalid_message` |
+| A user's blocks | `text` blocks, and `tool_result` blocks: exactly `type`, `tool_use_id` (a string) and `content` (a string, or an array of text blocks), with `is_error` (a boolean) and `cache_control` if it likes. No image, document or any other block | `unsupported_content <type>`; one of an allowed type in another form, `invalid_content text` or `invalid_content tool_result` |
+| A text block | Exactly `type` `text` and `text` (a string), with `cache_control` if it likes | `unsupported_content <type>`, `invalid_content text` |
+| `cache_control` | `{"type": "ephemeral"}`, with a `ttl` of `"5m"` or `"1h"` if it likes, and nothing else | `invalid_cache_control` |
+| An assistant's blocks | The provider's own: `text`, `thinking`, `redacted_thinking` and `tool_use`, and `fallback` on a route with `fallbacks`. Only the block's `type` is checked: every other member it carries is taken as it is | `unsupported_content <type>` |
+
+An assistant turn holds what the provider wrote earlier in the conversation, sent back to it. The provider checks that history against what it wrote, so a block of it the gateway refused for a member it does not know would end the conversation at the provider's next change, and one the gateway rewrote would fail that check. So the gateway checks only that each block is of a type the provider writes and a client may send back; it never reads the rest. A type the provider adds later is refused, by its name, until the gateway allows it.
+
+## The provider
+
+A provider request that passed its check goes to the one destination its dialect has, fixed in the gateway: `https://api.anthropic.com/v1/messages` for `anthropic-messages`. Neither the routes file nor a request can change it. It goes over HTTPS only, under the system's default trust, straight to the provider through no proxy, whatever the system's settings name, through a session that keeps nothing between requests: no cookies, no cache, no credential storage. The session follows no redirect, so a redirect's own answer is the reply, and offers nothing to any authentication challenge but the server's trust, which it leaves to the system's evaluation: every other it cancels, so nothing is sent again for it, with the credential or without it. A 401 that asks for a credential, with `WWW-Authenticate`, by any scheme, still reaches the gateway as the 401 it is: its head is taken from the challenge, and its body is not read.
+
+The request carries the body exactly as received, and only headers the gateway sets. A start carries no header of the client's: of what a client would send the provider, only the version and betas the start names travel, and never an `accept` or an `authorization`. The headers are `x-api-key` (the gateway's credential), `anthropic-version` and, when the start names any, `anthropic-beta`, the betas joined by commas in the order named, and `content-type: application/json`. It carries four headers more, each with a fixed value, so that none says anything of the Mac or its settings: `user-agent: cerebryte-gateway`, `accept: application/json, text/event-stream`, `accept-language: en` and `accept-encoding: identity`, so the reply comes as it is, not compressed. The system adds only the host and the body's length, `cache-control: no-cache`, since the session keeps no cache, and over HTTP/1.1 `connection: keep-alive`, none of which says anything of the Mac. The gateway sends each request once and never retries it: a failure of any kind is the request's end ([The reply](#the-reply)). A request on a kept-alive connection that the provider lets go as the request reaches it, as a stale connection is let go, fails and is not sent again, on that connection or a new one: a test holds this over HTTP/1.1 on the loopback address, and HTTP/2, which the provider may choose, is not tested.
+
+Each request is bounded in time ([operations.md](../operations.md#gateway-settings)): it may take at most `model_request_max_seconds`, 1800 s by default, from when it is sent to its reply's last byte, and may wait at most `model_request_idle_seconds`, 300 s by default, for its next byte, the reply's status first and then each byte of the reply. Past either, the request ends: `upstream_unreachable` when no status had come, and `upstream_cut` once one had, with the bytes that came. The default whole bound gives a reply of 64,000 output tokens about 36 tokens a second. The reply's bytes go into its log as they arrive, and are counted as they arrive: once more than `model_reply_max_bytes` came, the gateway lets the connection go there, whatever has been read of them yet, so no reply holds more than that and its last chunk in memory.
+
+CFNetwork logs what a request carries, its headers among them, when `CFNETWORK_DIAGNOSTICS` is set in the environment, so a gateway started with it set, to any value, is refused `network_diagnostics_on`. Checking a request keeps a hash of each member name, seeded afresh in each run, so a gateway started with `SWIFT_DETERMINISTIC_HASHING` set, to any value, is refused `deterministic_hashing_on`: under a fixed seed a client could choose names whose hashes collide.
+
+The credential is never logged, nor its length or a hash of it, and appears in no error, description or metric. When the provider answers 401, the gateway reads its credential once more ([Credential](#credential)), and the value refused is held refused from then on: the gateway never sends it again while it runs, whatever a later read gives. A value read that has not been refused is used from the next request on; the refused request is not sent again, and the gateway logs `model_credential_changed`. A value that has been refused, the same one or one refused before it, or none, since the credential cannot be read, is not used: every request ends `credential_refused` without reaching the provider, and the gateway raises `model_credential_refused` once for each value refused. Set a new credential and start the gateway again to recover. Either way the request ends `credential_refused`: the provider's 401 never reaches a client as a status, and nothing of its answer is kept.
+
+## Credential
+
+Until the vault holds it, a development gateway keeps its provider credential sealed in its state directory, to a P-256 key-agreement key in this Mac's Secure Enclave. Only standard constructions are used, from CryptoKit. Two files hold it, each mode 0600, owned by the gateway's user and never reached through a symbolic link, under the rules of the node key's file:
+
+- `credential-key`: the Secure Enclave key, `"cerebryte-gateway-credential-key-v1\n"`, the blob's length as a 4-byte big-endian integer, the blob the Secure Enclave gives for the key, the key's public half (X9.63, 65 bytes), and the SHA-256 digest of everything before it. The tag, the length and the digest are checked before the blob reaches the Secure Enclave, and the key it gives back must have the public half recorded beside it. The blob is of no use off this Mac's Secure Enclave.
+- `credential.sealed`: `"cerebryte-gateway-credential-v1\n"`, an ephemeral P-256 public key (X9.63, 65 bytes), then AES-256-GCM's 12-byte nonce, the ciphertext, and its 16-byte tag, 4223 bytes in all, whatever the value. The plaintext is always 4098 bytes, so the file says nothing of the value's length: the value's length as a 2-byte big-endian integer, the value, and zero bytes to the end. A file of another size, or whose plaintext has a length out of range or a padding byte that is not zero, is refused. The key is HKDF-SHA256 over the ECDH secret of the ephemeral key and the Secure Enclave key, with salt `short("cerebryte/v1/gateway-credential/salt")` and info `short("cerebryte/v1/gateway-credential/key")`, a `short` label being its byte count as one byte and then its bytes, and 32 bytes of output. The additional data is the tag, the ephemeral public key and the Secure Enclave key's public half, so a file altered in any byte, or sealed to another key, does not open.
+
+The state directory is checked each time either file is reached, as the credential is set, removed or read, the read after a 401 included: beyond the rules of every state directory, no directory above it, from `/`, may be open to the writes of others, its group's or everyone's, unless it is sticky, as `/tmp` is, and each must be owned by root or by the gateway's user, as sshd's `StrictModes` asks, so no other user can move or replace a directory on the way to the files by the directories' modes or owners. Access granted by an ACL is not checked. A start that finds one is refused `credential_unreadable`, and `credential set` and `credential remove` are refused.
+
+The gateway makes its key itself: a start with no `credential.sealed` makes `credential-key` when there is none, and is refused `credential_missing`. `cerebryte-gateway credential set --state-dir <dir>` then turns core dumps off, reads the key's public half from its file, and only then reads one line from standard input and seals it to that key, so it never asks the Secure Enclave for anything, and asks for no value it could not seal: without the key it is refused `no_credential_key` and reads nothing. On a terminal it writes the prompt `Credential: ` to standard error and reads the line a byte at a time with echo off and the terminal's own line handling off, so no byte typed is shown: the erase key takes back a character, back to its first byte, and the kill key the line, and the interrupt, quit, suspend and end-of-file keys end it with nothing set. A line that went past 4096 bytes is refused at its end even when erases brought it back within them. A read from the terminal that gives no byte, at a hangup or on an error, ends the line with nothing set, so a line cut short is never sealed. The terminal is given back as it was however the read ends, a signal from outside included: one whose default action ends the command, `SIGINT`, `SIGQUIT`, `SIGTERM`, `SIGHUP`, `SIGPIPE`, `SIGUSR1`, `SIGUSR2`, `SIGALRM`, `SIGVTALRM`, `SIGPROF`, `SIGXCPU` or `SIGXFSZ`, gives it back, letting go of what was typed and not yet read, and then ends the command as it would have, with nothing set. `SIGTSTP`, `SIGTTIN` or `SIGTTOU` gives it back in the same way and stops the command; continued in the foreground, the command turns echo off again, writes the prompt again, and the line goes on where it was, so nothing typed while it was stopped, or after, is shown or reaches what reads the terminal meanwhile, and the line is sealed whole once it ends. A signal the command was started ignoring stays ignored. `SIGKILL` and `SIGSTOP` cannot be caught, so neither can give the terminal back: after either it stays with echo off until it is reset, with `stty sane` or `reset`. Input that is no terminal, a pipe or a file, is read as it comes, with no prompt, to its first line feed or its end: a last line with no line feed is sealed as it is, so input cut short is sealed cut short, and the provider refuses it, 401, once the gateway next starts and sends with it, which raises `model_credential_refused`. A line that ends with a carriage return, as one written with CRLF does, is refused with an error that says so; the carriage return is never taken off. The value is 1 to 4096 bytes of printable ASCII, `0x21` to `0x7E`, as a header carries it unchanged. The sealed file is written beside the old one and renamed over it, never written in place. `cerebryte-gateway credential remove --state-dir <dir>` removes both files, each only when it is a regular file owned by the gateway's user, never a symbolic link or what one names, whatever its mode, so a file left with the wrong mode can still be removed. A `credential.sealed` found without its `credential-key` can never open, since the key it was sealed to is gone: `credential set` is refused `no_credential_key`, saying to run `credential remove`, start the gateway once so it makes a new key, and set the credential again. A start that finds the files but cannot read them, or whose `credential.sealed` does not open with the key, is refused `credential_unreadable`. The gateway reads the credential as it starts and once more when the provider refuses it ([The provider](#the-provider)): start it again once a new credential is set.
+
+The Secure Enclave key has its default access control, so the sealing does not keep the credential from the gateway's own user: any process running as that user, or as root, that can read `credential-key` and `credential.sealed` can open the credential. What it does keep it from is copies of the files taken off this Mac, in a backup or on a disk taken out, since the key never leaves this Mac's Secure Enclave; the files' owner-only modes keep it from other users.
+
+The value is never logged, nor its length or a hash of it, and is in no error, description or metric. The gateway turns core dumps off first as it starts, before anything is read, the hard limit too (`RLIMIT_CORE` 0 and 0, refused `core_dumps_on` when it cannot), and zeroes the bytes it holds the credential in as it stops. Some copies cannot be zeroed: the header's string, and the request URLSession builds and keeps from it, and any copies CryptoKit makes of the plaintext as it seals and opens it, live in memory the gateway does not own, until that memory is reused.
+
+## The reply
+
+The gateway holds each model request's reply in memory only, in a log of its own, by the peer that sent the request and the request's id: the bytes of the provider's reply in the order they arrived, never parsed or changed; the provider's status and four of its headers, `content-type`, `retry-after`, `x-should-retry` and `request-id`, by their lowercase names, once they are known, and no other header; and the request's end, once it ended. The first end stands. A log holds at most `model_reply_max_bytes` of reply, 32 MiB by default ([operations.md](../operations.md#gateway-settings)): a chunk that would take it past them is not kept, the gateway stops reading the provider, and the end is `reply_too_large`.
+
+A read of a log is at most a given number of bytes from an offset into it, with the head once known, and the end only with the last byte held, so a reader that has the end has every byte. An offset past the bytes held is refused. A read is a function of what the log holds; the operation that answers reads is still to come.
+
+The end is an open set: a reader takes a value it does not know as an end all the same.
+
+| End | When |
+|---|---|
+| `completed` | The provider's reply came to its end, whatever its status |
+| `canceled` | The request was stopped before its reply ended |
+| `abandoned` | No one read the reply for too long, and the gateway stopped it |
+| `upstream_unreachable` | No reply came: the provider could not be reached, or the connection failed or ran past a time bound ([The provider](#the-provider)) before a status |
+| `upstream_cut` | The provider's connection failed or ran past a time bound after its status, partway through the reply |
+| `credential_refused` | The provider refused the gateway's credential ([The provider](#the-provider)). The log holds no status and no byte of the provider's answer |
+| `reply_too_large` | The reply grew past `model_reply_max_bytes`, and the gateway cut it |
+| `grant_ended` | A roster the gateway adopted ended the peer's grant for the route |
+| `shutdown` | The gateway stopped |
+
+The gateway reaches only `completed`, `canceled`, `upstream_unreachable`, `upstream_cut`, `credential_refused`, `reply_too_large` and `shutdown` so far: the others come with the operations that start, read and cancel a request.
+
 ## Operations
 
 The gateway's operations are described by `Sources/CerebryteGatewayAPI/openapi.yaml`, a document of its own, since they travel only inside a routed session with a gateway and are never asked of the coordinator ([permissions.md](../permissions.md#model-gateway-operations)). Every operation is a request inside a session, from any origin, checked by the gateway for the session's peer under the roster it holds. Responses may gain members in a later release: a client ignores members it does not know.
 
 | Operation | Request | Permission | Answer |
 |---|---|---|---|
-| `listModelRoutes` | `GET /model/routes` | `model.invoke`, scoped by `model_routes` | `{"routes": [{"name", "dialect"}]}`: the routes the peer may use, in the routes file's order |
+| `listModelRoutes` | `GET /model/routes` | `model.invoke`, scoped by `model_routes` | `{"routes": [{"name", "dialect", "model", "max_tokens", "prices", "versions", "betas", "efforts", "fallbacks", "fallback_prices"?}]}`: the routes the peer may use, in the routes file's order, each with the members of the routes file ([Routes](#routes)) a client needs to build a request the route takes; `efforts` always, empty for a route that lists none, and `fallback_prices` only when `fallbacks` is true. None of them is a secret: the file holds no credential and no destination |
 
 The gateway first asks whether the peer holds a live `model.invoke` grant whose condition a session meets, whatever its scope (`GrantEvaluator.holds`, with no route and no evidence): when it does not, the listing is 403 with the evaluator's reason, `permission_not_granted` for a peer with no binding to it, `binding_expired` for one whose bindings to it have all expired, and `presence_required` for one whose only grant of it carries `condition: device`, since a session carries no presence. When it does, each route is evaluated with its name as the request's `model_routes` attribute ([grants.md](grants.md#steps)), and the answer is 200 with the routes allowed: an exact entry, a `prefix*` entry, or a grant with no `model_routes`, which covers every route. A peer that covers none of them is answered 200 with an empty list. Past the roster's bound it is 503 `roster_stale`. Each decision that settles the answer is counted in `authz_decisions_total`, with `verifier` `gateway`: the refusal, or each route's.
 
-The routes come from the routes file the gateway is given, strict I-JSON `{"routes": [{"name", "dialect"}]}`: from 1 to 64 routes (`too_many_routes` past them); each name a token without `*`, listed once; each dialect `anthropic-messages`; and no member the format does not define, so a later field is added on purpose, never ignored. A file that breaks a rule stops the start. Prices and a suggested `max_cost` are not listed yet.
+The routes come from the routes file the gateway is given ([Routes](#routes)). A suggested `max_cost` is not listed yet.
 
 ### Refusals
 
@@ -140,7 +288,7 @@ Every refusal is a `Problem` with a stable `reason`, each one the control API al
 
 ## Not yet
 
-The start of a model request, which the request object above is for, and its read and cancel; the upstream provider and its credential; budgets, reservations and the usage journal, with `model.usage.read`; the gateway's scrape listener; its link to the coordinator, through which sessions reach it; and the delivery of a clock reset to it.
+The start of a model request, which the request object above is for, and its read and cancel, through which a request reaches the provider; the vault's holding of the credential; budgets, reservations and the usage journal, with `model.usage.read`; the gateway's scrape listener; its link to the coordinator, through which sessions reach it; and the delivery of a clock reset to it.
 
 ## Test vectors
 

@@ -561,6 +561,9 @@ public enum AlertLabel: String, MetricLabelEnum {
   /// A model gateway stopped serving, its roster entry no longer letting it (docs/spec/gateway.md, "The gateway
   /// node").
   case gatewayNotServing = "gateway_not_serving"
+  /// The model provider refused a model gateway's credential, and reading it again gave the same value, or none
+  /// (docs/spec/gateway.md, "The provider").
+  case modelCredentialRefused = "model_credential_refused"
 }
 
 /// A node's clock standing against the coordinator's offset limits (docs/spec/time.md, "Limits").
