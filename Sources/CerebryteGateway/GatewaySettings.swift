@@ -1,14 +1,15 @@
+import CerebryteProtocol
 import CerebryteSessionServer
 import CerebryteStorage
 import Logging
 
 /// The gateway's settings (docs/operations.md, "Gateway settings"): the coordinator's session, rate-limit and clock
 /// guard settings, by the same names and in the same ranges, which the gateway applies again to the sessions it
-/// answers, how often it reads the directory, and the bounds of its model requests: the most of a provider's reply it
-/// holds, how many replies it holds at once, how many bytes of replies read to their end it keeps, how long it keeps
-/// them, how long it keeps their rows, and how long a request to the provider may take; and the bounds of what they
-/// spend: how many each identity may start a minute, the budgets and when the gateway's raises an alert, and how long
-/// the usage journal is kept.
+/// answers, how often it reads the directory, the exchanges its link takes in flight, and the bounds of its model
+/// requests: the most of a provider's reply it holds, how many replies it holds at once, how many bytes of replies read
+/// to their end it keeps, how long it keeps them, how long it keeps their rows, and how long a request to the provider
+/// may take; and the bounds of what they spend: how many each identity may start a minute, the budgets and when the
+/// gateway's raises an alert, and how long the usage journal is kept.
 public struct GatewaySettings: Equatable, Sendable {
   public var sessions = SessionSettings()
   public var rateLimits = RateLimitSettings()
@@ -18,6 +19,16 @@ public struct GatewaySettings: Equatable, Sendable {
 
   public static let rosterRefreshName = "roster_refresh_seconds"
   public static let rosterRefreshRange: ClosedRange<Int64> = 30...3_600
+
+  /// Exchanges in flight on the gateway's link at most, of the same name and range as the coordinator's: a hello read
+  /// and its accept not yet written whole, or a frame and its answer. One that finds every place taken is answered at
+  /// once with 503 `responder_unavailable` and nothing done, and neither side closes the link for it. The gateway
+  /// cannot learn the coordinator's setting, and counts an exchange longer than the coordinator does, so it is best set
+  /// at least as high (docs/spec/link.md, "Limits").
+  public var linkExchangesInFlight: Int64 = Link.defaultExchangesInFlight
+
+  public static let linkExchangesInFlightName = "link_exchanges_in_flight"
+  public static let linkExchangesInFlightRange = Link.exchangesInFlightRange
 
   /// Bytes of a provider's reply the gateway holds for a model request at most; past them it cuts the reply
   /// (docs/spec/gateway.md, "The reply").
@@ -167,6 +178,11 @@ public struct GatewaySettings: Equatable, Sendable {
       throw GatewaySettingOutOfRange(
         name: Self.rosterRefreshName, value: rosterRefreshSeconds, range: Self.rosterRefreshRange)
     }
+    guard Self.linkExchangesInFlightRange.contains(linkExchangesInFlight) else {
+      throw GatewaySettingOutOfRange(
+        name: Self.linkExchangesInFlightName, value: linkExchangesInFlight,
+        range: Self.linkExchangesInFlightRange)
+    }
     for setting in models where !setting.range.contains(setting.value) {
       throw GatewaySettingOutOfRange(name: setting.name, value: setting.value, range: setting.range)
     }
@@ -252,6 +268,7 @@ public struct GatewaySettings: Equatable, Sendable {
   var values: [(name: String, value: Int64, standard: Int64)] {
     sessions.values + rateLimits.values + clock.values
       + [(Self.rosterRefreshName, rosterRefreshSeconds, GatewaySettings().rosterRefreshSeconds)]
+      + [(Self.linkExchangesInFlightName, linkExchangesInFlight, GatewaySettings().linkExchangesInFlight)]
       + models.map { ($0.name, $0.value, $0.standard) }
   }
 

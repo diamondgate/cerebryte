@@ -452,6 +452,14 @@ struct Run: AsyncParsableCommand {
 
   @Option(
     help: """
+      Exchanges in flight on the gateway's link to the coordinator at most; past it a hello or frame is answered \
+      at once with 503 responder_unavailable and nothing done. Best set at least as high as the coordinator's \
+      setting of the same name. From 8 to 1024.
+      """)
+  var linkExchangesInFlight = GatewaySettings().linkExchangesInFlight
+
+  @Option(
+    help: """
       Bytes of a provider's reply the gateway holds for a model request at most; past them it cuts the reply. \
       From 1048576 (1 MiB) to 134217728 (128 MiB).
       """)
@@ -636,6 +644,7 @@ struct Run: AsyncParsableCommand {
     settings.rateLimits.verificationsMaximum = verificationsMax
     settings.clock = clockGuard.settings
     settings.rosterRefreshSeconds = rosterRefreshSeconds
+    settings.linkExchangesInFlight = linkExchangesInFlight
     settings.modelReplyMaxBytes = modelReplyMaxBytes
     settings.modelStreamsPerIdentity = modelStreamsPerIdentity
     settings.modelStreamsTotal = modelStreamsTotal
