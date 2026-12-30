@@ -54,7 +54,7 @@ final class Reply: Sendable {
       // The request was started, so the provider must not start it again as a new one.
       throw FinalProviderError(.unreachable)
     }
-    let release = CancelOnRelease(self)
+    let release = LinesRelease(self)
     let stream = AsyncThrowingStream<String, any Error> { [lines] in
       try await withTaskCancellationHandler {
         try await lines.next()
@@ -79,6 +79,12 @@ final class Reply: Sendable {
       kept[lowered] = value
     }
     return kept
+  }
+
+  /// Its lines were let go of: none read from now on is kept.
+  fileprivate func letGo() {
+    let lines = lines
+    Task { await lines.letGo() }
   }
 
   /// Stops reading, ends the reply's lines as canceled and cancels the request at the gateway, unless it ended.
@@ -211,22 +217,28 @@ final class Reply: Sendable {
   }
 }
 
-/// Cancels its reply when its lines are let go of in a task that was canceled. A stream that was asked for its
-/// next line in a task already canceled lets go of what makes its lines without asking it for one, so the handler
-/// that cancels the reply in a task canceled while it waits for a line never runs. Lines let go of in a task that
-/// was not canceled, once the provider's message ended, leave the reply to be read to its end.
-private final class CancelOnRelease: Sendable {
+/// Tells its reply that its lines were let go of, and cancels it when they were let go of in a task that was
+/// canceled. A stream that was asked for its next line in a task already canceled lets go of what makes its lines
+/// without asking it for one, so the handler that cancels the reply in a task canceled while it waits for a line
+/// never runs. Lines let go of in a task that was not canceled, once the provider's message ended, leave the reply
+/// to be read to its end, keeping none of it.
+private final class LinesRelease: Sendable {
   let reply: Reply
 
   init(_ reply: Reply) { self.reply = reply }
 
   deinit {
     if Task.isCancelled { reply.cancel() }
+    reply.letGo()
   }
 }
 
 /// A reply's head and lines, as they are read, until it ends or fails, for the one task that waits for each.
 actor ReplyLines {
+  /// The most bytes of lines kept for a reader that has not taken them. Past it, the lines end, and the reply is
+  /// read on to its end, keeping none of it, so that its place at the gateway is freed.
+  static let maxPendingBytes = 1 << 20
+
   private enum State {
     case open
     case finished
@@ -237,6 +249,9 @@ actor ReplyLines {
   private var upstream: Components.Schemas.UpstreamHead?
   private var pending: [String] = []
   private var taken = 0
+  /// The bytes of the pending lines not yet taken, a line feed each.
+  private var pendingBytes = 0
+  private var isLetGo = false
   private var headWaiter: CheckedContinuation<Components.Schemas.UpstreamHead, any Error>?
   private var lineWaiter: CheckedContinuation<String?, any Error>?
 
@@ -247,7 +262,13 @@ actor ReplyLines {
   }
 
   func append(_ lines: [String]) {
-    guard case .open = state, !lines.isEmpty else { return }
+    guard case .open = state, !isLetGo, !lines.isEmpty else { return }
+    let bytes = lines.reduce(0) { $0 + $1.utf8.count + 1 }
+    // At least one line is always kept, so that a line as long as a line may be is never refused.
+    guard taken == pending.count || pendingBytes + bytes <= Self.maxPendingBytes else {
+      return end(.failed(ProviderError.streamEnded))
+    }
+    pendingBytes += bytes
     pending += lines
     if let waiter = lineWaiter {
       lineWaiter = nil
@@ -256,6 +277,13 @@ actor ReplyLines {
   }
 
   func finish() { end(.finished) }
+
+  func letGo() {
+    isLetGo = true
+    pending = []
+    taken = 0
+    pendingBytes = 0
+  }
 
   func fail(_ error: any Error) { end(.failed(error)) }
 
@@ -293,6 +321,7 @@ actor ReplyLines {
     guard taken < pending.count else { return nil }
     let line = pending[taken]
     taken += 1
+    pendingBytes -= line.utf8.count + 1
     // Lines taken are let go of now and then, not each time, so taking one stays cheap.
     if taken >= 256, taken * 2 >= pending.count {
       pending.removeFirst(taken)

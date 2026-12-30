@@ -357,6 +357,32 @@ func aReadRefusedForNowIsReadAgainAtItsOffset(status: Int, reason: String) async
   #expect(gateway.calls("cancelModelRequest").isEmpty)
 }
 
+/// Lines kept for a reader that does not take them are bounded: past the bound they end, and the reply is still read
+/// to its end, with no cancel.
+@Test(.timeLimit(.minutes(1))) func linesNotTakenAreBoundedAndTheReplyIsStillReadToItsEnd() async throws {
+  let line = "data: " + String(repeating: "x", count: 1_000)
+  let long = Array(String(repeating: line + "\n", count: 1_500).utf8)
+  let chunk = 1 << 18
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started("r1"))
+  for start in stride(from: 0, to: long.count, by: chunk) {
+    let end = min(start + chunk, long.count)
+    let last =
+      end == long.count ? Components.Schemas.ModelRequestEnd(state: "completed", length: Int64(end)) : nil
+    gateway.script("readModelStream", .stream(streamAnswer(long[start..<end], at: start, end: last)))
+  }
+  let response = try await transport(gateway).send(providerRequest())
+  try await waitFor { gateway.calls("readModelStream").count == (long.count + chunk - 1) / chunk }
+  try await Task.sleep(for: .milliseconds(50))
+
+  let read = await collect(response)
+
+  #expect(read.error as? ProviderError == .streamEnded)
+  #expect(!read.lines.isEmpty && read.lines.count < 1_500)
+  #expect(read.lines.reduce(0) { $0 + $1.utf8.count + 1 } <= 1 << 20)
+  #expect(gateway.calls("cancelModelRequest").isEmpty)
+}
+
 @Test(.timeLimit(.minutes(1))) func cancelingTheSendCancelsTheRequest() async throws {
   let gateway = FakeGateway()
   gateway.script("startModelRequest", .started("r1"))
