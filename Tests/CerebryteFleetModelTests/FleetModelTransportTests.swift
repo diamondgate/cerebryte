@@ -416,7 +416,8 @@ func aReadRefusedForNowIsReadAgainAtItsOffset(status: Int, reason: String) async
   #expect(gateway.calls("startModelRequest").count == 1)
 }
 
-@Test(.timeLimit(.minutes(1))) func aRateLimitedStartIsSignedAndStartedOnceMore() async throws {
+/// A refusal says nothing was carried out, so the same bytes go again: one signature for the send.
+@Test(.timeLimit(.minutes(1))) func aRateLimitedStartIsSentAgainAsTheSameBytes() async throws {
   let gateway = FakeGateway()
   gateway.script("startModelRequest", .problem(429, .init(reason: "rate_limited")), .started("r1"))
   gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
@@ -426,10 +427,10 @@ func aReadRefusedForNowIsReadAgainAtItsOffset(status: Int, reason: String) async
 
   #expect(read.lines == replyLines)
   #expect(clock.slept == [.seconds(2)])
-  let starts = try gateway.calls("startModelRequest").map { try ModelStart(parsing: $0.body) }
+  let starts = gateway.calls("startModelRequest")
   #expect(starts.count == 2)
-  #expect(Set(starts.map(\.salt)).count == 2)
-  #expect(signer.signed.count == 2)
+  #expect(starts.first?.body == starts.last?.body)
+  #expect(signer.signed.count == 1)
 }
 
 @Test(.timeLimit(.minutes(1))) func aSecondRateLimitEndsTheRequest() async throws {
@@ -444,6 +445,7 @@ func aReadRefusedForNowIsReadAgainAtItsOffset(status: Int, reason: String) async
   }
   #expect(gateway.calls("startModelRequest").count == 2)
   #expect(clock.slept == [.seconds(2)])
+  #expect(Set(gateway.calls("startModelRequest").map(\.body)).count == 1)
 }
 
 @Test(

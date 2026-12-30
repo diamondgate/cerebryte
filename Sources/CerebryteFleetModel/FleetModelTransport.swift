@@ -32,10 +32,11 @@ public protocol ModelStartSigner: Sendable {
 /// A start is signed once, and its bytes are sent again, never signed again, while the gateway may have carried
 /// them out (docs/spec/gateway.md, "Repeats"): after its session failed, or after a refusal the gateway makes before
 /// it looks for a repeat. Once a start may have been carried out, or its id is known, whatever ends the request is
-/// final, so the provider never sends it again as a new start. A start is signed again only after a refusal that
-/// says no copy of it was carried out: a `rate_limited`, started again once after 2 s, and an `unknown_route`, a
-/// `max_cost_exceeded` or a broken bound, started again once on the routes listed again. An `over_capacity` sends
-/// the same bytes again. Each resend waits 1 s, then 2 s, then 4 s first, and none goes after the start's lifetime.
+/// final, so the provider never sends it again as a new start. A `rate_limited` sends the same bytes again once,
+/// after 2 s, and an `over_capacity` after 1 s, then 2 s, then 4 s, as does a failed session. A start is signed
+/// again only after a refusal that says no copy of it was carried out and that the routes may have changed: an
+/// `unknown_route`, a `max_cost_exceeded` or a broken bound, started again once on the routes listed again. No
+/// resend goes after the start's lifetime.
 ///
 /// A read session that fails or ends is opened again, after the same waits, and the read goes on from its offset,
 /// until three reopens in a row fail. A reply that ends short of its length, or with no length, ends its lines with
@@ -68,16 +69,12 @@ public final class FleetModelTransport: ModelTransport {
     let asked = try ProviderRequest(request)
     var listedAgain = false
     var route = try await self.route(for: asked, listedAgain: &listedAgain)
-    var rateLimited = false
     while true {
       var start = try await sign(asked, on: route)
       switch try await run(&start) {
       case .started(let id):
         let reading = GatewaySession(sessions)
         return try await Reply(id: id, reading: reading, control: control, clock: clock).response()
-      case .refused(let refusal) where refusal.reason == "rate_limited" && !rateLimited:
-        rateLimited = true
-        try await clock.sleep(for: Self.rateLimitedWait)
       case .refused(let refusal) where refusal.asksForTheRoutes && !listedAgain:
         listedAgain = true
         listed.withLock { $0 = nil }
@@ -168,8 +165,19 @@ public final class FleetModelTransport: ModelTransport {
           continue
         }
         start.mayHaveCommitted = false
-        guard refusal.reason == "over_capacity" else { return .refused(refusal) }
-        try await backOff(&start, then: FinalProviderError(.overloaded))
+        switch refusal.reason {
+        case "over_capacity":
+          try await backOff(&start, then: FinalProviderError(.overloaded))
+        case "rate_limited" where start.mayBeSentAgainForARateLimit:
+          start.wasRateLimited = true
+          do {
+            try await clock.sleep(for: Self.rateLimitedWait)
+          } catch {
+            throw canceled(start)
+          }
+        default:
+          return .refused(refusal)
+        }
       case .failure(.outcomeUnknown):
         start.mayHaveCommitted = true
         try await backOff(&start, then: FinalProviderError(.unreachable))
@@ -252,6 +260,13 @@ struct SignedStart: Sendable {
   var resends = 0
   /// Whether a copy of it may have been carried out: one whose bytes may have left with no answer back since.
   var mayHaveCommitted = false
+  /// Whether it was refused `rate_limited` and sent again for it.
+  var wasRateLimited = false
+
+  /// Whether it may be sent again for a `rate_limited`: once, and within its lifetime.
+  var mayBeSentAgainForARateLimit: Bool {
+    !wasRateLimited && age.elapsed() + FleetModelTransport.rateLimitedWait < FleetModelTransport.lifetime
+  }
 
   /// The wait before the next resend; nil when none is left, or the resend would go after its lifetime.
   var nextWait: Duration? {
