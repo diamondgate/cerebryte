@@ -195,7 +195,8 @@ package final class SessionStore: Sendable {
   ///   - holdsLink: whether a routed responder holds a link now; read outside the store's lock.
   ///   - ownEnded: called, outside the store's lock, with every one of the store's own sessions that ended,
   ///     pending or open, as it ended, before the call that ended it returns: a session a frame ends is told before
-  ///     that frame is answered.
+  ///     that frame is answered. A pending session whose finish is refused is the one not told: whatever holds it
+  ///     learns of that end from ``holds(_:)``, once the finish is answered.
   package init(
     settings: SessionSettings, clock: any VerifyingClock, signingClock: any SigningClock,
     roster: @escaping @Sendable () -> RosterHolder.Trust?,

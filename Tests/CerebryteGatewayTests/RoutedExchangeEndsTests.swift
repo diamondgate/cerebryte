@@ -141,6 +141,27 @@ func anEndedForASessionNotHeldIsCountedAndNothingElse(reason: String) async thro
   #expect(link.link.ended(sessionID: session.sessionID.bytes, reason: "roster_changed") == .unknownSession)
 }
 
+/// A pending session whose finish the table refuses ends without being told, and is let go: however many hellos are
+/// accepted and finished badly, none is held here, and no `ended` is written.
+@Test(.timeLimit(.minutes(1))) func aSessionWhoseFinishIsRefusedIsLetGo() async throws {
+  let link = try LinkScene(try GatewayScene())
+  var refused: [SessionID] = []
+  for _ in 0..<8 {
+    let initiator = try link.initiator()
+    let (_, accept) = try await link.hello(initiator)
+    #expect(accept.status == 200)
+    #expect(link.exchanges.isAccepted(initiator.sessionID))
+    var finish = try initiator.accept(accept.body).finish
+    finish[finish.index(before: finish.endIndex)] ^= 1
+    let answer = try await link.frame(finish)
+    #expect((400..<500).contains(answer.status))
+    #expect(!link.store.holds(initiator.sessionID))
+    refused.append(initiator.sessionID)
+  }
+  #expect(refused.allSatisfy { !link.exchanges.isAccepted($0) })
+  #expect(link.harness.ends.isEmpty)
+}
+
 /// The coordinator's `ended` for a session with a frame in flight, as for one whose answer it stopped waiting for,
 /// frees the frame's place, and the answer is not written.
 @Test(.timeLimit(.minutes(1))) func theCoordinatorsEndedFreesThePlaceOfAFrameInFlight() async throws {

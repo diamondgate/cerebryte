@@ -358,16 +358,20 @@ final class RoutedExchanges: Sendable {
       return session.flatMap { state.accepted[$0]?.origin } ?? .direct
     }
     guard let origin else { return }
-    let received: GatewaySessions.ReceivedFrame
+    let received: Result<GatewaySessions.ReceivedFrame, GatewayProblem>
     do {
-      received = try sessions.receive(taken.frame, from: origin)
+      received = .success(try sessions.receive(taken.frame, from: origin))
     } catch {
-      return answer(taken, with: Self.reply(error))
+      received = .failure(error)
     }
+    // The table tells no end of a pending session whose finish it refuses: one it no longer holds is let go here.
+    if let session, !sessions.store.holds(session) { forget(session) }
     switch received {
-    case .answered(let frame):
+    case .failure(let problem):
+      answer(taken, with: Self.reply(problem))
+    case .success(.answered(let frame)):
       answer(taken, with: Self.reply(answering: frame))
-    case .request(let request, let exchange):
+    case .success(.request(let request, let exchange)):
       Task {
         let reply: LinkReply
         do throws(GatewayProblem) {
