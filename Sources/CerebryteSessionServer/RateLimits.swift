@@ -36,6 +36,13 @@ package struct IdentityBudgets: Sendable {
     return nil
   }
 
+  /// What ``spend(_:at:)`` would answer for `identity` at `now`, spending nothing: nil when it would spend one, or
+  /// how long until it has one.
+  package func wait(toSpend identity: String, at now: Duration) -> Duration? {
+    let whole = max(wholeAt[identity] ?? now, now)
+    return whole - now <= tolerance ? nil : whole - now - tolerance
+  }
+
   /// At the cap, drops every budget whole by `now`, which is the same as none kept; failing that, ends the one
   /// nearest whole, which loses the least spent. The identity settles a tie, so the choice never depends on
   /// dictionary order.
