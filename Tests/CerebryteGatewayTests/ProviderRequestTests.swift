@@ -116,8 +116,9 @@ func aMemberNotAllowedIsRefusedByName(name: String) {
   #expect(refusal(body(adding: [("Server-Tool_2.v1", "1")])) == "unknown_member Server-Tool_2.v1")
   #expect(refusal(body(adding: [(#"a\u0007b"#, "1")])) == "control_member_name")
   for name in [
-    "a b", "a*", #"<script>\"x"#, "a<b", "a>b", #"a\"b"#, "a/b", "a:b", "a~b", "a(b)", "a,b", "a'b", "a&b", "a;b", "a=b", "a`b",
-    "a!b", "a@b", "a#b", "a%b", "a+b", "a?b", "a[b]", "a{b}", "a|b", "a^b", "a$b", #"a\\b"#,
+    "a b", "a*", #"<script>\"x"#, "a<b", "a>b", #"a\"b"#, "a/b", "a:b", "a~b", "a(b)", "a,b", "a'b", "a&b",
+    "a;b", "a=b", "a`b", "a!b", "a@b", "a#b", "a%b", "a+b", "a?b", "a[b]", "a{b}", "a|b", "a^b", "a$b",
+    #"a\\b"#,
   ] {
     #expect(refusal(body(adding: [(name, "1")])) == "unknown_member", "\(name)")
   }
@@ -134,7 +135,9 @@ func aMemberNotAllowedIsRefusedByName(name: String) {
   #expect(refusal(body(["tools": #"[{"type":"\#(longest)","name":"w"}]"#])) == "unsupported_tool \(longest)")
   #expect(refusal(body(["tools": #"[{"type":{"name":"x"},"name":"w"}]"#])) == "unsupported_tool")
   #expect(refusal(body(["tools": #"[{"type":"<script>\"x","name":"w"}]"#])) == "unsupported_tool")
-  #expect(refusal(body(["tools": #"[{"type":"web_fetch_20250910","name":"w"}]"#])) == "unsupported_tool web_fetch_20250910")
+  #expect(
+    refusal(body(["tools": #"[{"type":"web_fetch_20250910","name":"w"}]"#]))
+      == "unsupported_tool web_fetch_20250910")
   #expect(refusal(body(["messages": messages(user: #"{"type":"<img>"}"#)])) == "unsupported_content")
 }
 

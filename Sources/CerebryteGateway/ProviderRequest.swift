@@ -58,7 +58,8 @@ public struct ProviderBodyRefusal: Error, Equatable, Sendable {
   /// and `-`, as the provider's block and tool types are, so a detail carries no character a client could take for
   /// markup or a quote. Anything else, or no name, is `word` alone.
   init(_ word: String, naming name: String?) {
-    guard let name, (1...Self.longestEchoedName).contains(name.utf8.count), name.utf8.allSatisfy(Self.isRepeated)
+    guard let name, (1...Self.longestEchoedName).contains(name.utf8.count),
+      name.utf8.allSatisfy(Self.isRepeated)
     else {
       self.init(word)
       return
