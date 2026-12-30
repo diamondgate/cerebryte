@@ -45,8 +45,10 @@ public struct ModelStartBody: Sendable {
 /// them out (docs/spec/gateway.md, "Repeats"): after its session failed, or after a refusal the gateway makes before
 /// it looks for a repeat, or an `over_capacity`, which another copy may commit after. A start not yet handed to its
 /// session when its send is canceled is never sent. Once a start may have been
-/// carried out, or its id is known, whatever ends the request is final, so the provider never sends it again as a
-/// new start. A `rate_limited` sends the same bytes again once,
+/// carried out, or its id is known, a request that does not end with the provider's reply ends as
+/// ``ProviderError/outcomeUnknown``, so that no route sends it again as a new start, and one given up with no id
+/// known is sent again in the background to learn its id and cancel it. A `rate_limited` sends the same bytes
+/// again once,
 /// after 2 s, and an `over_capacity` after 1 s, then 2 s, then 4 s, as does a failed session. A start is signed
 /// again only after a refusal that says no copy of it was carried out and that the routes may have changed: an
 /// `unknown_route`, a `max_cost_exceeded` or a broken bound, started again once on the routes listed again. No copy
@@ -184,8 +186,8 @@ public final class FleetModelTransport: ModelTransport {
       case .success(.default(let status, let problem)):
         let refusal = try Refusal(status: status, problem)
         if start.mayHaveCommitted, !refusal.settles {
-          guard refusal.mayPass else { throw FinalProviderError(.unreachable) }
-          try await backOff(&start, then: FinalProviderError(.unreachable))
+          guard refusal.mayPass else { throw ProviderError.outcomeUnknown }
+          try await backOff(&start)
           continue
         }
         start.mayHaveCommitted = false
@@ -204,19 +206,23 @@ public final class FleetModelTransport: ModelTransport {
         }
       case .failure(.outcomeUnknown):
         start.mayHaveCommitted = true
-        try await backOff(&start, then: FinalProviderError(.unreachable))
+        try await backOff(&start)
       case .failure:
         // Nothing of this copy left, so only an earlier copy may have been carried out.
-        let exhausted: any Error =
-          start.mayHaveCommitted ? FinalProviderError(.unreachable) : ProviderError.unreachable
-        try await backOff(&start, then: exhausted)
+        try await backOff(&start)
       }
     }
   }
 
-  /// Waits before `start` is sent again, or throws `exhausted` when no resend is left within its lifetime.
-  private func backOff(_ start: inout SignedStart, then exhausted: any Error) async throws {
-    guard let wait = start.nextWait else { throw exhausted }
+  /// Waits before `start` is sent again. When no resend is left within its lifetime, it throws `exhausted`, or,
+  /// once a copy may have been carried out, gives the start up.
+  private func backOff(
+    _ start: inout SignedStart, then exhausted: any Error = ProviderError.unreachable
+  ) async throws {
+    guard let wait = start.nextWait else {
+      guard start.mayHaveCommitted else { throw exhausted }
+      throw gaveUp(start)
+    }
     do {
       try await clock.sleep(for: wait)
     } catch {
@@ -230,6 +236,13 @@ public final class FleetModelTransport: ModelTransport {
   private func canceled(_ start: SignedStart) -> CancellationError {
     if start.mayHaveCommitted { Task { await learnAndCancel(start) } }
     return CancellationError()
+  }
+
+  /// A start that may have been carried out, given up: it is sent again, in a task of its own, to learn its id, and
+  /// canceled. The request may have started, so no route sends it again.
+  private func gaveUp(_ start: SignedStart) -> ProviderError {
+    Task { await learnAndCancel(start) }
+    return .outcomeUnknown
   }
 
   /// Best effort, with resends of its own, however many the send used, within the start's lifetime.

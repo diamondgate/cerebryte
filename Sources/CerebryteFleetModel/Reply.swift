@@ -43,16 +43,10 @@ final class Reply: Sendable {
   /// Starts reading and waits for the provider's status and headers. Throws what ended the reply before they came.
   func response() async throws -> HTTPStreamResponse {
     reader.withLock { $0 = Task { await self.read() } }
-    let head: Components.Schemas.UpstreamHead
-    do {
-      head = try await withTaskCancellationHandler {
-        try await lines.head()
-      } onCancel: {
-        self.cancel()
-      }
-    } catch ProviderError.unreachable {
-      // The request was started, so the provider must not start it again as a new one.
-      throw FinalProviderError(.unreachable)
+    let head = try await withTaskCancellationHandler {
+      try await lines.head()
+    } onCancel: {
+      self.cancel()
     }
     let release = LinesRelease(self)
     let stream = AsyncThrowingStream<String, any Error> { [lines] in
@@ -143,7 +137,7 @@ final class Reply: Sendable {
         guard await backOff(after: &failures) else { return }
         continue
       case .default(let status, let problem):
-        let error = (try? Refusal(status: status, problem).error) ?? ProviderError.unreachable
+        let error = (try? Refusal(status: status, problem).error) ?? ProviderError.outcomeUnknown
         return await give(up: error)
       }
       guard stream.offset == offset else { return await give(up: ProviderError.streamEnded) }
@@ -172,11 +166,11 @@ final class Reply: Sendable {
     status == 503 || (status == 429 && (try? problem.body.json.reason) == "rate_limited")
   }
 
-  /// Waits the next of the backoff's waits and is true; past the last, it gives the reply up as unreachable and is
-  /// false. A cancel cancels this task, which ends the wait at once; the wait holds no session.
+  /// Waits the next of the backoff's waits and is true; past the last, it gives the reply up, its outcome unknown,
+  /// and is false. A cancel cancels this task, which ends the wait at once; the wait holds no session.
   private func backOff(after failures: inout Int) async -> Bool {
     guard failures < Self.backoff.count else {
-      await give(up: ProviderError.unreachable)
+      await give(up: ProviderError.outcomeUnknown)
       return false
     }
     do {
@@ -196,9 +190,9 @@ final class Reply: Sendable {
     guard stop(as: .ended) else { return }
     guard hasHead else {
       // A credential the provider refused is the gateway's to replace; every other end before the provider
-      // answered is one a new start may not meet.
+      // answered ends a request that was started, and may be charged, so no route sends it again.
       let refused = end.state == "credential_refused"
-      return await lines.fail(refused ? FinalProviderError(.unauthorized) : ProviderError.unreachable)
+      return await lines.fail(refused ? FinalProviderError(.unauthorized) : ProviderError.outcomeUnknown)
     }
     guard end.length == offset else { return await lines.fail(ProviderError.streamEnded) }
     do {

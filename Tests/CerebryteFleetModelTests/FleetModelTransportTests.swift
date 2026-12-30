@@ -149,7 +149,7 @@ func aReadGivesUpAfterThreeFailedReopens(failing: Set<Int>, givesUp: Bool) async
   #expect(response.status == 200)
   #expect(clock.slept == [.seconds(1), .seconds(2), .seconds(4)])
   if givesUp {
-    #expect(read.error as? ProviderError == .unreachable)
+    #expect(read.error as? ProviderError == .outcomeUnknown)
     #expect(gateway.opens == 5)
     // It stopped short of the end, so the request is let go of.
     #expect(gateway.calls("cancelModelRequest").map(\.session) == [1])
@@ -189,7 +189,7 @@ func aReadGivesUpAfterThreeFailedReopens(failing: Set<Int>, givesUp: Bool) async
 
   let read = await collect(try await transport(gateway, FakeSigner(), clock).send(providerRequest()))
 
-  #expect(read.error as? ProviderError == .unreachable)
+  #expect(read.error as? ProviderError == .outcomeUnknown)
   #expect(clock.now.offset == .seconds(7))
   #expect(gateway.opens == 5)
 }
@@ -276,13 +276,15 @@ func aReadRefusedForNowIsReadAgainAtItsOffset(status: Int, reason: String) async
   #expect(.seconds(waits.max() ?? 0) + clock.slept.reduce(.zero, +) < .seconds(30))
 }
 
-@Test(.timeLimit(.minutes(1))) func aReadThatGivesUpBeforeTheHeadIsUnreachable() async throws {
+/// The request was started, so one whose reply is given up before its head may have started: no route sends it
+/// again.
+@Test(.timeLimit(.minutes(1))) func aReadThatGivesUpBeforeTheHeadLeavesTheOutcomeUnknown() async throws {
   let gateway = FakeGateway()
   gateway.script("startModelRequest", .started("r1"))
   gateway.script("readModelStream", .fail)
   gateway.failOpens([3, 4, 5])
 
-  await #expect(throws: FinalProviderError(.unreachable)) {
+  await #expect(throws: ProviderError.outcomeUnknown) {
     try await transport(gateway).send(providerRequest())
   }
 }
@@ -535,20 +537,58 @@ func aRefusedStartEndsTheRequest(status: Int, problem: Components.Schemas.Proble
   #expect(clock.slept == [.seconds(1)])
 }
 
-/// Once a start may have been carried out, no failure lets the provider start it again as a new one.
-@Test(.timeLimit(.minutes(1))) func aStartThatMayHaveBeenCarriedOutEndsFinal() async throws {
+/// Once a start may have been carried out, no failure lets the provider start it again as a new one: its outcome is
+/// unknown, and the same bytes go again in the background to learn its id and cancel it.
+@Test(.timeLimit(.minutes(1))) func aStartThatMayHaveBeenCarriedOutEndsWithItsOutcomeUnknown() async throws {
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .fail)
+  gateway.script("startModelRequest", .fail, .started("r1"))
   gateway.failOpens([2, 3, 4])
   let (signer, clock) = (FakeSigner(), RecordingClock())
   let provider = AnthropicProvider(transport: transport(gateway, signer, clock), sleeper: RecordingClock())
 
-  await #expect(throws: ProviderError.unreachable) {
+  await #expect(throws: ProviderError.outcomeUnknown) {
     for try await _ in provider.stream(turnRequest) {}
   }
-  #expect(gateway.calls("startModelRequest").count == 1)
+  try await waitFor { !gateway.calls("cancelModelRequest").isEmpty }
+
+  #expect(gateway.calls("startModelRequest").count == 2)
+  #expect(Set(gateway.calls("startModelRequest").map(\.body)).count == 1)
   #expect(signer.signed.count == 1)
-  #expect(clock.slept == [.seconds(1), .seconds(2), .seconds(4)])
+  #expect(clock.slept == [.seconds(1), .seconds(2), .seconds(4), .seconds(1)])
+  #expect(gateway.calls("cancelModelRequest").map(\.path) == ["/model/requests/r1/cancel"])
+  #expect(gateway.calls("readModelStream").isEmpty)
+}
+
+/// A turn whose start may have been carried out is not started on the fallback's route, where it would be charged
+/// again (lifted from the review's seventh probe).
+@Test(.timeLimit(.minutes(1))) func aStartGivenUpIsNotStartedOnAnotherRoute() async throws {
+  var large = quickRoute
+  large.name = "large"
+  large.model = "claude-other-5-5"
+  let gateway = FakeGateway(routes: [quickRoute, large])
+  gateway.script("startModelRequest", .fail, .fail, .fail, .fail, .started("r2"))
+  gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
+  let signer = FakeSigner()
+  let provider = AnthropicProvider(transport: transport(gateway, signer), sleeper: RecordingClock())
+  let config = RoutingConfig(
+    routes: [
+      "first": Route(
+        name: "first", provider: "anthropic", model: "claude-haiku-5-5", effort: "low", fallback: "second"),
+      "second": Route(name: "second", provider: "anthropic", model: "claude-other-5-5", effort: "low"),
+    ],
+    use: ["conversation": "first"])
+  let router = try Router(config: config, providers: ["anthropic": provider])
+
+  await #expect(throws: ProviderError.outcomeUnknown) {
+    for try await _ in router.stream(turnRequest, use: "conversation") {}
+  }
+  try await waitFor { !gateway.calls("cancelModelRequest").isEmpty }
+
+  #expect(signer.signed.map(\.route) == ["quick"])
+  #expect(gateway.calls("startModelRequest").count == 5)
+  #expect(Set(gateway.calls("startModelRequest").map(\.body)).count == 1)
+  #expect(gateway.calls("cancelModelRequest").map(\.path) == ["/model/requests/r2/cancel"])
+  #expect(gateway.calls("readModelStream").isEmpty)
 }
 
 /// A refusal made before the gateway looks for a repeat says nothing of an earlier copy, so it ends the request.
@@ -557,7 +597,7 @@ func aRefusedStartEndsTheRequest(status: Int, problem: Components.Schemas.Proble
   gateway.script("startModelRequest", .fail, .problem(403, .init(reason: "presence_required")))
   let signer = FakeSigner()
 
-  await #expect(throws: FinalProviderError(.unreachable)) {
+  await #expect(throws: ProviderError.outcomeUnknown) {
     try await transport(gateway, signer).send(providerRequest())
   }
   #expect(gateway.calls("startModelRequest").count == 2)
@@ -603,16 +643,22 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
 @Test(.timeLimit(.minutes(1))) func noStartIsSentAgainPastItsLifetime() async throws {
   let clock = RecordingClock()
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .advancing(clock, .seconds(113), .fail), .fail, .started("r1"))
+  gateway.script(
+    "startModelRequest", .advancing(clock, .milliseconds(112_500), .fail), .fail, .fail, .started("r1"))
   let signer = FakeSigner()
 
-  await #expect(throws: FinalProviderError(.unreachable)) {
+  await #expect(throws: ProviderError.outcomeUnknown) {
     try await transport(gateway, signer, clock).send(providerRequest())
   }
-  // Sent at 0 s and again at 114 s, with 6 s left; the next would go at 116 s, with 4 s left, under the 5 s margin.
-  #expect(gateway.calls("startModelRequest").count == 2)
-  #expect(clock.slept == [.seconds(1)])
+  try await waitFor { gateway.calls("startModelRequest").count == 3 }
+  try await Task.sleep(for: .milliseconds(50))
+
+  // Sent at 0 s and again at 113.5 s, with 6.5 s left; the send's next would go at 115.5 s, with 4.5 s left, under
+  // the 5 s margin. The cancel's own first resend goes at 114.5 s, with 5.5 s left; its next would go at 116.5 s.
+  #expect(gateway.calls("startModelRequest").count == 3)
+  #expect(clock.slept == [.seconds(1), .seconds(1)])
   #expect(signer.signed.count == 1)
+  #expect(gateway.calls("cancelModelRequest").isEmpty)
 }
 
 /// A start that waited for its turn until its object was nearly expired is never handed over.
@@ -647,7 +693,7 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
   let signer = FakeSigner()
   let provider = AnthropicProvider(transport: transport(gateway, signer), sleeper: RecordingClock())
 
-  await #expect(throws: ProviderError.unreachable) {
+  await #expect(throws: ProviderError.outcomeUnknown) {
     for try await _ in provider.stream(turnRequest) {}
   }
   try await waitFor { !gateway.calls("cancelModelRequest").isEmpty }
@@ -674,20 +720,23 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
 }
 
 /// An over_capacity says nothing of a copy still being checked, so after a lost answer it is no proof that none
-/// committed: the same bytes go again, and running out of waits is final unreachable, not overloaded.
+/// committed: the same bytes go again, and running out of waits leaves the outcome unknown, not overloaded.
 @Test(.timeLimit(.minutes(1))) func overCapacityAfterALostAnswerProvesNothing() async throws {
   let full = GatewayAnswer.problem(409, .init(reason: "over_capacity"))
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .fail, full, full, full)
+  gateway.script("startModelRequest", .fail, full, full, full, .started("r1"))
   let (signer, clock) = (FakeSigner(), RecordingClock())
 
-  await #expect(throws: FinalProviderError(.unreachable)) {
+  await #expect(throws: ProviderError.outcomeUnknown) {
     try await transport(gateway, signer, clock).send(providerRequest())
   }
-  #expect(gateway.calls("startModelRequest").count == 4)
+  try await waitFor { !gateway.calls("cancelModelRequest").isEmpty }
+
+  #expect(gateway.calls("startModelRequest").count == 5)
   #expect(Set(gateway.calls("startModelRequest").map(\.body)).count == 1)
   #expect(signer.signed.count == 1)
-  #expect(clock.slept == [.seconds(1), .seconds(2), .seconds(4)])
+  #expect(clock.slept == [.seconds(1), .seconds(2), .seconds(4), .seconds(1)])
+  #expect(gateway.calls("cancelModelRequest").map(\.path) == ["/model/requests/r1/cancel"])
 }
 
 @Test(.timeLimit(.minutes(1))) func overCapacityPastTheWaitsIsOverloaded() async throws {
