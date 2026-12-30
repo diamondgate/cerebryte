@@ -162,10 +162,10 @@ final class RoutedExchanges: Sendable {
   func isAccepted(_ id: SessionID) -> Bool { state.withLock { $0.accepted[id] != nil } }
 
   /// What the gateway tells the coordinator in an `ended` for a session its table ended for `reason`; nil for none.
-  /// It never tells its own eviction, which only the coordinator names, its stop, after which it closes the link,
-  /// or a pending session's wait, which the coordinator's own ends (docs/spec/link.md, "Link drops"); nor an end the
-  /// link made, as it dropped or as the coordinator ended the session. The coordinator's own reasons never come from
-  /// the gateway's table.
+  /// It never tells its own eviction, since `evicted` is the coordinator's, or its stop, after which it closes the
+  /// link; and as neither side does, it tells no end of a pending session at its wait limit (docs/spec/link.md, "Link
+  /// drops"). Nor does it tell an end the link made, as it dropped or as the coordinator ended the session. The
+  /// coordinator's own reasons never come from the gateway's table.
   static func endReason(for reason: SessionCloseReason) -> LinkEndReason? {
     switch reason {
     case .peerClosed: .peerClosed
