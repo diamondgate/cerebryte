@@ -103,8 +103,11 @@ import Testing
         let serve = try serveStateDirectory()
         let process = try launchServe([], in: serve)
         try await process.lines { !$0.listeningAddresses.isEmpty }
+        // Told as `-` if it is gone already, which the test below refuses to read as a start time.
+        let started = startTime(of: process.processIdentifier).map(String.init) ?? "-"
         try FileHandle.standardOutput.write(
-          contentsOf: Data("\nlaunched \(process.processIdentifier) \(serve.directory.path)\n".utf8))
+          contentsOf: Data(
+            "\nlaunched \(process.processIdentifier) \(started) \(serve.directory.path)\n".utf8))
         // Held, and never left: releasing `process` would kill the executable, as its dying must not.
         withExtendedLifetime(process) {
           _ = kill(getpid(), SIGKILL)
@@ -113,14 +116,16 @@ import Testing
       })
     let told = try #require(
       String(decoding: helper.standardOutputContent, as: UTF8.self)
-        .firstMatch(of: /launched (\d+) ([^\n]+)\n/))
+        .firstMatch(of: /launched (\d+) (\d+) ([^\n]+)\n/))
     let pid = try #require(pid_t(told.1))
-    defer { try? FileManager.default.removeItem(atPath: String(told.2)) }
+    let started = try #require(UInt64(told.2))
+    defer { try? FileManager.default.removeItem(atPath: String(told.3)) }
 
     do {
-      try await eventually { kill(pid, 0) == -1 }
+      try await eventually { startTime(of: pid) != started }
     } catch {
-      kill(pid, SIGKILL)
+      // Only the executable launched: by now its pid may be another process's.
+      kill(pid, startedAt: started)
       throw error
     }
   }
@@ -193,5 +198,26 @@ import Testing
 
     #expect(try await process.exitStatus() == 0)
     #expect(process.output == "survived\n")
+  }
+
+  /// A kill by a noted pid reaches it only while it is the process noted: one noted with another start time, as a
+  /// process that took the pid after the noted one ended would have, is not signaled.
+  @Test(.timeLimit(.minutes(1))) func aKillByANotedPidSignalsOnlyTheProcessNoted() async throws {
+    let sleeper = Process()
+    sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
+    sleeper.arguments = ["30"]
+    try sleeper.run()
+    defer { if sleeper.isRunning { _ = Darwin.kill(sleeper.processIdentifier, SIGKILL) } }
+    let pid = sleeper.processIdentifier
+    let started = try #require(startTime(of: pid))
+
+    #expect(!kill(pid, startedAt: started + 1))
+    #expect(!kill(pid, startedAt: started - 1))
+    #expect(startTime(of: pid) == started)
+
+    #expect(kill(pid, startedAt: started))
+    sleeper.waitUntilExit()
+    #expect(sleeper.terminationReason == .uncaughtSignal)
+    #expect(sleeper.terminationStatus == SIGKILL)
   }
 #endif
