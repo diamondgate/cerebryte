@@ -38,6 +38,24 @@ final class GatewaySessions: Sendable {
   private let standing: Mutex<GatewayStanding>
   private let requests: ModelRequests
   private let interleaving: Interleaving
+  private let observers: Observers
+
+  /// Who is told of the table's ends and of the standing's changes: what carries the sessions.
+  private final class Observers: Sendable {
+    private let held = Mutex<
+      (ended: (@Sendable ([OwnEnd]) -> Void)?, standing: (@Sendable (GatewayStanding) -> Void)?)
+    >((nil, nil))
+
+    var ended: (@Sendable ([OwnEnd]) -> Void)? {
+      get { held.withLock { $0.ended } }
+      set { held.withLock { $0.ended = newValue } }
+    }
+
+    var standing: (@Sendable (GatewayStanding) -> Void)? {
+      get { held.withLock { $0.standing } }
+      set { held.withLock { $0.standing = newValue } }
+    }
+  }
 
   init(
     identity: SessionIdentity, roster: GatewayRoster, clock: GatewayClock, database: Database,
@@ -46,6 +64,8 @@ final class GatewaySessions: Sendable {
   ) {
     let clockGuard = clock.clockGuard
     let elapsed = { @Sendable in clockGuard.elapsed }
+    let observers = Observers()
+    self.observers = observers
     store = SessionStore(
       settings: settings.sessions, clock: clockGuard.clock, signingClock: clockGuard.rawClock,
       roster: { roster.held.sessionTrust }, replayStore: SQLiteReplayStore(database: database),
@@ -54,7 +74,7 @@ final class GatewaySessions: Sendable {
         settings: settings.rateLimits, elapsed: elapsed, metrics: metrics, alerts: alerts, logger: logger),
       verifications: VerificationSlots(
         maximum: settings.rateLimits.verificationsMaximum, elapsed: elapsed, metrics: metrics, logger: logger),
-      elapsed: elapsed)
+      elapsed: elapsed, ownEnded: { observers.ended?($0) })
     self.identity = identity
     self.roster = roster
     self.clock = clock
@@ -72,6 +92,13 @@ final class GatewaySessions: Sendable {
   /// other by the table, refused, opened at its finish, or unfinished, as one the gateway refuses just after the
   /// table took it is, its session ending with every other.
   func open(_ hello: Data, from origin: RequestOrigin) throws(GatewayProblem) -> Data {
+    try openSession(hello, from: origin).accept
+  }
+
+  /// ``open(_:from:)``, answering with the accept the id of the session the table holds for it.
+  func openSession(_ hello: Data, from origin: RequestOrigin) throws(GatewayProblem) -> (
+    id: SessionID, accept: Data
+  ) {
     if let reason = clock.refusalReason {
       store.refused(reason, afterSignature: false)
       countRefusedHandshake()
@@ -83,9 +110,9 @@ final class GatewaySessions: Sendable {
       throw .sessionUnavailable
     }
     interleaving.afterStandingChecked()
-    let accept: Data
+    let opened: (id: SessionID, accept: Data)
     do {
-      accept = try store.open(hello, as: identity, from: origin)
+      opened = try store.openSession(hello, as: identity, from: origin)
     } catch {
       throw .session(error)
     }
@@ -95,7 +122,17 @@ final class GatewaySessions: Sendable {
       refusedAfterSignatures(hello)
       throw .sessionUnavailable
     }
-    return accept
+    return opened
+  }
+
+  /// Tells `observer`, in place of any told before, of each of the table's sessions that ends, as it ends and before
+  /// the call that ended it returns: a session a frame ends is told before the frame's answer is given.
+  func observeEnds(_ observer: @escaping @Sendable ([OwnEnd]) -> Void) { observers.ended = observer }
+
+  /// Tells `observer`, in place of any told before, of each change of the standing, in the order the changes are
+  /// judged. It is called under the standing's lock, so it must not call back into the sessions.
+  func observeStanding(_ observer: @escaping @Sendable (GatewayStanding) -> Void) {
+    observers.standing = observer
   }
 
   /// Logs `session_refused` for `hello`, every time. The table counts it, as its session ended unfinished.
@@ -217,6 +254,7 @@ final class GatewaySessions: Sendable {
       } else {
         logger.warning("gateway_standing_changed", metadata: metadata)
       }
+      observers.standing?(now)
       if before == .serving {
         alerts.raise(
           .gatewayNotServing, ["standing": "\(now.rawValue)", "roster_version": "\(held.rosterVersion)"])
