@@ -336,13 +336,15 @@ func aCloseWithACodeNoneMaySendIsAnsweredAsAProtocolError(payload: [UInt8]) asyn
 // MARK: Framing
 
 /// A text message closes the link with `1003`; a frame unmasked, with a reserved bit, or out of order, or a message
-/// that does not decode or of a kind the gateway does not send, with `1002`. Each is counted by its code.
+/// that does not decode, of a kind the gateway does not send, or an `ended` of a reason only the coordinator sends,
+/// with `1002`. Each is counted by its code.
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
     ("text", 1003), ("unmasked", 1002), ("reserved bit", 1002), ("stray continuation", 1002),
     ("binary inside a message", 1002), ("short", 1002), ("hello from the gateway", 1002),
-    ("frame from the gateway", 1002), ("unknown kind", 1002),
+    ("frame from the gateway", 1002), ("unknown kind", 1002), ("ended evicted from the gateway", 1002),
+    ("ended clock_reset from the gateway", 1002), ("ended answer_lost from the gateway", 1002),
   ] as [(String, UInt16)])
 func aFrameThatBreaksTheFramingClosesTheLink(breaking: String, code: UInt16) async throws {
   let link = try await TestLink()
@@ -360,6 +362,10 @@ func aFrameThatBreaksTheFramingClosesTheLink(breaking: String, code: UInt16) asy
   case "hello from the gateway":
     try await link.send(.hello(requestID: 1, origin: .direct, sessionHello: Data([1])))
   case "frame from the gateway": try await link.send(.frame(requestID: 1, Data([1])))
+  case "ended evicted from the gateway", "ended clock_reset from the gateway",
+    "ended answer_lost from the gateway":
+    let reason = breaking.split(separator: " ")[1]
+    try await link.send(.ended(requestID: 1, sessionID: Data(count: 16), reason: String(reason)))
   default: try await link.send(frame(.binary, [9, 0, 0, 0, 0, 0, 0, 0, 1]))
   }
   #expect(try await link.closeCode() == code)

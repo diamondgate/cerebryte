@@ -101,20 +101,20 @@ The origin byte says which of the listener's origins the session opened on, `dir
 
 Either side sends an `ended` when it ends a routed session. It carries the request id of the hello that opened the session, and neither side answers it. Its reason is a token ([signed-object.md](signed-object.md#conventions)), one of these:
 
-| Reason | The session ended because |
-|---|---|
-| `peer_closed` | A `close` frame opened ([session.md](session.md#ending)) |
-| `closed` | This side sealed a close, or its cryptographic library failed while sealing |
-| `frame_rejected` | A frame opened and broke the rules of its padding or its message |
-| `frame_limit` | 2^32 frames were sealed or opened in one direction |
-| `idle` | It reached the idle limit |
-| `aged` | It reached the session's age limit |
-| `roster_changed` | The roster moved under the session, or the dialer lost the right to serve |
-| `evicted` | The listener ended it to make room for a newer hello of its initiator at `sessions_per_identity` ([session.md](session.md#roster-changes)) |
-| `clock_reset` | A reset of the listener's clock, which ends every session it holds ([time.md](time.md#quarantine)) |
-| `answer_lost` | The listener wrote a frame of it on a link that stayed up, and no answer it could pass on came within the listener's `link_exchange_seconds`: neither side can know whether the frame opened, so the session cannot go on. Only the listener sends it ([Link drops](#link-drops)) |
+| Reason | Sent by | The session ended because |
+|---|---|---|
+| `peer_closed` | dialer | A `close` frame opened ([session.md](session.md#ending)) |
+| `closed` | dialer | This side sealed a close, or its cryptographic library failed while sealing |
+| `frame_rejected` | dialer | A frame opened and broke the rules of its padding or its message |
+| `frame_limit` | dialer | 2^32 frames were sealed or opened in one direction |
+| `idle` | either | It reached the idle limit |
+| `aged` | either | It reached the session's age limit |
+| `roster_changed` | either | The roster moved under the session, or the dialer lost the right to serve |
+| `evicted` | listener | The listener ended it to make room for a newer hello of its initiator at `sessions_per_identity` ([session.md](session.md#roster-changes)) |
+| `clock_reset` | listener | A reset of the listener's clock, which ends every session it holds ([time.md](time.md#quarantine)) |
+| `answer_lost` | listener | The listener wrote a frame of it on a link that stayed up, and no answer it could pass on came within the listener's `link_exchange_seconds`: neither side can know whether the frame opened, so the session cannot go on ([Link drops](#link-drops)) |
 
-The first four are the session spec's end names. A receiver takes a reason it does not know as an end with no further meaning, so a later name does not break an older party. The reason is for logs and metrics only, and never changes what either side does.
+The first four are the session spec's end names, and only the dialer sends them, since the listener never seals or opens a routed frame. An `ended` whose reason its sender's side does not send is a protocol error, as a kind from the wrong side is: the listener closes the link with `1002` for a dialer's `ended` of `evicted`, `clock_reset` or `answer_lost`, and the dialer does the same for a listener's `ended` of `peer_closed`, `closed`, `frame_rejected` or `frame_limit`. A receiver takes a reason it does not know as an end with no further meaning, from either side, so a later name does not break an older party. Beyond which side may send it, the reason is for logs and metrics only, and never changes what either side does.
 
 The listener matches a dialer's `ended` by the session id alone, among the routed sessions it holds for that dialer. It ends the session, logged as `responder_ended` with the dialer's reason, answers `session_unknown` at once to a frame of it still waiting for its answer, and sends no `ended` back. It ignores an `ended` for a session it does not hold, or holds for another dialer, as for one that ended already, and closes nothing. A dialer that gets an `ended` for a session it does not hold ignores it too, closes nothing, and counts it. Neither side answers either case, since an `ended` and the end it crosses can be in flight at once.
 
@@ -146,7 +146,7 @@ A receiver checks a message's size, then its header, then its payload, so a mess
 - a sign-in's answer of 200 with a body;
 - an `ended` whose reason runs past the payload, is not a token, or is followed by more bytes;
 - a ping whose flag is neither 0 nor 1;
-- a kind from the side that does not send it, which the link refuses.
+- a kind, or an `ended` of a reason, from the side that does not send it, which the link refuses ([`ended`](#ended)).
 
 ## Limits
 
@@ -246,4 +246,4 @@ The cases cover an accepted sign-in, a copy and a mirrored copy refused as `repl
 - `closed`: the receiver closes the link with `close_code`.
 - `refused`: the receiver answers the hello with an `accept` of `status`, holding a Problem whose reason is `reason`, `invalid_body` in every such case, with request id `request_id`, and the link stays open.
 
-The cases cover each kind and both kind 0 messages, each origin, ping flag and end reason, a reason no party knows yet and the longest reason, empty payloads the link carries as they are, the lowest and highest status of each `Reply` and a status just outside each end and 0, the largest request id, the largest message and one a byte over it, and each refusal. Each refusal is made with a message that is wrong in one respect only. A message over the size limit is refused by its size even when its kind is unknown. Which side sends a kind is the link's rule, not the codec's, so the vectors hold no case of a kind from the wrong side. The file holds no keys, so it is generated deterministically: regenerate it with `CEREBRYTE_WRITE_VECTORS=1 swift test --filter write`, and the tests fail until the file is what the generator writes.
+The cases cover each kind and both kind 0 messages, each origin, ping flag and end reason, a reason no party knows yet and the longest reason, empty payloads the link carries as they are, the lowest and highest status of each `Reply` and a status just outside each end and 0, the largest request id, the largest message and one a byte over it, and each refusal. Each refusal is made with a message that is wrong in one respect only. A message over the size limit is refused by its size even when its kind is unknown. Which side sends a kind, or an `ended` of a reason, is the link's rule, not the codec's, so the vectors hold no case of either from the wrong side, and each end reason's case is sent by a side that sends it. The file holds no keys, so it is generated deterministically: regenerate it with `CEREBRYTE_WRITE_VECTORS=1 swift test --filter write`, and the tests fail until the file is what the generator writes.

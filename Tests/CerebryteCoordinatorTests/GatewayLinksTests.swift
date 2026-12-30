@@ -697,13 +697,17 @@ func aGatewayWithNoLinkHasItsRoutedSessionsEndedOnceItMayNoLongerServe(lapses: B
   })
   try await link.signIn()
   let id = Data(repeating: 4, count: SessionID.count)
-  try await link.send(.ended(requestID: 77, sessionID: id, reason: "frame_limit"))
+  // A reason only the gateway sends, one either side may, and one no party knows yet.
+  let reasons = ["frame_limit", "idle", "a_later_reason"]
+  for (index, reason) in reasons.enumerated() {
+    try await link.send(.ended(requestID: 77 + UInt64(index), sessionID: id, reason: reason))
+  }
   try await link.send(.ping(requestID: 1, .ask))
   #expect(try await link.next() == .ping(requestID: 1, .echo))
   let passed = told.withLock { $0 }
-  #expect(passed.map(\.0) == [Fleet.linux])
-  #expect(passed.map(\.1) == [SessionID(bytes: id)])
-  #expect(passed.map(\.2) == ["frame_limit"])
+  #expect(passed.map(\.0) == Array(repeating: Fleet.linux, count: 3))
+  #expect(passed.map(\.1) == Array(repeating: SessionID(bytes: id), count: 3))
+  #expect(passed.map(\.2) == reasons)
 }
 
 /// A routed session of the laptop's to the gateway, its hello forwarded over a signed-in link through a service wired

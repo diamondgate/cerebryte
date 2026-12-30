@@ -173,8 +173,8 @@ final class LinkHandle: Sendable {
 /// - **Messages.** Every message is binary and is one link message, its fragments reassembled within
 ///   ``LinkMessage/maximumCount``: past it the link closes with `1009`, and a frame over it is refused by its length
 ///   before it is read. A text message closes it with `1003`; a frame that breaks the framing, unmasked, with a
-///   reserved bit or out of order, or a message that does not decode, or of a kind the gateway does not send, with
-///   `1002`.
+///   reserved bit or out of order, or a message that does not decode, or of a kind, or an `ended` of a reason, the
+///   gateway does not send, with `1002`.
 /// - **The sign-in.** The first message must be the sign-in, no longer than ``GatewaySignIn/maximumCount`` can make it
 ///   or the link closes with `1009`, and the link sends nothing until it passes, not even a pong. A sign-in refused is
 ///   answered with its Problem and the link closed with `1008`, as is a link that has sent none within
@@ -363,7 +363,8 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
     case (.open, .ping(let id, .ask)): answerAsk(id)
     // Matched by its session id alone, never its request id (docs/spec/link.md, "`ended`"); the codec holds the id to
     // its length.
-    case (.open(let signer), .ended(_, let sessionID, let reason)):
+    case (.open(let signer), .ended(_, let sessionID, let reason))
+    where LinkEndReason.mayBeSent(reason, by: .dialer):
       if let id = SessionID(bytes: sessionID) { environment.ended(signer, id, reason) }
     case (.open, .ping(_, .echo)): break
     default: close(.protocolError, reason: "protocol_error")
