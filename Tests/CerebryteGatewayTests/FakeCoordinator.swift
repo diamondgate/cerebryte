@@ -1,8 +1,8 @@
 import CerebryteAPI
 import CerebryteDeviceEnrollment
+import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
-import CerebryteQueue
 import CerebryteSession
 import CerebryteSessionClient
 import CerebryteSessionServer
@@ -55,7 +55,7 @@ final class FakeCoordinator: SessionCarrier, EnrollmentTransport {
       },
       replayStore: InMemoryReplayStore(), metrics: metrics,
       alerts: AlertSink(metrics: metrics, clock: scene.clock, logger: logger), logger: logger,
-      frameFreshness: JobQueue.heartbeatFreshness)
+      frameFreshness: JobObjects.heartbeatFreshness)
   }
 
   func publish(_ roster: VerifiedRoster, checkpoint: Data?) {

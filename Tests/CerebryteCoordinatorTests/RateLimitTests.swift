@@ -1,6 +1,6 @@
+import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
-import CerebryteQueue
 import CerebryteSession
 import CerebryteTestSupport
 import Foundation
@@ -200,7 +200,7 @@ private func store(
   return SessionStore(
     settings: settings, clock: scene.clock, signingClock: scene.clock, roster: { roster.current },
     replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
-    logger: logger, frameFreshness: JobQueue.heartbeatFreshness, rateLimits: limits)
+    logger: logger, frameFreshness: JobObjects.heartbeatFreshness, rateLimits: limits)
 }
 
 /// A hello over its signer's handshake budget is refused once its signatures verified, and makes no session: nothing

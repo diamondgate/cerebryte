@@ -1,3 +1,4 @@
+import CerebryteJobs
 import CerebryteSession
 import CerebryteTestSupport
 import Foundation
@@ -179,7 +180,7 @@ private struct SessionsServed {
       settings: settings, clock: scene.fleet.clock, signingClock: scene.fleet.clock,
       roster: { queue.heldRoster }, replayStore: queue.replayStore, metrics: queue.metrics,
       alerts: alertSink(logger, metrics: queue.metrics), logger: logger,
-      frameFreshness: JobQueue.heartbeatFreshness, interleaving: interleaving)
+      frameFreshness: JobObjects.heartbeatFreshness, interleaving: interleaving)
     handlers = RecordedHandlers()
     sessions = SessionService(
       store: store,

@@ -343,7 +343,7 @@ var targets: [Target] = [
       name: "CerebryteGateway",
       dependencies: [
         "CerebryteAPI", "CerebryteDeviceEnrollment", "CerebryteGatewayAPI", "CerebryteJobs",
-        "CerebryteMetrics", "CerebryteProtocol", "CerebryteQueue", "CerebryteScrape", "CerebryteSession",
+        "CerebryteMetrics", "CerebryteProtocol", "CerebryteScrape", "CerebryteSession",
         "CerebryteSessionClient", "CerebryteSessionServer", "CerebryteStorage",
         .product(name: "HTTPTypes", package: "swift-http-types"),
         .product(name: "Logging", package: "swift-log"),
@@ -357,7 +357,7 @@ var targets: [Target] = [
         // The coordinator only for the test that holds the gateway's refusals equal to the coordinator's.
         "CerebryteCoordinator",
         "CerebryteGateway", "CerebryteAPI", "CerebryteDeviceEnrollment", "CerebryteEnrollment",
-        "CerebryteGatewayAPI", "CerebryteMetrics", "CerebryteProtocol", "CerebryteQueue", "CerebryteScrape",
+        "CerebryteGatewayAPI", "CerebryteMetrics", "CerebryteProtocol", "CerebryteScrape",
         "CerebryteSession", "CerebryteSessionClient", "CerebryteSessionServer", "CerebryteStorage",
         "CerebryteTestSupport",
         .product(name: "HTTPTypes", package: "swift-http-types"),

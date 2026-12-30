@@ -883,12 +883,6 @@ public actor JobQueue {
 
   // MARK: Heartbeat
 
-  /// The longest a heartbeat stays fresh after it is signed: its longest lifetime, then the clock tolerance past its
-  /// expiry. A frame of a session that opened no later than this after its session's previous frame was sealed no
-  /// earlier than this ago, so it is as recent evidence of its peer as any heartbeat the coordinator takes.
-  public static let heartbeatFreshness = Duration.seconds(
-    (JobObjects.maximumLifetimes[.heartbeat] ?? 0) + SignedObjectVerifier.clockTolerance)
-
   /// What a heartbeat may be refused for and still count toward its node's liveness when a recent frame of the
   /// node's own session carried it: its time alone. The verifier refuses for either only once every signature has
   /// verified, since it checks the signatures before freshness (docs/spec/signed-object.md).
@@ -897,7 +891,7 @@ public actor JobQueue {
   /// Records a node's liveness and capacity, and answers each attempt it lists, in the order listed.
   ///
   /// - Parameter peer: the session's peer when the heartbeat came in a frame of a session the coordinator answers,
-  ///   which opened no later than ``heartbeatFreshness`` after its session's previous frame by the coordinator's
+  ///   which opened no later than ``JobObjects/heartbeatFreshness`` after its session's previous frame by the coordinator's
   ///   monotonic clock; nil otherwise. Such a heartbeat refused only for its time may count toward the peer's
   ///   liveness (``creditFromSession(_:signedBy:refusedFor:verifiedUnder:peer:)``), and is refused all the same.
   public nonisolated func heartbeat(

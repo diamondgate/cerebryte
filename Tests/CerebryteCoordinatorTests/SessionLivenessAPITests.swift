@@ -241,7 +241,7 @@ private func timedStore(_ scene: SessionScene, _ monotonic: HandMonotonic) -> Se
   return SessionStore(
     settings: SessionSettings(), clock: scene.clock, signingClock: scene.clock, roster: { roster.current },
     replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
-    logger: logger, frameFreshness: JobQueue.heartbeatFreshness,
+    logger: logger, frameFreshness: JobObjects.heartbeatFreshness,
     elapsed: { monotonic.now })
 }
 
@@ -322,7 +322,7 @@ private func recent(_ store: SessionStore, _ session: InitiatorSession) throws -
   ] as [(Int64, Bool, Int64)])
 func aFrameIsTimedOnlyForwardFromItsSessionsLast(opened: Int64, recent: Bool, last: Int64) {
   let timing = SessionStore.frameTiming(
-    openedAt: .seconds(opened), after: .seconds(1_000), within: JobQueue.heartbeatFreshness)
+    openedAt: .seconds(opened), after: .seconds(1_000), within: JobObjects.heartbeatFreshness)
   #expect(timing.recent == recent)
   #expect(timing.last == .seconds(last))
 }

@@ -1,3 +1,4 @@
+import CerebryteJobs
 import CerebryteQueue
 import Foundation
 import HTTPTypes
@@ -116,7 +117,7 @@ extension CommandScene {
       roster: { queue.heldRoster },
       replayStore: queue.replayStore, metrics: queue.metrics,
       alerts: AlertSink(metrics: queue.metrics, clock: coordinatorClock, logger: log.logger),
-      logger: log.logger, frameFreshness: JobQueue.heartbeatFreshness)
+      logger: log.logger, frameFreshness: JobObjects.heartbeatFreshness)
     let sessions = SessionService(
       store: store,
       responder: ResponderIdentity(

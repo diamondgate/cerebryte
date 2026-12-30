@@ -1,3 +1,4 @@
+import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
@@ -91,7 +92,7 @@ private struct LinkScene {
       settings: sessions, clock: clockGuard.clock, signingClock: clockGuard.rawClock,
       roster: { roster.current }, replayStore: InMemoryReplayStore(), metrics: metrics,
       alerts: alertSink(logger, metrics: metrics), logger: logger,
-      frameFreshness: JobQueue.heartbeatFreshness,
+      frameFreshness: JobObjects.heartbeatFreshness,
       routedEnded: { [waiters] ends in
         links.tell(ends)
         waiters.ended(ends)
@@ -737,7 +738,7 @@ private struct RoutedOverLink {
       settings: gatewaySessions, clock: scene.scene.clock, signingClock: scene.scene.clock,
       roster: { roster.current }, replayStore: InMemoryReplayStore(), metrics: .forTests(),
       alerts: alertSink(Logger(label: "gateway")), logger: Logger(label: "gateway"),
-      frameFreshness: JobQueue.heartbeatFreshness, service: .model)
+      frameFreshness: JobObjects.heartbeatFreshness, service: .model)
     let gatewayIdentity = SessionIdentity(id: Fleet.linux, key: scene.scene.fleet.key(Fleet.linux))
     let initiator = try Self.initiator(scene)
     let opening = Task {

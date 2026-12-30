@@ -456,7 +456,7 @@ func aResetOfTheCoordinatorsMarkMustAgreeWithItsClockWithinItsRefuseLimit(refuse
   let sessions = SessionStore(
     settings: SessionSettings(), clock: scene.clock, signingClock: scene.clock, roster: { roster.current },
     replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
-    logger: logger, frameFreshness: JobQueue.heartbeatFreshness)
+    logger: logger, frameFreshness: JobObjects.heartbeatFreshness)
   let handshake = try scene.initiator()
   let (_, finish) = try handshake.accept(
     try sessions.open(handshake.hello, as: scene.identity, from: .direct))

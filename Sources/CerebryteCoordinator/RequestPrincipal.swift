@@ -6,7 +6,7 @@ package enum RequestPrincipal {
   /// `session_required`: it fails closed.
   @TaskLocal package static var current: String?
 
-  /// ``current`` when the frame carrying the request opened no later than ``JobQueue/heartbeatFreshness`` after its
+  /// ``current`` when the frame carrying the request opened no later than ``JobObjects/heartbeatFreshness`` after its
   /// session's previous frame, by the coordinator's monotonic clock, in a session the direct listener took; nil
   /// otherwise, and always in a relayed one (``SessionExchange/livenessEvidence``). Set by ``SessionDispatcher`` with
   /// ``current``, it is evidence that the peer was alive that recently, and no authority: only a heartbeat's refusal
