@@ -17,8 +17,9 @@ import Testing
   }
   #expect(
     schema == [
-      "index model_requests_by_ended_at", "index replay_entries_by_retain_until", "table clock_events",
-      "table clock_mark", "table clock_spell", "table model_requests", "table node",
+      "index model_requests_by_ended_at", "index model_usage_by_month", "index model_usage_by_signer_day",
+      "index model_usage_by_started_at", "index replay_entries_by_retain_until", "table clock_events",
+      "table clock_mark", "table clock_spell", "table model_requests", "table model_usage", "table node",
       "table replay_entries", "table roster_checkpoint", "table rosters", "table schema_migrations",
       "trigger clock_events_no_delete", "trigger clock_events_no_replace", "trigger clock_events_no_update",
       "trigger clock_mark_lowered_only_by_a_reset", "trigger clock_mark_no_delete",
@@ -33,6 +34,7 @@ import Testing
   #expect(
     GatewayDatabase.kind.migrations.map { "\($0.component) \($0.version)" } == [
       "replay 1", "clock 1", "clock 2", "clock 3", "roster 1", "roster 2", "gateway 1", "gateway 2",
+      "gateway 3",
     ])
   #expect(GatewayDatabase.applicationID == 0x4342_4757)
 }
@@ -45,13 +47,14 @@ import Testing
       "SELECT version, lower(hex(checksum)) FROM schema_migrations WHERE component = 'gateway' ORDER BY version"
     ) { "\(try $0.integer(0)) \(try $0.text(1))" }
   }
-  #expect(checksums == ["1 \(pinnedGatewayChecksums[0])", "2 \(pinnedGatewayChecksums[1])"])
+  #expect(checksums == pinnedGatewayChecksums.enumerated().map { "\($0.offset + 1) \($0.element)" })
 }
 
 /// Recorded when each migration shipped.
 private let pinnedGatewayChecksums = [
   "2273974f43f87863d4f0da7a04d281d90ed3e3b50ec2823eee46fe9bb004acd5",
   "60d209235286b0167bba51fc4c13fed810caab88572793547d0499a4a6bee30b",
+  "a4b3801a2a4b66a37a3fc7af31e1b14b93f364d6704a88d4800dc5d07b1fd81d",
 ]
 
 /// A database opened again applies nothing, and a database of another kind under the gateway's name is not opened.

@@ -416,7 +416,8 @@ public enum MetricCatalog {
 
   public static let modelRefusalsTotal = MetricFamily(
     "model_refusals_total", .counter,
-    "Model request starts a gateway refused for a limit of its own, by reason; over_capacity so far.",
+    "Model request starts a gateway refused for a limit of its own, by reason: over_capacity, rate_limited and "
+      + "quota_exceeded.",
     labels: [.enumeration("reason", Reason.self)])
   public static let modelRepliesEvictedTotal = MetricFamily(
     "model_replies_evicted_total", .counter,

@@ -25,17 +25,29 @@ extension GatewayScene {
   }
 }
 
-/// How many requests have a row in `database`, and how many replay records it holds past `baseline`.
+/// How many requests have a row in `database`, how many replay records it holds past `baseline`, and how many
+/// requests its journal holds.
 private func recorded(in database: Database, past baseline: Int64 = 0) throws -> [Int64] {
   let rows = try database.withConnection {
     try $0.row("SELECT count(*) FROM model_requests") { try $0.integer(0) }
   }
-  return [rows ?? 0, try replayRecords(in: database) - baseline]
+  return [rows ?? 0, try replayRecords(in: database) - baseline, try journaled(in: database)]
 }
 
-/// Where a commit is made to fail: the replay record's insert, the row's, or the commit itself.
+/// How many requests the journal of `database` holds.
+func journaled(in database: Database) throws -> Int64 {
+  try database.withConnection { try $0.row("SELECT count(*) FROM model_usage") { try $0.integer(0) } } ?? 0
+}
+
+/// The default budgets, which a reservation of a few millionths of a USD always fits.
+let standardBudgets = BudgetLimits(GatewaySettings())
+
+/// A request's settlement at its reservation, as every end but a reply's normal one with its usage gives.
+let reserved = Settlement(end: .shutdown, status: nil, dispatched: true, charge: nil)
+
+/// Where a commit is made to fail: the replay record's insert, the row's, the journal's, or the commit itself.
 enum CommitFault: CaseIterable {
-  case replayRecord, row, commit
+  case replayRecord, row, journal, commit
 
   /// Makes the fault on `connection`'s next commit of a model request: temporary, so it goes with the connection.
   func inject(on connection: Connection) throws {
@@ -48,6 +60,9 @@ enum CommitFault: CaseIterable {
       try connection.execute(
         "CREATE TEMP TRIGGER fault BEFORE INSERT ON model_requests BEGIN SELECT RAISE(ABORT, 'injected'); END"
       )
+    case .journal:
+      try connection.execute(
+        "CREATE TEMP TRIGGER fault BEFORE INSERT ON model_usage BEGIN SELECT RAISE(ABORT, 'injected'); END")
     case .commit:
       // A deferred foreign key the row's insert breaks, which SQLite checks only at the commit, and refuses it.
       try connection.execute(
@@ -60,9 +75,9 @@ enum CommitFault: CaseIterable {
   }
 }
 
-/// A commit that fails anywhere, at the replay record's insert, the row's, or the commit itself, leaves neither the
-/// row nor the replay record, and a gateway started again on the file finds neither; a commit that completes leaves
-/// both, which a restart finds.
+/// A commit that fails anywhere, at the replay record's insert, the row's, the journal's, or the commit itself, leaves
+/// none of the row, the replay record and the journal row, and a gateway started again on the file finds none; a
+/// commit that completes leaves all three, which a restart finds.
 @Test(.timeLimit(.minutes(1)), arguments: CommitFault.allCases)
 func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws {
   let scene = try GatewayScene()
@@ -73,25 +88,25 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
     baseline = try replayRecords(in: database)
     try database.withConnection { try fault.inject(on: $0) }
     let (checked, verifier) = try scene.checked(try scene.start(), on: database)
-    #expect(throws: ModelRequestRejection.object(.replayStoreUnavailable)) {
+    #expect(throws: GatewayProblem.modelRequest(.object(.replayStoreUnavailable))) {
       try ModelRequestRows.commit(
         checked, presence: nil, reservation: 1, by: verifier, signer: Fleet.laptop, in: database,
         at: scene.clock.unixSeconds,
-        prunedBefore: 0)
+        prunedBefore: 0, budgets: standardBudgets, admit: { nil })
     }
-    #expect(try recorded(in: database, past: baseline) == [0, 0])
+    #expect(try recorded(in: database, past: baseline) == [0, 0, 0])
   }
   do {
     let restarted = try StateDatabase.open(GatewayDatabase.kind, in: path, at: scene.clock.unixSeconds)
-    #expect(try recorded(in: restarted, past: baseline) == [0, 0])
+    #expect(try recorded(in: restarted, past: baseline) == [0, 0, 0])
     let (next, verifier) = try scene.checked(try scene.start(), on: restarted)
     _ = try ModelRequestRows.commit(
       next, presence: nil, reservation: 1, by: verifier, signer: Fleet.laptop, in: restarted,
       at: scene.clock.unixSeconds,
-      prunedBefore: 0)
+      prunedBefore: 0, budgets: standardBudgets, admit: { nil })
   }
   let again = try StateDatabase.open(GatewayDatabase.kind, in: path, at: scene.clock.unixSeconds)
-  #expect(try recorded(in: again, past: baseline) == [1, 1])
+  #expect(try recorded(in: again, past: baseline) == [1, 1, 1])
 }
 
 /// A copy committed between another's check and its commit wins: the other is `replayed`, writing no row.
@@ -105,12 +120,12 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
   _ = try ModelRequestRows.commit(
     first, presence: nil, reservation: 1, by: verifier, signer: Fleet.laptop, in: database,
     at: scene.clock.unixSeconds,
-    prunedBefore: 0)
-  #expect(throws: ModelRequestRejection.object(.checkedByAnotherVerifier)) {
+    prunedBefore: 0, budgets: standardBudgets, admit: { nil })
+  #expect(throws: GatewayProblem.modelRequest(.object(.checkedByAnotherVerifier))) {
     try ModelRequestRows.commit(
       second, presence: nil, reservation: 1, by: verifier, signer: Fleet.laptop, in: database,
       at: scene.clock.unixSeconds,
-      prunedBefore: 0)
+      prunedBefore: 0, budgets: standardBudgets, admit: { nil })
   }
   let lateID = SignedObjectHeader.newUniqueID()
   let (late, lateVerifier) = try scene.checked(try scene.start(uniqueID: lateID), on: database)
@@ -118,13 +133,13 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
     ReplayKey(signer: .rosterKey(Fleet.laptop), uniqueID: lateID),
     retainUntil: Date(timeIntervalSince1970: 1e10),
     at: scene.clock.now())
-  #expect(throws: ModelRequestRejection.object(.replayed)) {
+  #expect(throws: GatewayProblem.modelRequest(.object(.replayed))) {
     try ModelRequestRows.commit(
       late, presence: nil, reservation: 1, by: lateVerifier, signer: Fleet.laptop, in: database,
       at: scene.clock.unixSeconds,
-      prunedBefore: 0)
+      prunedBefore: 0, budgets: standardBudgets, admit: { nil })
   }
-  #expect(try recorded(in: database, past: baseline) == [1, 2])
+  #expect(try recorded(in: database, past: baseline) == [1, 2, 1])
 }
 
 /// The floor of the rows' retention is the replay window, a request's signed lifetime, at most, and the clock
@@ -218,7 +233,8 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
   let (checked, verifier) = try scene.checked(try scene.start(), on: gateway.database)
   _ = try ModelRequestRows.commit(
     checked, presence: nil, reservation: 1, by: verifier, signer: Fleet.laptop, in: gateway.database,
-    at: scene.clock.unixSeconds, prunedBefore: scene.clock.unixSeconds - retention)
+    at: scene.clock.unixSeconds, prunedBefore: scene.clock.unixSeconds - retention, budgets: standardBudgets,
+    admit: { nil })
   #expect(try gateway.row(ended) == nil)
   #expect(try gateway.row(running)?.state == "running")
   gate.open()
@@ -268,7 +284,7 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
     let (checked, verifier) = try scene.checked(try scene.start(), on: database)
     let verified = try ModelRequestRows.commit(
       checked, presence: nil, reservation: 1, by: verifier, signer: Fleet.laptop, in: database,
-      at: scene.clock.unixSeconds, prunedBefore: 0)
+      at: scene.clock.unixSeconds, prunedBefore: 0, budgets: standardBudgets, admit: { nil })
     ids.append(verified.object.header.uniqueID)
   }
   func row(_ id: UUID) throws -> ModelRequestRow? {
@@ -277,12 +293,12 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
   #expect(try row(ids[0])?.length == nil)
   #expect(
     try ModelRequestRows.end(
-      signer: Fleet.laptop, uniqueID: ids[0], as: .completed, length: 42, at: scene.clock.unixSeconds,
-      in: database))
+      signer: Fleet.laptop, uniqueID: ids[0], as: .completed, length: 42, settlement: reserved,
+      at: scene.clock.unixSeconds, in: database)?.charged == 1)
   #expect(
-    try !ModelRequestRows.end(
-      signer: Fleet.laptop, uniqueID: ids[0], as: .canceled, length: 7, at: scene.clock.unixSeconds,
-      in: database))
+    try ModelRequestRows.end(
+      signer: Fleet.laptop, uniqueID: ids[0], as: .canceled, length: 7, settlement: reserved,
+      at: scene.clock.unixSeconds, in: database) == nil)
   #expect(try ModelRequestRows.endRunning(as: .shutdown, at: scene.clock.unixSeconds, in: database) == 1)
   #expect(try row(ids[0])?.state == "completed")
   #expect(try row(ids[0])?.length == 42)
@@ -297,7 +313,7 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
   let scene = try GatewayScene()
   let earlier = DatabaseKind(
     name: GatewayDatabase.kind.name, applicationID: GatewayDatabase.applicationID,
-    migrations: GatewayDatabase.kind.migrations.filter { !($0.component == "gateway" && $0.version == 2) })
+    migrations: GatewayDatabase.kind.migrations.filter { !($0.component == "gateway" && $0.version >= 2) })
   let path = scene.directory.path
   let rosters: Int64?
   do {
@@ -317,7 +333,7 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
     let migrated = try StateDatabase.open(GatewayDatabase.kind, in: path, at: Fleet.start + 1)
     #expect(try tables(in: migrated).contains("model_requests"))
     #expect(try GatewayIdentity.pinnedNode(in: migrated)?.nodeID == GatewayScene.gateway)
-    #expect(try recorded(in: migrated) == [0, 1])
+    #expect(try recorded(in: migrated) == [0, 1, 0])
   }
   #expect(throws: StorageError.schemaNewerThanEngine(component: "gateway", version: 2)) {
     try StateDatabase.open(earlier, in: path, at: Fleet.start + 2)
@@ -335,7 +351,61 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
   }
   let again = try StateDatabase.open(GatewayDatabase.kind, in: path, at: Fleet.start + 5)
   #expect(try tables(in: again).contains("model_requests"))
-  #expect(try recorded(in: again) == [0, 1])
+  #expect(try recorded(in: again) == [0, 1, 0])
+}
+
+/// Gateway migration 3 adds the usage journal and changes nothing held: the requests committed before carry on, in no
+/// journal, and one recorded after is settled as zero. An older gateway refuses the migrated database as written by a
+/// newer engine, and going back is by the snapshot taken before the migration, which holds every request the older
+/// build knew; migrating again from it adds the journal again.
+@Test(.timeLimit(.minutes(1))) func theUsageJournalMigrationIsUndoneByItsSnapshot() throws {
+  let scene = try GatewayScene()
+  let earlier = DatabaseKind(
+    name: GatewayDatabase.kind.name, applicationID: GatewayDatabase.applicationID,
+    migrations: GatewayDatabase.kind.migrations.filter { !($0.component == "gateway" && $0.version >= 3) })
+  let path = scene.directory.path
+  let before = UUID()
+  func requests(in database: Database) throws -> Int64? {
+    try database.withConnection { try $0.row("SELECT count(*) FROM model_requests") { try $0.integer(0) } }
+  }
+  do {
+    let database = try StateDatabase.open(earlier, in: path, at: Fleet.start)
+    try database.withConnection { connection in
+      try connection.run(
+        """
+        INSERT INTO model_requests
+          (signer, unique_id, content_hash, route, presence_key, reservation, state, started_at, ended_at)
+        VALUES (?1, ?2, zeroblob(32), 'claude-opus', NULL, 5, 'running', 0, NULL)
+        """, .text(Fleet.laptop), .blob(ModelRequestRows.bytes(of: before)))
+    }
+    #expect(try tables(in: database).contains("model_usage") == false)
+  }
+  do {
+    let migrated = try StateDatabase.open(GatewayDatabase.kind, in: path, at: Fleet.start + 1)
+    #expect(try tables(in: migrated).contains("model_usage"))
+    #expect(try requests(in: migrated) == 1)
+    #expect(try journaled(in: migrated) == 0)
+    #expect(
+      try ModelRequestRows.end(
+        signer: Fleet.laptop, uniqueID: before, as: .shutdown, length: 0, settlement: reserved,
+        at: Fleet.start + 1, in: migrated) == ModelRequestRows.RecordedEnd(charged: nil))
+    #expect(try journaled(in: migrated) == 0)
+  }
+  #expect(throws: StorageError.schemaNewerThanEngine(component: "gateway", version: 3)) {
+    try StateDatabase.open(earlier, in: path, at: Fleet.start + 2)
+  }
+  let snapshots = try Snapshots.list(GatewayDatabase.kind, in: path)
+  #expect(snapshots.count == 1)
+  _ = try Snapshots.restore(earlier, in: path, snapshot: snapshots.first, at: Fleet.start + 3)
+  do {
+    let restored = try StateDatabase.open(earlier, in: path, at: Fleet.start + 4)
+    #expect(try tables(in: restored).contains("model_usage") == false)
+    #expect(
+      try ModelRequestRows.row(signer: Fleet.laptop, uniqueID: before, in: restored)?.state == "running")
+  }
+  let again = try StateDatabase.open(GatewayDatabase.kind, in: path, at: Fleet.start + 5)
+  #expect(try tables(in: again).contains("model_usage"))
+  #expect(try requests(in: again) == 1)
 }
 
 /// A recorded presence is read back from a row in one place only, the rows of the model requests: no other source
