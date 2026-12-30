@@ -1,5 +1,6 @@
 import CerebryteAgent
 import CerebryteMetrics
+import Foundation
 import Testing
 
 @Test(.timeLimit(.minutes(1))) func approvalsCountedByDecision() async throws {
@@ -89,6 +90,7 @@ func toolNamesBecomeLabels(name: String, label: String) {
   arguments: [
     (ProviderError.unauthorized, "unauthorized"), (.badRequest("secret"), "bad_request"),
     (.streamEnded, "stream_ended"),
+    (.budgetExhausted(budget: "device_day", resetsAt: Date(timeIntervalSince1970: 0)), "budget_exhausted"),
   ])
 func aFailedRequestCountsItsError(error: ProviderError, reason: String) async throws {
   let provider = ScriptedProvider(turns: [[]], failAfter: [0: (0, error)])

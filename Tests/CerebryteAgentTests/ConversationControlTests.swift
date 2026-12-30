@@ -1,4 +1,5 @@
 import CerebryteAgent
+import Foundation
 import Synchronization
 import Testing
 
@@ -33,6 +34,27 @@ import Testing
   await #expect(throws: ConversationControlError.routing(.unknownRoute("nope"))) {
     try await conversation.switchRoute(to: "nope")
   }
+}
+
+/// The budget is named in words, one the client does not know not repeated, and its reset in the Mac's own time.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    ("device_day", "this device's daily model budget"),
+    ("device_month", "this device's monthly model budget"),
+    ("fleet_month", "the fleet's monthly model budget"), ("node_week", "a model budget of the fleet"),
+  ])
+func anExhaustedBudgetSaysWhichAndWhenItResets(budget: String, words: String) async throws {
+  let resetsAt = Date(timeIntervalSince1970: 1_798_761_600)
+  let provider = ScriptedProvider(
+    turns: [[]], failAfter: [0: (0, .budgetExhausted(budget: budget, resetsAt: resetsAt))])
+  let conversation = try routed(provider)
+
+  let events = await events(of: conversation.send("hi"))
+
+  let local = resetsAt.formatted(date: .abbreviated, time: .shortened)
+  #expect(events.last == .turnEnded(.failed("\(words) has no room for the request until \(local).")))
+  #expect(provider.requests.count == 1)
 }
 
 @Test(.timeLimit(.minutes(1))) func fallbackIsReported() async throws {

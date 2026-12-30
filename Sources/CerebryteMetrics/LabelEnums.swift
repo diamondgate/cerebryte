@@ -660,6 +660,7 @@ public enum ProviderErrorLabel: String, MetricLabelEnum {
   case badRequest = "bad_request"
   case noCredential = "no_credential"
   case streamEnded = "stream_ended"
+  case budgetExhausted = "budget_exhausted"
 }
 
 /// Which line of an audit journal: the one before a change runs, or the one saying what became of a call.

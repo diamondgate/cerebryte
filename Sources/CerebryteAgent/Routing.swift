@@ -257,7 +257,8 @@ extension ProviderError {
   fileprivate var allowsFallback: Bool {
     switch self {
     case .unreachable, .overloaded, .rateLimited, .noCredential: true
-    case .unauthorized, .badRequest, .streamEnded: false
+    // A budget of the fleet's gateway holds for each of the device's routes, not one route alone.
+    case .unauthorized, .badRequest, .streamEnded, .budgetExhausted: false
     }
   }
 }

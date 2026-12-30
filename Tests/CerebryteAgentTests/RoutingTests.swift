@@ -121,7 +121,10 @@ func fallbackBeforeFirstEvent(error: ProviderError) async throws {
 
 @Test(
   .timeLimit(.minutes(1)),
-  arguments: [ProviderError.unauthorized, .badRequest("no"), .streamEnded])
+  arguments: [
+    ProviderError.unauthorized, .badRequest("no"), .streamEnded,
+    .budgetExhausted(budget: "device_day", resetsAt: Date(timeIntervalSince1970: 0)),
+  ])
 func otherErrorsDoNotFallBack(error: ProviderError) async throws {
   let primary = ScriptedProvider(id: "primary", turns: [[]], failAfter: [0: (0, error)])
   let backup = ScriptedProvider(id: "backup", turns: [answer])

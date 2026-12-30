@@ -1,3 +1,5 @@
+import Foundation
+
 /// A model's request to run a tool.
 public struct ToolCall: Equatable, Sendable {
   public var id: String
@@ -115,4 +117,7 @@ public enum ProviderError: Error, Equatable {
   case noCredential
   /// The stream ended before the response was complete.
   case streamEnded
+  /// A budget of the fleet's model gateway has no room for the request until `resetsAt`: `budget` is the
+  /// gateway's name for it, such as `device_day`, from an open set.
+  case budgetExhausted(budget: String, resetsAt: Date)
 }
