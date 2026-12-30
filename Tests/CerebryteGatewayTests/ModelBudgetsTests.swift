@@ -118,8 +118,8 @@ extension Database {
 }
 
 extension GatewayScene {
-  /// Commits `start`, by default a fresh one by `peer`, signed by `key` if the fleet has none of its own, reserving `reservation` against `budgets` at `time`, by
-  /// default the scene's, on `database`: its id, or the refusal.
+  /// Commits `start`, by default a fresh one by `peer`, signed by `key` if the fleet has none of its own, reserving
+  /// `reservation` against `budgets` at `time`, by default the scene's, on `database`: its id, or the refusal.
   func commit(
     _ start: Data? = nil, by peer: String = Fleet.laptop, key: SoftwareCompositeSigningKey? = nil,
     reserving reservation: Int64, under budgets: BudgetLimits, at time: Int64? = nil, on database: Database,
@@ -549,6 +549,7 @@ func theSweepKeepsTheRetentionsMonths(months: Int64, earliest: String) throws {
   try gateway.database.withConnection { try $0.run("DELETE FROM model_usage") }
   let start = try scene.start()
   let id = try gateway.start(start).get()
+  #expect(gateway.start(start) == .success(id))
   #expect(gateway.start(try scene.start()).isSuccess)
   #expect(gateway.start(try scene.start()) == .failure(.startsRateLimited(retryAfterSeconds: 30)))
   #expect(gateway.start(start) == .success(id))

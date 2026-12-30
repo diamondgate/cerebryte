@@ -457,6 +457,16 @@ func aChallengingRefusalIsSentOnce(scheme: String) async throws {
   }
 }
 
+/// A request counts as never sent only when its task's metrics came and show no byte sent, and the task counts no
+/// body byte sent: with no metrics, or any byte counted, it may have reached the provider.
+@Test(.timeLimit(.minutes(1))) func onlyMetricsThatShowNoByteSentMakeARequestUnsent() {
+  #expect(ReplyDelegate.sentNothing(metricsShowSent: false, bodyBytesSent: 0))
+  #expect(!ReplyDelegate.sentNothing(metricsShowSent: nil, bodyBytesSent: 0))
+  #expect(!ReplyDelegate.sentNothing(metricsShowSent: true, bodyBytesSent: 0))
+  #expect(!ReplyDelegate.sentNothing(metricsShowSent: false, bodyBytesSent: 1))
+  #expect(!ReplyDelegate.sentNothing(metricsShowSent: nil, bodyBytesSent: 1))
+}
+
 /// A loopback port that was bound and let go, so nothing listens on it.
 private func closedPort() throws -> UInt16 {
   let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)

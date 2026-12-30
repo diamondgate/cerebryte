@@ -41,10 +41,11 @@ public final class UpstreamClient: Sendable {
     held = Mutex(Held(current: try credentials.read()))
   }
 
-  /// Sends `request` once and streams its reply into `log` until it ends, reading the usage a 2xx reply reports as
-  /// it arrives (``ProviderUsage``). A 401 is never given to the log: the request ends `credential_refused`, with no
-  /// status and nothing of the provider's answer. The log is marked dispatched just before the transport is given
-  /// the request, and a request the transport sent no byte of ends unsent.
+  /// Sends `request` once and streams its reply into `log` until it ends, reading the usage the reply reports as it
+  /// arrives (``ProviderUsage``), which a reply of an error status is never charged by (``Settlement``). A 401 is
+  /// never given to the log: the request ends `credential_refused`, with no status and nothing of the provider's
+  /// answer. The log is marked dispatched just before the transport is given the request, and a request the
+  /// transport sent no byte of ends unsent.
   public func send(_ request: ProviderRequest, into log: ModelReplyLog) async {
     let (credential, closed) = held.withLock { ($0.isRefused($0.current) ? nil : $0.current, $0.closed) }
     guard !closed else {
@@ -73,14 +74,14 @@ public final class UpstreamClient: Sendable {
       return
     }
     log.record(UpstreamHead(status: reply.status, headers: reply.headers))
-    var usage = (200..<300).contains(reply.status) ? ProviderUsage() : nil
+    var usage = ProviderUsage()
     do {
       for try await chunk in reply.body {
         guard log.append(chunk) else {
           reply.cancel()
           return
         }
-        usage?.scan(chunk)
+        usage.scan(chunk)
       }
     } catch {
       reply.cancel()
@@ -92,7 +93,7 @@ public final class UpstreamClient: Sendable {
       reply.cancel()
       log.end(.canceled)
     } else {
-      log.complete(charging: usage?.charge(on: request.route))
+      log.complete(charging: usage.charge(on: request.route))
     }
   }
 

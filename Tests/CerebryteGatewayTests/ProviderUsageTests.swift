@@ -70,6 +70,10 @@ private func charge(_ text: String, chunkedBy size: Int? = nil) -> UsageCharge {
     #expect(
       charge(stream(start: messageStart(input: 1), usage: #"{"output_tokens":0}"#))
         == .priced(amount: 3, usage: ReportedUsage(model: "model-large", tokens: TokenCounts(input: 1))))
+    let tenthsOfAMillionth = #"{"output_tokens":0,"cache_read_input_tokens":1}"#
+    #expect(
+      charge(stream(start: messageStart(input: 0), usage: tenthsOfAMillionth))
+        == .priced(amount: 1, usage: ReportedUsage(model: "model-large", tokens: TokenCounts(cacheRead: 1))))
     #expect(
       charge(stream(start: messageStart(input: 0), usage: #"{"output_tokens":0}"#))
         == .priced(amount: 0, usage: ReportedUsage(model: "model-large", tokens: TokenCounts())))
@@ -151,6 +155,19 @@ private func charge(_ text: String, chunkedBy size: Int? = nil) -> UsageCharge {
       #expect(charge(text, chunkedBy: 7) == .unknown, "\(index)")
     }
     #expect(charge(stream(usage: #"{"output_tokens":9007199254740991}"#)) != .unknown)
+  }
+
+  /// An event's `data` lines are joined with line feeds, as server-sent events join them: split where JSON takes
+  /// whitespace, it reads the same, and split inside a number, the line feed between makes it no longer JSON.
+  @Test(.timeLimit(.minutes(1))) func anEventsDataLinesAreJoinedWithLineFeeds() {
+    let split =
+      messageStart()
+      + "event: message_delta\ndata: {\"type\":\"message_delta\",\ndata: \"usage\":{\"output_tokens\":500}}\n\n"
+    #expect(charge(split) == charge(stream()))
+    let inNumber =
+      messageStart()
+      + "event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":5\ndata: 00}}\n\n"
+    #expect(charge(inNumber) == .unknown)
   }
 
   /// Events other than those read, and fields other than `event` and `data`, are passed over.

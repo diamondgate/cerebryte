@@ -198,6 +198,12 @@ final class ReplyDelegate: NSObject, URLSessionDataDelegate, Sendable {
     }
   }
 
+  /// Whether a task sent no byte of its request: only when its metrics came and show none sent, and it counts no body
+  /// byte sent. With no metrics, it may have sent some.
+  static func sentNothing(metricsShowSent: Bool?, bodyBytesSent: Int64) -> Bool {
+    metricsShowSent == false && bodyBytesSent == 0
+  }
+
   func urlSession(
     _ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics
   ) {
@@ -208,7 +214,7 @@ final class ReplyDelegate: NSObject, URLSessionDataDelegate, Sendable {
   }
 
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-    let unsent = sent.withLock { $0 } == false && task.countOfBytesSent == 0
+    let unsent = Self.sentNothing(metricsShowSent: sent.withLock { $0 }, bodyBytesSent: task.countOfBytesSent)
     answer(.failure(unsent ? UpstreamTransportError.notSent : error ?? UpstreamTransportError.notHTTP))
     if let error { chunks.finish(throwing: error) } else { chunks.finish() }
   }
