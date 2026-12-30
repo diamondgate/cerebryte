@@ -346,13 +346,19 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
   let sources = repositoryFile("Sources")
   let files = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
   let member = try Regex(#"\bRecordedPresence\s*[.({<\[]|extension\s+RecordedPresence\b"#)
-  var (callers, members): ([String], [String]) = ([], [])
+  let cast = try Regex(#"\bunsafe[A-Za-z]*Cast\b"#)
+  var (callers, members, casts): ([String], [String], [String]) = ([], [], [])
   for case let file as URL in files where file.pathExtension == "swift" {
     let name = file.lastPathComponent
     let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n").filter {
       !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//")
     }
     callers += lines.filter { $0.contains("rehydrating") }.map { _ in name }
+    if file.path.contains("/Sources/CerebryteGateway/") {
+      casts += lines.filter { $0.contains(cast) }.map {
+        "\(name): \($0.trimmingCharacters(in: .whitespaces))"
+      }
+    }
     if name != "GrantEvaluator.swift" {
       members += lines.filter { $0.contains(member) }.map {
         "\(name): \($0.trimmingCharacters(in: .whitespaces))"
@@ -369,6 +375,11 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
     + "and this test and the line above must be changed with it."
   #expect(callers.sorted() == ["GrantEvaluator.swift", "ModelRequestRows.swift"], Comment(rawValue: why))
   #expect(members == [allowed], Comment(rawValue: why))
+  // A cast that skips the type's checks, to a generic type, an optional or a typealias, would pass the scan above.
+  #expect(
+    casts.isEmpty,
+    "The gateway makes no unsafe cast, so none can make a recorded presence; exempt an exact line if one is needed."
+  )
 }
 
 private func tables(in database: Database) throws -> [String] {
