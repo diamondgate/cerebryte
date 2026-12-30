@@ -393,9 +393,9 @@ private func holding(_ gate: Gate = Gate()) -> FakeTransport { FakeTransport([],
     ])
 }
 
-/// Two requests for each identity and eight in all by default; past either, a start is 503 `over_capacity` with a
-/// wait, counted with no identity, and records nothing, so the same start is taken once there is room. A log counts
-/// until it is let go: once it ended, for the retention after.
+/// Two requests for each identity and eight in all by default; past either, a start is 409 `over_capacity`, counted
+/// with no identity, and records nothing, so the same start is taken once there is room. A log counts until it is let
+/// go: once it ended, for the retention after.
 @Test(.timeLimit(.minutes(1))) func overCapacityIsRefusedAndRecordsNothing() async throws {
   #expect(GatewaySettings().modelStreamsPerIdentity == 2)
   #expect(GatewaySettings().modelStreamsTotal == 8)
@@ -413,8 +413,7 @@ private func holding(_ gate: Gate = Gate()) -> FakeTransport { FakeTransport([],
   #expect(gateway.start(try scene.start(by: Fleet.phone), by: Fleet.phone) == .failure(.overCapacity))
   #expect(try gateway.recorded == [3, 3])
   #expect(gateway.metrics.series(MetricCatalog.modelRefusalsTotal) == [["reason": "over_capacity"]: 2])
-  #expect(GatewayProblem.overCapacity.status == 503)
-  #expect(GatewayProblem.overCapacity.retryAfterSeconds == GatewayProblem.retryAfter)
+  #expect(GatewayProblem.overCapacity.status == 409)
 
   _ = try gateway.requests.cancel(ModelRequests.text(of: first), by: Fleet.laptop).get()
   #expect(try await gateway.readToEnd(first).end == .canceled)

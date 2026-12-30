@@ -42,7 +42,8 @@ private let answers: [(GatewayProblem, APIProblem)] =
   refusals.map { (.session($0), APIProblem($0)) }
   + [
     (.sessionUnavailable, .sessionUnavailable), (.rosterStale, .queue(.object(.rosterStale))),
-    (.notFound, .queue(.notFound)), (.bodyTooLarge, .bodyTooLarge), (.responseTooLarge, .responseTooLarge),
+    (.notFound, .queue(.notFound)), (.overCapacity, .queue(.overCapacity)), (.bodyTooLarge, .bodyTooLarge),
+    (.responseTooLarge, .responseTooLarge),
     (.internalError, .unrepresentable),
     (.invalidBody(detail: "unknown_member metadata"), .queue(.invalidBody("unknown_member metadata"))),
     (.invalidQuery(detail: "offset past the reply"), .queue(.invalidQuery("offset past the reply"))),
@@ -81,8 +82,8 @@ private func sameAnswer(_ one: SessionResponse, _ other: SessionResponse) -> Boo
 }
 
 /// A start's own refusals have the statuses docs/spec/gateway.md, "Reasons", gives them, and `max_cost_exceeded`
-/// names its reservation; a start over capacity is the gateway's 503, with a wait, where the coordinator's
-/// `over_capacity` is a node's 409.
+/// names its reservation; a start over capacity is 409 `over_capacity`, as the coordinator answers a node's, and
+/// names no wait: the client backs off on its own.
 @Test(.timeLimit(.minutes(1))) func aStartsOwnRefusalsAreAnsweredAsTheSpecGivesThem() throws {
   let own: [(ModelRequestRejection, Int)] = [
     (.body(.malformedBody), 400), (.body(.unknownField), 400), (.invalidBody, 400),
@@ -96,8 +97,7 @@ private func sameAnswer(_ one: SessionResponse, _ other: SessionResponse) -> Boo
   let over = GatewayProblem.modelRequest(.maxCostExceeded(reservation: 12))
   let body = try JSONSerialization.jsonObject(with: over.sessionResponse.body) as? NSDictionary
   #expect(body == ["reason": "max_cost_exceeded", "reservation": 12])
-  #expect(GatewayProblem.overCapacity.status == 503)
-  #expect(GatewayProblem.overCapacity.reason == APIProblem.queue(.overCapacity).reason)
-  #expect(APIProblem.queue(.overCapacity).status == 409)
-  #expect(GatewayProblem.overCapacity.retryAfterSeconds == GatewayProblem.retryAfter)
+  #expect(GatewayProblem.overCapacity.status == 409)
+  #expect(GatewayProblem.overCapacity.reason == "over_capacity")
+  #expect(GatewayProblem.overCapacity.retryAfterSeconds == nil)
 }

@@ -99,7 +99,7 @@ paths:
         the evaluator's reason); an exact repeat of a request it committed,
         answered 202 with the first copy's id and never started again;
         capacity, two requests for each identity and eight in all by
-        default (503 `over_capacity`); the provider request on its route
+        default (409 `over_capacity`); the provider request on its route
         (400 `invalid_body`, its `detail` the rule, `unknown_route` for a
         route the gateway does not serve); and the reservation against
         `max_cost` (409 `max_cost_exceeded`, with `reservation`), made as

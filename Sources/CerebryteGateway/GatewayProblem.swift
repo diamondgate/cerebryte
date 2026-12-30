@@ -6,9 +6,8 @@ import Foundation
 
 /// Why the gateway refused a hello, a frame or a request (docs/spec/gateway.md, "Refusals"). Every reason is one the
 /// control API already answers, with the status and wait the coordinator gives it, and a test holds the two mappings
-/// equal: a client reads a refusal from either the same way. Two kinds are the gateway's own: a start's model request
-/// refused for its own reasons, with the statuses docs/spec/gateway.md, "Reasons", gives them, and a start over
-/// capacity, a 503 the client waits out, where the coordinator's `over_capacity` is a node's 409.
+/// equal: a client reads a refusal from either the same way. Only a start's model request refused for its own reasons
+/// is the gateway's own, with the statuses docs/spec/gateway.md, "Reasons", gives them.
 enum GatewayProblem: Error, Equatable {
   /// The session table refused the hello or the frame.
   case session(SessionRefusal)
@@ -75,10 +74,11 @@ enum GatewayProblem: Error, Equatable {
     case .session(.unknown): 401
     case .session(.relayNotAllowed), .denied: 403
     case .notFound: 404
+    case .overCapacity: 409
     case .bodyTooLarge: 413
     case .session(.rateLimited): 429
     case .session(.rosterUnavailable), .session(.capacity), .session(.verificationBusy), .sessionUnavailable,
-      .clockRefused, .rosterStale, .overCapacity:
+      .clockRefused, .rosterStale:
       503
     case .responseTooLarge, .internalError: 500
     }

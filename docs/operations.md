@@ -610,8 +610,8 @@ A start refused for its standing judges the roster it stored, and reads no newer
 | `clock_backwards_limit_seconds`, `clock_step_settle_seconds`, `clock_drift_drain_ppm`, `clock_read_spread_milliseconds` | as the coordinator's | as the coordinator's | the clock guard ([time.md](spec/time.md#settings)) |
 | `roster_refresh_seconds` | 300 | 30 to 3,600 | how often the gateway reads the directory in its session with the coordinator |
 | `model_reply_max_bytes` | 33,554,432 (32 MiB) | 1,048,576 (1 MiB) to 134,217,728 (128 MiB) | the most of a provider's reply the gateway holds in memory for one model request; past it the gateway cuts the reply, which ends `reply_too_large` ([gateway.md](spec/gateway.md#the-reply)) |
-| `model_streams_per_identity` | 2 | 1 to 16 | the model requests of one identity whose reply the gateway holds at once; past it a start is 503 `over_capacity` ([gateway.md](spec/gateway.md#capacity)) |
-| `model_streams_total` | 8 | 1 to 64 | the model requests whose reply the gateway holds at once, of every identity; past it a start is 503 `over_capacity` |
+| `model_streams_per_identity` | 2 | 1 to 16 | the model requests of one identity whose reply the gateway holds at once; past it a start is 409 `over_capacity` ([gateway.md](spec/gateway.md#capacity)) |
+| `model_streams_total` | 8 | 1 to 64 | the model requests whose reply the gateway holds at once, of every identity; past it a start is 409 `over_capacity` |
 | `model_reply_retention_seconds` | 120 | 120 to 3,600 | how long a reply is held once it ended, whether or not a read gave its end ([gateway.md](spec/gateway.md#lifetimes)) |
 | `model_reply_abandon_seconds` | 30 | 30 to 600 | how long a reply no read began for, before its end was read, is held; then the request ends `abandoned` |
 | `model_request_retention_seconds` | 86,400 | 360 to 34,560,000 (400 days) | how long the row of an ended model request is kept in `gateway.sqlite`; never less than the longest a copy of its object could still be a repeat ([gateway.md](spec/gateway.md#rows)) |
