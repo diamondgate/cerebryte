@@ -327,7 +327,16 @@ private final class Terminal: Sendable {
   init() throws {
     var controller: Int32 = -1
     var device: Int32 = -1
-    guard openpty(&controller, &device, nil, nil, nil) == 0 else { throw POSIXError(.ENXIO) }
+    // openpty can fail for a moment while many tests open terminals at once (ENXIO), so it is tried again a while.
+    var attempts = 0
+    while openpty(&controller, &device, nil, nil, nil) != 0 {
+      let code = errno
+      attempts += 1
+      guard code == ENXIO || code == EAGAIN, attempts < 100 else {
+        throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+      }
+      usleep(20_000)
+    }
     (self.controller, self.device) = (controller, device)
   }
 
@@ -532,172 +541,176 @@ private func killingSignal(_ status: Int32?) -> Int32? {
   return status & 0x7F
 }
 
-/// On a terminal, `credential set` prompts, reads the line with echo off, seals it, and gives the terminal back as
-/// it was: the value typed is never shown.
-@Test(.timeLimit(.minutes(1))) func aCredentialTypedAtATerminalIsNotShown() throws {
-  let command = try SetOnATerminal()
-  let prompt = command.prompt()
-  #expect(prompt.contains("Credential: "))
-  #expect(!command.terminal.echoes)
-  command.terminal.type("test-credential-not-real\n")
-  #expect(exitCode(command.exit()) == 0)
-  let after = command.terminal.shown(within: 0.3)
-  #expect(!(prompt + after).contains("test-credential"), "\(prompt + after)")
-  #expect(command.terminal.modes == command.modesBefore)
-  #expect(command.sealed == "test-credential-not-real")
-}
-
-/// The terminal is set and given back at once, without waiting for what it shows to be read: a terminal stopped
-/// by its stop key, or one nobody reads, does not hold the command, with echo off, until it is.
-@Test(.timeLimit(.minutes(1))) func theTerminalIsGivenBackWithoutWaitingForItToBeRead() throws {
-  let command = try SetOnATerminal()
-  // The prompt is left unread on the terminal while the line is typed and read, once echo is off and what was
-  // typed before is let go.
-  let quiet = Date().addingTimeInterval(10)
-  while command.terminal.echoes, Date() < quiet { usleep(5_000) }
-  usleep(100_000)
-  command.terminal.type("test-credential-not-real\n")
-  #expect(exitCode(command.exit()) == 0, "the read waited for the terminal")
-  #expect(command.terminal.modes == command.modesBefore)
-  #expect(command.sealed == "test-credential-not-real")
-}
-
-/// The interrupt, quit, suspend and end-of-file keys end the read with nothing at once, mid-line, and the terminal
-/// is given back as it was.
-@Test(.timeLimit(.minutes(1)), arguments: [UInt8(0x03), 0x1C, 0x1A, 0x04])
-func aStoppingKeyEndsTheReadWithNothing(key: UInt8) throws {
-  let command = try SetOnATerminal()
-  _ = command.prompt()
-  command.terminal.type(Array("test-cred".utf8) + [key])
-  #expect(exitCode(command.exit()).map { $0 != 0 } == true)
-  #expect(command.terminal.modes == command.modesBefore)
-  #expect(!command.terminal.shown(within: 0.3).contains("test-cred"))
-  #expect(command.sealed == nil)
-}
-
-/// The erase key takes back a character, every byte of it, and the kill key the whole line, as the terminal's own
-/// line handling would; a carriage return ends the line.
-@Test(.timeLimit(.minutes(1))) func theEraseAndKillKeysEditTheLine() throws {
-  let command = try SetOnATerminal()
-  _ = command.prompt()
-  command.terminal.type(Array("wrong".utf8) + [0x15] + Array("test-credential-é".utf8) + [0x7F])
-  command.terminal.type(Array("not-reax".utf8) + [0x7F, 0x08] + Array("al\r".utf8))
-  #expect(exitCode(command.exit()) == 0)
-  #expect(command.sealed == "test-credential-not-real")
-}
-
-/// A line that went past the most a credential may be is refused, even once erases bring it back within it, as
-/// what went past was never kept; the kill key starts the line again.
-@Test(.timeLimit(.minutes(1))) func aLineThatWentPastTheMostIsRefused() throws {
-  let past = try SetOnATerminal()
-  _ = past.prompt()
-  past.terminal.type(String(repeating: "a", count: 4_000) + String(repeating: "b", count: 200))
-  past.terminal.type(Array(repeating: 0x7F, count: 200) + [0x0A])
-  #expect(exitCode(past.exit()).map { $0 != 0 } == true)
-  #expect(past.sealed == nil)
-
-  let again = try SetOnATerminal()
-  _ = again.prompt()
-  again.terminal.type(String(repeating: "a", count: 4_200))
-  again.terminal.type([0x15] + Array("test-credential-not-real\n".utf8))
-  #expect(exitCode(again.exit()) == 0)
-  #expect(again.sealed == "test-credential-not-real")
-}
-
-/// A read that ends without a line, as when the terminal hangs up, seals nothing of what was typed.
-@Test(.timeLimit(.minutes(1))) func aLineCutShortIsNeverSealed() throws {
-  let command = try SetOnATerminal()
-  _ = command.prompt()
-  command.terminal.type("test-cred")
-  usleep(200_000)
-  command.terminal.hangUp()
-  #expect(command.exit() != nil)
-  #expect(command.sealed == nil)
-}
-
-/// A signal from outside that ends the command mid-line ends it as it would have, by that signal, with nothing
-/// sealed and the terminal given back as it was.
-@Test(
-  .timeLimit(.minutes(1)),
-  arguments: [
-    SIGTERM, SIGHUP, SIGQUIT, SIGINT, SIGUSR1, SIGUSR2, SIGALRM, SIGVTALRM, SIGPROF, SIGXCPU, SIGXFSZ,
-  ])
-func aSignalThatEndsTheCommandGivesTheTerminalBack(signal: Int32) throws {
-  let command = try SetOnATerminal()
-  _ = command.prompt()
-  command.terminal.type("test-cred")
-  usleep(200_000)
-  #expect(!command.terminal.echoes)
-  kill(command.process, signal)
-  #expect(killingSignal(command.exit()) == signal)
-  #expect(command.terminal.modes == command.modesBefore)
-  #expect(command.sealed == nil)
-}
-
-/// A prompt written where no one reads, a pipe whose reader is gone, ends the command by `SIGPIPE`, with the
-/// terminal given back as it was.
-@Test(.timeLimit(.minutes(1))) func aPromptNoOneReadsGivesTheTerminalBack() throws {
-  var ends: [Int32] = [-1, -1]
-  try #require(pipe(&ends) == 0)
-  close(ends[0])
-  let command = try SetOnATerminal(errors: ends[1])
-  close(ends[1])
-  #expect(killingSignal(command.exit()) == SIGPIPE)
-  #expect(command.terminal.modes == command.modesBefore)
-  #expect(command.sealed == nil)
-}
-
-/// A command stopped mid-line gives the terminal back while it is stopped, each time it is. Once continued it makes
-/// the terminal quiet again and prompts again, and the line goes on where it was: nothing typed is ever shown, and
-/// the line is sealed whole once it ends.
-@Test(.timeLimit(.minutes(1))) func aCommandStoppedMidLineGoesOnOnceContinued() throws {
-  let command = try SetOnATerminal()
-  _ = command.prompt()
-  var shown = ""
-  for part in ["test-cred", "-not"] {
-    command.terminal.type(part)
-    usleep(200_000)
-    kill(command.process, SIGTSTP)
-    #expect(command.stops())
-    #expect(command.terminal.modes == command.modesBefore)
-    kill(command.process, SIGCONT)
-    let again = command.prompt()
-    #expect(again.contains("Credential: "))
+/// The tests that drive `credential set` on a terminal of their own, one at a time: run together, they ask for
+/// so many terminals at once that opening one can fail.
+@Suite(.serialized) struct OnATerminal {
+  /// On a terminal, `credential set` prompts, reads the line with echo off, seals it, and gives the terminal back as
+  /// it was: the value typed is never shown.
+  @Test(.timeLimit(.minutes(1))) func aCredentialTypedAtATerminalIsNotShown() throws {
+    let command = try SetOnATerminal()
+    let prompt = command.prompt()
+    #expect(prompt.contains("Credential: "))
     #expect(!command.terminal.echoes)
-    shown += again
+    command.terminal.type("test-credential-not-real\n")
+    #expect(exitCode(command.exit()) == 0)
+    let after = command.terminal.shown(within: 0.3)
+    #expect(!(prompt + after).contains("test-credential"), "\(prompt + after)")
+    #expect(command.terminal.modes == command.modesBefore)
+    #expect(command.sealed == "test-credential-not-real")
   }
-  command.terminal.type("-real\n")
-  #expect(exitCode(command.exit()) == 0)
-  shown += command.terminal.shown(within: 0.3)
-  #expect(!shown.contains("-not") && !shown.contains("-real"), "\(shown)")
-  #expect(command.terminal.modes == command.modesBefore)
-  #expect(command.sealed == "test-cred-not-real")
-}
 
-/// A signal the command was started ignoring stays ignored, and the line goes on.
-@Test(.timeLimit(.minutes(1)), arguments: [SIGHUP, SIGUSR1, SIGALRM])
-func aSignalIgnoredAtTheStartStaysIgnored(signal: Int32) throws {
-  let command = try SetOnATerminal(ignoring: [signal])
-  _ = command.prompt()
-  command.terminal.type("test-cred")
-  usleep(200_000)
-  kill(command.process, signal)
-  usleep(200_000)
-  #expect(!command.terminal.echoes)
-  command.terminal.type("-not-real\n")
-  #expect(exitCode(command.exit()) == 0)
-  #expect(command.sealed == "test-cred-not-real")
-}
+  /// The terminal is set and given back at once, without waiting for what it shows to be read: a terminal stopped
+  /// by its stop key, or one nobody reads, does not hold the command, with echo off, until it is.
+  @Test(.timeLimit(.minutes(1))) func theTerminalIsGivenBackWithoutWaitingForItToBeRead() throws {
+    let command = try SetOnATerminal()
+    // The prompt is left unread on the terminal while the line is typed and read, once echo is off and what was
+    // typed before is let go.
+    let quiet = Date().addingTimeInterval(10)
+    while command.terminal.echoes, Date() < quiet { usleep(5_000) }
+    usleep(100_000)
+    command.terminal.type("test-credential-not-real\n")
+    #expect(exitCode(command.exit()) == 0, "the read waited for the terminal")
+    #expect(command.terminal.modes == command.modesBefore)
+    #expect(command.sealed == "test-credential-not-real")
+  }
 
-/// What is typed after the line is let go as the terminal is given back, so none of it reaches what reads the
-/// terminal next, as a shell would, to run it.
-@Test(.timeLimit(.minutes(1))) func whatFollowsTheLineIsLetGo() throws {
-  let command = try SetOnATerminal()
-  _ = command.prompt()
-  command.terminal.type("test-credential-not-real\nrm -rf important\n")
-  #expect(exitCode(command.exit()) == 0)
-  #expect(command.sealed == "test-credential-not-real")
-  #expect(command.terminal.unread == 0)
+  /// The interrupt, quit, suspend and end-of-file keys end the read with nothing at once, mid-line, and the terminal
+  /// is given back as it was.
+  @Test(.timeLimit(.minutes(1)), arguments: [UInt8(0x03), 0x1C, 0x1A, 0x04])
+  func aStoppingKeyEndsTheReadWithNothing(key: UInt8) throws {
+    let command = try SetOnATerminal()
+    _ = command.prompt()
+    command.terminal.type(Array("test-cred".utf8) + [key])
+    #expect(exitCode(command.exit()).map { $0 != 0 } == true)
+    #expect(command.terminal.modes == command.modesBefore)
+    #expect(!command.terminal.shown(within: 0.3).contains("test-cred"))
+    #expect(command.sealed == nil)
+  }
+
+  /// The erase key takes back a character, every byte of it, and the kill key the whole line, as the terminal's own
+  /// line handling would; a carriage return ends the line.
+  @Test(.timeLimit(.minutes(1))) func theEraseAndKillKeysEditTheLine() throws {
+    let command = try SetOnATerminal()
+    _ = command.prompt()
+    command.terminal.type(Array("wrong".utf8) + [0x15] + Array("test-credential-é".utf8) + [0x7F])
+    command.terminal.type(Array("not-reax".utf8) + [0x7F, 0x08] + Array("al\r".utf8))
+    #expect(exitCode(command.exit()) == 0)
+    #expect(command.sealed == "test-credential-not-real")
+  }
+
+  /// A line that went past the most a credential may be is refused, even once erases bring it back within it, as
+  /// what went past was never kept; the kill key starts the line again.
+  @Test(.timeLimit(.minutes(1))) func aLineThatWentPastTheMostIsRefused() throws {
+    let past = try SetOnATerminal()
+    _ = past.prompt()
+    past.terminal.type(String(repeating: "a", count: 4_000) + String(repeating: "b", count: 200))
+    past.terminal.type(Array(repeating: 0x7F, count: 200) + [0x0A])
+    #expect(exitCode(past.exit()).map { $0 != 0 } == true)
+    #expect(past.sealed == nil)
+
+    let again = try SetOnATerminal()
+    _ = again.prompt()
+    again.terminal.type(String(repeating: "a", count: 4_200))
+    again.terminal.type([0x15] + Array("test-credential-not-real\n".utf8))
+    #expect(exitCode(again.exit()) == 0)
+    #expect(again.sealed == "test-credential-not-real")
+  }
+
+  /// A read that ends without a line, as when the terminal hangs up, seals nothing of what was typed.
+  @Test(.timeLimit(.minutes(1))) func aLineCutShortIsNeverSealed() throws {
+    let command = try SetOnATerminal()
+    _ = command.prompt()
+    command.terminal.type("test-cred")
+    usleep(200_000)
+    command.terminal.hangUp()
+    #expect(command.exit() != nil)
+    #expect(command.sealed == nil)
+  }
+
+  /// A signal from outside that ends the command mid-line ends it as it would have, by that signal, with nothing
+  /// sealed and the terminal given back as it was.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      SIGTERM, SIGHUP, SIGQUIT, SIGINT, SIGUSR1, SIGUSR2, SIGALRM, SIGVTALRM, SIGPROF, SIGXCPU, SIGXFSZ,
+    ])
+  func aSignalThatEndsTheCommandGivesTheTerminalBack(signal: Int32) throws {
+    let command = try SetOnATerminal()
+    _ = command.prompt()
+    command.terminal.type("test-cred")
+    usleep(200_000)
+    #expect(!command.terminal.echoes)
+    kill(command.process, signal)
+    #expect(killingSignal(command.exit()) == signal)
+    #expect(command.terminal.modes == command.modesBefore)
+    #expect(command.sealed == nil)
+  }
+
+  /// A prompt written where no one reads, a pipe whose reader is gone, ends the command by `SIGPIPE`, with the
+  /// terminal given back as it was.
+  @Test(.timeLimit(.minutes(1))) func aPromptNoOneReadsGivesTheTerminalBack() throws {
+    var ends: [Int32] = [-1, -1]
+    try #require(pipe(&ends) == 0)
+    close(ends[0])
+    let command = try SetOnATerminal(errors: ends[1])
+    close(ends[1])
+    #expect(killingSignal(command.exit()) == SIGPIPE)
+    #expect(command.terminal.modes == command.modesBefore)
+    #expect(command.sealed == nil)
+  }
+
+  /// A command stopped mid-line gives the terminal back while it is stopped, each time it is. Once continued it makes
+  /// the terminal quiet again and prompts again, and the line goes on where it was: nothing typed is ever shown, and
+  /// the line is sealed whole once it ends.
+  @Test(.timeLimit(.minutes(1))) func aCommandStoppedMidLineGoesOnOnceContinued() throws {
+    let command = try SetOnATerminal()
+    _ = command.prompt()
+    var shown = ""
+    for part in ["test-cred", "-not"] {
+      command.terminal.type(part)
+      usleep(200_000)
+      kill(command.process, SIGTSTP)
+      #expect(command.stops())
+      #expect(command.terminal.modes == command.modesBefore)
+      kill(command.process, SIGCONT)
+      let again = command.prompt()
+      #expect(again.contains("Credential: "))
+      #expect(!command.terminal.echoes)
+      shown += again
+    }
+    command.terminal.type("-real\n")
+    #expect(exitCode(command.exit()) == 0)
+    shown += command.terminal.shown(within: 0.3)
+    #expect(!shown.contains("-not") && !shown.contains("-real"), "\(shown)")
+    #expect(command.terminal.modes == command.modesBefore)
+    #expect(command.sealed == "test-cred-not-real")
+  }
+
+  /// A signal the command was started ignoring stays ignored, and the line goes on.
+  @Test(.timeLimit(.minutes(1)), arguments: [SIGHUP, SIGUSR1, SIGALRM])
+  func aSignalIgnoredAtTheStartStaysIgnored(signal: Int32) throws {
+    let command = try SetOnATerminal(ignoring: [signal])
+    _ = command.prompt()
+    command.terminal.type("test-cred")
+    usleep(200_000)
+    kill(command.process, signal)
+    usleep(200_000)
+    #expect(!command.terminal.echoes)
+    command.terminal.type("-not-real\n")
+    #expect(exitCode(command.exit()) == 0)
+    #expect(command.sealed == "test-cred-not-real")
+  }
+
+  /// What is typed after the line is let go as the terminal is given back, so none of it reaches what reads the
+  /// terminal next, as a shell would, to run it.
+  @Test(.timeLimit(.minutes(1))) func whatFollowsTheLineIsLetGo() throws {
+    let command = try SetOnATerminal()
+    _ = command.prompt()
+    command.terminal.type("test-credential-not-real\nrm -rf important\n")
+    #expect(exitCode(command.exit()) == 0)
+    #expect(command.sealed == "test-credential-not-real")
+    #expect(command.terminal.unread == 0)
+  }
 }
 
 /// Input that is no terminal is read as it comes, with no prompt; a line longer than a credential is refused.
