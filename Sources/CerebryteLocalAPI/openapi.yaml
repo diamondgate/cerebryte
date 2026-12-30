@@ -44,7 +44,9 @@ paths:
         exposition format, version 0.0.4 (docs/spec/metrics.md, "Formats").
         A coordinator serves the same text as the control API's
         `getMetricsText`; a worker serves its own registry, every series
-        labeled with its node id, whether or not the coordinator answers. The answer is
+        labeled with its node id, whether or not the coordinator answers; a
+        model gateway serves its own registry, unlabeled, as the coordinator's
+        is. The answer is
         cached: requests within the cache interval (1 s by default) get the
         same text. It takes no query and no body.
       security:
@@ -53,7 +55,7 @@ paths:
         permission: local-scrape
         scopes: []
         condition: none
-        verifiers: [coordinator, worker]
+        verifiers: [coordinator, worker, gateway]
         transport: node-local
         audit: log
         enforced: full

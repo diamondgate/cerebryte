@@ -49,10 +49,12 @@ enum ModelRequestRows {
           let verified = try verifier.commit(checked, reservation: reservation) { key, retainUntil, at in
             try SQLiteReplayStore.insert(key, retainUntil: retainUntil, at: at, in: connection)
           }
-          if let budget = try ModelUsageRows.overBudget(
+          let over = try ModelUsageRows.overBudget(
             budgets, reservation: reservation, signer: signer, period: period, on: connection)
-          {
-            throw GatewayProblem.quotaExceeded(budget: budget, resetsAt: budget.resets(period))
+          if let budget = over.first {
+            throw GatewayProblem.quotaExceeded(
+              budget: budget, resetsAt: budget.resets(period),
+              fleetResetsAt: over.contains(.fleetMonth) ? Budget.fleetMonth.resets(period) : nil)
           }
           try connection.run(
             """
@@ -96,10 +98,10 @@ enum ModelRequestRows {
     }
   }
 
-  /// An end recorded, with what the request's journal row was charged; nil for a request committed before the
+  /// An end recorded, with how the request's journal row was settled; nil for a request committed before the
   /// journal, which is in none.
   struct RecordedEnd: Equatable, Sendable {
-    let charged: Int64?
+    let settled: ModelUsageRows.Settled?
   }
 
   /// Records `end` for `signer`'s request `uniqueID` at `now`, with its reply's total byte count `length`, and
@@ -119,23 +121,30 @@ enum ModelRequestRows {
           .integer(Int64(length)), .text(running))
         guard connection.changes == 1 else { return nil }
         return RecordedEnd(
-          charged: try ModelUsageRows.settle(
+          settled: try ModelUsageRows.settle(
             signer: signer, uniqueID: uniqueID, by: settlement, at: now, on: connection))
       }
     }
   }
 
+  /// What ``endRunning(as:at:in:)`` ended: how many requests, and the journal rows it settled.
+  struct EndedRunning: Equatable, Sendable {
+    let requests: Int
+    let settled: ModelUsageRows.SettledReserved
+  }
+
   /// Ends every request still running as `end` at `now`, as a start finds those its last run left, their length
-  /// unknown, so null, and settles their journal rows at their reservation, in one transaction: how many.
-  static func endRunning(as end: ModelRequestEnd, at now: Int64, in database: Database) throws -> Int {
+  /// unknown, so null, and settles their journal rows at their reservation, in one transaction: what it ended.
+  static func endRunning(as end: ModelRequestEnd, at now: Int64, in database: Database) throws -> EndedRunning
+  {
     try database.withConnection { connection in
       try connection.transaction {
         try connection.run(
           "UPDATE model_requests SET state = ?1, ended_at = ?2 WHERE state = ?3", .text(end.rawValue),
           .integer(now), .text(running))
         let ended = connection.changes
-        try ModelUsageRows.settleReserved(at: now, on: connection)
-        return ended
+        return EndedRunning(
+          requests: ended, settled: try ModelUsageRows.settleReserved(at: now, on: connection))
       }
     }
   }

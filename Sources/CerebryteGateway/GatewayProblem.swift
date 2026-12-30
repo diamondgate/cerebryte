@@ -31,13 +31,18 @@ enum GatewayProblem: Error, Equatable {
   case overCapacity
   /// A start past `model_starts_per_minute` for its peer, which may start one more in this many seconds.
   case startsRateLimited(retryAfterSeconds: Int64)
+  /// A usage read past `model_usage_reads_per_minute` for its peer, which may read once more in this many seconds.
+  case usageReadsRateLimited(retryAfterSeconds: Int64)
   /// A start whose reservation does not fit `budget`, which starts again at the Unix second `resetsAt`
-  /// (docs/spec/gateway.md, "Budgets").
-  case quotaExceeded(budget: Budget, resetsAt: Int64)
+  /// (docs/spec/gateway.md, "Budgets"); and when it does not fit the gateway's own month either, named or not, when
+  /// that resets, which the answer does not carry.
+  case quotaExceeded(budget: Budget, resetsAt: Int64, fleetResetsAt: Int64?)
   /// A query that breaks a rule of its operation, which `detail` names.
   case invalidQuery(detail: String)
   /// A request for no operation of the gateway's API, or for a model request that is not the peer's.
   case notFound
+  /// The gateway's database could not be read.
+  case storeUnavailable
   /// A response too large for a frame.
   case responseTooLarge
   /// A handler answered nothing the API defines: a build defect.
@@ -53,7 +58,7 @@ enum GatewayProblem: Error, Equatable {
     case .session(.handshake(let rejection)): rejection.reason
     case .session(.unknown): "session_unknown"
     case .session(.frame(let rejection)): rejection.answered
-    case .session(.rateLimited), .startsRateLimited: "rate_limited"
+    case .session(.rateLimited), .startsRateLimited, .usageReadsRateLimited: "rate_limited"
     case .session(.verificationBusy): "verification_busy"
     case .session(.relayNotAllowed): "relay_not_allowed"
     case .session(.responderUnavailable): "responder_unavailable"
@@ -68,6 +73,7 @@ enum GatewayProblem: Error, Equatable {
     case .invalidQuery: "invalid_query"
     case .bodyTooLarge: "body_too_large"
     case .notFound: "not_found"
+    case .storeUnavailable: "store_unavailable"
     case .responseTooLarge: "response_too_large"
     case .internalError: "internal_error"
     }
@@ -83,9 +89,9 @@ enum GatewayProblem: Error, Equatable {
     case .notFound: 404
     case .overCapacity: 409
     case .bodyTooLarge: 413
-    case .session(.rateLimited), .startsRateLimited, .quotaExceeded: 429
+    case .session(.rateLimited), .startsRateLimited, .usageReadsRateLimited, .quotaExceeded: 429
     case .session(.rosterUnavailable), .session(.capacity), .session(.verificationBusy),
-      .session(.responderUnavailable), .sessionUnavailable, .clockRefused, .rosterStale:
+      .session(.responderUnavailable), .sessionUnavailable, .clockRefused, .rosterStale, .storeUnavailable:
       503
     case .responseTooLarge, .internalError: 500
     }
@@ -96,10 +102,18 @@ enum GatewayProblem: Error, Equatable {
   /// names when the budget resets instead.
   var retryAfterSeconds: Int64? {
     switch self {
-    case .session(.rateLimited(let seconds)), .startsRateLimited(let seconds): seconds
+    case .session(.rateLimited(let seconds)), .startsRateLimited(let seconds),
+      .usageReadsRateLimited(let seconds):
+      seconds
     case .session(.verificationBusy): 1
     default: status == 503 ? Self.retryAfter : nil
     }
+  }
+
+  /// The whole seconds of `wait`, rounded up, at least one: what a refusal over an identity's rate waits.
+  static func seconds(toWait wait: Duration) -> Int64 {
+    let (seconds, attoseconds) = wait.components
+    return max(1, seconds + (attoseconds > 0 ? 1 : 0))
   }
 
   /// A handshake message's own checks as a signed request's; its body and the transcript 400; who signed it 403.
@@ -158,7 +172,7 @@ enum GatewayProblem: Error, Equatable {
 
   /// The budget a start refused `quota_exceeded` does not fit, and when it resets; nil for every other refusal.
   var budget: (name: String, resetsAt: Int64)? {
-    guard case .quotaExceeded(let budget, let resetsAt) = self else { return nil }
+    guard case .quotaExceeded(let budget, let resetsAt, _) = self else { return nil }
     return (budget.rawValue, resetsAt)
   }
 

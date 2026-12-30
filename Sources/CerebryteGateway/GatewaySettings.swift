@@ -7,7 +7,8 @@ import Logging
 /// answers, how often it reads the directory, and the bounds of its model requests: the most of a provider's reply it
 /// holds, how many replies it holds at once, how many bytes of replies read to their end it keeps, how long it keeps
 /// them, how long it keeps their rows, and how long a request to the provider may take; and the bounds of what they
-/// spend: how many each identity may start a minute, the budgets, and how long the usage journal is kept.
+/// spend: how many each identity may start a minute, the budgets and when the gateway's raises an alert, and how long
+/// the usage journal is kept.
 public struct GatewaySettings: Equatable, Sendable {
   public var sessions = SessionSettings()
   public var rateLimits = RateLimitSettings()
@@ -102,6 +103,13 @@ public struct GatewaySettings: Equatable, Sendable {
   public static let modelStartsPerMinuteName = "model_starts_per_minute"
   public static let modelStartsPerMinuteRange: ClosedRange<Int64> = 1...600
 
+  /// Usage reads one identity may make a minute at most; past it a read is refused `rate_limited`
+  /// (docs/spec/gateway.md, "Reading the journal").
+  public var modelUsageReadsPerMinute: Int64 = 6
+
+  public static let modelUsageReadsPerMinuteName = "model_usage_reads_per_minute"
+  public static let modelUsageReadsPerMinuteRange: ClosedRange<Int64> = 1...120
+
   /// Months the usage journal keeps a request, the current month counted (docs/spec/gateway.md, "The usage journal").
   public var modelUsageRetentionMonths: Int64 = 13
 
@@ -128,6 +136,13 @@ public struct GatewaySettings: Equatable, Sendable {
 
   public static let modelBudgetFleetMonthlyName = "model_budget_fleet_monthly_usd"
   public static let modelBudgetFleetMonthlyRange: ClosedRange<Int64> = 1...10_000_000
+
+  /// The percent of `model_budget_fleet_monthly_usd` at which what the gateway's month counts raises
+  /// `model_fleet_budget_threshold`, once a month (docs/spec/gateway.md, "Budgets").
+  public var modelFleetBudgetAlertPercent: Int64 = 80
+
+  public static let modelFleetBudgetAlertPercentName = "model_fleet_budget_alert_percent"
+  public static let modelFleetBudgetAlertPercentRange: ClosedRange<Int64> = 1...100
 
   public init() {}
 
@@ -219,8 +234,16 @@ public struct GatewaySettings: Equatable, Sendable {
         standard.modelStartsPerMinute
       ),
       (
+        Self.modelUsageReadsPerMinuteName, modelUsageReadsPerMinute, Self.modelUsageReadsPerMinuteRange,
+        standard.modelUsageReadsPerMinute
+      ),
+      (
         Self.modelUsageRetentionName, modelUsageRetentionMonths, Self.modelUsageRetentionRange,
         standard.modelUsageRetentionMonths
+      ),
+      (
+        Self.modelFleetBudgetAlertPercentName, modelFleetBudgetAlertPercent,
+        Self.modelFleetBudgetAlertPercentRange, standard.modelFleetBudgetAlertPercent
       ),
     ]
   }
@@ -233,10 +256,11 @@ public struct GatewaySettings: Equatable, Sendable {
   }
 
   /// Warns of each setting not at its default, so a change to one is seen in the log: a budget without a limit as
-  /// `unlimited`.
-  func warnOfChanges(_ logger: Logger) {
+  /// `unlimited`, and each of `others`, the scrape listener's, as its own.
+  func warnOfChanges(_ logger: Logger, others: [(name: String, value: Int64, standard: Int64)] = []) {
     let given = budgets.map { ($0.name, Self.text(of: $0.value), Self.text(of: $0.standard)) }
-    for (name, value, standard) in values.map({ ($0.name, "\($0.value)", "\($0.standard)") }) + given
+    for (name, value, standard) in (values + others).map({ ($0.name, "\($0.value)", "\($0.standard)") })
+      + given
     where value != standard {
       logger.warning(
         "gateway_setting_changed",

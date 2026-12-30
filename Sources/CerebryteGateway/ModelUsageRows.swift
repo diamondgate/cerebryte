@@ -25,16 +25,45 @@ enum ModelUsageRows {
     FROM model_usage WHERE month = ?1
     """
 
-  /// The budget a start of `reservation` by `signer` in `period` does not fit under `limits`, on `connection`, in the
-  /// transaction that would commit it, so starts committed together are each counted; nil when it fits every
-  /// budget. Every request of the period counts, running ones at their reservation. Of several it does not fit, the
-  /// one that resets last, the device's month before the gateway's. A day's prefix is its month, so the signer's
+  // The totals of `getModelUsage` (``ModelUsage``), each period with a request: its requests, what those settled were
+  // charged, which a running one is not, and what those running reserve. Each reads an index alone, which holds every
+  // column it reads, and each takes the signer as ?1, which the fleet's do not read.
+
+  /// The days of `signer` (?1) from ?2 to ?3, from `model_usage_by_signer_day`.
+  static let signerDays: StaticString = """
+    SELECT day, count(*), sum(charged), sum(CASE settlement WHEN 'reserved' THEN reservation ELSE 0 END)
+    FROM model_usage WHERE signer = ?1 AND day BETWEEN ?2 AND ?3 GROUP BY day ORDER BY day
+    """
+
+  /// The months of `signer` (?1) whose days run from ?2 to ?3, from `model_usage_by_signer_day`.
+  static let signerMonths: StaticString = """
+    SELECT substr(day, 1, 7), count(*), sum(charged),
+      sum(CASE settlement WHEN 'reserved' THEN reservation ELSE 0 END)
+    FROM model_usage WHERE signer = ?1 AND day BETWEEN ?2 AND ?3 GROUP BY substr(day, 1, 7) ORDER BY 1
+    """
+
+  /// Every device's days from ?2 to ?3, from `model_usage_by_day`.
+  static let fleetDays: StaticString = """
+    SELECT day, count(*), sum(charged), sum(CASE settlement WHEN 'reserved' THEN reservation ELSE 0 END)
+    FROM model_usage WHERE day BETWEEN ?2 AND ?3 GROUP BY day ORDER BY day
+    """
+
+  /// Every device's months from ?2 to ?3, from `model_usage_by_month`.
+  static let fleetMonths: StaticString = """
+    SELECT month, count(*), sum(charged), sum(CASE settlement WHEN 'reserved' THEN reservation ELSE 0 END)
+    FROM model_usage WHERE month BETWEEN ?2 AND ?3 GROUP BY month ORDER BY month
+    """
+
+  /// The budgets a start of `reservation` by `signer` in `period` does not fit under `limits`, on `connection`, in
+  /// the transaction that would commit it, so starts committed together are each counted; none when it fits every
+  /// budget. Every request of the period counts, running ones at their reservation. The one that resets last comes
+  /// first, the one a refusal names: the device's month before the gateway's, and either before the day. A day's prefix is its month, so the signer's
   /// month is read as a range of its days; each sum reads its index alone, which holds every column it reads, and a
   /// sum no budget limits is not read.
   static func overBudget(
     _ limits: BudgetLimits, reservation: UInt64, signer: String, period: UsagePeriod,
     on connection: Connection
-  ) throws -> Budget? {
+  ) throws -> [Budget] {
     var spent: [Budget: Int64] = [:]
     if limits.deviceDay != nil || limits.deviceMonth != nil {
       let device = try connection.row(
@@ -46,7 +75,7 @@ enum ModelUsageRows {
     if limits.fleetMonth != nil {
       spent[.fleetMonth] = try connection.row(fleetSpent, [.text(period.month)]) { try $0.integer(0) }
     }
-    return [Budget.deviceMonth, .fleetMonth, .deviceDay].first { budget in
+    return [Budget.deviceMonth, .fleetMonth, .deviceDay].filter { budget in
       guard let limit = limits.limit(of: budget) else { return false }
       return UInt64(max(0, spent[budget] ?? 0)) + reservation > limit
     }
@@ -68,12 +97,20 @@ enum ModelUsageRows {
       .text(period.month), .integer(Int64(reservation)))
   }
 
+  /// A request's journal row as it was settled: what it was charged and its reservation, both in millionths of a USD,
+  /// and the tokens it journaled, when it journaled any.
+  struct Settled: Equatable, Sendable {
+    let charged: Int64
+    let reservation: Int64
+    let tokens: TokenCounts?
+  }
+
   /// Settles `signer`'s request `uniqueID` by `settlement` at `now`, on `connection`, in the transaction that
-  /// records its end: charged its usage held to its reservation, the reservation, or nothing. What it is charged;
+  /// records its end: charged its usage held to its reservation, the reservation, or nothing. How it was settled;
   /// nil when it has no reserved row.
   static func settle(
     signer: String, uniqueID: UUID, by settlement: Settlement, at now: Int64, on connection: Connection
-  ) throws -> Int64? {
+  ) throws -> Settled? {
     let usage = settlement.usage
     let model = usage.flatMap { Token.isValid($0.model) ? $0.model : nil }
     let tokens = model == nil ? nil : usage?.tokens
@@ -91,19 +128,29 @@ enum ModelUsageRows {
       .integer(now))
     guard connection.changes == 1 else { return nil }
     return try connection.row(
-      "SELECT charged FROM model_usage WHERE signer = ?1 AND unique_id = ?2",
+      "SELECT charged, reservation FROM model_usage WHERE signer = ?1 AND unique_id = ?2",
       [.text(signer), .blob(ModelRequestRows.bytes(of: uniqueID))]
-    ) { try $0.integer(0) }
+    ) { Settled(charged: try $0.integer(0), reservation: try $0.integer(1), tokens: tokens) }
+  }
+
+  /// Rows a start settled at their reservation: how many, and what they were charged in all, in millionths of a USD.
+  struct SettledReserved: Equatable, Sendable {
+    let count: Int
+    let charged: Int64
   }
 
   /// Settles every reserved row at its reservation at `now`, on `connection`, as a start ends what its last run left
-  /// running: the gateway cannot know what those generated.
-  static func settleReserved(at now: Int64, on connection: Connection) throws {
+  /// running: the gateway cannot know what those generated. What it settled.
+  static func settleReserved(at now: Int64, on connection: Connection) throws -> SettledReserved {
+    let settled = try connection.row(
+      "SELECT count(*), coalesce(sum(reservation), 0) FROM model_usage WHERE settlement = 'reserved'"
+    ) { SettledReserved(count: Int(try $0.integer(0)), charged: try $0.integer(1)) }
     try connection.run(
       """
       UPDATE model_usage SET settlement = 'reservation', charged = reservation, ended_at = ?1
       WHERE settlement = 'reserved'
       """, .integer(now))
+    return settled ?? SettledReserved(count: 0, charged: 0)
   }
 
   /// Lets go of up to ``pruneBatch`` rows of months before `month`, `YYYY-MM`, never a reserved one: how many.

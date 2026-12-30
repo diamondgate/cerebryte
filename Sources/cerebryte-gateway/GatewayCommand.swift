@@ -6,6 +6,7 @@ import CerebryteEnrollment
 import CerebryteGateway
 import CerebrytePreflight
 import CerebryteProtocol
+import CerebryteScrape
 import CerebryteSessionServer
 import CerebryteStorage
 import Dispatch
@@ -368,9 +369,9 @@ struct Run: AsyncParsableCommand {
     discussion: """
       For development fleets only: a trust file, or a roster held, that is not a development fleet's refuses the \
       start. A state directory that is not enrolled waits for `enroll` to hand it a bundle, then enrolls before \
-      it runs. Each setting below is refused outside its range, and one set to other than its default is logged \
-      as gateway_setting_changed at start (docs/operations.md, "Gateway settings"). Nothing carries a session to \
-      the gateway yet: its link to the coordinator is still to come.
+      it runs. Each setting and scrape setting below is refused outside its range, and one set to other than its \
+      default is logged as gateway_setting_changed at start (docs/operations.md, "Gateway settings"). Nothing \
+      carries a session to the gateway yet: its link to the coordinator is still to come.
       """)
 
   @OptionGroup var state: StateDirectoryOption
@@ -516,6 +517,12 @@ struct Run: AsyncParsableCommand {
   var modelStartsPerMinute = GatewaySettings().modelStartsPerMinute
 
   @Option(
+    help: """
+      Usage reads one identity may make a minute at most; past it a read is refused rate_limited. From 1 to 120.
+      """)
+  var modelUsageReadsPerMinute = GatewaySettings().modelUsageReadsPerMinute
+
+  @Option(
     name: .customLong("model-budget-device-daily-usd"),
     help: """
       What one identity's model requests may be charged in a UTC day, in whole USD; past it a start is refused \
@@ -541,6 +548,77 @@ struct Run: AsyncParsableCommand {
 
   @Option(help: "Months the usage journal keeps a model request, the current one counted. From 2 to 120.")
   var modelUsageRetentionMonths = GatewaySettings().modelUsageRetentionMonths
+
+  @Option(
+    help: """
+      Percent of the gateway's monthly budget its month may count before model_fleet_budget_threshold is \
+      raised, once a month. From 1 to 100.
+      """)
+  var modelFleetBudgetAlertPercent = GatewaySettings().modelFleetBudgetAlertPercent
+
+  /// The scrape listener's address, parsed as the option is read: one it cannot take refuses the command.
+  @Option(
+    help: ArgumentHelp(
+      """
+      Serve the gateway's metrics to a local scraper on this address and port, a loopback address only, as \
+      127.0.0.1:9466 or [::1]:9466. The scraper presents the token in metrics-scrape-token in the state \
+      directory, made on the first start with it. It answers whether or not the coordinator does. Off unless \
+      given.
+      """, valueName: "address:port"),
+    transform: Self.scrapeAddress)
+  var metricsListen: ScrapeAddress?
+
+  @Option(help: "Seconds one rendering of the metrics answers every scrape for.")
+  var metricsScrapeCacheSeconds = ScrapeSettings().cacheSeconds
+
+  @Option(help: "Log metrics_scrape_refused at most once within this long for each reason.")
+  var metricsScrapeRefusalLogWindowSeconds = ScrapeSettings().refusalLogWindowSeconds
+
+  @Option(
+    help: "Connections the scrape listener holds open at most; past it, new ones wait until one closes.")
+  var metricsScrapeConnectionsMax = ScrapeSettings().connectionsMaximum
+
+  @Option(
+    help: """
+      The allowance, in seconds, of the scrape listener's rate on answers: from when bytes of a connection's \
+      answers begin to wait to be sent, the time --metrics-scrape-write-min-bytes-per-second does not hold them to.
+      """)
+  var metricsScrapeWriteStallSeconds = ScrapeSettings().writeStallSeconds
+
+  @Option(
+    help: """
+      Bytes a second the scrape listener holds a connection's waiting answers to, on average from when they began \
+      to wait, past the allowance; a connection that falls short is closed.
+      """)
+  var metricsScrapeWriteMinBytesPerSecond = ScrapeSettings().writeMinBytesPerSecond
+
+  @Option(
+    help: """
+      Seconds the scrape listener lets bytes of a connection's answers wait to be sent without a break; past them \
+      it closes the connection. With --metrics-listen, run refuses to start when a 4 MiB answer at \
+      --metrics-scrape-write-min-bytes-per-second, plus --metrics-scrape-write-stall-seconds, would take longer.
+      """)
+  var metricsScrapeWriteWaitMaxSeconds = ScrapeSettings().writeWaitMaxSeconds
+
+  private static func scrapeAddress(_ text: String) throws -> ScrapeAddress {
+    do {
+      return try ScrapeAddress(parsing: text)
+    } catch {
+      throw ValidationError(error.reason)
+    }
+  }
+
+  /// The scrape settings as given.
+  var scrapeSettings: ScrapeSettings {
+    var settings = ScrapeSettings()
+    settings.cacheSeconds = metricsScrapeCacheSeconds
+    settings.refusalLogWindowSeconds = metricsScrapeRefusalLogWindowSeconds
+    settings.connectionsMaximum = metricsScrapeConnectionsMax
+    settings.writeStallSeconds = metricsScrapeWriteStallSeconds
+    settings.writeMinBytesPerSecond = metricsScrapeWriteMinBytesPerSecond
+    settings.writeWaitMaxSeconds = metricsScrapeWriteWaitMaxSeconds
+    return settings
+  }
 
   /// The settings as given.
   var settings: GatewaySettings {
@@ -568,10 +646,12 @@ struct Run: AsyncParsableCommand {
     settings.modelRequestMaxSeconds = modelRequestMaxSeconds
     settings.modelRequestIdleSeconds = modelRequestIdleSeconds
     settings.modelStartsPerMinute = modelStartsPerMinute
+    settings.modelUsageReadsPerMinute = modelUsageReadsPerMinute
     settings.modelBudgetDeviceDailyUSD = modelBudgetDeviceDailyUSD.usd
     settings.modelBudgetDeviceMonthlyUSD = modelBudgetDeviceMonthlyUSD.usd
     settings.modelBudgetFleetMonthlyUSD = modelBudgetFleetMonthlyUSD.usd
     settings.modelUsageRetentionMonths = modelUsageRetentionMonths
+    settings.modelFleetBudgetAlertPercent = modelFleetBudgetAlertPercent
     return settings
   }
 
@@ -600,12 +680,29 @@ struct Run: AsyncParsableCommand {
 
   func validate() throws {
     guard routesFile.hasPrefix("/") else { throw ValidationError("--routes-file must be an absolute path.") }
+    let coordinator: CoordinatorAddress
     do {
-      _ = try coordinatorAddress
+      coordinator = try coordinatorAddress
       try settings.validate()
+      try scrapeSettings.validate()
     } catch {
       throw ValidationError("\(error)")
     }
+    if let metricsListen, Self.collides(metricsListen, with: coordinator) {
+      throw ValidationError(
+        """
+        --metrics-listen is \(metricsListen), the coordinator's own address and port (--coordinator \
+        \(coordinator.url.absoluteString)); give the scrape listener a port of its own
+        """)
+    }
+  }
+
+  /// Whether the listener would take the coordinator's socket on this host: while the coordinator is down, the
+  /// gateway's own requests would reach it, and the coordinator could not bind when it came back.
+  private static func collides(_ address: ScrapeAddress, with coordinator: CoordinatorAddress) -> Bool {
+    let components = URLComponents(url: coordinator.url, resolvingAgainstBaseURL: false)
+    let host = (components?.percentEncodedHost ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+    return address.collides(withHost: host, port: components?.port ?? 80)
   }
 
   func run() async throws {
@@ -642,10 +739,16 @@ struct Run: AsyncParsableCommand {
       throw RoutesFileRefused(reason: error.reason)
     }
     let coordinator = try coordinatorAddress
+    // Before anything in the state directory is made or opened, so a refused start changes none of it.
+    if metricsListen != nil {
+      try scrapeSettings.checkWaitCap()
+      try GatewayServer.checkDescriptors(scrape: scrapeSettings, in: DescriptorBudget.current())
+    }
+    let scrape = metricsListen.map { GatewayServer.Scrape(address: $0, settings: scrapeSettings) }
     do throws(GatewayStartupError) {
       try await GatewayServer.run(
         stateDirectory: state.stateDir, coordinator: coordinator, routes: routes, settings: settings,
-        clocks: clocks, logger: logger)
+        clocks: clocks, scrape: scrape, logger: logger)
     } catch .stopped {
       return
     } catch {

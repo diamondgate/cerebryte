@@ -43,7 +43,7 @@ private let answers: [(GatewayProblem, APIProblem)] =
   + [
     (.sessionUnavailable, .sessionUnavailable), (.rosterStale, .queue(.object(.rosterStale))),
     (.notFound, .queue(.notFound)), (.overCapacity, .queue(.overCapacity)), (.bodyTooLarge, .bodyTooLarge),
-    (.responseTooLarge, .responseTooLarge),
+    (.responseTooLarge, .responseTooLarge), (.storeUnavailable, .queue(.storeUnavailable)),
     (.internalError, .unrepresentable),
     (.invalidBody(detail: "unknown_member metadata"), .queue(.invalidBody("unknown_member metadata"))),
     (.invalidQuery(detail: "offset past the reply"), .queue(.invalidQuery("offset past the reply"))),
@@ -102,21 +102,25 @@ private func sameAnswer(_ one: SessionResponse, _ other: SessionResponse) -> Boo
   #expect(GatewayProblem.overCapacity.retryAfterSeconds == nil)
 }
 
-/// A start past its peer's starts a minute is 429 `rate_limited`, waiting as Retry-After says; one past a budget is
-/// 429 `quota_exceeded`, naming the budget and when it resets, with no Retry-After: waiting a few seconds does not
-/// help.
+/// A start past its peer's starts a minute, and a usage read past its reads a minute, is 429 `rate_limited`, waiting
+/// as Retry-After says; a start past a budget is 429 `quota_exceeded`, naming the budget and when it resets, with no
+/// Retry-After: waiting a few seconds does not help.
 @Test(.timeLimit(.minutes(1))) func aStartPastItsRateOrABudgetIsTooManyRequests() throws {
-  let rate = GatewayProblem.startsRateLimited(retryAfterSeconds: 3)
-  #expect(rate.status == 429)
-  #expect(rate.reason == "rate_limited")
-  #expect(rate.retryAfterSeconds == 3)
-  #expect(rate.response.headers.Retry_hyphen_After == 3)
-  #expect(
-    try JSONSerialization.jsonObject(with: rate.sessionResponse.body) as? NSDictionary == [
-      "reason": "rate_limited"
-    ])
+  for rate in [
+    GatewayProblem.startsRateLimited(retryAfterSeconds: 3), .usageReadsRateLimited(retryAfterSeconds: 3),
+  ] {
+    #expect(rate.status == 429)
+    #expect(rate.reason == "rate_limited")
+    #expect(rate.retryAfterSeconds == 3)
+    #expect(rate.response.headers.Retry_hyphen_After == 3)
+    #expect(
+      try JSONSerialization.jsonObject(with: rate.sessionResponse.body) as? NSDictionary == [
+        "reason": "rate_limited"
+      ])
+  }
   for budget in Budget.allCases {
-    let quota = GatewayProblem.quotaExceeded(budget: budget, resetsAt: 1_801_440_000)
+    let quota = GatewayProblem.quotaExceeded(
+      budget: budget, resetsAt: 1_801_440_000, fleetResetsAt: 1_801_440_000)
     #expect(quota.status == 429)
     #expect(quota.reason == "quota_exceeded")
     #expect(quota.retryAfterSeconds == nil)

@@ -45,12 +45,12 @@ struct GatewayAPIGuardTests {
   /// the peer the session proved and the peer's grant for the request's route as the roster now has it.
   static let onAStartedRequest: Set<String> = ["readModelStream", "cancelModelRequest"]
 
-  @Test(.timeLimit(.minutes(1))) func itsOperationsAreTheListingAndTheModelRequestsAndNoneIsTheControlAPIs() {
+  @Test(.timeLimit(.minutes(1))) func itsOperationsAreTheListingTheRequestsAndTheUsageNoneTheControlAPIs() {
     #expect(
       Set(gateway.operations.map(\.id)) == [
-        "listModelRoutes", "startModelRequest", "readModelStream", "cancelModelRequest",
+        "listModelRoutes", "startModelRequest", "readModelStream", "cancelModelRequest", "getModelUsage",
       ])
-    #expect(gateway.operations.count == 4)
+    #expect(gateway.operations.count == 5)
     #expect(Set(gateway.operations.map(\.id)).isDisjoint(with: Set(control.operations.map(\.id))))
   }
 
@@ -76,7 +76,8 @@ struct GatewayAPIGuardTests {
   @Test(.timeLimit(.minutes(1))) func theModelRequestOperationsRestOnModelInvokeForTheRoute() throws {
     #expect(
       Set(gateway.operations.map(\.id))
-        == Set(["listModelRoutes"]).union(Self.signedBodyInASession).union(Self.onAStartedRequest))
+        == Set(["listModelRoutes", "getModelUsage"]).union(Self.signedBodyInASession).union(
+          Self.onAStartedRequest))
     for id in Self.signedBodyInASession.union(Self.onAStartedRequest) {
       let op = try #require(gateway.operations.first { $0.id == id })
       #expect(op.path.hasPrefix("/model/requests"), "\(id)")
@@ -114,6 +115,27 @@ struct GatewayAPIGuardTests {
     let cataloged = try #require(Permission.catalog.first { $0.name == "model.invoke" })
     #expect(Set(cataloged.scopes.map(\.rawValue)) == ["model_routes"])
     #expect(cataloged.floor == .condition(.none))
+  }
+
+  /// The usage read rests on `model.usage.read`, its scope and condition the catalog's entry's: `own`, so a grant
+  /// scoped to it reads its own identity's requests alone. It is a read with no body, answering its totals or a
+  /// `Problem`.
+  @Test(.timeLimit(.minutes(1))) func theUsageReadRestsOnModelUsageReadScopedByOwn() throws {
+    let usage = try #require(gateway.operations.first { $0.id == "getModelUsage" })
+    #expect(usage.method == "get")
+    #expect(usage.path == "/model/usage")
+    #expect(usage.requestMediaTypes == nil)
+    #expect(usage.authz?["permission"] as? String == "model.usage.read")
+    #expect(usage.authz?["scopes"] as? [String] == ["own"])
+    #expect(usage.authz?["condition"] as? String == "none")
+    #expect(usage.authz?["also_requires"] == nil)
+    let cataloged = try #require(Permission.catalog.first { $0.name == "model.usage.read" })
+    #expect(Set(cataloged.scopes.map(\.rawValue)) == ["own"])
+    #expect(cataloged.floor == .condition(.none))
+    let responses = try #require(gateway.responses["getModelUsage"])
+    #expect(Set(responses.keys) == ["200", "default"])
+    let refusal = try #require(responses["default"] as? [String: Any])
+    #expect(refusal["$ref"] as? String == "#/components/responses/Problem")
   }
 
   /// Serving and routing are what a node holds, never what a request rests on.
@@ -161,7 +183,7 @@ struct GatewayAPIGuardTests {
     #expect(
       Set(schemas.keys) == [
         "ModelRoutes", "ModelRoute", "ModelPrices", "ModelRequestStarted", "ModelStream", "UpstreamHead",
-        "ModelRequestEnd", "Problem",
+        "ModelRequestEnd", "ModelUsage", "UsageDay", "UsageMonth", "UsageBudget", "Problem",
       ])
     for (name, schema) in schemas {
       #expect(schema["additionalProperties"] as? Bool != false, "\(name) refuses members it does not name")
