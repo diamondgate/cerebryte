@@ -206,6 +206,8 @@ public enum Reason: String, MetricLabelEnum {
   case notBehind = "not_behind"
   case clockSetBack = "clock_set_back"
   case alreadyApplied = "already_applied"
+  /// A routed hello's or frame's responder holds the permission but no link to the coordinator, or one with no room.
+  case responderUnavailable = "responder_unavailable"
 }
 
 extension Reason {
@@ -564,6 +566,9 @@ public enum AlertLabel: String, MetricLabelEnum {
   /// The model provider refused a model gateway's credential, and reading it again gave the same value, or none
   /// (docs/spec/gateway.md, "The provider").
   case modelCredentialRefused = "model_credential_refused"
+  /// The coordinator refused more frames of one routed session than the threshold within the window
+  /// (docs/operations.md, "Sessions").
+  case routedFramesRefused = "routed_frames_refused"
 }
 
 /// A node's clock standing against the coordinator's offset limits (docs/spec/time.md, "Limits").
@@ -669,4 +674,29 @@ public enum AntEventLabel: String, MetricLabelEnum {
   case leftRunning = "left_running"
   case swept
   case notExited = "not_exited"
+}
+
+/// The WebSocket close code a gateway link closed with (docs/spec/link.md, "Transport"), as its number.
+public enum LinkCloseLabel: String, MetricLabelEnum {
+  case normal = "1000"
+  case protocolError = "1002"
+  case textMessage = "1003"
+  case refused = "1008"
+  case tooLarge = "1009"
+}
+
+/// What became of a frame of a routed session at the coordinator (docs/spec/session.md, "Routed sessions").
+public enum RoutedFrameResult: String, MetricLabelEnum {
+  /// Sent on to the responder over its link.
+  case forwarded
+  /// Shown by the responder's answer to have opened, which moves the session's counter.
+  case opened
+  /// Refused as over the session's frames a second.
+  case refusedRate = "refused_rate"
+  /// Refused as its counter is not the one its direction has reached.
+  case refusedCounter = "refused_counter"
+  /// Refused as the responder holds no link, or one with no room.
+  case refusedUnavailable = "refused_unavailable"
+  /// Refused as the session has an exchange in flight already.
+  case refusedInFlight = "refused_in_flight"
 }
