@@ -24,6 +24,8 @@ package enum SessionCloseReason: String, Sendable, CaseIterable {
   case clockReset = "clock_reset"
   /// The connection of a claim in flight closed, which withdrew the claim: its request has no response.
   case exchangeAbandoned = "exchange_abandoned"
+  /// A routed session's responder may no longer serve, so its link was closed.
+  case responderNotServing = "responder_not_serving"
 
   init(_ end: SessionEnd) {
     switch end {

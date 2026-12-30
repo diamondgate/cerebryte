@@ -49,6 +49,8 @@ public enum CoordinatorServer {
   ///     ``ConnectionSettings/checkWaitCap()``).
   ///   - rateLimitSettings: each identity's request and handshake budgets, refused and logged as the session
   ///     settings are.
+  ///   - linkSettings: the limits on the gateway links and the routed sessions they carry, refused and logged as the
+  ///     session settings are.
   ///   - alerts: where the sessions' alerts go: the sink the queue's go to as well.
   ///   - responderKey: loads the coordinator's key, to answer sessions as its pinned identity once it is enrolled;
   ///     with none, the session operations answer `session_unavailable`.
@@ -63,6 +65,7 @@ public enum CoordinatorServer {
     sessionSettings: SessionSettings = SessionSettings(),
     connectionSettings: ConnectionSettings = ConnectionSettings(),
     rateLimitSettings: RateLimitSettings = RateLimitSettings(),
+    linkSettings: LinkSettings = LinkSettings(),
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil,
     scrape: ScrapeListener.Configuration? = nil,
     clockResetRefusalLogWindow: Int64 = CoordinatorServer.defaultClockResetRefusalLogWindow,
@@ -76,7 +79,7 @@ public enum CoordinatorServer {
     return try makeApplication(
       queue: queue, clockGuard: clockGuard, alerts: alerts, configuration: configuration,
       sessionSettings: sessionSettings, connectionSettings: connectionSettings,
-      rateLimitSettings: rateLimitSettings,
+      rateLimitSettings: rateLimitSettings, linkSettings: linkSettings,
       limits: SignedRequestLimits(
         settings: rateLimitSettings, elapsed: { clockGuard.elapsed }, metrics: queue.metrics, alerts: alerts,
         logger: logger),
@@ -95,7 +98,7 @@ public enum CoordinatorServer {
   static func makeApplication(
     queue: JobQueue, clockGuard: ClockGuard, alerts: AlertSink, configuration: Configuration,
     sessionSettings: SessionSettings, connectionSettings: ConnectionSettings,
-    rateLimitSettings: RateLimitSettings,
+    rateLimitSettings: RateLimitSettings, linkSettings: LinkSettings,
     limits: SignedRequestLimits,
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)?,
     scrape: ScrapeListener.Configuration?, clockResetRefusalLogWindow: Int64,
@@ -108,9 +111,11 @@ public enum CoordinatorServer {
     try sessionSettings.validate()
     try connectionSettings.validate()
     try rateLimitSettings.validate()
+    try linkSettings.validate()
     warnOfChangedSettings(sessionSettings.values, logger: logger)
     warnOfChangedSettings(connectionSettings.values, logger: logger)
     warnOfChangedSettings(rateLimitSettings.values, logger: logger)
+    warnOfChangedSettings(linkSettings.values, logger: logger)
     warnOfChangedSettings(
       [
         (
@@ -131,18 +136,28 @@ public enum CoordinatorServer {
     }
     let handlers = RecordedHandlers()
     let clock = clockGuard.clock
+    let links = GatewayLinks(
+      clock: clock, roster: { queue.heldRoster }, metrics: queue.metrics, logger: logger)
     let store = SessionStore(
       settings: sessionSettings, clock: clock, signingClock: clockGuard.rawClock,
       roster: { queue.heldRoster }, replayStore: queue.replayStore,
-      metrics: queue.metrics, alerts: alerts, logger: logger,
-      rateLimits: limits.rateLimits, verifications: limits.verifications, elapsed: { clockGuard.elapsed })
+      metrics: queue.metrics, alerts: alerts, logger: logger, linkSettings: linkSettings,
+      rateLimits: limits.rateLimits, verifications: limits.verifications, elapsed: { clockGuard.elapsed },
+      routedEnded: links.tell)
     let sessions = SessionService(
       store: store,
       responder: ResponderIdentity(
         queue: queue, loadKey: responderKey, clock: clock, logger: logger,
         failureLogWindow: sessionSettings.refusalAlertWindowSeconds),
-      handlers: handlers,
+      handlers: handlers, links: links,
       logger: logger)
+    let signIns = GatewaySignIns(
+      links: links, clockGuard: clockGuard, roster: { queue.heldRoster }, replayStore: queue.replayStore,
+      verifications: limits.verifications, metrics: queue.metrics, logger: logger)
+    let linkEnvironment = LinkEnvironment(
+      settings: linkSettings,
+      instruments: LinkInstruments(metrics: queue.metrics, clock: clockGuard.rawClock, logger: logger),
+      signIn: { signIns.signIn($0, on: $1) }, closed: links.release, servingLapsed: sessions.recheckLinks)
     let router = Router()
     // First, so every request this listener takes, and every session its hellos open, is the direct listener's.
     router.add(middleware: DirectListenerMiddleware())
@@ -163,7 +178,8 @@ public enum CoordinatorServer {
     coordinatorClock.checkpoint()
     var running: [any Service] = [
       SweepService(
-        queue: queue, sessions: store, clock: coordinatorClock, sleeper: ContinuousClock(), logger: logger),
+        queue: queue, sessions: store, clock: coordinatorClock, sleeper: ContinuousClock(), logger: logger,
+        links: links),
       SessionShutdown(sessions: sessions),
       ListenerAddressService(
         listeners: [.init(label: .api, address: configuration.host)]
@@ -183,12 +199,11 @@ public enum CoordinatorServer {
       listener: .api, metrics: queue.metrics, clock: clockGuard.rawClock, logger: logger)
     return Application(
       router: router,
-      server: .http1(
-        // The idle bound is the listener's own, so the server's idle timeout is left unset.
-        configuration: .init(
-          additionalChannelHandlers: [
-            RequestReadDeadline(closings: readDeadlineClosings), ConnectionIdleBound(closings: idleClosings),
-          ]),
+      server: .serving(
+        {
+          GatewayLinkChannel(
+            responder: $0, readDeadline: readDeadlineClosings, idle: idleClosings, link: linkEnvironment)
+        },
         closingUnserved: UnservedConnections(
           listener: .api, metrics: queue.metrics, clock: clockGuard.rawClock, logger: logger),
         closingStalled: connectionSettings.writeStalls(

@@ -60,7 +60,8 @@ struct Coordinator {
     _ configuration: CoordinatorServer.Configuration = .init(), log: CapturedLog? = nil,
     sessionSettings: SessionSettings = SessionSettings(),
     connectionSettings: ConnectionSettings = ConnectionSettings(),
-    rateLimitSettings: RateLimitSettings = RateLimitSettings(), limits: SignedRequestLimits? = nil,
+    rateLimitSettings: RateLimitSettings = RateLimitSettings(), linkSettings: LinkSettings = LinkSettings(),
+    limits: SignedRequestLimits? = nil,
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil,
     onServerRunning: @escaping @Sendable (any Channel) async -> Void = { _ in },
     exemptingPeers: @escaping @Sendable (SocketAddress) -> Bool = PeerConnectionLimit.isLoopback
@@ -72,7 +73,7 @@ struct Coordinator {
     return try CoordinatorServer.makeApplication(
       queue: queue, clockGuard: clockGuard, alerts: alerts, configuration: configuration,
       sessionSettings: sessionSettings, connectionSettings: connectionSettings,
-      rateLimitSettings: rateLimitSettings,
+      rateLimitSettings: rateLimitSettings, linkSettings: linkSettings,
       limits: limits ?? self.limits(rateLimitSettings, logger: logger, alerts: alerts),
       responderKey: responderKey, scrape: nil,
       clockResetRefusalLogWindow: CoordinatorServer.defaultClockResetRefusalLogWindow,

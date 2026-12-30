@@ -1,0 +1,369 @@
+import CerebryteMetrics
+import CerebryteProtocol
+import CerebryteQueue
+import CerebryteSession
+import CerebryteTestSupport
+import Foundation
+import Logging
+import NIOCore
+import Synchronization
+import Testing
+
+@testable import CerebryteCoordinator
+@testable import CerebryteSessionServer
+
+// A gateway's sign-in on its link, the one link held for each gateway, and the checks of a held link again against
+// each roster adopted and its signer's last second of serving (docs/spec/link.md, "The sign-in" and "Limits").
+
+/// A coordinator whose roster binds ``Fleet/linux``, the gateway, to `model-gateway`, with its links, sign-ins and
+/// session table.
+private struct LinkScene {
+  let scene: SessionScene
+  let coordinator: Coordinator
+  let log = CapturedLog()
+  let links: GatewayLinks
+  let signIns: GatewaySignIns
+  let store: SessionStore
+  /// The links' instruments, shared as the coordinator's links share theirs.
+  let instruments: LinkInstruments
+
+  /// - Parameters:
+  ///   - servingUntil: when the gateway's binding expires; never when nil.
+  ///   - published: whether the coordinator holds a roster.
+  init(
+    servingUntil: Int64? = nil, published: Bool = true, clockAheadOfMark: TimeInterval = 0,
+    verifications: VerificationSlots? = nil
+  ) throws {
+    scene = try SessionScene()
+    try scene.adopt { document in
+      document.roles.append(
+        RosterRole(
+          name: "model-gateway", builtin: true,
+          grants: [Grant(permission: "node.model.serve", scope: GrantScope(), condition: .none)]))
+      for index in document.identities.indices where document.identities[index].id == Fleet.linux {
+        document.identities[index].bindings = [
+          RoleBinding(role: "model-gateway", scope: nil, expires: servingUntil)
+        ]
+      }
+    }
+    coordinator = try Coordinator(
+      roster: published ? scene.roster : RosterHolder(fleet: scene.fleet.fleetTrust),
+      clockAheadOfMark: clockAheadOfMark)
+    let roster = coordinator.roster
+    let metrics = coordinator.queue.metrics
+    let logger = Logger(label: "test") { [log] _ in log }
+    let clockGuard = coordinator.clockGuard
+    links = GatewayLinks(
+      clock: clockGuard.clock, roster: { roster.current }, metrics: metrics, logger: logger)
+    signIns = GatewaySignIns(
+      links: links, clockGuard: clockGuard, roster: { roster.current },
+      replayStore: coordinator.queue.replayStore,
+      verifications: verifications, metrics: metrics, logger: logger)
+    instruments = LinkInstruments(metrics: metrics, clock: clockGuard.rawClock, logger: logger)
+    store = SessionStore(
+      settings: SessionSettings(), clock: clockGuard.clock, signingClock: clockGuard.rawClock,
+      roster: { roster.current }, replayStore: InMemoryReplayStore(), metrics: metrics,
+      alerts: alertSink(logger, metrics: metrics), logger: logger, routedEnded: links.tell)
+  }
+
+  var metrics: MetricRegistry { coordinator.queue.metrics }
+
+  /// A link whose sign-in the scene checks, released as it closes and checked again as its signer's serving lapses;
+  /// `before` runs ahead of each check, and `after` once it is done.
+  func link(
+    before: @escaping @Sendable () async -> Void = {}, after: @escaping @Sendable () -> Void = {}
+  ) async throws -> TestLink {
+    let signIns = signIns
+    let links = links
+    let store = store
+    return try await TestLink(
+      metrics: metrics, log: log, instruments: instruments,
+      signIn: { object, handle in
+        await before()
+        defer { after() }
+        return signIns.signIn(object, on: handle)
+      },
+      closed: links.release, servingLapsed: { links.recheck { store.endRouted(to: $0, $1) } })
+  }
+
+  /// A gateway sign-in by `signer`, signed with its own key or `key`.
+  func signIn(
+    by signer: String = Fleet.linux, key: SoftwareCompositeSigningKey? = nil, epoch: UInt64 = 1,
+    rosterVersion: UInt64 = 1
+  ) throws -> Data {
+    try coordinator.fleet.sign(
+      .gatewaySignIn, body: Data(#"{"service":"model"}"#.utf8), by: signer,
+      lifetime: GatewaySignIn.maximumLifetime,
+      audience: GatewaySignIn.audience, epoch: epoch, rosterVersion: rosterVersion, signingKey: key)
+  }
+
+  /// Opens a link and signs it in as the gateway.
+  func signedIn() async throws -> TestLink {
+    let link = try await link()
+    try await link.send(.signIn(try signIn()))
+    #expect(try await link.next() == .signInAnswer(LinkReply(status: 200, body: Data())))
+    return link
+  }
+
+  /// Holds a routed hello by the laptop toward the gateway, forwarded as `requestID`.
+  func forwardedHello(requestID: UInt64) throws -> SessionID {
+    let trust = try scene.current
+    let initiator = try SessionInitiator(
+      identity: SessionIdentity(id: Fleet.laptop, key: scene.fleet.key(Fleet.laptop)), responder: Fleet.linux,
+      service: .model, roster: trust.roster, highestEpochSeen: trust.highestEpochSeen, clock: scene.clock)
+    let hello = try store.openRouted(initiator.hello, as: SessionScene.coordinatorID, from: .direct)
+    #expect(store.routedHelloForwarded(hello.sessionID, requestID: requestID))
+    return hello.sessionID
+  }
+
+  func recheck() { links.recheck { [store] in store.endRouted(to: $0, $1) } }
+
+  func signIns(_ result: HandlingResult) -> Double? {
+    metrics.value(MetricCatalog.gatewayLinkSignInsTotal, ["result": result.rawValue])
+  }
+
+  var heldLinks: Double? { metrics.value(MetricCatalog.gatewayLinks) }
+}
+
+// MARK: The sign-in
+
+/// A sign-in that passes holds its link for its gateway: answered 200 with no body, counted and logged.
+@Test(.timeLimit(.minutes(1))) func aSignInThatPassesHoldsTheLink() async throws {
+  let scene = try LinkScene()
+  let link = try await scene.signedIn()
+  #expect(scene.links.link(for: Fleet.linux) === link.handle)
+  #expect(scene.heldLinks == 1)
+  #expect(scene.signIns(.accepted) == 1)
+  #expect(
+    scene.log.lines("gateway_link_signed_in") == [
+      ["node_id": "\(Fleet.linux)", "serves_until": "none", "replaced": "false", "development": "true"]
+    ])
+  #expect(link.channel.isActive)
+}
+
+/// Each way a sign-in is refused: each check in turn, the clock, the roster, the cap on verifications.
+enum SignInRefusal: String, CaseIterable, Sendable {
+  case wrongKey, replayed, staleEpoch, newerRoster, notServing, clockRefusing, noRoster, verificationBusy
+}
+
+/// A refused sign-in is answered with its status and Problem, as the API would answer it, and its link closed with
+/// `1008`: counted by its reason, logged, and nothing held.
+@Test(.timeLimit(.minutes(1)), arguments: SignInRefusal.allCases)
+func aRefusedSignInIsAnsweredWithItsProblemAndClosed(refusal: SignInRefusal) async throws {
+  let scene = try LinkScene(
+    published: refusal != .noRoster, clockAheadOfMark: refusal == .clockRefusing ? 600 : 0,
+    verifications: refusal == .verificationBusy
+      ? VerificationSlots(maximum: 0, elapsed: { .zero }, metrics: .forTests(), logger: Logger(label: "test"))
+      : nil)
+  var object = try scene.signIn()
+  switch refusal {
+  case .wrongKey: object = try scene.signIn(key: scene.coordinator.fleet.key(Fleet.mac))
+  case .replayed:
+    let first = try await scene.link()
+    try await first.send(.signIn(object))
+    #expect(try await first.next() == .signInAnswer(LinkReply(status: 200, body: Data())))
+  case .staleEpoch:
+    try scene.scene.adopt { $0.epoch += 1 }
+  case .newerRoster: object = try scene.signIn(rosterVersion: 99)
+  case .notServing: object = try scene.signIn(by: Fleet.mac)
+  case .clockRefusing, .noRoster, .verificationBusy: break
+  }
+  let expected: (status: UInt16, reason: String) =
+    switch refusal {
+    case .wrongKey: (401, "invalid_signature")
+    case .replayed: (409, "replayed")
+    case .staleEpoch: (403, "stale_epoch")
+    case .newerRoster: (503, "roster_stale")
+    case .notServing: (403, "permission_not_granted")
+    case .clockRefusing: (503, try #require(scene.coordinator.clockGuard.status.state.refusalReason))
+    case .noRoster: (503, "roster_unavailable")
+    case .verificationBusy: (503, "verification_busy")
+    }
+  let link = try await scene.link()
+  try await link.send(.signIn(object))
+  guard case .signInAnswer(let reply) = try await link.next() else {
+    Issue.record("the sign-in was not answered")
+    return
+  }
+  #expect(reply.status == expected.status)
+  #expect(try JSONDecoder().decode(Problem.self, from: reply.body).reason == expected.reason)
+  #expect(try await link.closeCode() == 1008)
+  #expect(scene.signIns(.refused) == 1)
+  #expect(
+    scene.metrics.value(MetricCatalog.gatewayLinkSignInRefusalsTotal, ["reason": expected.reason]) == 1)
+  #expect(
+    scene.log.lines("gateway_link_sign_in_refused") == [["reason": "\(expected.reason)", "suppressed": "0"]])
+  if refusal == .replayed {
+    #expect(scene.heldLinks == 1)
+  } else {
+    #expect(scene.links.link(for: Fleet.linux) == nil)
+    #expect(scene.heldLinks == nil)
+  }
+}
+
+/// Anyone can send a sign-in, so each reason's refusals are logged at most once a minute, each still counted.
+@Test(.timeLimit(.minutes(1))) func refusedSignInsAreLoggedOncePerWindow() async throws {
+  let scene = try LinkScene()
+  for _ in 0..<3 {
+    let link = try await scene.link()
+    try await link.send(.signIn(try scene.signIn(key: scene.coordinator.fleet.key(Fleet.mac))))
+    _ = try await link.next()
+    #expect(try await link.closeCode() == 1008)
+  }
+  #expect(scene.signIns(.refused) == 3)
+  #expect(scene.log.lines("gateway_link_sign_in_refused").count == 1)
+  #expect(scene.log.lines("gateway_link_closed").count == 1)
+}
+
+/// A link that closes while its sign-in is checked holds nothing, though the sign-in passed; it counts as neither
+/// accepted nor refused.
+@Test(.timeLimit(.minutes(1))) func aLinkClosedDuringItsSignInHoldsNothing() async throws {
+  let scene = try LinkScene()
+  let gate = SignInGate()
+  let checked = Mutex(false)
+  let link = try await scene.link(before: { await gate.wait() }, after: { checked.withLock { $0 = true } })
+  try await link.send(.signIn(try scene.signIn()))
+  try await link.send(frame(.connectionClose, [0x03, 0xE8]))
+  #expect(try await link.closeCode() == 1000)
+  gate.open()
+  try await eventually { checked.withLock { $0 } }
+  #expect(scene.log.lines("gateway_link_signed_in").isEmpty)
+  #expect(scene.links.link(for: Fleet.linux) == nil)
+  #expect(scene.heldLinks == nil)
+  #expect(scene.signIns(.accepted) == nil && scene.signIns(.refused) == nil)
+}
+
+// MARK: One link per gateway
+
+/// A later sign-in replaces the link held: the old one is closed with `1000`, its exchanges in flight come to nothing,
+/// and the gateway's routed sessions survive it, each later end told on the new link.
+@Test(.timeLimit(.minutes(1))) func aLaterSignInReplacesTheLinkAndTheSessionsSurvive() async throws {
+  let scene = try LinkScene()
+  let sessionID = try scene.forwardedHello(requestID: 7)
+  let old = try await scene.signedIn()
+  let inFlight = old.handle.exchange(.frame(Data([1])))
+  _ = try await old.next()
+  let new = try await scene.signedIn()
+  #expect(try await old.closeCode() == 1000)
+  #expect(try await inFlight.get() == .unavailable)
+  #expect(scene.links.link(for: Fleet.linux) === new.handle)
+  #expect(scene.heldLinks == 1)
+  #expect(scene.log.lines("gateway_link_signed_in").map { $0["replaced"] } == ["false", "true"])
+  #expect(scene.log.lines("gateway_link_closed").last?["reason"] == "replaced")
+
+  scene.store.closeAll(.clockReset)
+  #expect(
+    try await new.next()
+      == .ended(requestID: 7, sessionID: sessionID.bytes, reason: LinkEndReason.clockReset.rawValue))
+}
+
+/// Two sign-ins for one gateway at once leave one link held, the other closed as replaced.
+@Test(.timeLimit(.minutes(1))) func twoSignInsAtOnceLeaveOneLinkHeld() async throws {
+  let scene = try LinkScene()
+  let first = try await scene.link()
+  let second = try await scene.link()
+  let objects = (try scene.signIn(), try scene.signIn())
+  async let one: Void = first.send(.signIn(objects.0))
+  async let two: Void = second.send(.signIn(objects.1))
+  _ = try await (one, two)
+  try await eventually { scene.signIns(.accepted) == 2 }
+  let held = try #require(scene.links.link(for: Fleet.linux))
+  let (winner, loser) = held === first.handle ? (first, second) : (second, first)
+  #expect(held === winner.handle)
+  #expect(try await winner.next() == .signInAnswer(LinkReply(status: 200, body: Data())))
+  #expect(try await loser.closeCodeAfterAnyAnswer() == 1000)
+  #expect(winner.channel.isActive)
+  #expect(scene.heldLinks == 1)
+}
+
+/// A held link that closes is let go.
+@Test(.timeLimit(.minutes(1))) func aHeldLinkThatClosesIsLetGo() async throws {
+  let scene = try LinkScene()
+  let link = try await scene.signedIn()
+  try await link.send(frame(.connectionClose, [0x03, 0xE8]))
+  #expect(try await link.closeCode() == 1000)
+  try await eventually { scene.links.link(for: Fleet.linux) == nil }
+  #expect(scene.heldLinks == 0)
+  #expect(scene.log.lines("gateway_link_closed").map { $0["node_id"] } == ["\(Fleet.linux)"])
+}
+
+// MARK: Checked again
+
+/// A roster that no longer lets the gateway serve ends its routed sessions, each told as `roster_changed` on its link,
+/// then closes the link with `1008`, for the recheck's reason.
+@Test(.timeLimit(.minutes(1))) func aRosterThatTakesTheServingAwayClosesTheLink() async throws {
+  let scene = try LinkScene()
+  let link = try await scene.signedIn()
+  let sessionID = try scene.forwardedHello(requestID: 3)
+  try scene.scene.adopt { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.linux {
+      document.identities[index].bindings = []
+    }
+  }
+  scene.recheck()
+  #expect(
+    try await link.next()
+      == .ended(requestID: 3, sessionID: sessionID.bytes, reason: LinkEndReason.rosterChanged.rawValue))
+  #expect(try await link.closeCode() == 1008)
+  #expect(scene.log.closeReasons == ["responder_not_serving"])
+  #expect(scene.log.lines("gateway_link_closed").last?["reason"] == "permission_not_granted")
+  #expect(scene.links.link(for: Fleet.linux) == nil)
+  #expect(scene.heldLinks == 0)
+}
+
+/// A roster that gives the gateway a new identity key closes the link signed in with the old one, ending its routed
+/// sessions as its entry changed.
+@Test(.timeLimit(.minutes(1))) func aRotatedIdentityKeyClosesTheLink() async throws {
+  let scene = try LinkScene()
+  let link = try await scene.signedIn()
+  let sessionID = try scene.forwardedHello(requestID: 4)
+  let rotated = try SoftwareCompositeSigningKey()
+  try scene.scene.adopt { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.linux {
+      document.identities[index].identityKey.publicKey = rotated.publicKey.rawRepresentation
+    }
+  }
+  scene.recheck()
+  #expect(
+    try await link.next()
+      == .ended(requestID: 4, sessionID: sessionID.bytes, reason: LinkEndReason.rosterChanged.rawValue))
+  #expect(try await link.closeCode() == 1008)
+  #expect(scene.log.closeReasons == ["roster_entry_changed"])
+  #expect(scene.log.lines("gateway_link_closed").last?["reason"] == "identity_key_changed")
+}
+
+/// A roster that still lets the gateway serve keeps its link and its sessions, whatever else it changes, a new epoch
+/// included.
+@Test(.timeLimit(.minutes(1))) func aRosterThatStillLetsTheGatewayServeKeepsTheLink() async throws {
+  let scene = try LinkScene()
+  let link = try await scene.signedIn()
+  _ = try scene.forwardedHello(requestID: 5)
+  try scene.scene.adopt { $0.epoch += 1 }
+  scene.recheck()
+  #expect(try await link.nothingWritten())
+  #expect(scene.links.link(for: Fleet.linux) === link.handle)
+  #expect(scene.log.closeReasons.isEmpty)
+}
+
+/// Once the gateway's binding has expired, its link is checked again and closed with `1008`, its sessions ended; it
+/// is not checked before.
+@Test(.timeLimit(.minutes(1))) func aLinkIsClosedOnceItsSignersServingLapses() async throws {
+  let scene = try LinkScene(servingUntil: Fleet.start + 30)
+  let link = try await scene.signedIn()
+  let sessionID = try scene.forwardedHello(requestID: 6)
+  #expect(scene.log.lines("gateway_link_signed_in").first?["serves_until"] == "\(Fleet.start + 30)")
+  try await link.send(.ping(requestID: 1, .ask))
+  #expect(try await link.next() == .ping(requestID: 1, .echo))
+  await link.advance(by: 19)
+  try await link.send(.ping(requestID: 2, .echo))
+  await link.advance(by: 11)
+  #expect(link.reports.lapsed == 0)
+  scene.coordinator.fleet.clock.advance(by: 31)
+  await link.advance(by: 1)
+  try await eventually { link.reports.lapsed == 1 }
+  #expect(
+    try await link.next()
+      == .ended(requestID: 6, sessionID: sessionID.bytes, reason: LinkEndReason.rosterChanged.rawValue))
+  #expect(try await link.closeCode() == 1008)
+  #expect(scene.log.lines("gateway_link_closed").last?["reason"] == "binding_expired")
+}

@@ -33,7 +33,7 @@ extension SessionCloseReason {
     switch self {
     case .idle: .idle
     case .maximumAge: .aged
-    case .rosterEntryChanged, .epochChanged: .rosterChanged
+    case .rosterEntryChanged, .epochChanged, .responderNotServing: .rosterChanged
     case .evicted: .evicted
     case .clockReset: .clockReset
     // The responder's own pending wait ends its side of a pending session; it ended itself a session whose close it
@@ -433,6 +433,17 @@ extension SessionStore {
   }
 
   // MARK: Closure
+
+  /// Ends every routed session `responder` answers, for `reason`: its link was closed as it may no longer serve, or as
+  /// the roster gave it a new identity key (docs/spec/link.md, "Limits"). Each end is told to its link, as every other.
+  package func endRouted(to responder: String, _ reason: SessionCloseReason) {
+    let ended = state.withLock { state -> [Ended] in
+      let answered = state.routed.filter { $0.value.responder == responder }
+      for id in answered.keys { state.routed[id] = nil }
+      return answered.map { Ended($0.key, $0.value, reason) }
+    }
+    log(ended)
+  }
 
   /// Why routed session `routed` has to end at `now`: a pending one past its wait, an open one idle too long or too
   /// old, or either whose initiator's roster entry or the roster's epoch changed since its hello. An open one with a

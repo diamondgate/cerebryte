@@ -324,6 +324,7 @@ func aRelayedRoutedHelloNeedsBothRelayMarks(serveMark: Bool) throws {
     .idle: .idle, .maximumAge: .aged, .rosterEntryChanged: .rosterChanged, .epochChanged: .rosterChanged,
     .evicted: .evicted, .clockReset: .clockReset, .pendingExpired: nil, .peerClosed: nil, .frameRejected: nil,
     .frameLimit: nil, .sealingFailed: nil, .shutdown: nil, .exchangeAbandoned: nil,
+    .responderNotServing: .rosterChanged,
   ]
   #expect(Set(expected.keys) == Set(SessionCloseReason.allCases))
   for (reason, end) in expected { #expect(reason.routedEnd == end, "\(reason)") }
@@ -384,6 +385,26 @@ func aRelayedRoutedHelloNeedsBothRelayMarks(serveMark: Bool) throws {
   #expect(log.closeReasons == ["roster_entry_changed", "epoch_changed"])
   #expect(ends.all.map(\.reason) == [.rosterChanged, .rosterChanged])
   #expect(ends.all.map(\.requestID) == [1, 2])
+}
+
+/// A gateway's link closed as it may no longer serve, or as its identity key changed, ends every routed session it
+/// answers, pending ones included, and only those: each told to it as `roster_changed`, under its own reason here.
+@Test(.timeLimit(.minutes(1))) func aGatewayWhoseLinkIsClosedForTheRosterHasItsRoutedSessionsEnded() throws {
+  let scene = try routedScene()
+  let log = CapturedLog()
+  let ends = RoutedEnds()
+  let sessions = store(scene, log: log, ends: ends)
+  try openRouted(sessions, scene, requestID: 1)
+  try forwarded(sessions, scene, as: Fleet.agent, requestID: 2)
+  sessions.endRouted(to: Fleet.mac, .responderNotServing)
+  #expect(ends.all.isEmpty)
+  sessions.endRouted(to: gateway, .responderNotServing)
+  #expect(log.closeReasons == ["responder_not_serving", "responder_not_serving"])
+  #expect(Set(ends.all.map(\.requestID)) == [1, 2])
+  #expect(ends.all.allSatisfy { $0.reason == .rosterChanged && $0.responder == gateway })
+  #expect(sessions.metrics.value(MetricCatalog.routedSessionsActive) == 0)
+  sessions.endRouted(to: gateway, .rosterEntryChanged)
+  #expect(ends.all.count == 2)
 }
 
 /// A pending routed session past its wait ends with no `ended`: the gateway's own wait ends its side. It counts as a

@@ -4,7 +4,6 @@ import CerebryteProtocol
 import HummingbirdCore
 import Logging
 import NIOCore
-import NIOHTTPTypes
 import Synchronization
 
 /// A listener's connections, set up and served as `base` sets them up and serves them, but for one the server
@@ -14,15 +13,14 @@ import Synchronization
 /// unfinished stops the process, in release builds too ("Deinited NIOAsyncWriter without calling finish()"). Its
 /// accept loop hands each connection over to be served, which finishes the writer. Once the loop has ended, as the
 /// listener stops, whether shut down gracefully or with the task that runs it canceled, a connection the server
-/// accepted meanwhile is let go without being handed over. Here such a connection keeps its writer until it has
-/// been finished and the connection closed, and is counted in `listener_connections_unserved_total` and logged as
-/// `listener_connection_unserved`.
-struct ClosingUnservedConnections<Base: ServerChildChannel>: ServerChildChannel
-where Base.Value == NIOAsyncChannel<HTTPRequestPart, HTTPResponsePart> {
+/// accepted meanwhile is let go without being handed over. Here such a connection keeps what `base` set it up as,
+/// its writer or the writer it will be given, until the connection has closed, and is counted in
+/// `listener_connections_unserved_total` and logged as `listener_connection_unserved`.
+struct ClosingUnservedConnections<Base: ServerChildChannel>: ServerChildChannel {
   let base: Base
   let unserved: UnservedConnections
 
-  func setup(channel: any Channel, logger: Logger) -> EventLoopFuture<AcceptedConnection> {
+  func setup(channel: any Channel, logger: Logger) -> EventLoopFuture<AcceptedConnection<Base.Value>> {
     let setUp = base.setup(channel: channel, logger: logger).map { [unserved] in
       AcceptedConnection($0, unserved: unserved)
     }
@@ -32,18 +30,18 @@ where Base.Value == NIOAsyncChannel<HTTPRequestPart, HTTPResponsePart> {
     return setUp
   }
 
-  func handle(value: AcceptedConnection, logger: Logger) async {
+  func handle(value: AcceptedConnection<Base.Value>, logger: Logger) async {
     await base.handle(value: value.serve(), logger: logger)
   }
 }
 
 /// A connection the server accepted, until it is handed over to be served; closed if it is let go before.
-final class AcceptedConnection: ServerChildChannelValue {
-  private let connection: NIOAsyncChannel<HTTPRequestPart, HTTPResponsePart>
+final class AcceptedConnection<Connection: ServerChildChannelValue>: ServerChildChannelValue {
+  private let connection: Connection
   private let unserved: UnservedConnections
   private let served = Mutex(false)
 
-  init(_ connection: NIOAsyncChannel<HTTPRequestPart, HTTPResponsePart>, unserved: UnservedConnections) {
+  init(_ connection: Connection, unserved: UnservedConnections) {
     self.connection = connection
     self.unserved = unserved
   }
@@ -51,7 +49,7 @@ final class AcceptedConnection: ServerChildChannelValue {
   var channel: any Channel { connection.channel }
 
   /// The connection, handed over to be served: whoever serves it finishes its writer.
-  func serve() -> NIOAsyncChannel<HTTPRequestPart, HTTPResponsePart> {
+  func serve() -> Connection {
     served.withLock { $0 = true }
     return connection
   }
@@ -99,20 +97,30 @@ public final class UnservedConnections: Sendable {
 }
 
 extension HTTPServerBuilder {
-  /// HTTP/1.1 as `http1(configuration:)` serves it, with each connection accepted but never handed over to be served
-  /// closed and recorded in `unserved` (``ClosingUnservedConnections``), each from a peer past its limit in `peers`
-  /// closed unserved, when there is a limit (``LimitingPeerConnections``), and each whose answers are delivered too
-  /// slowly or wait too long closed and recorded in `stalls` (``ClosingStalledConnections``).
+  /// HTTP/1.1 as `http1(configuration:)` serves it, bounded as ``serving(_:closingUnserved:closingStalled:cappingPeers:)``
+  /// bounds a listener's connections.
   public static func http1(
     configuration: HTTP1Channel.Configuration, closingUnserved unserved: UnservedConnections,
     closingStalled stalls: WriteStalls, cappingPeers peers: PeerConnectionLimit? = nil
   ) -> HTTPServerBuilder {
+    serving(
+      { HTTP1Channel(responder: $0, configuration: configuration) }, closingUnserved: unserved,
+      closingStalled: stalls, cappingPeers: peers)
+  }
+
+  /// The connections `channel` sets up and serves for the server's responder, with each connection accepted but never
+  /// handed over to be served closed and recorded in `unserved` (``ClosingUnservedConnections``), each from a peer past
+  /// its limit in `peers` closed unserved, when there is a limit (``LimitingPeerConnections``), and each whose answers
+  /// are delivered too slowly or wait too long closed and recorded in `stalls` (``ClosingStalledConnections``).
+  package static func serving<Channel: ServerChildChannel>(
+    _ channel: @escaping @Sendable (@escaping HTTPChannelHandler.Responder) -> Channel,
+    closingUnserved unserved: UnservedConnections, closingStalled stalls: WriteStalls,
+    cappingPeers peers: PeerConnectionLimit? = nil
+  ) -> HTTPServerBuilder {
     .init { responder in
       ClosingUnservedConnections(
         base: LimitingPeerConnections(
-          base: ClosingStalledConnections(
-            base: HTTP1Channel(responder: responder, configuration: configuration), stalls: stalls),
-          peers: peers),
+          base: ClosingStalledConnections(base: channel(responder), stalls: stalls), peers: peers),
         unserved: unserved)
     }
   }

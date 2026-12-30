@@ -55,6 +55,7 @@ struct MetricLabelTieTests {
       "PayloadSealRejection": everyPayloadSealRejection.map(\.reason),
       "SessionRejection": everySessionRejection.map(\.reason),
       "ModelRequestRejection": everyModelRequestRejection.map(\.reason),
+      "ClockState": ClockState.allCases.compactMap(\.refusalReason),
       "LinkMessageOutcome": [LinkMessageError.unknownOrigin(requestID: 1).outcome].compactMap {
         if case .refusedInAccept(_, _, let reason) = $0 { reason } else { nil }
       },
@@ -160,6 +161,24 @@ struct MetricLabelTieTests {
 
   @Test(.timeLimit(.minutes(1))) func alertsAreTheDocumentedAlerts() throws {
     #expect(raw(AlertLabel.self) == (try documentedAlerts()))
+  }
+
+  /// Every family of the gateway links is in a row of the coordinator's metrics table, and the results of an exchange
+  /// are the names the table gives.
+  @Test(.timeLimit(.minutes(1))) func everyGatewayLinkFamilyIsDocumented() throws {
+    let text = try String(contentsOf: repositoryFile("docs/operations.md"), encoding: .utf8)
+    let rows = text.split(separator: "\n").filter { $0.hasPrefix("| `") }
+    let families = [
+      MetricCatalog.gatewayLinks, MetricCatalog.gatewayLinkSignInsTotal,
+      MetricCatalog.gatewayLinkSignInRefusalsTotal, MetricCatalog.gatewayLinkClosesTotal,
+      MetricCatalog.linkExchangesInFlight, MetricCatalog.linkExchangesTotal,
+      MetricCatalog.linkLateAnswersTotal, MetricCatalog.linkQueuedBytes,
+    ]
+    for family in families {
+      #expect(
+        rows.contains { $0.hasPrefix("| `\(family.name)` |") }, "\(family.name) is not in the metrics table")
+    }
+    #expect(raw(LinkExchangeResult.self) == ["answered", "refused", "timed_out", "abandoned"])
   }
 
   @Test(.timeLimit(.minutes(1))) func linkClosesAreLabeledByTheirCodes() {

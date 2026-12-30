@@ -174,6 +174,14 @@ import Testing
     ])
   }
 
+  @Test(.timeLimit(.minutes(1))) func serveHandsItsLinkSettingsToTheLinksAndTheSessions() async throws {
+    try await expectServeHandsOver([
+      ("link-exchanges-in-flight", "9"), ("link-queued-bytes", "8388609"), ("routed-frames-per-second", "5"),
+      ("routed-frames-refused-alert-threshold", "11"), ("routed-frames-refused-alert-window-seconds", "61"),
+      ("link-exchange-seconds", "31"), ("link-sign-in-seconds", "2"),
+    ])
+  }
+
   @Test(.timeLimit(.minutes(1))) func serveHandsItsClockResetRefusalLogWindowToTheClockAPI() async throws {
     try await expectServeHandsOver([("clock-reset-refusal-log-window-seconds", "61")])
   }

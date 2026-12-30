@@ -47,6 +47,9 @@ enum APIProblem: Error {
   /// The coordinator's clock refuses new work, for `reason`: `clock_behind`, `clock_unconfirmed` or
   /// `clock_quarantined` (docs/spec/time.md, "States").
   case clockRefused(reason: String)
+  /// A gateway link's sign-in refused, for the reason of the check it failed (docs/spec/link.md, "The sign-in"). Its
+  /// Problem answers the sign-in on the link, never an HTTP request.
+  case gatewaySignIn(GatewaySignInRejection)
 
   /// Seconds a client waits before retrying a 503.
   static let retryAfter: Int64 = 5
@@ -71,6 +74,7 @@ enum APIProblem: Error {
     case .unsupportedMediaType: "unsupported_media_type"
     case .unrepresentable: "internal_error"
     case .clockRefused(let reason): reason
+    case .gatewaySignIn(let rejection): rejection.reason
     }
   }
 
@@ -93,6 +97,7 @@ enum APIProblem: Error {
       .queue(.enrollmentRequest), .bodyUnreadable, .sessionNotAllowed, .transportNotAllowed, .frame:
       400
     case .handshake(let rejection): Self.status(of: rejection)
+    case .gatewaySignIn(let rejection): Self.status(of: rejection)
     case .sessionRequired, .sessionUnknown: 401
     case .queue(.wrongIdentityKind), .queue(.notOwn), .queue(.permissionDenied),
       .queue(.signersNotAuthorized),
@@ -127,6 +132,17 @@ enum APIProblem: Error {
       403
     case .pendingEnded: 401
     case .keyGenerationFailed, .signingFailed, .sealingFailed: 500
+    }
+  }
+
+  /// As the same reasons are answered elsewhere: the signed object's own; the body 400, or 413 over its size; who signed
+  /// it 403.
+  private static func status(of rejection: GatewaySignInRejection) -> Int {
+    switch rejection {
+    case .object(let rejection): status(of: rejection)
+    case .bodyTooLarge: 413
+    case .body, .invalidBody: 400
+    case .signersNotAuthorized, .wrongIdentityKind, .vaultNodeServes, .permissionDenied: 403
     }
   }
 
