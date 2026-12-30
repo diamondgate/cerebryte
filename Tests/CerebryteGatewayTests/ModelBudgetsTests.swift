@@ -798,6 +798,24 @@ func theSweepKeepsTheRetentionsMonths(months: Int64, earliest: String) throws {
   #expect(try database.inconsistent == 0)
 }
 
+/// A request in no journal, as one committed before the journal was added, logs its end and no settlement.
+@Test(.timeLimit(.minutes(1))) func aRequestInNoJournalLogsNoSettlement() throws {
+  let scene = try GatewayScene()
+  let gate = Gate()
+  let gateway = try scene.gateway(
+    on: try scene.enrolled(), settings: budgeted(), transport: FakeTransport([], gate: gate))
+  defer { gate.open() }
+  let unjournaled = try gateway.start(try scene.start()).get()
+  try gateway.database.withConnection { try $0.run("DELETE FROM model_usage") }
+  let journaled = try gateway.start(try scene.start()).get()
+  gateway.requests.endAll(because: .stopped)
+  func logged(_ message: String) -> Set<String> {
+    Set(scene.log.entries(message).compactMap { $0.metadata["request_id"]?.description })
+  }
+  #expect(logged("model_request_ended") == Set([unjournaled, journaled].map(ModelRequests.text(of:))))
+  #expect(logged("model_request_settled") == [ModelRequests.text(of: journaled)])
+}
+
 /// Every request a stop ends is settled with its end, in the same transaction: none is left ended and reserved.
 @Test(.timeLimit(.minutes(1))) func aStopSettlesEveryRequestItEnds() async throws {
   let scene = try GatewayScene()

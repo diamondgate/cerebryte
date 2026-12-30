@@ -145,7 +145,8 @@ private func charge(_ text: String, chunkedBy size: Int? = nil) -> UsageCharge {
       }
     }
     for known in [
-      stream() + "\n\n", stream() + event("ping", #"{"type":"ping"}"#), stream() + messageDelta("{}"),
+      stream() + "\n\n", stream() + event("ping", #"{"type":"ping"}"#),
+      stream() + messageDelta(#"{"output_tokens":9}"#),
     ] {
       #expect(charge(known) == charge(stream()))
     }
@@ -295,10 +296,12 @@ private func charge(_ text: String, chunkedBy size: Int? = nil) -> UsageCharge {
     #expect(charge(inNumber.replacingOccurrences(of: "5\ndata: 00", with: "500")) == charge(stream()))
   }
 
-  /// Events other than those read, and fields other than `event` and `data`, are passed over.
+  /// Events other than those read, and fields other than `event` and `data`, those whose names begin with theirs too,
+  /// are passed over.
   @Test(.timeLimit(.minutes(1))) func otherEventsAndFieldsArePassedOver() {
     let noisy =
-      ": a comment\nid: 7\nretry: 10\n" + event("ping", #"{"type":"ping"}"#) + stream()
+      ": a comment\nid: 7\nretry: 10\ndatabase: 1\neventual: 2\n" + event("ping", #"{"type":"ping"}"#)
+      + stream()
       + event("unknown_later_event", "not json at all")
     #expect(charge(noisy) == charge(stream()))
   }
