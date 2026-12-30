@@ -188,7 +188,7 @@ public final class FleetModelTransport: ModelTransport {
           try await backOff(&start, then: FinalProviderError(.unreachable))
           continue
         }
-        if refusal.settles { start.mayHaveCommitted = false }
+        start.mayHaveCommitted = false
         switch refusal.reason {
         case "over_capacity":
           try await backOff(&start, then: FinalProviderError(.overloaded))
