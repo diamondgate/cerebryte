@@ -2633,6 +2633,11 @@ struct NotedProcess: Equatable, Sendable {
   /// gone.
   init?(_ pid: pid_t, startedBy limit: UInt64 = .max) {
     guard let started = startTime(of: pid), started <= limit else { return nil }
+    self.init(pid, started: started)
+  }
+
+  /// The process `pid` was when it started at `started`, as the process that started it told.
+  init(_ pid: pid_t, started: UInt64) {
     self.pid = pid
     self.started = started
   }
@@ -2661,7 +2666,33 @@ struct NotedProcess: Equatable, Sendable {
   }
 }
 
-/// When the system says `pid` started, in microseconds since 1970; nil once it is gone.
+/// A process group a test noted by its id, which is its leader's pid, with when its leader started, or nil if it had
+/// exited by then. While a group has a member, no other process can take its id as its pid, so a process now running
+/// with that pid that is not the leader noted is in another group: the noted one is over, and its id another's.
+struct NotedGroup: Sendable {
+  let id: pid_t
+  let leaderStarted: UInt64?
+
+  /// Whether the id is still the noted group's.
+  var isStillIt: Bool {
+    let owner = startTime(of: id)
+    return owner == nil || owner == leaderStarted
+  }
+
+  /// Its members now that started by `limit`, as ``NotedProcess/init(_:startedBy:)`` reads them; none once its id
+  /// is another's.
+  func members(startedBy limit: UInt64) -> [NotedProcess] {
+    guard isStillIt else { return [] }
+    return groupMembers(id).compactMap { NotedProcess($0, startedBy: limit) }
+  }
+
+  /// Kills each of its members that started by `limit` and is still running, unless its id is another's by now.
+  func killMembers(startedBy limit: UInt64) {
+    for member in members(startedBy: limit) { member.killIfStillIt() }
+  }
+}
+
+/// When the system says `pid` started, in microseconds since 1970; nil once it is gone, or a zombie.
 func startTime(of pid: pid_t) -> UInt64? {
   var info = proc_bsdinfo()
   let size = Int32(MemoryLayout<proc_bsdinfo>.size)
@@ -3072,7 +3103,8 @@ private func endAtExitSignalingItself(lettingGoOfTheTerminal lettingGo: Bool) th
     guard let slot = groups.reserve() else { exit(EXIT_FAILURE) }
     groups.hold(leader, in: slot)
   }
-  try FileHandle.standardOutput.write(contentsOf: Data("\nsleeper \(sleeper)\n".utf8))
+  let started = try #require(startTime(of: sleeper))
+  try FileHandle.standardOutput.write(contentsOf: Data("\nsleeper \(sleeper) \(started)\n".utf8))
 
   ChildGroups.endAtExit(groups)
   close(master)
@@ -3082,13 +3114,12 @@ private func endAtExitSignalingItself(lettingGoOfTheTerminal lettingGo: Bool) th
 /// Expects the client of ``endAtExitSignalingItself(lettingGoOfTheTerminal:)`` to have warned of the two members it
 /// counted, and its sleeper's group to be empty, killing the sleeper if it is not.
 private func expectEndedAtExit(_ client: ExitTest.Result) async throws {
-  let exited = microsecondsSince1970()
-  let told = String(decoding: client.standardOutputContent, as: UTF8.self).firstMatch(of: /\nsleeper (\d+)\n/)
+  let told = String(decoding: client.standardOutputContent, as: UTF8.self)
+    .firstMatch(of: /\nsleeper (\d+) (\d+)\n/)
   let sleeper = try #require(told.flatMap { pid_t($0.1) })
-  defer {
-    // Only the sleeper, if its pid is still its: a process started once the client had exited is another's.
-    if isRunning(sleeper, as: "/bin/sleep") { NotedProcess(sleeper, startedBy: exited)?.killIfStillIt() }
-  }
+  let noted = try #require(told.flatMap { UInt64($0.2) }.map { NotedProcess(sleeper, started: $0) })
+  // Only the sleeper, if its pid is still its: the client's ending reaped it, so the pid may be another's by now.
+  defer { if isRunning(sleeper, as: "/bin/sleep") { noted.killIfStillIt() } }
 
   #expect(
     String(decoding: client.standardErrorContent, as: UTF8.self).contains(
