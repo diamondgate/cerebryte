@@ -7,8 +7,10 @@
   /// private halves never leave it: what the process holds are blobs that only this Secure Enclave can use, and
   /// only for signing. The roster records both halves as `hardware`.
   ///
-  /// A key works only for the kind of process that created it, so the worker service creates its own, never a
-  /// command run in a login session. No access-control condition is set, so signing needs no user presence.
+  /// The worker service creates its own key, never a command run in a login session, so the key file is the
+  /// service's own from the start. No access-control condition is set, so signing needs no user presence, and any
+  /// process running as the same user that can read the blobs can sign with them. What keeps the key from a copy
+  /// of the blobs is that they are of no use off this Mac's Secure Enclave.
   public struct SecureEnclaveCompositeSigningKey: CompositeSigningKey {
     private typealias Scheme = MLDSA65ECDSAP256SHA512
 
