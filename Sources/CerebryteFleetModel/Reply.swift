@@ -56,10 +56,23 @@ final class Reply: Sendable {
         release.reply.cancel()
       }
     }
-    let headers = Dictionary(
-      head.headers.additionalProperties.map { ($0.key.lowercased(), $0.value) },
-      uniquingKeysWith: { first, _ in first })
-    return HTTPStreamResponse(status: Int(head.status), headers: headers, lines: stream)
+    return HTTPStreamResponse(
+      status: Int(head.status), headers: Self.kept(head.headers.additionalProperties), lines: stream)
+  }
+
+  /// The provider's headers that are handed on, lowercased; no other is.
+  static let keptHeaders: Set = ["content-type", "retry-after", "x-should-retry", "request-id"]
+
+  /// The kept headers of a head. Of names that differ only in case, the one that sorts first is kept, whatever the
+  /// order the head held them in.
+  private static func kept(_ headers: [String: String]) -> [String: String] {
+    var kept: [String: String] = [:]
+    for name in headers.keys.sorted() {
+      let lowered = name.lowercased()
+      guard keptHeaders.contains(lowered), kept[lowered] == nil, let value = headers[name] else { continue }
+      kept[lowered] = value
+    }
+    return kept
   }
 
   /// Stops reading, ends the reply's lines as canceled and cancels the request at the gateway, unless it ended.

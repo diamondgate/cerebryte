@@ -504,6 +504,48 @@ func aRefusedStartEndsTheRequest(status: Int, problem: Components.Schemas.Proble
   #expect(read.lines == [String(decoding: body, as: UTF8.self)])
 }
 
+/// Only the headers the provider layer reads are handed on: none of the provider's others, such as a cookie.
+@Test(.timeLimit(.minutes(1))) func onlyFourOfTheHeadsHeadersAreHandedOn() async throws {
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started("r1"))
+  var answer = streamAnswer(reply, at: 0, end: completed)
+  answer.upstream?.headers.additionalProperties = [
+    "Content-Type": "text/event-stream", "Retry-After": "3", "X-Should-Retry": "true", "Request-Id": "req_1",
+    "Set-Cookie": "x=y", "X-Internal": "z", "anthropic-ratelimit-requests-remaining": "9",
+  ]
+  gateway.script("readModelStream", .stream(answer))
+
+  let response = try await transport(gateway).send(providerRequest())
+  _ = await collect(response)
+
+  #expect(
+    response.headers == [
+      "content-type": "text/event-stream", "retry-after": "3", "x-should-retry": "true",
+      "request-id": "req_1",
+    ])
+}
+
+/// Of names that differ only in case the one that sorts first is kept, so the same head is always handed on alike.
+@Test(.timeLimit(.minutes(1))) func aHeaderNamedTwiceInTwoCasesKeepsOneAlike() async throws {
+  var kept: Set<String> = []
+  for _ in 0..<8 {
+    let gateway = FakeGateway()
+    gateway.script("startModelRequest", .started("r1"))
+    var answer = streamAnswer(reply, at: 0, end: completed)
+    answer.upstream?.headers.additionalProperties = [
+      "retry-after": "1", "Retry-After": "2", "RETRY-AFTER": "3",
+    ]
+    gateway.script("readModelStream", .stream(answer))
+
+    let response = try await transport(gateway).send(providerRequest())
+    _ = await collect(response)
+
+    #expect(response.headers.keys.sorted() == ["retry-after"])
+    kept.insert(response.headers["retry-after"] ?? "")
+  }
+  #expect(kept == ["3"])
+}
+
 /// 101 bytes are 51 tokens at the dearest input price, a fallback's cache write, and the route's 64 000 at the
 /// dearest output price: (51 × 2 500 000 + 64 000 × 10 000 000) / 10^6 = 640 127.5, rounded up.
 @Test(.timeLimit(.minutes(1))) func theMaxCostIsTheGatewaysReservation() async throws {
