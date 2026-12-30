@@ -203,6 +203,64 @@ private func over(_ budget: Budget, at time: Int64) -> Result<UUID, GatewayProbl
   for _ in 0..<2 { #expect(try scene.commit(reserving: big, under: unlimited, on: database).isSuccess) }
 }
 
+/// Each budget's sum reads its index alone, which holds every column it reads, never a row and its object.
+@Test(.timeLimit(.minutes(1))) func eachSumReadsACoveringIndex() throws {
+  let device: StaticString = """
+    EXPLAIN QUERY PLAN SELECT coalesce(sum(CASE WHEN day = ?2 THEN amount END), 0), coalesce(sum(amount), 0) FROM (
+      SELECT day, CASE settlement WHEN 'reserved' THEN reservation ELSE charged END AS amount
+      FROM model_usage WHERE signer = ?1 AND day BETWEEN ?3 AND ?4)
+    """
+  let fleet: StaticString = """
+    EXPLAIN QUERY PLAN SELECT coalesce(sum(CASE settlement WHEN 'reserved' THEN reservation ELSE charged END), 0)
+    FROM model_usage WHERE month = ?1
+    """
+  #expect(device.description == "EXPLAIN QUERY PLAN " + ModelUsageRows.deviceSpent.description)
+  #expect(fleet.description == "EXPLAIN QUERY PLAN " + ModelUsageRows.fleetSpent.description)
+  let database = try inMemoryGatewayDatabase()
+  let plans = try database.withConnection { connection throws in
+    [
+      try connection.rows(
+        device, [.text(Fleet.laptop), .text("2027-01-02"), .text("2027-01-01"), .text("2027-01-31")]
+      ) { try $0.text(3) },
+      try connection.rows(fleet, [.text("2027-01")]) { try $0.text(3) },
+    ]
+  }
+  #expect(
+    plans == [
+      ["SEARCH model_usage USING COVERING INDEX model_usage_by_signer_day (signer=? AND day>? AND day<?)"],
+      ["SEARCH model_usage USING COVERING INDEX model_usage_by_month (month=?)"],
+    ])
+}
+
+/// A sum no budget limits is never read: with the journal out of reach, no limit reads nothing, and each limit reads
+/// its sum; with the month out of reach, the device's budgets alone read only theirs.
+@Test(.timeLimit(.minutes(1))) func aSumNoBudgetLimitsIsNotRead() throws {
+  let database = try inMemoryGatewayDatabase()
+  let period = UsagePeriod(at: Fleet.start)
+  func over(_ limits: BudgetLimits, on connection: Connection) throws -> Budget? {
+    try ModelUsageRows.overBudget(
+      limits, reservation: 1, signer: Fleet.laptop, period: period, on: connection)
+  }
+  try database.withConnection { connection throws in
+    try connection.execute("CREATE TEMP VIEW model_usage AS SELECT 1 AS unreadable")
+    #expect(try over(BudgetLimits(budgeted(daily: nil, monthly: nil, fleet: nil)), on: connection) == nil)
+    #expect(throws: SQLiteError.self) {
+      try over(BudgetLimits(budgeted(daily: nil, monthly: nil, fleet: 1)), on: connection)
+    }
+    #expect(throws: SQLiteError.self) {
+      try over(BudgetLimits(budgeted(daily: 1, monthly: nil, fleet: nil)), on: connection)
+    }
+    #expect(throws: SQLiteError.self) {
+      try over(BudgetLimits(budgeted(daily: nil, monthly: 1, fleet: nil)), on: connection)
+    }
+    try connection.execute("DROP VIEW temp.model_usage")
+    try connection.execute(
+      "CREATE TEMP VIEW model_usage AS SELECT signer, day, settlement, reservation, charged FROM main.model_usage"
+    )
+    #expect(try over(BudgetLimits(budgeted(daily: 1, monthly: 1, fleet: nil)), on: connection) == nil)
+  }
+}
+
 /// The gateway's month counts every device's requests, and a device's day and month only its own.
 @Test(.timeLimit(.minutes(1))) func theGatewaysMonthCountsEveryDevice() throws {
   let scene = try GatewayScene()
@@ -223,10 +281,11 @@ private func over(_ budget: Budget, at time: Int64) -> Result<UUID, GatewayProbl
   let database = try scene.enrolled()
   let limits = BudgetLimits(budgeted(daily: 1))
   let now = scene.clock.unixSeconds
-  func end(_ id: UUID, by settlement: Settlement) throws -> Int64? {
+  func end(_ id: UUID, by settlement: Settlement) throws -> Int64?? {
     try ModelRequestRows.end(
       signer: Fleet.laptop, uniqueID: id, as: .completed, length: 0, settlement: settlement, at: now,
-      in: database)
+      in: database
+    ).map(\.charged)
   }
   let first = try scene.commit(reserving: 1_000_000, under: limits, on: database).get()
   #expect(try scene.commit(reserving: 1, under: limits, on: database) == over(.deviceDay, at: now))
@@ -255,7 +314,7 @@ private func over(_ budget: Budget, at time: Int64) -> Result<UUID, GatewayProbl
     #expect(
       try ModelRequestRows.end(
         signer: Fleet.laptop, uniqueID: id, as: .completed, length: 0, settlement: used(amount),
-        at: scene.clock.unixSeconds, in: database) == tenth, "\(amount)")
+        at: scene.clock.unixSeconds, in: database)?.charged == tenth, "\(amount)")
     #expect(try database.journal(id)?.charged == tenth)
     #expect(try database.journal(id)?.settlement == "usage")
   }
@@ -273,7 +332,7 @@ private func over(_ budget: Budget, at time: Int64) -> Result<UUID, GatewayProbl
     try ModelRequestRows.end(
       signer: Fleet.laptop, uniqueID: id, as: .canceled, length: 0,
       settlement: Settlement(end: .canceled, status: nil, dispatched: true, charge: nil), at: lastSecond + 6,
-      in: database) == 1_000_000)
+      in: database)?.charged == 1_000_000)
   #expect(try database.journal(id)?.day == "2027-01-31")
   #expect(try database.journal(id)?.month == "2027-01")
   #expect(
@@ -340,10 +399,11 @@ private func over(_ budget: Budget, at time: Int64) -> Result<UUID, GatewayProbl
     try $0.execute(
       "CREATE TEMP TRIGGER fault BEFORE UPDATE ON model_usage BEGIN SELECT RAISE(ABORT, 'injected'); END")
   }
-  func end() throws -> Int64? {
+  func end() throws -> Int64?? {
     try ModelRequestRows.end(
       signer: Fleet.laptop, uniqueID: id, as: .completed, length: 9, settlement: used(40),
-      at: scene.clock.unixSeconds, in: database)
+      at: scene.clock.unixSeconds, in: database
+    ).map(\.charged)
   }
   #expect(throws: SQLiteError.self) { try end() }
   #expect(try ModelRequestRows.row(signer: Fleet.laptop, uniqueID: id, in: database)?.state == "running")
@@ -511,20 +571,38 @@ func theSweepKeepsTheRetentionsMonths(months: Int64, earliest: String) throws {
   #expect(gateway.start(start) == first)
 }
 
-/// A start over `max_cost` is refused `max_cost_exceeded` even when the budget is full too, and a start past both a
-/// budget and its peer's starts a minute is refused `quota_exceeded`.
-@Test(.timeLimit(.minutes(1))) func maxCostComesBeforeTheBudgetsAndTheBudgetsBeforeTheRate() throws {
+/// A start past its peer's starts a minute is refused `rate_limited` before capacity is checked, and never reaches
+/// the database; then capacity comes before the commit; and in the commit a start over `max_cost` is refused
+/// `max_cost_exceeded` even when the budget is full too.
+@Test(.timeLimit(.minutes(1))) func theRateComesBeforeCapacityAndMaxCostBeforeTheBudgets() throws {
   let scene = try GatewayScene()
+  var settings = budgeted(daily: 1, perMinute: 10)
+  settings.modelStreamsTotal = 11
   let gateway = try scene.gateway(
-    on: try scene.enrolled(), settings: budgeted(daily: 1, perMinute: 10),
-    transport: FakeTransport([], gate: Gate()),
+    on: try scene.enrolled(), settings: settings, transport: FakeTransport([], gate: Gate()),
     routes: try tenthRoutes)
   defer { gateway.requests.endAll(because: .stopped) }
   for _ in 0..<10 { #expect(gateway.start(try scene.start()).isSuccess) }
+  let phone = try gateway.start(try scene.start(by: Fleet.phone), by: Fleet.phone).get()
+  try gateway.database.withConnection {
+    try $0.execute(
+      "CREATE TEMP TRIGGER fault BEFORE INSERT ON replay_entries BEGIN SELECT RAISE(ABORT, 'injected'); END")
+  }
+  #expect(
+    gateway.start(try scene.start(maxCost: tenth - 1)) == .failure(.startsRateLimited(retryAfterSeconds: 6)))
+  scene.clock.advance(by: 6)
+  #expect(gateway.start(try scene.start(maxCost: tenth - 1)) == .failure(.overCapacity))
+  _ = try gateway.requests.cancel(ModelRequests.text(of: phone), by: Fleet.phone).get()
+  #expect(gateway.start(try scene.start()) == .failure(.modelRequest(.object(.replayStoreUnavailable))))
+  try gateway.database.withConnection { try $0.execute("DROP TRIGGER fault") }
   #expect(
     gateway.start(try scene.start(maxCost: tenth - 1))
       == .failure(.modelRequest(.maxCostExceeded(reservation: UInt64(tenth)))))
   #expect(gateway.start(try scene.start(maxCost: tenth)) == over(.deviceDay, at: scene.clock.unixSeconds))
+  #expect(
+    gateway.metrics.series(MetricCatalog.modelRefusalsTotal) == [
+      ["reason": "rate_limited"]: 1, ["reason": "over_capacity"]: 1, ["reason": "quota_exceeded"]: 1,
+    ])
 }
 
 /// Past `model_starts_per_minute` a start is refused `rate_limited`, with the seconds until its peer may start

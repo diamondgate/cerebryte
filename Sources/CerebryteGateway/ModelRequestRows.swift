@@ -96,14 +96,19 @@ enum ModelRequestRows {
     }
   }
 
+  /// An end recorded, with what the request's journal row was charged; nil for a request committed before the
+  /// journal, which is in none.
+  struct RecordedEnd: Equatable, Sendable {
+    let charged: Int64?
+  }
+
   /// Records `end` for `signer`'s request `uniqueID` at `now`, with its reply's total byte count `length`, and
-  /// settles its journal row by `settlement`, in one transaction: what it is charged, 0 for a request with no
-  /// journal row; nil when it had ended already, or has no row.
+  /// settles its journal row by `settlement`, in one transaction; nil when it had ended already, or has no row.
   static func end(
     signer: String, uniqueID: UUID, as end: ModelRequestEnd, length: Int, settlement: Settlement,
     at now: Int64,
     in database: Database
-  ) throws -> Int64? {
+  ) throws -> RecordedEnd? {
     try database.withConnection { connection in
       try connection.transaction {
         try connection.run(
@@ -113,8 +118,9 @@ enum ModelRequestRows {
           """, .text(signer), .blob(bytes(of: uniqueID)), .text(end.rawValue), .integer(now),
           .integer(Int64(length)), .text(running))
         guard connection.changes == 1 else { return nil }
-        return try ModelUsageRows.settle(
-          signer: signer, uniqueID: uniqueID, by: settlement, at: now, on: connection) ?? 0
+        return RecordedEnd(
+          charged: try ModelUsageRows.settle(
+            signer: signer, uniqueID: uniqueID, by: settlement, at: now, on: connection))
       }
     }
   }

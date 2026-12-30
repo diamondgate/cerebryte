@@ -221,9 +221,9 @@ final class ModelRequests: Sendable {
   /// Starts the request the start body `start` carries for `peer`, naming `version` and `betas`, and answers its id;
   /// a repeat of one committed is answered the same id, and never started again. In this order: the roster within the
   /// bound for secret-bearing work; the request's verification; `model.invoke` for its route, with what its object
-  /// proves; the answer to a repeat; the provider request on its route; capacity; then, in one transaction, the
-  /// reservation against `max_cost` with the replay record, the budgets, the rows, and the peer's starts a minute. A
-  /// refusal records nothing, and spends none of the peer's starts. A copy committed between this one's verification
+  /// proves; the answer to a repeat; the provider request on its route; the peer's starts a minute, unspent;
+  /// capacity; then, in one transaction, the reservation against `max_cost` with the replay record, the budgets, the
+  /// rows, and the peer's starts a minute, spent. A refusal records nothing, and spends none of the peer's starts. A copy committed between this one's verification
   /// and its commit makes this one a repeat, and it is answered as one.
   func start(
     _ start: Data, version: String, betas: [String], by peer: String
@@ -255,6 +255,10 @@ final class ModelRequests: Sendable {
         request = try ProviderRequest.checking(checked.body, on: route, version: version, betas: betas)
       } catch {
         return .failure(.invalidBody(detail: error.detail))
+      }
+      if let refusal = startsRefusal(for: peer, spending: false) {
+        refused(refusal, by: peer)
+        return .failure(refusal)
       }
       if let refusal = claim(for: peer) { return .failure(refusal) }
       interleaving.afterClaim()
@@ -328,7 +332,7 @@ final class ModelRequests: Sendable {
       verified = try ModelRequestRows.commit(
         checked, presence: presence, reservation: reservation, by: verifier, signer: peer,
         in: database, at: committedAt, prunedBefore: committedAt - settings.modelRequestRetentionSeconds,
-        budgets: budgets, admit: { admitStart(by: peer) })
+        budgets: budgets, admit: { startsRefusal(for: peer, spending: true) })
     } catch {
       refused(error, by: peer)
       return .failure(error)
@@ -382,11 +386,18 @@ final class ModelRequests: Sendable {
     }
   }
 
-  /// Spends one of `peer`'s starts a minute; past `model_starts_per_minute`, spends none and answers the refusal, with
-  /// the whole seconds until it has one, at least one.
-  private func admitStart(by peer: String) -> GatewayProblem? {
+  /// The refusal of a start by `peer` past `model_starts_per_minute`, with the whole seconds until it has one, at least
+  /// one; nil when it has one, which is spent when `spending`. Without spending, a copy is charged, so a start past
+  /// the rate is refused before it takes a place or reaches the database, and one let by is charged again, as the
+  /// commit's last step.
+  private func startsRefusal(for peer: String, spending: Bool) -> GatewayProblem? {
     let elapsed = clockGuard.elapsed
-    guard let wait = starts.withLock({ $0.spend(peer, at: elapsed) }) else { return nil }
+    let wait = starts.withLock { starts -> Duration? in
+      guard !spending else { return starts.spend(peer, at: elapsed) }
+      var probe = starts
+      return probe.spend(peer, at: elapsed)
+    }
+    guard let wait else { return nil }
     let (seconds, attoseconds) = wait.components
     return .startsRateLimited(retryAfterSeconds: max(1, seconds + (attoseconds > 0 ? 1 : 0)))
   }
@@ -701,9 +712,9 @@ final class ModelRequests: Sendable {
   /// no longer held is given it meanwhile.
   private func record(_ ending: Ending, of key: Key, retrying: Bool) {
     let id = Self.text(of: key.requestID)
-    let charged: Int64?
+    let recorded: ModelRequestRows.RecordedEnd?
     do {
-      charged = try ModelRequestRows.end(
+      recorded = try ModelRequestRows.end(
         signer: key.peer, uniqueID: key.requestID, as: ending.end, length: ending.length,
         settlement: ending.settlement, at: now, in: database)
     } catch {
@@ -721,13 +732,15 @@ final class ModelRequests: Sendable {
       table.held[key]?.recorded = true
       table.unrecorded[key] = nil
     }
-    guard let charged else { return }
+    guard let recorded else { return }
     logger.info(
       "model_request_ended",
       metadata: [
         "peer": "\(key.peer)", "request_id": "\(id)", "end": "\(ending.end.rawValue)",
         "status": "\(ending.status.map { String($0) } ?? "none")", "bytes": "\(ending.length)",
       ])
+    // A request committed before the journal is in none, so it is settled by nothing.
+    guard let charged = recorded.charged else { return }
     logger.info(
       "model_request_settled",
       metadata: [
