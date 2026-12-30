@@ -112,12 +112,13 @@ paths:
         `budget` and `resets_at`, the budget that resets last when it does
         not fit more than one), then the peer's starts again, spending one
         (429 `rate_limited`). A refusal records nothing, and a repeat is
-        never counted against the budgets or the starts. Once it ends, a
+        never counted against the budgets or the starts, even when a copy
+        committed meanwhile leaves no start or place for it. Once it ends, a
         request is charged against the budgets at most its reservation: the
-        usage the provider reports for a reply that ends normally, nothing
-        for an error status whose reply came to its end or a request never
-        sent, and the reservation for any other end (docs/spec/gateway.md,
-        "Settlement").
+        usage the provider reports for a 2xx reply that ends normally,
+        nothing for a reply whose head had an error status, however it ends,
+        or for a request never sent, and the reservation for any other end
+        (docs/spec/gateway.md, "Settlement").
       x-cerebryte-authz:
         permission: model.invoke
         scopes: [model_routes]
