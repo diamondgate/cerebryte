@@ -31,7 +31,8 @@ public protocol ModelStartSigner: Sendable {
 ///
 /// A start is signed once, and its bytes are sent again, never signed again, while the gateway may have carried
 /// them out (docs/spec/gateway.md, "Repeats"): after its session failed, or after a refusal the gateway makes before
-/// it looks for a repeat, or an `over_capacity`, which another copy may commit after. Once a start may have been
+/// it looks for a repeat, or an `over_capacity`, which another copy may commit after. A start not yet handed to its
+/// session when its send is canceled is never sent. Once a start may have been
 /// carried out, or its id is known, whatever ends the request is final, so the provider never sends it again as a
 /// new start. A `rate_limited` sends the same bytes again once,
 /// after 2 s, and an `over_capacity` after 1 s, then 2 s, then 4 s, as does a failed session. A start is signed
@@ -146,7 +147,12 @@ public final class FleetModelTransport: ModelTransport {
   private func run(_ start: inout SignedStart) async throws -> Started {
     while true {
       if Task.isCancelled { throw canceled(start) }
-      let answer = await exchange(start)
+      let withdrawn = Withdrawal()
+      let answer = await withTaskCancellationHandler {
+        await exchange(start, unless: withdrawn)
+      } onCancel: {
+        withdrawn.withdraw()
+      }
       if Task.isCancelled {
         if case .success(.accepted(let accepted)) = answer, let id = try? accepted.body.json.request_id {
           cancel(id)
@@ -216,7 +222,7 @@ public final class FleetModelTransport: ModelTransport {
     while let wait = start.nextWait {
       try? await clock.sleep(for: wait)
       start.resends += 1
-      switch await exchange(start) {
+      switch await exchange(start, unless: Withdrawal()) {
       case .success(.accepted(let accepted)):
         if let id = try? accepted.body.json.request_id { cancel(id) }
         return
@@ -229,12 +235,13 @@ public final class FleetModelTransport: ModelTransport {
   }
 
   /// One exchange of `start`, in a task of its own, so that a cancel does not cut off what may already have left.
+  /// It is withheld, sending nothing, when its turn on the control session comes after it was withdrawn.
   private func exchange(
-    _ start: SignedStart
+    _ start: SignedStart, unless withdrawn: Withdrawal
   ) async -> Result<Operations.startModelRequest.Output, GatewaySession.Failure> {
     let control = control
     return await Task {
-      await control.attempt { client in
+      await control.attempt(sendingIf: { !withdrawn.isWithdrawn }) { client in
         try await client.startModelRequest(
           query: start.query,
           body: .application_vnd_period_cerebryte_period_model_hyphen_start(HTTPBody(start.body)))
@@ -251,6 +258,15 @@ public final class FleetModelTransport: ModelTransport {
       }
     }
   }
+}
+
+/// A start not to be sent, set from another task.
+final class Withdrawal: Sendable {
+  private let state = Mutex(false)
+
+  var isWithdrawn: Bool { state.withLock { $0 } }
+
+  func withdraw() { state.withLock { $0 = true } }
 }
 
 /// A signed start body, as it is sent and sent again.
@@ -365,11 +381,12 @@ struct Refusal {
 /// exchange through it failed, since a session that failed or ended carries nothing more.
 actor GatewaySession {
   /// How an exchange failed: before anything of it was handed to a session, or after, when the gateway may have
-  /// carried it out, or in a task canceled before it was sent.
+  /// carried it out; in a task canceled before it was sent; or withheld, unsent, by its own condition.
   enum Failure: Error {
     case notSent
     case outcomeUnknown
     case canceled
+    case withheld
   }
 
   /// An exchange's answer, with the session, counted from 1, that answered it.
@@ -406,7 +423,9 @@ actor GatewaySession {
     }
   }
 
+  /// An exchange through the session, sent only if `mayStillSend` holds once its turn came.
   func attempt<Output: Sendable>(
+    sendingIf mayStillSend: @Sendable () -> Bool = { true },
     _ body: @Sendable (Client) async throws -> Output
   ) async -> Result<Answered<Output>, Failure> {
     if busy { await withCheckedContinuation { waiting.append($0) } }
@@ -416,6 +435,7 @@ actor GatewaySession {
     }
     // A task canceled while it waited for its turn sends nothing.
     guard !Task.isCancelled else { return .failure(.canceled) }
+    guard mayStillSend() else { return .failure(.withheld) }
     let client: Client
     if let open = self.client {
       client = open

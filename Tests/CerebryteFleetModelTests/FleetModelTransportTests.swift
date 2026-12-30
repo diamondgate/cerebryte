@@ -788,6 +788,34 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
   #expect(gateway.calls("readModelStream").isEmpty)
 }
 
+/// A send canceled while its start waits for its turn behind another's never sends it (lifted from the review's
+/// sixth probe). The start handed over first still runs, and is not canceled.
+@Test(.timeLimit(.minutes(1))) func aSendCanceledWhileItsStartWaitsForItsTurnSendsNothing() async throws {
+  let gate = Gate()
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .gated(gate, .started("rA")), .started("rB"))
+  gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
+  let signer = FakeSigner()
+  let fleet = transport(gateway, signer)
+  _ = try? await fleet.send(noRouteRequest)
+  let first = Task { try await fleet.send(providerRequest()) }
+  try await waitFor { gateway.calls("startModelRequest").count == 1 }
+  let second = Task { try await fleet.send(providerRequest()) }
+  try await waitFor { signer.signed.count == 2 }
+  try await Task.sleep(for: .milliseconds(50))
+
+  second.cancel()
+  try await Task.sleep(for: .milliseconds(50))
+  gate.open()
+
+  let read = await collect(try await first.value)
+  await #expect(throws: CancellationError.self) { try await second.value }
+  try await Task.sleep(for: .milliseconds(50))
+  #expect(read.lines == replyLines)
+  #expect(gateway.calls("startModelRequest").count == 1)
+  #expect(gateway.calls("cancelModelRequest").isEmpty)
+}
+
 /// A late cancel still has resends of its own to learn the id, however many the send used.
 @Test(.timeLimit(.minutes(1))) func aLateCancelHasResendsOfItsOwn() async throws {
   let gate = Gate()
@@ -1029,6 +1057,9 @@ func aRequestPastItsRoutesBoundsIsNeverStarted(
 }
 
 // MARK: Helpers
+
+/// A request for a model no route serves, refused before any start: it lists the routes.
+private let noRouteRequest = providerRequest(["model": .string("none")])
 
 private let turnRequest = ModelRequest(
   system: "system", messages: [ModelMessage(role: .operator_, parts: [.text("hi")])], tools: [],
