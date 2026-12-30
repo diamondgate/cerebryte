@@ -192,6 +192,42 @@ func anEndedForASessionNotHeldIsCountedAndNothingElse(reason: String) async thro
   #expect(link.harness.ends.isEmpty)
 }
 
+/// The coordinator's `ended` for a session the table ended first, while a frame of it was in flight, is counted as one
+/// for a session not held, and still frees the frame's place and drops the end the table told: neither the frame's
+/// answer nor that end is written.
+@Test(.timeLimit(.minutes(1))) func theCoordinatorsEndedAfterTheTablesFreesThePlaceAndTheEnd() async throws {
+  let ending = Mutex<(link: RoutedExchanges.Link, store: SessionStore, session: SessionID)?>(nil)
+  let outcome = Mutex<RoutedRead?>(nil)
+  var settings = GatewaySettings()
+  settings.linkExchangesInFlight = GatewaySettings.linkExchangesInFlightRange.lowerBound
+  let link = try LinkScene(
+    try GatewayScene(), settings: settings,
+    sessionInterleaving: GatewaySessions.Interleaving(afterRequestJudged: {
+      guard let (link, store, session) = ending.withLock({ $0.take() }) else { return }
+      store.end(session, .rosterEntryChanged)
+      outcome.withLock { $0 = link.ended(sessionID: session.bytes, reason: "roster_changed") }
+    }))
+  let (session, _) = try await link.opened()
+  ending.withLock { $0 = (link.link, link.store, session.sessionID) }
+  link.harness.hold()
+  let id = link.nextRequestID()
+  #expect(link.link.frame(requestID: id, try session.seal(LinkScene.request)) == .taken)
+  try await eventually { outcome.withLock { $0 } != nil }
+  #expect(outcome.withLock { $0 } == .unknownSession)
+  for _ in 0..<settings.linkExchangesInFlight {
+    let filler = link.nextRequestID()
+    #expect(link.link.frame(requestID: filler, Data([0, 1])) == .taken)
+    _ = try await link.harness.reply(to: filler)
+  }
+  link.harness.release()
+  // A later frame of the session is answered and frees nothing held for it.
+  let closeID = link.nextRequestID()
+  #expect(link.link.frame(requestID: closeID, try #require(session.close())) == .taken)
+  #expect(try await link.harness.reply(to: closeID).status == 401)
+  #expect(link.harness.index(ofReplyTo: id) == nil)
+  #expect(link.harness.ends.isEmpty)
+}
+
 /// The sessions outlive their link: an end told over the next link carries the request id of the hello that opened
 /// the session on the one before.
 @Test(.timeLimit(.minutes(1))) func anEndOverTheNextLinkCarriesTheHellosRequestId() async throws {

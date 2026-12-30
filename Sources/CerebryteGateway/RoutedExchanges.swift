@@ -457,8 +457,9 @@ final class RoutedExchanges: Sendable {
   private func forget(_ id: SessionID) { state.withLock { _ = $0.accepted.removeValue(forKey: id) } }
 
   /// The coordinator ended session `sessionID`, for `reason`: the gateway's copy ends, nothing is told back, and its
-  /// exchanges whose answers are not handed over free their places, their answers not written. An `ended` of a reason
-  /// only the gateway sends breaks the link's rules.
+  /// exchanges whose answers are not handed over free their places, their answers not written, and its end held for
+  /// them is not written, whether the table still held it or had ended it first. An `ended` of a reason only the
+  /// gateway sends breaks the link's rules.
   private func ended(sessionID: Data, reason: String, on generation: UInt64) -> RoutedRead {
     let current = state.withLock { $0.link?.generation == generation }
     guard current else { return .linkEnded }
@@ -466,7 +467,8 @@ final class RoutedExchanges: Sendable {
     guard let id = SessionID(bytes: sessionID) else { return .unknownSession }
     // Let go first, so the end the table tells is told nothing back.
     forget(id)
-    guard sessions.store.end(id, .listenerEnded, listenerReason: reason) else { return .unknownSession }
+    let ended = sessions.store.end(id, .listenerEnded, listenerReason: reason)
+    // Held or not, as when the table ended it first, the coordinator waits for no answer of it, and for no end.
     state.withLock { state in
       guard var link = state.link, link.generation == generation else { return }
       // One not handed over took a place, as every one answered at once is handed over as it is taken.
@@ -477,7 +479,7 @@ final class RoutedExchanges: Sendable {
       link.heldEnds[id] = nil
       state.link = link
     }
-    return .ended
+    return ended ? .ended : .unknownSession
   }
 
   /// Ends link `generation`, when it is the one held: every session with an exchange of it whose answer was not
