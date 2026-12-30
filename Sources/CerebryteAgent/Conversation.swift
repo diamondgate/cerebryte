@@ -532,6 +532,7 @@ public actor Conversation {
     case .streamEnded: "the stream ended early."
     case .budgetExhausted(let budget, let resetsAt):
       "\(budgetName(budget)) has no room for the request until \(localTime(resetsAt))."
+    case .outcomeUnknown: "the model gateway may have started the request, so it was not sent again."
     case nil: "the model request failed."
     }
   }

@@ -134,6 +134,19 @@ func otherErrorsDoNotFallBack(error: ProviderError) async throws {
   #expect(backup.requests.isEmpty)
 }
 
+/// A request the gateway may have started is charged, so no other route starts a second one.
+@Test(.timeLimit(.minutes(1))) func aRequestThatMayHaveStartedDoesNotFallBack() async throws {
+  let primary = ScriptedProvider(id: "primary", turns: [[]], failAfter: [0: (0, .outcomeUnknown)])
+  let backup = ScriptedProvider(id: "backup", turns: [answer])
+  let router = try router(primary, backup)
+
+  await #expect(throws: ProviderError.outcomeUnknown) {
+    _ = try await events(of: router.stream(request, use: "conversation"))
+  }
+  #expect(primary.requests.map(\.route.name) == ["first"])
+  #expect(backup.requests.isEmpty)
+}
+
 @Test(.timeLimit(.minutes(1))) func noFallbackAfterFirstEvent() async throws {
   let primary = ScriptedProvider(id: "primary", turns: [answer], failAfter: [0: (1, .unreachable)])
   let backup = ScriptedProvider(id: "backup", turns: [answer])

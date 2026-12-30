@@ -91,6 +91,7 @@ func toolNamesBecomeLabels(name: String, label: String) {
     (ProviderError.unauthorized, "unauthorized"), (.badRequest("secret"), "bad_request"),
     (.streamEnded, "stream_ended"),
     (.budgetExhausted(budget: "device_day", resetsAt: Date(timeIntervalSince1970: 0)), "budget_exhausted"),
+    (.outcomeUnknown, "outcome_unknown"),
   ])
 func aFailedRequestCountsItsError(error: ProviderError, reason: String) async throws {
   let provider = ScriptedProvider(turns: [[]], failAfter: [0: (0, error)])

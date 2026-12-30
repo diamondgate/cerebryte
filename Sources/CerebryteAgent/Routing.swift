@@ -259,6 +259,8 @@ extension ProviderError {
     case .unreachable, .overloaded, .rateLimited, .noCredential: true
     // A budget of the fleet's gateway holds for each of the device's routes, not one route alone.
     case .unauthorized, .badRequest, .streamEnded, .budgetExhausted: false
+    // A request that may have started is charged; another route would start and charge a second one.
+    case .outcomeUnknown: false
     }
   }
 }

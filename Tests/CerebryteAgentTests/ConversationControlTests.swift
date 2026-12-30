@@ -57,6 +57,18 @@ func anExhaustedBudgetSaysWhichAndWhenItResets(budget: String, words: String) as
   #expect(provider.requests.count == 1)
 }
 
+@Test(.timeLimit(.minutes(1))) func aRequestThatMayHaveStartedEndsTheTurnSayingSo() async throws {
+  let provider = ScriptedProvider(turns: [[]], failAfter: [0: (0, .outcomeUnknown)])
+  let conversation = try routed(provider)
+
+  let events = await events(of: conversation.send("hi"))
+
+  #expect(
+    events.last
+      == .turnEnded(.failed("the model gateway may have started the request, so it was not sent again.")))
+  #expect(provider.requests.map(\.route.name) == ["default"])
+}
+
 @Test(.timeLimit(.minutes(1))) func fallbackIsReported() async throws {
   let provider = ScriptedProvider(
     turns: [[], [.textDelta("o"), .textDelta("k"), .stop(.endTurn)]], failAfter: [0: (0, .overloaded)])

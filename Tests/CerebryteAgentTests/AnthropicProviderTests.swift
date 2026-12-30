@@ -301,6 +301,19 @@ func retryNeverSendsAValueRefusedMeanwhile(onResend: Bool) async throws {
       == [.string("claude-opus-5-6"), .string("claude-haiku-5-5")])
 }
 
+/// A transport's request that may have started reaches the router as such: it is sent on no other route.
+@Test(.timeLimit(.minutes(1))) func aRequestThatMayHaveStartedReachesTheRouterAsSuch() async throws {
+  let transport = RecordingTransport(
+    .thrown(FinalProviderError(.outcomeUnknown)), .answer(status: 200, text: textStream))
+  let anthropic = provider(transport, sources: [ScriptedSource(name: "store", value: fakeValue())])
+  let router = try Router(config: .defaults, providers: ["anthropic": anthropic])
+
+  let routed = await read(router.stream(quickRequest, use: "conversation"))
+
+  #expect(routed.error as? ProviderError == .outcomeUnknown)
+  #expect(try transport.sent.map { try body(of: $0)["model"] } == [.string("claude-opus-5-6")])
+}
+
 @Test(.timeLimit(.minutes(1))) func requestBodiesNeverContainCredential() async throws {
   let (rejected, fresh) = (fakeValue(), fakeValue())
   let source = ScriptedSource(name: "store", before: rejected, after: fresh)

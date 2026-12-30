@@ -120,4 +120,7 @@ public enum ProviderError: Error, Equatable {
   /// A budget of the fleet's model gateway has no room for the request until `resetsAt`: `budget` is the
   /// gateway's name for it, such as `device_day`, from an open set.
   case budgetExhausted(budget: String, resetsAt: Date)
+  /// The fleet's model gateway may have started the request, so it was not sent again, and the turn ends: no
+  /// other route is tried, which would start and charge a second request.
+  case outcomeUnknown
 }

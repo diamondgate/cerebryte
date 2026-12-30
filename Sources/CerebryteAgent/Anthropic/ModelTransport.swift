@@ -19,7 +19,8 @@ public struct HTTPStreamResponse: Sendable {
 ///
 /// A transport throws ``ProviderError/unreachable`` when no response arrived, which is tried again, and
 /// `CancellationError` when its task was canceled. Anything else it throws is final, ``FinalProviderError``
-/// among them. Its errors never hold the request's headers.
+/// among them, and ``ProviderError/outcomeUnknown`` for a request that may have started, which no route sends
+/// again. Its errors never hold the request's headers.
 ///
 /// A provider asks for another credential only after an HTTP 401: a response with that status, or a
 /// ``FinalProviderError`` whose `status` is 401, such as a refused 401 challenge. No other failure, a 403 or a
