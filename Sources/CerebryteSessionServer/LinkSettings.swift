@@ -14,11 +14,9 @@ public struct LinkSettings: Equatable, Sendable {
   public var exchangesInFlight: Int64 = Link.defaultExchangesInFlight
   /// Bytes queued on one link and not yet written, at most; past it, new frames are refused at the coordinator.
   public var queuedBytes: Int64 = 32 << 20
-  /// Frames the coordinator forwards for one routed session a second at most; past it, each is refused.
+  /// Frames the coordinator forwards for one routed session a second at most, closes included; past it, each is
+  /// refused.
   public var routedFramesPerSecond: Int64 = 16
-  /// Bytes of one routed session's frames on their way to its responder at once at most: one frame by default.
-  /// A `close` is not held to it, so a device can always end its session.
-  public var routedSessionBytesInFlight: Int64 = Int64(LinkMessage.maximumCount)
   /// `routed_frames_refused` is raised once more than this many frames of one routed session are refused within the
   /// window.
   public var routedFramesRefusedAlertThreshold: Int64 = 100
@@ -36,10 +34,6 @@ public struct LinkSettings: Equatable, Sendable {
       name: "link_exchanges_in_flight", range: Link.exchangesInFlightRange, keyPath: \.exchangesInFlight),
     Setting(name: "link_queued_bytes", range: (8 << 20)...(512 << 20), keyPath: \.queuedBytes),
     Setting(name: "routed_frames_per_second", range: 4...256, keyPath: \.routedFramesPerSecond),
-    Setting(
-      name: "routed_session_bytes_in_flight",
-      range: Int64(LinkMessage.maximumCount)...Int64(4 * LinkMessage.maximumCount),
-      keyPath: \.routedSessionBytesInFlight),
     Setting(
       name: "routed_frames_refused_alert_threshold", range: 10...10_000,
       keyPath: \.routedFramesRefusedAlertThreshold),

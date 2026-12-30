@@ -142,7 +142,7 @@ package final class SessionStore: Sendable {
   /// when nothing caps them.
   let verifications: VerificationSlots?
   private let interleaving: Interleaving
-  /// Where the ends of routed sessions the store makes go, each to be sent its responder as an `ended`.
+  /// Where the ends of routed sessions go, each to be told its link.
   private let routedEnded: @Sendable ([RoutedEnd]) -> Void
 
   /// Points where a test runs something of its own, to fix the order of what would otherwise race. Each runs outside
@@ -164,8 +164,7 @@ package final class SessionStore: Sendable {
   ///   - service: the service whose hellos the store answers, which sets their audience: the coordinator's own, or a
   ///     routed service's, whose audience is the roster id of the identity each hello is answered as.
   ///   - linkSettings: the limits on the routed sessions the store carries.
-  ///   - routedEnded: called, outside the store's lock, with the routed sessions each sweep, eviction or reset of the
-  ///     clock ended, to tell their responders.
+  ///   - routedEnded: called, outside the store's lock, with every routed session that ended, to tell its link.
   package init(
     settings: SessionSettings, clock: any VerifyingClock, signingClock: any SigningClock,
     roster: @escaping @Sendable () -> RosterHolder.Trust?,
@@ -299,8 +298,7 @@ package final class SessionStore: Sendable {
     let inFlight: Withdrawal?
     /// Whether it ended pending, before a finish opened it.
     let wasPending: Bool
-    /// The `ended` its responder is to be sent: only for a routed session whose hello was forwarded, ended for a
-    /// reason the link names.
+    /// What its link is to be told: for a routed session alone.
     let routedEnd: RoutedEnd?
 
     init(_ id: SessionID, _ pending: Pending, _ reason: SessionCloseReason) {
@@ -336,13 +334,10 @@ package final class SessionStore: Sendable {
       since = routed.openedAt ?? routed.heldAt
       inFlight = nil
       wasPending = !routed.isOpen
-      routedEnd = routed.requestID.flatMap { requestID in
-        reason.routedEnd.map {
-          RoutedEnd(
-            sessionID: id, responder: routed.responder, requestID: requestID, reason: $0,
-            frames: (routed.inFlight.map { [$0] } ?? []) + routed.waiting)
-        }
-      }
+      routedEnd = RoutedEnd(
+        sessionID: id, responder: routed.responder, requestID: routed.requestID,
+        reason: routed.requestID.flatMap { _ in reason.routedEnd },
+        tickets: (routed.inFlight.map { [$0.ticket] } ?? []) + routed.closes.sorted())
     }
   }
 
