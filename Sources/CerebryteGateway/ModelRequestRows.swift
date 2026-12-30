@@ -46,7 +46,7 @@ enum ModelRequestRows {
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL)
             """, .text(signer), .blob(bytes(of: verified.object.header.uniqueID)),
             .blob(verified.object.contentHash), .text(verified.route),
-            .integer(verified.object.header.presenceSigner == nil ? 0 : 1), .integer(Int64(reservation)),
+            .integer(checked.evidence.presence ? 1 : 0), .integer(Int64(reservation)),
             .text(running), .integer(now))
           return verified
         }

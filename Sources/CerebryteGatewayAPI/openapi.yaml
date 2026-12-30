@@ -166,7 +166,8 @@ paths:
         read is abandoned. Once the log is let go, a read gives the end alone,
         with no bytes and no `upstream`. 404 `not_found` for an id that is
         not one of the peer's requests; 403 with the evaluator's reason once
-        the peer's grant no longer covers the request's route; 400
+        the peer's grant, evaluated with the evidence the request's start was
+        verified with, no longer covers the request's route; 400
         `invalid_query` for an offset past the bytes held or a `wait` over
         25; 503 `roster_stale` past the roster's bound for other work.
       x-cerebryte-authz:
@@ -216,9 +217,10 @@ paths:
         same however often it is sent. It is not signed: it only ever lowers
         what a request costs, as not reading it does after the abandon time.
         404 `not_found` for an id that is not one of the peer's requests; 403
-        with the evaluator's reason once the peer's grant no longer covers
-        the request's route; 503 `roster_stale` past the roster's bound for
-        other work. It takes no body.
+        with the evaluator's reason once the peer's grant, evaluated with the
+        evidence the request's start was verified with, no longer covers the
+        request's route; 503 `roster_stale` past the roster's bound for other
+        work. It takes no body.
       x-cerebryte-authz:
         permission: model.invoke
         scopes: [model_routes]

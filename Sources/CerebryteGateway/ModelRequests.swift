@@ -37,7 +37,8 @@ final class ModelRequests: Sendable {
   /// A request whose reply the gateway holds.
   private struct Held {
     let route: String
-    let presence: Bool
+    /// What its start was verified with, recorded: each later check of its grant evaluates the roster then with it.
+    let evidence: AuthorizationEvidence
     let log: ModelReplyLog
     let task: Task<Void, Never>
     /// On the elapsed clock: when it started, or a read last began or answered.
@@ -204,13 +205,13 @@ final class ModelRequests: Sendable {
         "peer": "\(peer)", "request_id": "\(Self.text(of: key.requestID))", "route": "\(route.name)",
         "reservation": "\(reservation)", "development": "\(verified.acceptedUnderDevelopmentKey)",
       ])
-    send(request, as: key, presence: verified.object.header.presenceSigner != nil)
+    send(request, as: key, evidence: AuthorizationEvidence(recordedPresence: checked.evidence.presence))
     return .success(key.requestID)
   }
 
   /// Holds a log for `key` in place of its claim and sends `request` into it; while the gateway is not serving, ends
   /// it `shutdown` instead, unsent.
-  private func send(_ request: ProviderRequest, as key: Key, presence: Bool) {
+  private func send(_ request: ProviderRequest, as key: Key, evidence: AuthorizationEvidence) {
     let log = ModelReplyLog(maximumBytes: Int(settings.modelReplyMaxBytes))
     let elapsed = clockGuard.elapsed
     let held = table.withLock { table -> Bool in
@@ -223,7 +224,7 @@ final class ModelRequests: Sendable {
         self.recordEnd(of: key, log)
       }
       table.held[key] = Held(
-        route: request.route.name, presence: presence, log: log, task: task, lastRead: elapsed)
+        route: request.route.name, evidence: evidence, log: log, task: task, lastRead: elapsed)
       return true
     }
     if !held {
@@ -300,9 +301,9 @@ final class ModelRequests: Sendable {
     let key = Key(peer: peer, requestID: requestID)
     let found: Found
     let route: String
-    let presence: Bool
+    let evidence: AuthorizationEvidence
     if let request = table.withLock({ $0.held[key] }) {
-      (found, route, presence) = (.held(key, request.log, request.task), request.route, request.presence)
+      (found, route, evidence) = (.held(key, request.log, request.task), request.route, request.evidence)
     } else {
       let row: ModelRequestRow?
       do {
@@ -311,9 +312,11 @@ final class ModelRequests: Sendable {
         return .failure(.modelRequest(.object(.replayStoreUnavailable)))
       }
       guard let row else { return .failure(.notFound) }
-      (found, route, presence) = (.recorded(row), row.route, row.presence)
+      (found, route, evidence) = (
+        .recorded(row), row.route, AuthorizationEvidence(recordedPresence: row.presence)
+      )
     }
-    if let refusal = settled(granted(peer, route: route, presence: presence, under: held.head, at: now)) {
+    if let refusal = settled(granted(peer, route: route, evidence: evidence, under: held.head, at: now)) {
       return .failure(refusal)
     }
     return .success(found)
@@ -381,7 +384,7 @@ final class ModelRequests: Sendable {
     let ended = table.withLock { table in
       table.held.compactMap { key, held -> (Key, ModelReplyLog, Task<Void, Never>)? in
         guard held.log.snapshot.end == nil,
-          granted(key.peer, route: held.route, presence: held.presence, under: roster, at: time) != .allowed
+          granted(key.peer, route: held.route, evidence: held.evidence, under: roster, at: time) != .allowed
         else { return nil }
         return (key, held.log, held.task)
       }
@@ -451,15 +454,15 @@ final class ModelRequests: Sendable {
 
   // MARK: Grants
 
-  /// Whether `roster` gives `peer` `model.invoke` for `route` now, as its start was given it: a request a presence
-  /// signature started keeps the credit of that signature, which no read or sweep carries.
+  /// Whether `roster` gives `peer` `model.invoke` for `route` now, evaluated with `evidence`, what the request's
+  /// start was verified with: a presence signature it carried still counts, but only for the presence key `roster`
+  /// holds for the peer now, and only while that key proves a touch.
   private func granted(
-    _ peer: String, route: String, presence: Bool, under roster: VerifiedRoster, at now: Int64
+    _ peer: String, route: String, evidence: AuthorizationEvidence, under roster: VerifiedRoster,
+    at now: Int64
   ) -> AuthorizationDecision {
-    let decision = GrantEvaluator(roster: roster).evaluate(
-      .modelInvoke, by: peer, attributes: RequestAttributes(route: route), evidence: .none, at: now)
-    if presence, decision == .denied(.presenceRequired) { return .allowed }
-    return decision
+    GrantEvaluator(roster: roster).evaluate(
+      .modelInvoke, by: peer, attributes: RequestAttributes(route: route), evidence: evidence, at: now)
   }
 
   /// Counts `decision` as the gateway's, and answers its refusal; nil when it allows.

@@ -299,7 +299,7 @@ A read names an `offset` into the reply, the bytes the client has, and a `wait` 
 
 A cancel stops the provider request and ends the request `canceled`, unless it had ended. It is answered 204 however often it is sent, also once the request has ended. It is not signed: it only ever lowers what a request costs, as not reading it does.
 
-A read or cancel of an id that is not one of the peer's requests, unknown or another identity's, is 404 `not_found`. Either is 403 with the evaluator's reason once the peer's grant no longer covers the request's route; a request a presence signature started keeps the credit of that signature, which a session cannot carry. Past the roster's bound for other work, 86 400 s, either is 503 `roster_stale`.
+A read or cancel of an id that is not one of the peer's requests, unknown or another identity's, is 404 `not_found`. Either is 403 with the evaluator's reason once the peer's grant no longer covers the request's route. The request is evaluated again with the evidence its start was verified with, which a session cannot carry, under the roster the gateway holds then: a presence signature its start carried meets a grant's `device` condition only while that roster holds a presence key for the peer whose protection proves a touch, and any grant that covers the route and whose condition is met allows it. Past the roster's bound for other work, 86 400 s, either is 503 `roster_stale`.
 
 ### Capacity
 

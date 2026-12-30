@@ -548,6 +548,105 @@ private func holding(_ gate: Gate = Gate()) -> FakeTransport { FakeTransport([],
   #expect(try await gateway.readToEnd(id).end == .canceled)
 }
 
+/// Adopts `roster` as the coordinator delivers it.
+private func adopt(_ roster: VerifiedRoster, on gateway: ComposedGateway, scene: GatewayScene) throws {
+  _ = try gateway.roster.receive(
+    DeliveredRosters(
+      rosters: [roster.encoded], rosterVersion: roster.rosterVersion,
+      checkpoint: try scene.fleet.checkpoint(of: roster)))
+}
+
+/// The scene's roster with the laptop's `model.invoke` given by roles of these conditions, bound in this order.
+private func laptopGranted(_ conditions: [GrantCondition], in scene: GatewayScene) throws -> VerifiedRoster {
+  try scene.fleet.successor(of: scene.roster) { document in
+    for (index, condition) in conditions.enumerated() {
+      document.roles.append(
+        RosterRole(
+          name: "model-user-\(index)", builtin: false,
+          grants: [Grant(permission: "model.invoke", scope: GrantScope(), condition: condition)]))
+    }
+    for index in document.identities.indices where document.identities[index].id == Fleet.laptop {
+      document.identities[index].bindings.removeAll { $0.role == "model-user" }
+      document.identities[index].bindings += conditions.indices.map {
+        GatewayScene.binding("model-user-\($0)")
+      }
+    }
+  }
+}
+
+/// The successor of `roster` with the laptop's presence key removed, or made software only.
+private func changingPresenceKey(
+  of roster: VerifiedRoster, in scene: GatewayScene, removing: Bool
+) throws -> VerifiedRoster {
+  try scene.fleet.successor(of: roster) { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.laptop {
+      document.identities[index].presenceKey =
+        removing
+        ? nil
+        : document.identities[index].presenceKey.map {
+          RosterPublicKey(
+            publicKey: $0.publicKey, protection: KeyProtection(mldsa: .software, ecdsa: .software))
+        }
+    }
+  }
+}
+
+/// A request a presence signature started is evaluated again with that signature under each roster, which checks the
+/// laptop's presence key afresh: one that makes the key software only ends it `grant_ended`, and refuses its read and
+/// cancel `presence_key_not_hardware`, as it refuses a new start; one that removes the key refuses them
+/// `presence_required`. Its row, once the run that held its log is gone, is evaluated the same way.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [(false, AuthorizationDenial.presenceKeyNotHardware), (true, .presenceRequired)])
+func aPresenceCreditIsCheckedAgainstThePresenceKeyHeldNow(removing: Bool, denial: AuthorizationDenial)
+  async throws
+{
+  let scene = try GatewayScene()
+  let present = try laptopGranted([.device], in: scene)
+  let database = try scene.enrolled(chain: [scene.fleet.roster, scene.roster, present])
+  let gateway = try scene.gateway(on: database, transport: holding())
+  defer { gateway.requests.endAll(because: .stopped) }
+  let id = try gateway.start(try scene.start(presence: true, roster: present)).get()
+  let text = ModelRequests.text(of: id)
+  let changed = try changingPresenceKey(of: present, in: scene, removing: removing)
+  try adopt(changed, on: gateway, scene: scene)
+  #expect(try await gateway.ended(id) == "grant_ended")
+  if denial == .presenceKeyNotHardware {
+    #expect(gateway.start(try scene.start(presence: true, roster: changed)) == .failure(.denied(denial)))
+  }
+  #expect(
+    await gateway.requests.read(text, from: 0, waiting: 0, by: Fleet.laptop) == .failure(.denied(denial)))
+  #expect(throws: GatewayProblem.denied(denial)) { try gateway.requests.cancel(text, by: Fleet.laptop).get() }
+  let restarted = try scene.gateway(on: database, transport: holding())
+  #expect(
+    await restarted.requests.read(text, from: 0, waiting: 0, by: Fleet.laptop) == .failure(.denied(denial)))
+}
+
+/// A presence-signed request is allowed by any grant that covers its route and whose condition it meets, whatever the
+/// order of the grants: one that needs a vault approval, listed before or after one that needs presence, ends nothing.
+/// Its row, once the run that held its log is gone, is allowed the same way.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [[GrantCondition.vault, .device], [.device, .vault]])
+func aPresenceCreditDoesNotDependOnTheOrderOfTheGrants(conditions: [GrantCondition]) async throws {
+  let scene = try GatewayScene()
+  let mixed = try laptopGranted(conditions, in: scene)
+  let database = try scene.enrolled(chain: [scene.fleet.roster, scene.roster, mixed])
+  let gateway = try scene.gateway(on: database, transport: holding())
+  defer { gateway.requests.endAll(because: .stopped) }
+  let id = try gateway.start(try scene.start(presence: true, roster: mixed)).get()
+  let text = ModelRequests.text(of: id)
+  _ = try await gateway.requests.read(text, from: 0, waiting: 0, by: Fleet.laptop).get()
+  gateway.requests.sweep()
+  #expect(try gateway.row(id)?.state == "running")
+  #expect(throws: Never.self) { try gateway.requests.cancel(text, by: Fleet.laptop).get() }
+  #expect(try await gateway.ended(id) == "canceled")
+  let restarted = try scene.gateway(on: database, transport: holding())
+  #expect(
+    try await restarted.requests.read(text, from: 0, waiting: 0, by: Fleet.laptop).get()
+      == ModelReplyRead(offset: 0, bytes: Data(), upstream: nil, end: .canceled))
+}
+
 /// A start, a read and a cancel through a device's own session, by the generated client: 202 with the id, the bytes
 /// as base64 with the head and the end, then 204; a refusal is the `Problem`, with `reservation` for
 /// `max_cost_exceeded`.

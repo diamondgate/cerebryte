@@ -31,16 +31,24 @@ public struct RequestAttributes: Equatable, Sendable {
 }
 
 /// What a request proves beyond its signer, and under which roster it was checked. Built only from a verified
-/// signed object, or as ``none``, so a caller cannot claim a presence signature that was never verified.
+/// signed object, or as ``none``, so a caller cannot claim a presence signature that was never verified; within the
+/// package also from what such an object proved, recorded when it was verified (``init(recordedPresence:)``).
 public struct AuthorizationEvidence: Sendable {
   /// A presence-key signature by the request's own signer, verified with the object.
-  let presence: Bool
+  package let presence: Bool
   /// The content hash of the roster the object's signers were resolved in. Nil for ``none``, which proves
-  /// nothing and so fits any roster.
+  /// nothing, and for recorded presence, which the roster evaluated checks afresh: either fits any roster.
   let rosterContentHash: Data?
 
   /// Nothing beyond the subject: a request read over a session.
   public static let none = AuthorizationEvidence(presence: false, rosterContentHash: nil)
+
+  /// What a verified object proved, recorded as its ``presence`` when it was verified, for a check of the request
+  /// it started under a later roster: it names no roster, so it fits any, and the roster then decides afresh whether
+  /// the signer holds a presence key, and whether that key's protection proves a touch.
+  package init(recordedPresence: Bool) {
+    self.init(presence: recordedPresence, rosterContentHash: nil)
+  }
 
   init(presence: Bool, rosterContentHash: Data?) {
     self.presence = presence
