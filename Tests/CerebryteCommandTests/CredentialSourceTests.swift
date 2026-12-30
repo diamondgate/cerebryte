@@ -381,7 +381,16 @@ func antKilledWhileItForksLeavesNothingRunning(interrupted: Bool) async throws {
     guard let noted = ant.pids.first else { return }
     child = noted
   }
-  defer { for pid in shellsAndSleepers(in: child) { _ = kill(pid, SIGKILL) } }
+  // `ant` noted its pid as it started, so a process with that pid started later is another. Once the sweep has
+  // reaped `ant`, its group's id may be another's, and a process started after the run ended is not one of its.
+  let group = NotedGroup(
+    id: child,
+    leaderStarted: NotedProcess.noted(in: ant.directory.file("pids")).first { $0.pid == child }?.started)
+  let ended = microsecondsSince1970()
+  defer {
+    let left = Set(shellsAndSleepers(in: child))
+    for member in group.members(startedBy: ended) where left.contains(member.pid) { member.killIfStillIt() }
+  }
 
   #expect(await isGone(child, within: .seconds(45)))
   #expect(shellsAndSleepers(in: child).isEmpty)
@@ -446,10 +455,14 @@ private func shellsAndSleepers(in group: pid_t) -> [pid_t] {
 /// A quit ends the client through `exit`, which kills the process groups of its credential helpers: here one
 /// that answered and left a process in its group, and one still running and starting more, so that the kill
 /// falls while one is being started. The client is the exit test's process, which holds them in the client's
-/// own registry, and tells each group and its fake's directory on its standard output. Every sleep is 120 s,
-/// longer than the test's limit, so only that kill empties a group in time. The kill must empty them itself, so it
-/// warns of nothing it left, though the client sends itself SIGINT as it kills, as a Ctrl-C once the terminal is let
-/// go would.
+/// own registry, and tells each group, when its leader started, and its fake's directory on its standard output,
+/// with when its ending began and finished. Every sleep is 120 s, longer than the test's limit, so only that kill
+/// empties a group in time. Though the client sends itself SIGINT as it kills, as a Ctrl-C once the terminal is let
+/// go would, the quit holds to what docs/tui.md promises. Without `tui_quit_left_running`, the groups are empty.
+/// With it, as on a Mac too busy for the kill to empty them, the ending had used its whole 3 s of repeated kills
+/// first, and the warning counts at least one process, and no fewer than are still running in the groups once the
+/// client has exited, of those started before the warning. Fewer may be left later, as killed processes go on
+/// exiting, and more, as forks under way at the last kill land, which docs/tui.md accepts: neither is asserted.
 @Test(.timeLimit(.minutes(1))) func quittingKillsTheCredentialHelpersGroups() async throws {
   let client = try #require(
     await #expect(
@@ -457,20 +470,60 @@ private func shellsAndSleepers(in group: pid_t) -> [pid_t] {
     ) {
       try await holdHelpersThenQuit()
     })
-  let told = String(decoding: client.standardOutputContent, as: UTF8.self)
-    .matches(of: /helper (\d+) ([^\n]+)\n/)
-  let groups = told.compactMap { pid_t($0.1) }
+  let exited = microsecondsSince1970()
+  let output = String(decoding: client.standardOutputContent, as: UTF8.self)
+  let told = output.matches(of: /helper (\d+) (\d+|-) ([^\n]+)\n/)
+  let groups = told.compactMap { helper in
+    pid_t(helper.1).map { NotedGroup(id: $0, leaderStarted: UInt64(helper.2)) }
+  }
+  // As close to the warning as the test can read it, by pid and start time. The ending reaped each group's leader,
+  // so a group whose id is another's by now has none left, and a process started once the client had exited is
+  // another's too.
+  let runningAtExit = groups.flatMap { $0.members(startedBy: exited) }.filter {
+    ChildProcess.hasNotExited($0.pid)
+  }
   defer {
-    // Only a group that still holds one of the fakes' sleepers: an emptied group's id may be another's by now.
-    for group in groups where groupMembers(group).contains(where: { isRunning($0, as: "/bin/sleep") }) {
-      _ = killpg(group, SIGKILL)
-    }
-    for helper in told { try? FileManager.default.removeItem(atPath: String(helper.2)) }
+    for group in groups { group.killMembers(startedBy: exited) }
+    for helper in told { try? FileManager.default.removeItem(atPath: String(helper.3)) }
   }
 
   try #require(groups.count == 2)
-  #expect(!String(decoding: client.standardErrorContent, as: UTF8.self).contains("tui_quit_left_running"))
-  #expect(await eventually { groups.allSatisfy { groupMembers($0).isEmpty } })
+  let warning = String(decoding: client.standardErrorContent, as: UTF8.self)
+    .firstMatch(of: /tui_quit_left_running members=(\d+)/)
+  guard let warning else {
+    #expect(await eventually { groups.allSatisfy { groupMembers($0.id).isEmpty } })
+    return
+  }
+  let began = try #require(output.firstMatch(of: /\nending began after (\d+)\n/).flatMap { Int64($0.1) })
+  let finished = try #require(output.firstMatch(of: /\nending finished by (\d+)\n/).flatMap { Int64($0.1) })
+  // The 3 s docs/tui.md promises, not the client's own limit, which a change could cut short. Both times bound the
+  // ending from outside, so the span is never shorter than the ending was: the tolerance is only for the wall clock
+  // they are read by against the ending's own.
+  #expect(
+    .microseconds(finished - began) >= .seconds(3) - .milliseconds(50), "warned after \(finished - began) µs")
+  let members = try #require(Int(warning.1))
+  #expect(members >= 1)
+  // Only what started before the warning: a fork that lands once the kills are over runs on uncounted, as
+  // docs/tui.md accepts. The client can tell the warning's time only once it is written, so this is `finished`, told
+  // as the ending returns from writing it, by the clock start times are told by: what started in between, during
+  // the write itself, is counted.
+  let running = runningAtExit.filter { Int64($0.started) < finished }
+  #expect(
+    members >= running.count,
+    "warned of \(members), \(running.count) started before it running once the client exited")
+}
+
+/// Tells, on standard output, a time by which the client's ending had finished, as an exit handler that runs after
+/// it: or that it had not yet begun, as a handler that ran before it would find a slot still given.
+private func tellWhenTheEndingFinished() {
+  let line: String
+  if let slot = ChildGroups.running.reserve() {
+    ChildGroups.running.release(slot)
+    line = "\nending not yet begun\n"
+  } else {
+    line = "\nending finished by \(microsecondsSince1970())\n"
+  }
+  _ = line.withCString { write(STDOUT_FILENO, $0, strlen($0)) }
 }
 
 /// A flag tests turn on once, read from signal handlers of their own.
@@ -495,9 +548,16 @@ private final class AntEvents: Sendable {
 /// TUI does, then exits while one helper's leftover and another helper still run, sending itself SIGINT once its
 /// exit handler's ending has begun, which it tells by a slot no longer being given.
 private func holdHelpersThenQuit() async throws {
+  // Before the client's registry is first used, which registers its ending at exit, so that this runs after it.
+  _ = atexit { tellWhenTheEndingFinished() }
   func tell(_ group: pid_t, _ ant: FakeAnt) throws {
     try #require(!groupMembers(group).isEmpty)
-    try FileHandle.standardOutput.write(contentsOf: Data("\nhelper \(group) \(ant.directory.path)\n".utf8))
+    // The leader's start, for the test to tell this group from another given its id once the ending has reaped it:
+    // "-" for a leader that has exited, as the answered helper's has, whose zombie has no start to read. The test
+    // then takes any process running with that pid as another group's.
+    let started = startTime(of: group).map(String.init) ?? "-"
+    try FileHandle.standardOutput.write(
+      contentsOf: Data("\nhelper \(group) \(started) \(ant.directory.path)\n".utf8))
   }
 
   let answered = try FakeAnt(prints: fakeToken() + "\n", leaving: .inItsGroup)
@@ -515,10 +575,17 @@ private func holdHelpersThenQuit() async throws {
   try #require(await eventually { groupMembers(running).contains { isRunning($0, as: "/bin/sleep") } })
   try tell(running, hung)
   Thread.detachNewThread {
-    while let slot = ChildGroups.running.reserve() {
+    // When the last slot given was asked for: a slot is given only before the ending begins, so this was before
+    // it, however late the thread runs once the slot is given.
+    var given = microsecondsSince1970()
+    while true {
+      let asked = microsecondsSince1970()
+      guard let slot = ChildGroups.running.reserve() else { break }
       ChildGroups.running.release(slot)
+      given = asked
       usleep(100)
     }
+    try? FileHandle.standardOutput.write(contentsOf: Data("\nending began after \(given)\n".utf8))
     _ = kill(getpid(), SIGINT)
   }
   withExtendedLifetime(asking) { exit(EXIT_SUCCESS) }
@@ -979,12 +1046,15 @@ private final class FakeAnt {
   /// Kills any hung run still sleeping, and each holder still in the group it was started in, whatever became of
   /// the test.
   func killLeftovers() {
-    for pid in pids where isChildOfThisProcess(pid) { _ = kill(pid, SIGKILL) }
+    for run in NotedProcess.noted(in: directory.file("pids")) where isChildOfThisProcess(run.pid) {
+      run.killIfStillIt()
+    }
+    let noted = NotedProcess.noted(in: directory.file("holders"))
     for holder in holders
     where isRunning(holder.pid, as: "/bin/sleep", waitingForItsExec: .seconds(5))
       && getpgid(holder.pid) == holder.group
     {
-      _ = kill(holder.pid, SIGKILL)
+      noted.first { $0.pid == holder.pid }?.killIfStillIt()
     }
   }
 
