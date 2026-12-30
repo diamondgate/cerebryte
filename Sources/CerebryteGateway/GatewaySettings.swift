@@ -22,10 +22,10 @@ public struct GatewaySettings: Equatable, Sendable {
 
   /// Exchanges in flight on the gateway's link at most, of the same name and range as the coordinator's: a hello read
   /// and its accept not yet written whole, or a frame and its answer. One that finds every place taken is answered at
-  /// once with 503 `responder_unavailable` and nothing done, and neither side closes the link for it. The gateway
-  /// cannot learn the coordinator's setting, and counts an exchange longer than the coordinator does, so it is best set
-  /// at least as high (docs/spec/link.md, "Limits"). It bounds the answers given at once and not yet written too, on
-  /// top of the exchanges in flight.
+  /// once with 503 `responder_unavailable` and nothing done. The gateway closes the link for it only if its answers
+  /// given at once go unwritten past 1,024, the most exchanges any coordinator may hold in flight. The gateway cannot
+  /// learn the coordinator's setting, and counts an exchange longer than the coordinator does, so it is best set at
+  /// least as high (docs/spec/link.md, "Limits").
   public var linkExchangesInFlight: Int64 = Link.defaultExchangesInFlight
 
   public static let linkExchangesInFlightName = "link_exchanges_in_flight"

@@ -63,9 +63,9 @@ enum RoutedClose: Equatable, Sendable {
 /// - **In flight.** An exchange is in flight from when it is read until its answer is written whole: the link's count
 ///   starts after the coordinator's and stops before it. One that finds every place under `link_exchanges_in_flight`
 ///   taken is answered at once with 503 `responder_unavailable` and nothing done, as the coordinator passes it back:
-///   a hello so answered was never held, and a frame never opened. Neither side closes the link for it. An answer
-///   given at once is still written in turn: while as many as `link_exchanges_in_flight` of them are unwritten, on
-///   top of the exchanges in flight, the next hello or frame is not taken and the link is to be closed,
+///   a hello so answered was never held, and a frame never opened. The link is not closed for it. An answer given at
+///   once is still written in turn, so those unwritten are bounded too, on top of the exchanges in flight: while
+///   ``answersAtOnceUnwritten`` of them are, the next hello or frame is not taken and the link is to be closed,
 ///   ``RoutedClose/answersUnwritten``, so neither grows on its own.
 /// - **Order.** The frames of one session are opened in the order they were read, each once the one before it is
 ///   opened, not answered; the frames of other sessions do not wait for them.
@@ -170,6 +170,12 @@ final class RoutedExchanges: Sendable {
   /// The answer to an exchange that finds every place taken. One place to change it.
   static let full = GatewayProblem.session(.responderUnavailable)
 
+  /// The answers given at once that may wait to be written, on top of the exchanges in flight: the most exchanges
+  /// any coordinator may hold in flight on a link, whatever the gateway's own limit. The coordinator counts each
+  /// such answer in flight until it reads it, so one that keeps to its own limit never has more of them unwritten,
+  /// however few places the gateway has; one past it is not reading its answers.
+  static let answersAtOnceUnwritten = Int(CerebryteProtocol.Link.exchangesInFlightRange.upperBound)
+
   private let sessions: GatewaySessions
   private let exchangesInFlight: Int
   private let interleaving: Interleaving
@@ -236,7 +242,9 @@ final class RoutedExchanges: Sendable {
       guard var link = state.link, link.generation == generation else { return .refused(.linkEnded) }
       guard requestID > link.lastRequestID else { return .refused(.close(.protocolError)) }
       let placed = counted && link.inFlight < exchangesInFlight
-      guard placed || link.atOnce < exchangesInFlight else { return .refused(.close(.answersUnwritten)) }
+      guard placed || link.atOnce < Self.answersAtOnceUnwritten else {
+        return .refused(.close(.answersUnwritten))
+      }
       link.lastRequestID = requestID
       // One answered at once is handed over as it is taken.
       link.exchanges[requestID] = Exchange(session: session, counted: placed, handedOver: !placed)

@@ -197,16 +197,16 @@ private func fillPlaces(_ link: LinkScene) async throws {
   #expect(link.link.frame(requestID: link.nextRequestID(), Data([0, 1])) == .taken)
 }
 
-/// An answer given at once is still written in turn: while as many as the limit of them are unwritten, the next
-/// hello or frame is not taken, and nothing is written for it, and the link is to be closed, `1008`. The exchanges
-/// in flight are bounded on their own: with every answer given at once unwritten, a frame still takes a free place.
+/// An answer given at once is still written in turn: while 1,024 of them are unwritten, the most exchanges any
+/// coordinator may hold in flight, the next hello or frame is not taken, nothing is written for it, and the link is to
+/// be closed, `1008`. The exchanges in flight are bounded on their own: with every answer given at once unwritten, a
+/// frame still takes a free place.
 @Test(.timeLimit(.minutes(1))) func answersGivenAtOnceAndUnwrittenAreBounded() async throws {
+  #expect(RoutedExchanges.answersAtOnceUnwritten == 1_024)
   let link = try LinkScene(try GatewayScene(), settings: fewestPlaces)
-  let limit = Int(GatewaySettings.linkExchangesInFlightRange.lowerBound)
   link.harness.hold()
-  for _ in 0..<limit {
-    let id = link.nextRequestID()
-    #expect(link.link.helloOfUnknownOrigin(requestID: id) == .refusedOrigin)
+  for _ in 0..<RoutedExchanges.answersAtOnceUnwritten {
+    #expect(link.link.helloOfUnknownOrigin(requestID: link.nextRequestID()) == .refusedOrigin)
   }
   let written = link.harness.messages.count
   #expect(link.link.helloOfUnknownOrigin(requestID: link.nextRequestID()) == .close(.answersUnwritten))
@@ -217,12 +217,23 @@ private func fillPlaces(_ link: LinkScene) async throws {
   #expect(
     link.link.hello(requestID: link.nextRequestID(), origin: .direct, sessionHello: initiator.hello)
       == .close(.answersUnwritten))
-  #expect(link.harness.messages.count == written + limit)
+  #expect(link.harness.messages.count == written + Int(GatewaySettings.linkExchangesInFlightRange.lowerBound))
   #expect(!link.store.holds(initiator.sessionID))
   // Once the answers are written, the places are free again.
   link.harness.release()
   #expect(link.link.helloOfUnknownOrigin(requestID: link.nextRequestID()) == .refusedOrigin)
   #expect(link.link.frame(requestID: link.nextRequestID(), Data([0, 1])) == .taken)
+}
+
+/// However few places the gateway has, a burst the coordinator may send while the gateway's answers wait to be written
+/// does not close the link: with the fewest places and every write held back, the frames past them are answered 503.
+@Test(.timeLimit(.minutes(1))) func aBurstPastTheGatewaysPlacesDoesNotCloseTheLink() throws {
+  let link = try LinkScene(try GatewayScene(), settings: fewestPlaces)
+  link.harness.hold()
+  let outcomes = (0..<20).map { _ in link.link.frame(requestID: link.nextRequestID(), Data([0, 1])) }
+  let places = Int(GatewaySettings.linkExchangesInFlightRange.lowerBound)
+  #expect(outcomes.prefix(places).allSatisfy { $0 == .taken })
+  #expect(outcomes.dropFirst(places).allSatisfy { $0 == .refusedFull })
 }
 
 /// The link is closed `1008` when answers go unwritten, and `1002` for a message that breaks its rules.
