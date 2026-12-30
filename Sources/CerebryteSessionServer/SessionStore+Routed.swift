@@ -273,7 +273,8 @@ extension SessionStore {
   /// 3. fewer than `routed_frames_per_second` of the session's frames were forwarded in this second of the monotonic
   ///    clock (``RoutedFrameRefusal/rate``);
   /// 4. the session has no exchange in flight: its hello's, as no frame of it can be sealed before its accept, or a
-  ///    frame other than a `close`, as a `close` is forwarded even then (``RoutedFrameRefusal/inFlight``).
+  ///    frame other than a `close`, as a `close` is forwarded even then; and, for a `close`, fewer than two closes
+  ///    are out (``RoutedFrameRefusal/inFlight``).
   ///
   /// A frame refused at 2 to 4 is counted under its result in `routed_frames_total`, and toward the session's
   /// `routed_frames_refused`. One taken counts toward the rate, a `close` too, whether or not it then opens, and is
@@ -281,6 +282,11 @@ extension SessionStore {
   /// again. A junk frame with the right counter, which a party on the path that sees the session id can send, takes
   /// the exchange in flight for a round trip: the genuine frame refused meanwhile is sent again, as the same party could
   /// delay it by dropping it.
+  ///
+  /// Every frame taken must be settled exactly once with ``settleRouted(_:opened:)``, unopened when it was never
+  /// written to the link or its answer timed out: until then it holds the session's exchange in flight, or a place
+  /// among its closes, and a frame in flight keeps the session from being idle, so one never settled would hold it
+  /// open until its maximum age.
   package func admitRouted(
     _ frame: Data, from origin: RequestOrigin
   ) throws(RoutedFrameRefusal) -> AdmittedRoutedFrame {
@@ -337,6 +343,9 @@ extension SessionStore {
     }
   }
 
+  /// The closes one routed session may have out at once: one, and a copy sent again before the first was answered.
+  static let closesOut = 2
+
   /// Steps 2 to 4 of ``admitRouted(_:from:)`` for the frame `header` begins, which charge it to `routed`'s rate and
   /// put it out, as `ticket`, when it passes.
   private static func admission(
@@ -349,9 +358,8 @@ extension SessionStore {
     guard header.counter == next || closesAfterInFlight else { return .failure(.counter) }
     let forwarded = routed.forwarded.flatMap { $0.second == second ? $0.frames : nil } ?? 0
     guard forwarded < perSecond else { return .failure(.rate) }
-    guard routed.phase != .awaitingAccept, isClose || routed.inFlight == nil else {
-      return .failure(.inFlight)
-    }
+    let hasRoom = isClose ? routed.closes.count < Self.closesOut : routed.inFlight == nil
+    guard routed.phase != .awaitingAccept, hasRoom else { return .failure(.inFlight) }
     routed.forwarded = (second, forwarded + 1)
     if isClose {
       routed.closes.insert(ticket)
@@ -370,6 +378,8 @@ extension SessionStore {
   /// counter past it, a request's response the responder's too; a finish opens the session, and a close ends it. One
   /// that did not open moves nothing.
   ///
+  /// Every frame ``admitRouted(_:from:)`` took is settled exactly once, as `opened: false` when it was never written to
+  /// the link or its answer timed out: a frame left in flight keeps its session from being idle until its maximum age.
   /// Throws ``RoutedFrameRefusal/unknown``, and counts nothing, when the frame is not out: its session ended
   /// meanwhile, or it was settled already. Its initiator, if still waiting, is answered `session_unknown` then.
   package func settleRouted(_ frame: AdmittedRoutedFrame, opened: Bool) throws(RoutedFrameRefusal) {

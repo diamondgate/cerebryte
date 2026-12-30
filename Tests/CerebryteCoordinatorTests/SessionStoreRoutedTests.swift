@@ -537,6 +537,33 @@ func aRelayedRoutedHelloNeedsBothRelayMarks(serveMark: Bool) throws {
   #expect(sessions.metrics.series(MetricCatalog.routedFramesTotal) == [["result": "opened"]: 1])
 }
 
+/// A session may have two closes out at once, each settled once by its own ticket, and a third is refused as in
+/// flight, to be sent again once one settles. A close sent again with the same bytes is forwarded again, and the copy
+/// still out when the first ends the session comes back with its end.
+@Test(.timeLimit(.minutes(1))) func twoClosesMayBeOutAtOnceEachSettledOnce() throws {
+  let scene = try routedScene()
+  let ends = RoutedEnds()
+  let sessions = store(scene, log: CapturedLog(), ends: ends)
+  let id = try openRouted(sessions, scene)
+  let request = try sessions.admitRouted(frame(.request, id, counter: 1), from: .direct)
+  let closing = frame(.close, id, counter: 2)
+  let first = try sessions.admitRouted(closing, from: .direct)
+  let second = try sessions.admitRouted(closing, from: .direct)
+  #expect(throws: RoutedFrameRefusal.inFlight) { try sessions.admitRouted(closing, from: .direct) }
+  try sessions.settleRouted(second, opened: false)
+  let third = try sessions.admitRouted(closing, from: .direct)
+  #expect(Set([first.ticket, second.ticket, third.ticket]).count == 3)
+  try sessions.settleRouted(first, opened: true)
+  #expect(
+    ends.all == [
+      RoutedEnd(
+        sessionID: id, responder: gateway, requestID: 7, reason: nil, tickets: [request.ticket, third.ticket])
+    ])
+  #expect(throws: RoutedFrameRefusal.unknown) { try sessions.settleRouted(third, opened: true) }
+  #expect(throws: RoutedFrameRefusal.unknown) { try sessions.settleRouted(second, opened: false) }
+  #expect(sessions.metrics.series(MetricCatalog.routedFramesTotal)[["result": "refused_in_flight"]] == 1)
+}
+
 /// At most `routed_frames_per_second` frames of a session are forwarded in a second, closes and frames that did not
 /// open counted among them. A frame refused over the rate never reached the gateway, so it is forwarded when sent
 /// again in a later second.
