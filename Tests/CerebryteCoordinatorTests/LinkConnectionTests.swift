@@ -50,6 +50,66 @@ private let request = LinkRequest.frame(Data([1, 2, 3]))
   #expect(link.channel.isActive)
 }
 
+/// A sign-in whose check is not decided within `link_sign_in_seconds` of its arrival closes the link with `1008`, so
+/// a check that never ends cannot hold it open.
+@Test(.timeLimit(.minutes(1))) func aSignInNotDecidedInTimeIsClosedRefused() async throws {
+  let gate = SignInGate()
+  let link = try await TestLink { _, _ in
+    await gate.wait()
+    return .held(signer: Fleet.linux, lapsesIn: nil)
+  }
+  await link.advance(by: 5)
+  try await link.send(.signIn(Data("sign-in".utf8)))
+  await link.advance(by: LinkSettings().signInSeconds - 1)
+  #expect(try await link.nothingWritten())
+  await link.advance(by: 1)
+  #expect(try await link.closeCode() == 1008)
+  #expect(link.closeReasons == ["sign_in_deadline"])
+  gate.open()
+}
+
+/// Before its sign-in passes, the link writes nothing: a WebSocket ping, however many, is not answered, and a pong
+/// changes nothing.
+@Test(.timeLimit(.minutes(1))) func aLinkNotSignedInAnswersNoPing() async throws {
+  let gate = SignInGate()
+  let link = try await TestLink { _, _ in
+    await gate.wait()
+    return .held(signer: Fleet.linux, lapsesIn: nil)
+  }
+  for _ in 0..<1000 { try await link.send(frame(.ping, Array(repeating: 7, count: 125))) }
+  try await link.send(frame(.pong, [1]))
+  #expect(try await link.nothingWritten())
+  try await link.send(.signIn(Data("sign-in".utf8)))
+  for _ in 0..<10 { try await link.send(frame(.ping, [7])) }
+  #expect(try await link.nothingWritten())
+  gate.open()
+  #expect(try await link.next() == .signInAnswer(LinkReply(status: 200, body: Data())))
+  #expect(try await link.nothingWritten())
+  #expect(link.metrics.value(MetricCatalog.linkQueuedBytes) == 0)
+  #expect(link.channel.isActive)
+}
+
+/// Before its sign-in passes, a message is held to the largest a sign-in can be: one longer closes the link with
+/// `1009`, whole or in fragments.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func aMessageBeforeTheSignInIsHeldToTheLargestSignIn(fragmented: Bool) async throws {
+  let largest = Array(try LinkMessage.signIn(Data(count: GatewaySignIn.maximumCount)).encoded())
+  let fits = try await TestLink()
+  try await fits.send(frame(.binary, largest))
+  #expect(try await fits.next() == .signInAnswer(LinkReply(status: 200, body: Data())))
+
+  let link = try await TestLink()
+  let over = largest + [0]
+  if fragmented {
+    try await link.send(frame(.binary, Array(over.prefix(100)), fin: false))
+    try await link.send(frame(.continuation, Array(over.dropFirst(100))))
+  } else {
+    try await link.send(frame(.binary, over))
+  }
+  #expect(try await link.closeCode() == 1009)
+  #expect(link.closeReasons == ["too_large"])
+}
+
 /// A refused sign-in is answered with its Problem, and the link then closed with `1008`.
 @Test(.timeLimit(.minutes(1))) func aRefusedSignInIsAnsweredThenClosed() async throws {
   let problem = LinkReply(status: 401, body: Data(#"{"reason":"invalid_signature"}"#.utf8))
@@ -139,6 +199,41 @@ func aMessageOutOfTurnAroundTheSignInBreaksTheLink(turn: String) async throws {
   #expect(link.channel.isActive)
 }
 
+/// While the connection takes no more writes, the link reads nothing more from it, and answers only the latest
+/// WebSocket ping and the latest `ping` asked, once it takes writes again (RFC 6455 §5.5.3); so a gateway that sends
+/// and does not read cannot make the link queue without bound.
+@Test(.timeLimit(.minutes(1)))
+func aLinkThatCannotWriteReadsNothingAndAnswersOnlyTheLatestPing() async throws {
+  let link = try await TestLink()
+  try await link.signIn()
+  link.channel.isWritable = false
+  link.channel.pipeline.fireChannelWritabilityChanged()
+  for index in 0..<1000 { try await link.send(frame(.ping, [UInt8(index % 256), UInt8(index / 256)])) }
+  for id in 1...100 as ClosedRange<UInt64> { try await link.send(.ping(requestID: id, .ask)) }
+  #expect(try await link.nothingWritten())
+  #expect(link.autoRead == false)
+  link.channel.isWritable = true
+  link.channel.pipeline.fireChannelWritabilityChanged()
+  let pong = try await link.nextFrame()
+  #expect(pong.opcode == .pong && pong.data == ByteBuffer(bytes: [UInt8(999 % 256), UInt8(999 / 256)]))
+  #expect(try await link.next() == .ping(requestID: 100, .echo))
+  #expect(try await link.nothingWritten())
+  #expect(link.autoRead == true)
+}
+
+/// A pong and a `ping` echo are counted as queued until they are sent, as every other message is.
+@Test(.timeLimit(.minutes(1))) func pongsAndEchoesAreCountedAsQueued() async throws {
+  let link = try await TestLink()
+  try await link.signIn()
+  try await link.channel.testingEventLoop.executeInContext { link.held.holding = true }
+  try await link.send(frame(.ping, Array(repeating: 7, count: 125)))
+  try await link.send(.ping(requestID: 1, .ask))
+  let echo = try LinkMessage.ping(requestID: 1, .echo).encoded().count
+  #expect(link.metrics.value(MetricCatalog.linkQueuedBytes) == Double(125 + echo))
+  try await link.channel.testingEventLoop.executeInContext { link.held.release() }
+  #expect(link.metrics.value(MetricCatalog.linkQueuedBytes) == 0)
+}
+
 /// The coordinator stopping closes its links with `1000`.
 @Test(.timeLimit(.minutes(1))) func aLinkIsClosedNormallyAsTheCoordinatorStops() async throws {
   let link = try await TestLink()
@@ -160,14 +255,41 @@ func aMessageOutOfTurnAroundTheSignInBreaksTheLink(turn: String) async throws {
   #expect(link.reports.closed == 1)
 }
 
-/// The gateway's close is answered with its own code and counted as none of the coordinator's.
-@Test(.timeLimit(.minutes(1))) func theGatewaysCloseIsEchoed() async throws {
+/// The gateway's close is answered with its own code, when it is one an endpoint may send, and counted as none of the
+/// coordinator's; a close with no code is answered with none.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [1000, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011, 3000, 4999] as [UInt16])
+func theGatewaysCloseIsEchoed(code: UInt16) async throws {
   let link = try await TestLink()
   try await link.signIn()
-  try await link.send(frame(.connectionClose, [0x03, 0xE8]))
-  #expect(try await link.closeCode() == 1000)
-  #expect(link.closes(.normal) == nil)
-  #expect(link.log.lines("gateway_link_closed").first?["peer_code"] == "1000")
+  try await link.send(frame(.connectionClose, [UInt8(code >> 8), UInt8(code & 0xFF)]))
+  #expect(try await link.closeCode() == code)
+  #expect(link.metrics.value(MetricCatalog.gatewayLinkClosesTotal) == nil)
+  #expect(link.log.lines("gateway_link_closed").first?["peer_code"] == "\(code)")
+
+  let empty = try await TestLink()
+  try await empty.send(frame(.connectionClose, []))
+  #expect(try await empty.closeCode() == nil)
+  #expect(empty.log.lines("gateway_link_closed").first?["peer_code"] == nil)
+}
+
+/// A close with a code no endpoint may send, or with a one-byte payload, breaks the framing: it is answered with
+/// `1002`, counted as the coordinator's.
+@Test(
+  .timeLimit(.minutes(1)),
+  // 999, 1004, 1005, 1006, 1012, 1015, 2999, 5000 and 65535, and a payload too short for any code.
+  arguments: [
+    [0x03, 0xE7], [0x03, 0xEC], [0x03, 0xED], [0x03, 0xEE], [0x03, 0xF4], [0x03, 0xF7], [0x0B, 0xB7],
+    [0x13, 0x88], [0xFF, 0xFF], [0x03],
+  ] as [[UInt8]])
+func aCloseWithACodeNoneMaySendIsAnsweredAsAProtocolError(payload: [UInt8]) async throws {
+  let link = try await TestLink()
+  try await link.signIn()
+  try await link.send(frame(.connectionClose, payload))
+  #expect(try await link.closeCode() == 1002)
+  #expect(link.closes(.protocolError) == 1)
+  #expect(link.closeReasons == ["peer_closed"])
 }
 
 // MARK: Framing
@@ -312,6 +434,7 @@ func aFrameThatBreaksTheFramingClosesTheLink(breaking: String, code: UInt16) asy
   await link.advance(by: 1)
   #expect(try await exchange.get() == .unavailable)
   #expect(link.exchanges(.timedOut) == 1)
+  #expect(link.metrics.value(MetricCatalog.linkExchangesInFlight) == 0)
   try await link.send(.answer(requestID: 1, LinkReply(status: 204, body: Data())))
   try await link.send(.answer(requestID: 99, LinkReply(status: 204, body: Data())))
   #expect(link.metrics.value(MetricCatalog.linkLateAnswersTotal) == 2)

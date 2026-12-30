@@ -36,9 +36,11 @@ A link closes with one of these WebSocket close codes:
 | `1008` | A refused sign-in, or a permission the dialer has lost |
 | `1009` | A message over the size limit |
 
+A side answers the other's close with the same code, as WebSocket asks, or with `1002` when that close carries a code no endpoint may send ([RFC 6455 §7.4](https://www.rfc-editor.org/rfc/rfc6455#section-7.4)): one outside `1000`–`1003`, `1007`–`1011` and `3000`–`4999`, or a one-byte payload.
+
 ## Messages
 
-The dialer's first message is its sign-in ([The sign-in](#the-sign-in)). The listener sends nothing until the sign-in passes. Every message, the sign-in included, is:
+The dialer's first message is its sign-in ([The sign-in](#the-sign-in)). The listener sends nothing until the sign-in passes, not even a WebSocket pong, so the dialer must not ping, by WebSocket or with the link's `ping`, before its sign-in passes: a WebSocket ping goes unanswered, and any other message closes the link with `1002`. Every message, the sign-in included, is:
 
 ```
 Message =
@@ -113,11 +115,11 @@ The first four are the session spec's end names. A receiver takes a reason it do
 
 ### `ping`
 
-A ping asks (0) or echoes (1). The side asked echoes with the asking ping's request id. Each side gives its asks ids from a counter of its own, never 0. Pings are not exchanges, and since the flag tells an ask from an echo, the two sides' ids are never confused.
+A ping asks (0) or echoes (1). The side asked echoes with the asking ping's request id. Each side gives its asks ids from a counter of its own, never 0. Pings are not exchanges, and since the flag tells an ask from an echo, the two sides' ids are never confused. While a side cannot write, as when the other does not read, it reads no more of the connection, and echoes only the latest ask, as it answers only the latest WebSocket ping ([RFC 6455 §5.5.3](https://www.rfc-editor.org/rfc/rfc6455#section-5.5.3)), once it can write again; so neither side can make the other queue without bound.
 
 ### Size
 
-A message is at most 4 259 849 bytes: the 9-byte header, one session frame's 4 MiB, and 64 KiB for a hello, an accept or a Problem. The largest session frame, 4 195 471 bytes ([session.md](session.md#frames)), fits. A larger message closes the link with `1009`, and is refused by its size before any of it is read.
+A message is at most 4 259 849 bytes: the 9-byte header, one session frame's 4 MiB, and 64 KiB for a hello, an accept or a Problem. The largest session frame, 4 195 471 bytes ([session.md](session.md#frames)), fits. A larger message closes the link with `1009`, and is refused by its size before any of it is read. Until its sign-in passes, the listener takes no message longer than the largest sign-in, 5 106 bytes: the header and the largest `gateway-sign-in` its layout allows ([signed-object.md](signed-object.md#layout)), with a 255-byte signer id, a 1 KiB body and its one signature (`GatewaySignIn.maximumCount` in Swift); a longer one closes the link with `1009`.
 
 ### Refusals
 
@@ -143,7 +145,7 @@ A receiver checks a message's size, then its header, then its payload, so a mess
 
 ## The sign-in
 
-The gateway opens the link with a signed `gateway-sign-in`, in the manner of the relay's `relay-sign-in`, and holds no token state.
+The gateway opens the link with a signed `gateway-sign-in`, in the manner of the relay's `relay-sign-in`, and holds no token state. It must arrive within `link_sign_in_seconds` of the upgrade, 10 by default, and be decided within as long again of its arrival; otherwise the listener closes the link with `1008`.
 
 | Field | Value |
 |---|---|
@@ -182,6 +184,28 @@ The reasons after the signed-object reasons:
 | `permission_not_granted`, `binding_expired` | The signer does not hold `node.model.serve` now |
 
 `responder_not_serving` stays the coordinator's answer to a routed hello for a responder that is not serving.
+
+The listener answers a refusal with the status and Problem its API would answer, then closes the link with `1008`. Before any of the checks above, it refuses a sign-in for its own state, and after them it checks the sign-in again against a roster adopted meanwhile. These are all the refusals a dialer can get:
+
+| Reason | Status | Refused when |
+|---|---|---|
+| `clock_behind`, `clock_unconfirmed`, `clock_quarantined` | 503 | The listener's clock refuses new work ([time.md](time.md#in-the-coordinator-and-the-worker)) |
+| `roster_unavailable` | 503 | The listener holds no roster |
+| `verification_busy` | 503 | Every one of the listener's checks of unauthenticated signatures is taken |
+| `malformed`, `unsupported_protocol_version`, `protocol_version_below_floor`, `signer_list_mismatch`, `unknown_suite`, `suite_below_floor`, `unexpected_object_type`, `body_digest_mismatch`, `lifetime_too_long`, `not_yet_valid`, `expired` | 400 | A signed-object check of its structure or lifetime fails |
+| `invalid_signature`, `unknown_signer`, `unsupported_signer_reference`, `development_signer_not_accepted`, `presence_signer_mismatch` | 401 | Its signer or signature does not verify; `invalid_signature` too when a roster adopted while it was checked gives its signer a new identity key |
+| `wrong_fleet`, `wrong_audience`, `stale_epoch`, `signer_not_active`, `signer_expired` | 403 | It is for another fleet, audience or epoch, or its signer's standing does not let it serve |
+| `replayed` | 409 | It was taken before |
+| `roster_stale`, `replay_store_unavailable` | 503 | It names a roster newer than the listener's, or the replay store failed |
+| `signers_not_authorized`, `wrong_identity_kind`, `vault_node_serves`, `permission_not_granted`, `binding_expired` | 403 | As the table above says |
+| `body_too_large` | 413 | The body is over 1 KiB |
+| `malformed_body`, `duplicate_member_name`, `non_ascii_member_name`, `non_integer_number`, `unknown_field`, `invalid_body` | 400 | As the table above says |
+
+A refusal carries no `Retry-After`: the sign-in's answer is a status and a body. A dialer refused with a 503 waits before it dials again, as it chooses.
+
+A sign-in checked under one roster while the listener adopts another is checked again against it as the link is held, as [Limits](#limits) says a held link is, and refused for what that check refuses. A dialer that signs in with a new identity key, once the roster gives it one, has every routed session it held under the old key ended, each told as `roster_changed`, whether its old link is still held or not: the sessions' accepts were signed with the key the roster no longer gives it.
+
+A clock quarantine of the listener ([time.md](time.md#quarantine)) ends every routed session, each told as `clock_reset`, and keeps the links it holds: they are still checked again as [Limits](#limits) says, and a sign-in is refused for the clock's reason while its clock refuses new work.
 
 ## Test vectors
 

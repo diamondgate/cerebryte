@@ -135,8 +135,8 @@ enum APIProblem: Error {
     }
   }
 
-  /// As the same reasons are answered elsewhere: the signed object's own; the body 400, or 413 over its size; who signed
-  /// it 403.
+  /// As the same reasons are answered elsewhere: the signed object's own; the body 400, or 413 over its size; who
+  /// signed it 403.
   private static func status(of rejection: GatewaySignInRejection) -> Int {
     switch rejection {
     case .object(let rejection): status(of: rejection)

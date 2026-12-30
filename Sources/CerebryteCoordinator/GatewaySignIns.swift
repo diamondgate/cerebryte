@@ -21,11 +21,12 @@ import Synchronization
 /// 5. it is recorded against replay in the coordinator's own store, which survives a restart, so a captured sign-in
 ///    is never taken twice (``GatewaySignInVerifier/commit(_:)``).
 ///
-/// A sign-in that passes holds its link for its gateway, in place of the one held before (``GatewayLinks``). A
-/// refused one is answered with its Problem, and the link is then closed with `1008`. Each is counted in
-/// `gateway_link_sign_ins_total`, each refusal in `gateway_link_sign_in_refusals_total` by its reason too; a link held
-/// is logged as `gateway_link_signed_in`, and a refusal as `gateway_link_sign_in_refused` at most once a minute for each
-/// reason, since anyone can send one.
+/// A sign-in that passes holds its link for its gateway, in place of the one held before (``GatewayLinks``), once it
+/// is checked again against a roster adopted meanwhile; one with a new identity key first ends its gateway's routed
+/// sessions to the old one. A refused one is answered with its Problem, and the link is then closed with `1008`.
+/// Each is counted in `gateway_link_sign_ins_total`, each refusal in `gateway_link_sign_in_refusals_total` by its
+/// reason too; a link held is logged as `gateway_link_signed_in`, and a refusal as `gateway_link_sign_in_refused` at
+/// most once a minute for each reason, since anyone can send one.
 final class GatewaySignIns: Sendable {
   /// Seconds between two `gateway_link_sign_in_refused` lines of one reason; the refusals between are counted.
   static let logWindowSeconds: Int64 = 60
@@ -37,6 +38,7 @@ final class GatewaySignIns: Sendable {
   private let verifications: VerificationSlots?
   private let metrics: MetricRegistry
   private let logger: Logger
+  private let endRouted: @Sendable (_ gateway: String, _ reason: SessionCloseReason) -> Void
   private let lines = Mutex(EventWindow(seconds: GatewaySignIns.logWindowSeconds))
 
   /// - Parameters:
@@ -44,9 +46,11 @@ final class GatewaySignIns: Sendable {
   ///   - replayStore: the coordinator's own, which survives a restart.
   ///   - verifications: the cap on checks of unauthenticated signatures the coordinator's other checks share; nil
   ///     when nothing caps them.
+  ///   - endRouted: ends a gateway's routed sessions, for a reason.
   init(
     links: GatewayLinks, clockGuard: ClockGuard, roster: @escaping @Sendable () -> RosterHolder.Trust?,
-    replayStore: any ReplayStore, verifications: VerificationSlots?, metrics: MetricRegistry, logger: Logger
+    replayStore: any ReplayStore, verifications: VerificationSlots?, metrics: MetricRegistry, logger: Logger,
+    endRouted: @escaping @Sendable (_ gateway: String, _ reason: SessionCloseReason) -> Void
   ) {
     self.links = links
     self.clockGuard = clockGuard
@@ -55,6 +59,7 @@ final class GatewaySignIns: Sendable {
     self.verifications = verifications
     self.metrics = metrics
     self.logger = logger
+    self.endRouted = endRouted
   }
 
   /// Checks `object`, the first message of `link`, and holds the link when it passes.
@@ -81,19 +86,25 @@ final class GatewaySignIns: Sendable {
     guard let identity = trust.roster.document.identities.first(where: { $0.id == verified.signer }) else {
       return refused(.gatewaySignIn(.object(.unknownSigner)))
     }
+    let servesUntil: Int64?
+    let replaced: Bool
+    switch links.hold(
+      link, under: verified, checked: trust.roster, identityKey: identity.identityKey, ending: endRouted)
+    {
     // A link that closed while its sign-in was checked holds nothing, so its sign-in is neither accepted nor refused.
-    guard let replaced = links.hold(link, under: verified, identityKey: identity.identityKey) else {
-      return .abandoned
+    case .closed: return .abandoned
+    case .refused(let rejection): return refused(.gatewaySignIn(rejection))
+    case .held(let until, let replacing): (servesUntil, replaced) = (until, replacing)
     }
     count(.accepted)
     let now = wholeSeconds(clockGuard.clock.now())
     logger.info(
       "gateway_link_signed_in",
       metadata: [
-        "node_id": "\(verified.signer)", "serves_until": "\(verified.servesUntil.map { "\($0)" } ?? "none")",
+        "node_id": "\(verified.signer)", "serves_until": "\(servesUntil.map { "\($0)" } ?? "none")",
         "replaced": "\(replaced)", "development": "\(verified.acceptedUnderDevelopmentKey)",
       ])
-    return .held(signer: verified.signer, lapsesIn: verified.servesUntil.map { $0 + 1 - now })
+    return .held(signer: verified.signer, lapsesIn: servesUntil.map { $0 + 1 - now })
   }
 
   /// The refusal of a sign-in for `problem`: its status and its Problem, as the API would answer it.

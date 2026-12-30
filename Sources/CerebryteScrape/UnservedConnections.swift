@@ -97,8 +97,8 @@ public final class UnservedConnections: Sendable {
 }
 
 extension HTTPServerBuilder {
-  /// HTTP/1.1 as `http1(configuration:)` serves it, bounded as ``serving(_:closingUnserved:closingStalled:cappingPeers:)``
-  /// bounds a listener's connections.
+  /// HTTP/1.1 as `http1(configuration:)` serves it, bounded as
+  /// ``serving(_:closingUnserved:closingStalled:cappingPeers:)`` bounds a listener's connections.
   public static func http1(
     configuration: HTTP1Channel.Configuration, closingUnserved unserved: UnservedConnections,
     closingStalled stalls: WriteStalls, cappingPeers peers: PeerConnectionLimit? = nil

@@ -11,6 +11,7 @@ import Testing
 
 @testable import CerebryteCoordinator
 @testable import CerebryteSessionServer
+@testable import CerebryteStorage
 
 // A gateway's sign-in on its link, the one link held for each gateway, and the checks of a held link again against
 // each roster adopted and its signer's last second of serving (docs/spec/link.md, "The sign-in" and "Limits").
@@ -30,9 +31,12 @@ private struct LinkScene {
   /// - Parameters:
   ///   - servingUntil: when the gateway's binding expires; never when nil.
   ///   - published: whether the coordinator holds a roster.
+  ///   - adoptingDuringSignIn: a change to the roster adopted once the first sign-in has read the roster it is checked
+  ///     under, as a roster adopted while it is checked.
   init(
     servingUntil: Int64? = nil, published: Bool = true, clockAheadOfMark: TimeInterval = 0,
-    verifications: VerificationSlots? = nil
+    verifications: VerificationSlots? = nil,
+    adoptingDuringSignIn: (@Sendable (inout RosterDocument) -> Void)? = nil
   ) throws {
     scene = try SessionScene()
     try scene.adopt { document in
@@ -53,17 +57,32 @@ private struct LinkScene {
     let metrics = coordinator.queue.metrics
     let logger = Logger(label: "test") { [log] _ in log }
     let clockGuard = coordinator.clockGuard
-    links = GatewayLinks(
+    let links = GatewayLinks(
       clock: clockGuard.clock, roster: { roster.current }, metrics: metrics, logger: logger)
-    signIns = GatewaySignIns(
-      links: links, clockGuard: clockGuard, roster: { roster.current },
-      replayStore: coordinator.queue.replayStore,
-      verifications: verifications, metrics: metrics, logger: logger)
-    instruments = LinkInstruments(metrics: metrics, clock: clockGuard.rawClock, logger: logger)
-    store = SessionStore(
+    self.links = links
+    let store = SessionStore(
       settings: SessionSettings(), clock: clockGuard.clock, signingClock: clockGuard.rawClock,
       roster: { roster.current }, replayStore: InMemoryReplayStore(), metrics: metrics,
       alerts: alertSink(logger, metrics: metrics), logger: logger, routedEnded: links.tell)
+    self.store = store
+    let adopting = Mutex(adoptingDuringSignIn)
+    let scene = scene
+    signIns = GatewaySignIns(
+      links: links, clockGuard: clockGuard,
+      roster: {
+        let trust = roster.current
+        let change = adopting.withLock { change in
+          defer { change = nil }
+          return change
+        }
+        if let change {
+          do { try scene.adopt(change) } catch { Issue.record(error) }
+        }
+        return trust
+      },
+      replayStore: coordinator.queue.replayStore, verifications: verifications, metrics: metrics,
+      logger: logger, endRouted: { store.endRouted(to: $0, $1) })
+    instruments = LinkInstruments(metrics: metrics, clock: clockGuard.rawClock, logger: logger)
   }
 
   var metrics: MetricRegistry { coordinator.queue.metrics }
@@ -201,6 +220,45 @@ func aRefusedSignInIsAnsweredWithItsProblemAndClosed(refusal: SignInRefusal) asy
   }
 }
 
+/// A roster adopted while a sign-in is checked under the one held before is the one its link is held under: one that
+/// no longer lets the gateway serve, or gives it a new key, refuses the sign-in and closes the link with `1008`, and
+/// one that still lets it serve holds the link until the second it now gives.
+@Test(.timeLimit(.minutes(1)), arguments: ["revoked", "rotated", "still serving"])
+func aRosterAdoptedDuringTheSignInIsTheOneTheLinkIsHeldUnder(change: String) async throws {
+  let rotated = try SoftwareCompositeSigningKey().publicKey.rawRepresentation
+  let scene = try LinkScene(adoptingDuringSignIn: { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.linux {
+      switch change {
+      case "revoked": document.identities[index].status = .revoked
+      case "rotated": document.identities[index].identityKey.publicKey = rotated
+      default:
+        document.identities[index].bindings = [
+          RoleBinding(role: "model-gateway", scope: nil, expires: Fleet.start + 60)
+        ]
+      }
+    }
+  })
+  let link = try await scene.link()
+  try await link.send(.signIn(try scene.signIn()))
+  guard case .signInAnswer(let reply) = try await link.next() else {
+    Issue.record("the sign-in was not answered")
+    return
+  }
+  if change == "still serving" {
+    #expect(reply == LinkReply(status: 200, body: Data()))
+    #expect(scene.links.link(for: Fleet.linux) === link.handle)
+    #expect(scene.log.lines("gateway_link_signed_in").first?["serves_until"] == "\(Fleet.start + 60)")
+    return
+  }
+  let expected: (status: UInt16, reason: String) =
+    change == "revoked" ? (403, "signer_not_active") : (401, "invalid_signature")
+  #expect(reply.status == expected.status)
+  #expect(try JSONDecoder().decode(Problem.self, from: reply.body).reason == expected.reason)
+  #expect(try await link.closeCode() == 1008)
+  #expect(scene.links.link(for: Fleet.linux) == nil)
+  #expect(scene.signIns(.refused) == 1 && scene.signIns(.accepted) == nil)
+}
+
 /// Anyone can send a sign-in, so each reason's refusals are logged at most once a minute, each still counted.
 @Test(.timeLimit(.minutes(1))) func refusedSignInsAreLoggedOncePerWindow() async throws {
   let scene = try LinkScene()
@@ -330,6 +388,91 @@ func aRefusedSignInIsAnsweredWithItsProblemAndClosed(refusal: SignInRefusal) asy
   #expect(try await link.closeCode() == 1008)
   #expect(scene.log.closeReasons == ["roster_entry_changed"])
   #expect(scene.log.lines("gateway_link_closed").last?["reason"] == "identity_key_changed")
+}
+
+/// A gateway given a new identity key has its routed sessions to the old one ended as its entry changed, whichever
+/// comes first: the check of its link again, its sign-in with the new key, or, its link dropped, that sign-in alone.
+/// They are ended once, and the link signed in with the new key is kept.
+@Test(.timeLimit(.minutes(1)), arguments: ["recheck first", "sign-in first", "after a drop"])
+func aRotatedKeyEndsTheSessionsToTheOldOneInEitherOrder(order: String) async throws {
+  let scene = try LinkScene()
+  let old = try await scene.signedIn()
+  let sessionID = try scene.forwardedHello(requestID: 4)
+  if order == "after a drop" {
+    try await old.send(frame(.connectionClose, [0x03, 0xE8]))
+    #expect(try await old.closeCode() == 1000)
+    try await eventually { scene.links.link(for: Fleet.linux) == nil }
+  }
+  let rotated = try SoftwareCompositeSigningKey()
+  try scene.scene.adopt { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.linux {
+      document.identities[index].identityKey.publicKey = rotated.publicKey.rawRepresentation
+    }
+  }
+  let ended = LinkMessage.ended(
+    requestID: 4, sessionID: sessionID.bytes, reason: LinkEndReason.rosterChanged.rawValue)
+  if order == "recheck first" {
+    scene.recheck()
+    #expect(try await old.next() == ended)
+    #expect(try await old.closeCode() == 1008)
+  }
+  let new = try await scene.link()
+  try await new.send(.signIn(try scene.signIn(key: rotated)))
+  if order == "sign-in first" {
+    #expect(try await old.next() == ended)
+    #expect(try await old.closeCode() == 1000)
+  }
+  #expect(try await new.next() == .signInAnswer(LinkReply(status: 200, body: Data())))
+  scene.recheck()
+  #expect(try await new.nothingWritten())
+  #expect(scene.links.link(for: Fleet.linux) === new.handle)
+  #expect(scene.log.closeReasons == ["roster_entry_changed"])
+}
+
+/// A clock quarantine ends every routed session, each told to its gateway as `clock_reset`, and keeps the links: they
+/// are still checked again, and a sign-in is refused while the clock refuses new work.
+@Test(.timeLimit(.minutes(1))) func aQuarantineEndsTheRoutedSessionsAndKeepsTheLinks() async throws {
+  let scene = try LinkScene()
+  let link = try await scene.signedIn()
+  let sessionID = try scene.forwardedHello(requestID: 9)
+  let coordinator = scene.coordinator
+  let fleet = coordinator.fleet
+  let logger = Logger(label: "test") { [log = scene.log] _ in log }
+  let clock = CoordinatorClock(
+    clockGuard: coordinator.clockGuard, alerts: alertSink(logger, metrics: scene.metrics),
+    metrics: scene.metrics, logger: logger)
+  // The mark run an hour ahead, then a reset that replaces it.
+  clock.checkpoint()
+  fleet.clock.advance(by: 3_600)
+  _ = coordinator.clockGuard.status
+  fleet.clock.advance(by: -3_600)
+  let verified = try ClockResetVerifier(
+    fleetID: Fleet.fleetID, trust: fleet.fleetTrust.rosters, clock: coordinator.clockGuard.clock
+  ).verify(
+    try fleet.clockReset(for: Fleet.otherMac, replaces: Fleet.start + 3_600), current: fleet.roster,
+    highestEpochSeen: 1)
+  try clock.apply(ClockReset(verified), as: Fleet.otherMac)
+  #expect(coordinator.clockGuard.status.state == .quarantined)
+
+  let refused = try await scene.link()
+  try await refused.send(.signIn(try scene.signIn()))
+  guard case .signInAnswer(let reply) = try await refused.next() else {
+    Issue.record("the sign-in was not answered")
+    return
+  }
+  #expect(reply.status == 503)
+  #expect(try JSONDecoder().decode(Problem.self, from: reply.body).reason == "clock_quarantined")
+  #expect(try await refused.closeCode() == 1008)
+
+  scene.recheck()
+  #expect(try await link.nothingWritten())
+  await clock.carryOutQuarantine(queue: coordinator.queue, sessions: scene.store)
+  #expect(
+    try await link.next()
+      == .ended(requestID: 9, sessionID: sessionID.bytes, reason: LinkEndReason.clockReset.rawValue))
+  #expect(scene.log.closeReasons == ["clock_reset"])
+  #expect(scene.links.link(for: Fleet.linux) === link.handle)
+  #expect(link.channel.isActive)
 }
 
 /// A roster that still lets the gateway serve keeps its link and its sessions, whatever else it changes, a new epoch

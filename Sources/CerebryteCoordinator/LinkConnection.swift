@@ -143,11 +143,16 @@ final class LinkHandle: Sendable {
 ///   before it is read. A text message closes it with `1003`; a frame that breaks the framing, unmasked, with a
 ///   reserved bit or out of order, or a message that does not decode, or of a kind the gateway does not send, with
 ///   `1002`.
-/// - **The sign-in.** The first message must be the sign-in, and the link sends nothing until it passes. A sign-in
-///   refused is answered with its Problem and the link closed with `1008`, as is a link that has sent none within
-///   `link_sign_in_seconds` of the upgrade, and any message while it is checked closes the link with `1002`.
+/// - **The sign-in.** The first message must be the sign-in, no longer than ``GatewaySignIn/maximumCount`` can make it
+///   or the link closes with `1009`, and the link sends nothing until it passes, not even a pong. A sign-in refused is
+///   answered with its Problem and the link closed with `1008`, as is a link that has sent none within
+///   `link_sign_in_seconds` of the upgrade, or whose sign-in is not decided within as long again of its arrival; any
+///   message while it is checked closes the link with `1002`.
 /// - **Keeping alive.** Once signed in, a ping goes out each time 20 s pass with no message from the gateway, and 60 s
-///   with none closes the link with `1000`. A ping the gateway asks is echoed.
+///   with none closes the link with `1000`. A ping the gateway asks is echoed, as is a WebSocket ping with a pong.
+/// - **Backpressure.** While the connection takes no more writes, the link reads nothing more from it, and holds only
+///   the latest WebSocket ping and `ping` asked to answer once it does (RFC 6455 §5.5.3): a gateway that does not read
+///   what it is sent cannot make the link queue without bound.
 /// - **Exchanges.** Each hello and frame is an exchange of its own request id, from 1 up, never reused. At most
 ///   `link_exchanges_in_flight` are in flight, and none is taken past `link_queued_bytes` written and not yet sent;
 ///   one refused, or unanswered within `link_exchange_seconds`, or in flight as the link closes, comes to
@@ -189,6 +194,9 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
   private var lastPingID: UInt64 = 0
   /// Bytes written and not yet sent.
   private var queued: Int64 = 0
+  /// The latest WebSocket ping's payload and `ping` asked, held unanswered while the connection takes no writes.
+  private var unansweredPing: ByteBuffer?
+  private var unansweredAsk: UInt64?
 
   init(environment: LinkEnvironment, eventLoop: any EventLoop) {
     self.environment = environment
@@ -209,6 +217,12 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
     self.context = context
     handle.attach(self)
     lastHeard = context.eventLoop.now
+    armSignInDeadline(context)
+  }
+
+  /// Closes the link with `1008` once `link_sign_in_seconds` pass from now, unless its sign-in is decided first.
+  private func armSignInDeadline(_ context: ChannelHandlerContext) {
+    signInDeadline?.cancel()
     signInDeadline = context.eventLoop.assumeIsolated().scheduleTask(in: environment.signInTime) {
       self.signInDeadline = nil
       self.close(.refused, reason: "sign_in_deadline")
@@ -259,7 +273,8 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
     }
     switch frame.opcode {
     case .connectionClose: peerClosed(frame)
-    case .ping: write(WebSocketFrame(fin: true, opcode: .pong, data: frame.unmaskedData))
+    // Before its sign-in passes the link sends nothing, so a peer never signed in cannot make it write.
+    case .ping: if signer != nil { answerPing(frame.unmaskedData) }
     case .pong: break
     case .text: close(.textMessage, reason: "text_message")
     case .binary where message == nil:
@@ -274,7 +289,10 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
   }
 
   private func fragmentArrived(fin: Bool) {
-    guard let bytes = message, bytes.readableBytes <= LinkMessage.maximumCount else {
+    // Until its sign-in passes, the only message a link takes is the sign-in.
+    let limit =
+      signer == nil ? LinkMessage.headerCount + GatewaySignIn.maximumCount : LinkMessage.maximumCount
+    guard let bytes = message, bytes.readableBytes <= limit else {
       return close(.tooLarge, reason: "too_large")
     }
     guard fin else { return }
@@ -297,14 +315,14 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
     switch (phase, decoded) {
     case (.awaitingSignIn, .signIn(let object)):
       phase = .checkingSignIn
-      signInDeadline?.cancel()
-      signInDeadline = nil
+      // As long again for its check, so one that never ends cannot hold the link open.
+      if let context { armSignInDeadline(context) }
       let handle = handle
       let signIn = environment.signIn
       Task { handle.decided(await signIn(object, handle)) }
     case (.open, .accept(let id, let reply)): settle(id, .hello, reply)
     case (.open, .answer(let id, let reply)): settle(id, .frame, reply)
-    case (.open, .ping(let id, .ask)): send(.ping(requestID: id, .echo))
+    case (.open, .ping(let id, .ask)): answerAsk(id)
     // The coordinator routes no session over a link yet, so an `ended` names none it holds.
     case (.open, .ping(_, .echo)), (.open, .ended): break
     default: close(.protocolError, reason: "protocol_error")
@@ -313,6 +331,8 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
 
   fileprivate func decided(_ decision: LinkSignInDecision) {
     guard case .checkingSignIn = phase else { return }
+    signInDeadline?.cancel()
+    signInDeadline = nil
     switch decision {
     case .refused(let reply):
       send(.signInAnswer(reply))
@@ -351,6 +371,7 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
     let promise = context.eventLoop.makePromise(of: LinkExchangeOutcome.self)
     let timeout = context.eventLoop.assumeIsolated().scheduleTask(in: environment.exchangeTime) {
       guard let exchange = self.exchanges.removeValue(forKey: id) else { return }
+      self.environment.instruments.exchangesInFlight(by: -1)
       self.environment.instruments.exchangeEnded(.timedOut)
       exchange.promise.succeed(.unavailable)
     }
@@ -416,16 +437,54 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
 
   // MARK: Writing
 
+  func channelWritabilityChanged(context: ChannelHandlerContext) {
+    let writable = context.channel.isWritable
+    // A gateway that does not read what the link writes is not read either. Setting it fails only on a channel
+    // already closed.
+    try? context.channel.syncOptions?.setOption(ChannelOptions.autoRead, value: writable)
+    if writable {
+      if let ping = unansweredPing { answerPing(ping) }
+      if let id = unansweredAsk { answerAsk(id) }
+    }
+    context.fireChannelWritabilityChanged()
+  }
+
+  /// Answers a WebSocket ping with a pong of its payload, or holds it as the latest unanswered while the connection
+  /// takes no writes.
+  private func answerPing(_ payload: ByteBuffer) {
+    guard context?.channel.isWritable == true else {
+      unansweredPing = payload
+      return
+    }
+    unansweredPing = nil
+    write(.pong, payload)
+  }
+
+  /// Echoes the `ping` asked as `id`, or holds it as the latest unanswered while the connection takes no writes.
+  private func answerAsk(_ id: UInt64) {
+    guard context?.channel.isWritable == true else {
+      unansweredAsk = id
+      return
+    }
+    unansweredAsk = nil
+    send(.ping(requestID: id, .echo))
+  }
+
   /// Writes `message`, whatever the limits: a reply, a ping or an `ended`.
   fileprivate func send(_ message: LinkMessage) {
     guard !isClosing, let bytes = try? message.encoded() else { return }
     write(bytes)
   }
 
-  /// Writes one link message, counted as queued until it is sent.
+  /// Writes one link message, or a pong, counted as queued until it is sent.
   private func write(_ bytes: Data) {
     guard let context else { return }
-    let count = Int64(bytes.count)
+    write(.binary, context.channel.allocator.buffer(bytes: bytes))
+  }
+
+  private func write(_ opcode: WebSocketOpcode, _ data: ByteBuffer) {
+    guard let context else { return }
+    let count = Int64(data.readableBytes)
     queued += count
     environment.instruments.queuedBytes(by: count)
     let written = context.eventLoop.makePromise(of: Void.self)
@@ -433,12 +492,9 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
       self.queued -= count
       self.environment.instruments.queuedBytes(by: -count)
     }
-    let frame = WebSocketFrame(
-      fin: true, opcode: .binary, data: context.channel.allocator.buffer(bytes: bytes))
+    let frame = WebSocketFrame(fin: true, opcode: opcode, data: data)
     context.writeAndFlush(wrapOutboundOut(frame), promise: written)
   }
-
-  private func write(_ frame: WebSocketFrame) { context?.writeAndFlush(wrapOutboundOut(frame), promise: nil) }
 
   // MARK: Closing
 
@@ -455,21 +511,34 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
       wrapOutboundOut(WebSocketFrame(fin: true, opcode: .connectionClose, data: data)), promise: written)
   }
 
-  /// The gateway closed the link: its close is answered with the same code, as WebSocket asks, and not counted.
+  /// The gateway closed the link: its close is answered with the same code, as WebSocket asks, and not counted. A
+  /// close with a code no endpoint may send, or too short to hold one, breaks the framing, and is answered `1002`.
   private func peerClosed(_ frame: WebSocketFrame) {
     guard let context else { return }
     var data = frame.unmaskedData
-    let code = data.readWebSocketErrorCode()
+    let carried = data.readableBytes > 0
+    let code = data.readWebSocketErrorCode().map { UInt16(webSocketErrorCode: $0) }
+    let echoed = code.flatMap { Self.maySend($0) ? $0 : nil }
+    let refused = carried && echoed == nil
     environment.instruments.closed(
-      code: nil, reason: "peer_closed", signer: signer,
-      peerCode: code.map { "\(UInt16(webSocketErrorCode: $0))" })
+      code: refused ? .protocolError : nil, reason: "peer_closed", signer: signer,
+      peerCode: code.map { "\($0)" })
     ended()
     var echo = context.channel.allocator.buffer(capacity: 2)
-    if let code { echo.write(webSocketErrorCode: code) }
+    if carried {
+      let answered = echoed ?? LinkCloseCode.protocolError.rawValue
+      echo.write(webSocketErrorCode: WebSocketErrorCode(codeNumber: Int(answered)))
+    }
     let written = context.eventLoop.makePromise(of: Void.self)
     written.futureResult.assumeIsolated().whenComplete { _ in context.close(promise: nil) }
     context.writeAndFlush(
       wrapOutboundOut(WebSocketFrame(fin: true, opcode: .connectionClose, data: echo)), promise: written)
+  }
+
+  /// Whether an endpoint may send `code` in a close (RFC 6455 §7.4): the codes defined for it, and those registered
+  /// or private.
+  private static func maySend(_ code: UInt16) -> Bool {
+    [1000...1003, 1007...1011, 3000...4999].contains { $0.contains(code) }
   }
 
   /// Ends the link, once: no timer runs on, every exchange in flight comes to nothing, and the link is let go.
@@ -481,6 +550,8 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
     silence = nil
     lapse = nil
     message = nil
+    unansweredPing = nil
+    unansweredAsk = nil
     let abandoned = exchanges.values
     exchanges = [:]
     environment.instruments.exchangesInFlight(by: -Int64(abandoned.count))

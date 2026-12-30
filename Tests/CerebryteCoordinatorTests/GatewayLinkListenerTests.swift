@@ -347,3 +347,48 @@ private func statusAndBody(_ answer: String) -> (status: Substring, body: Substr
     #expect(received.ending != .open)
   }
 }
+
+/// `payload` as one WebSocket frame of `opcode` from the gateway, masked.
+private func maskedFrame(_ opcode: UInt8, _ payload: [UInt8]) -> [UInt8] {
+  let key: [UInt8] = [0x12, 0x34, 0x56, 0x78]
+  let masked: UInt8 = 0x80
+  let count = UInt64(payload.count)
+  var frame: [UInt8] = [0x80 | opcode]
+  // The length in the second byte, or 126 or 127 there and the length in the next 2 or 8 bytes.
+  let lengthBytes = count < 126 ? 0 : count < 65_536 ? 2 : 8
+  frame.append(masked | UInt8(lengthBytes == 0 ? count : lengthBytes == 2 ? 126 : 127))
+  for index in (0..<lengthBytes).reversed() { frame.append(UInt8((count >> UInt64(index * 8)) & 0xFF)) }
+  frame += key
+  for (offset, byte) in payload.enumerated() { frame.append(byte ^ key[offset % 4]) }
+  return frame
+}
+
+/// A gateway that sends pings and reads nothing cannot make the coordinator queue answers: before its sign-in passes
+/// none is sent, and once it has, the link reads no more of the connection while its writes back up.
+@Test(.timeLimit(.minutes(1))) func aGatewayThatReadsNothingCannotMakeTheLinkQueue() async throws {
+  let scene = try await LinkListenerScene()
+  try await scene.serving { port in
+    let connection = try RawConnection(port: port, receiveBufferBytes: 4096)
+    #expect(try await connection.write(upgradeHead() + "\r\n"))
+    let upgraded = try await connection.receive(within: testWaitLimit) {
+      String(decoding: $0, as: UTF8.self).contains("\r\n\r\n")
+    }
+    #expect(String(decoding: upgraded.bytes, as: UTF8.self).hasPrefix("HTTP/1.1 101 "))
+    let ping = maskedFrame(0x9, [UInt8](repeating: 7, count: 125))
+    let before = Array([[UInt8]](repeating: ping, count: 4_096).joined())
+    #expect(try await connection.sendWhileTaken(before, untilStalledFor: .seconds(2)) == before.count)
+    #expect(try await connection.receive(within: .milliseconds(200)) { !$0.isEmpty }.bytes.isEmpty)
+
+    let signIn = Array(try LinkMessage.signIn(try scene.signIn()).encoded())
+    #expect(try await connection.write(maskedFrame(0x2, signIn)))
+    let answer = Array(try passed.encoded())
+    let answered = try await connection.receive(within: testWaitLimit) { $0.count >= 2 + answer.count }
+    #expect(answered.bytes == [0x82, UInt8(answer.count)] + answer)
+
+    let after = Array([[UInt8]](repeating: ping, count: 256 << 10).joined())
+    let sent = try await connection.sendWhileTaken(after, untilStalledFor: .seconds(1))
+    #expect(sent < after.count, "the link read \(sent) bytes of pings it could not answer")
+    let queued = scene.coordinator.queue.metrics.value(MetricCatalog.linkQueuedBytes) ?? 0
+    #expect(queued <= Double(1 << 20), "\(queued) bytes queued")
+  }
+}

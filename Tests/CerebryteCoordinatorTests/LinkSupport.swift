@@ -171,6 +171,11 @@ struct TestLink {
 
   func advance(by seconds: Int64) async { await channel.testingEventLoop.advanceTime(by: .seconds(seconds)) }
 
+  /// The last `autoRead` the link set on its channel, nil when it set none.
+  var autoRead: Bool? {
+    channel.options.last { $0.option is ChannelOptions.Types.AutoReadOption }?.value as? Bool
+  }
+
   func nothingWritten() async throws -> Bool {
     try await channel.readOutbound(as: WebSocketFrame.self) == nil
   }

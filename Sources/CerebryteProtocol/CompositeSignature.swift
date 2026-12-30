@@ -45,6 +45,10 @@ package enum MLDSA65ECDSAP256SHA512 {
   /// Fixed ML-DSA-65 sizes (§4, Table 1).
   static let mldsaPublicKeyCount = 1952
   static let mldsaSignatureCount = 3309
+  /// A DER ECDSA-Sig-Value at most (§4): a SEQUENCE of two INTEGERs, each a P-256 scalar of 32 bytes and a sign byte.
+  static let ecdsaSignatureMaximumCount = 2 + 2 * (2 + 33)
+  /// A composite signature at most: mldsaSig || tradSig (§4.2).
+  static let maximumSignatureCount = mldsaSignatureCount + ecdsaSignatureMaximumCount
   /// Uncompressed X9.62 point, leading 0x04 (§4).
   static let ecdsaPublicKeyCount = 65
 
