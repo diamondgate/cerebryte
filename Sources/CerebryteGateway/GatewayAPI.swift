@@ -128,7 +128,7 @@ struct GatewayAPI: APIProtocol {
     do {
       let asked = input.query
       query = try UsageQuery(
-        scope: asked.scope, identity: asked.identity, from: asked.from, to: asked.to, peer: peer)
+        scope: asked.scope, identity: asked.identity, from: asked.from, to: asked.to, peer: peer, at: now)
     } catch {
       return .refused(error)
     }

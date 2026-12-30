@@ -269,9 +269,11 @@ paths:
         The usage journal's totals (docs/spec/gateway.md, "Reading the
         journal"), for one identity's requests, `scope=identity`, the
         session's peer's unless `identity` names another, or for every
-        request of the gateway, `scope=fleet`, which names none. `from` and
-        `to` are UTC days, `YYYY-MM-DD`, both counted, `from` no later than
-        `to` and at most 400 days before it; the window is read from
+        request of the gateway, `scope=fleet`, which names none; `identity`
+        when `scope` is absent. `from` and `to` are UTC days, `YYYY-MM-DD`,
+        `from` no later than `to`, spanning at most 400 days, both counted;
+        an absent `from` is the first day of the current UTC month, and an
+        absent `to` is today, by the gateway's clock. The window is read from
         `retained_from` at the earliest, the first day of the earliest month
         the journal keeps. The answer holds each day of the window with a
         request, each month the window touches with a request, whole, and
@@ -298,8 +300,8 @@ paths:
       parameters:
         - name: scope
           in: query
-          required: true
-          description: '`identity` or `fleet`.'
+          required: false
+          description: '`identity` or `fleet`; `identity` when absent.'
           schema:
             type: string
             maxLength: 8
@@ -314,15 +316,17 @@ paths:
             maxLength: 255
         - name: from
           in: query
-          required: true
-          description: The first UTC day, `YYYY-MM-DD`.
+          required: false
+          description: |
+            The first UTC day, `YYYY-MM-DD`; the first day of the current UTC
+            month when absent.
           schema:
             type: string
             maxLength: 10
         - name: to
           in: query
-          required: true
-          description: The last UTC day, `YYYY-MM-DD`.
+          required: false
+          description: The last UTC day, `YYYY-MM-DD`; today when absent.
           schema:
             type: string
             maxLength: 10

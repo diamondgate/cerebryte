@@ -374,7 +374,7 @@ The journal keeps `model_usage_retention_months` months, 13 by default and never
 
 ### Reading the journal
 
-`getModelUsage` reads the journal's totals, for one identity's requests or for every request of the gateway, from one UTC day to another, both counted: `from` no later than `to`, and at most 400 days before it. The window is read from `retained_from` at the earliest, the first day of the earliest month the journal keeps by guarded time, so a row a sweep has yet to let go of is never read; its last day is as asked. The answer holds:
+`getModelUsage` reads the journal's totals, for one identity's requests or for every request of the gateway, from one UTC day to another: `from` no later than `to`, spanning at most 400 days, both counted. A query without `from` reads from the first day of the current UTC month and one without `to` to the current day, both by guarded time, and one without `scope` is `identity`. The window is read from `retained_from` at the earliest, the first day of the earliest month the journal keeps by guarded time, so a row a sweep has yet to let go of is never read; its last day is as asked. The answer holds:
 
 - `days`: each day of the window with a request, in order, with `requests`, the requests that count in it, running or settled; `charged`, what those settled were charged; and `running`, what those still running reserve.
 - `months`: the same for each month the window touches, whole, so a window that starts or ends mid-month still gives the month's totals.

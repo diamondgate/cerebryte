@@ -1,6 +1,7 @@
 import CerebryteGatewayAPI
 import CerebryteMetrics
 import CerebryteProtocol
+import CerebryteSession
 import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
@@ -40,7 +41,7 @@ private func decision(_ result: String, _ reason: String) -> [String: String] {
 extension DeviceSession {
   /// The usage the gateway answers this query, or its refusal.
   func usage(
-    _ scope: String, identity: String? = nil, from: String = "2027-01-01", to: String = "2027-01-31"
+    _ scope: String?, identity: String? = nil, from: String? = "2027-01-01", to: String? = "2027-01-31"
   ) async throws -> Result<Components.Schemas.ModelUsage, ListingRefusal> {
     switch try await api.getModelUsage(query: .init(scope: scope, identity: identity, from: from, to: to)) {
     case .ok(let ok): return .success(try ok.body.json)
@@ -130,7 +131,8 @@ extension Database {
 
 /// A query that breaks a rule is refused 400 `invalid_query`, with the rule as its detail, and is never evaluated: a
 /// scope that is neither, a fleet that names an identity, an identity that is no roster id, a day not in the form or
-/// not in the calendar, a window backwards or past 400 days. One of exactly 400 days is read.
+/// not in the calendar, a window backwards or spanning more than 400 days, both counted. One spanning exactly 400 is
+/// read.
 @Test(.timeLimit(.minutes(1))) func aQueryThatBreaksARuleIsRefused() async throws {
   let scene = try GatewayScene()
   let chain = try readers(in: scene)
@@ -157,7 +159,7 @@ extension Database {
 @Test(.timeLimit(.minutes(1))) func eachRefusedQueryNamesTheRuleItBreaks() {
   func detail(_ scope: String, _ identity: String?, _ from: String, _ to: String) -> String? {
     do {
-      _ = try UsageQuery(scope: scope, identity: identity, from: from, to: to, peer: Fleet.laptop)
+      _ = try UsageQuery(scope: scope, identity: identity, from: from, to: to, peer: Fleet.laptop, at: 0)
       return nil
     } catch {
       guard case .invalidQuery(let detail) = error else { return "\(error)" }
@@ -170,16 +172,67 @@ extension Database {
   #expect(detail("identity", nil, "2027-13-01", "2027-01-01") == "from and to must be UTC days, YYYY-MM-DD")
   #expect(
     detail("identity", nil, "2027-01-02", "2027-01-01")
-      == "from must be no later than to, at most 400 days before")
+      == "from must be no later than to, spanning at most 400 days, both counted")
 }
 
 /// An identity query that names none reads the peer's own requests.
 @Test(.timeLimit(.minutes(1))) func anIdentityQueryThatNamesNoneIsThePeers() throws {
   let query = try UsageQuery(
-    scope: "identity", identity: nil, from: "2027-01-01", to: "2027-01-01", peer: Fleet.laptop)
+    scope: "identity", identity: nil, from: "2027-01-01", to: "2027-01-01", peer: Fleet.laptop, at: 0)
   #expect(query.scope == .identity(Fleet.laptop))
   #expect(query.isOwn(by: Fleet.laptop))
   #expect(!query.isOwn(by: Fleet.phone))
+}
+
+/// A query without `scope` is `identity`'s; without `from` it reads from the first day of the UTC month of now, and
+/// without `to` to its day. A `to` before the month without `from` is backwards.
+@Test(.timeLimit(.minutes(1))) func aQueryWithoutItsParametersTakesTheirDefaults() throws {
+  let now = try #require(UsagePeriod.start(ofDay: "2027-03-17")) + 3_600
+  let query = try UsageQuery(scope: nil, identity: nil, from: nil, to: nil, peer: Fleet.laptop, at: now)
+  #expect((query.scope, query.from, query.to) == (.identity(Fleet.laptop), "2027-03-01", "2027-03-17"))
+  #expect(
+    try UsageQuery(scope: nil, identity: Fleet.phone, from: nil, to: nil, peer: Fleet.laptop, at: now)
+      .scope == .identity(Fleet.phone))
+  let fleet = try UsageQuery(
+    scope: "fleet", identity: nil, from: "2027-02-10", to: nil, peer: Fleet.laptop, at: now)
+  #expect((fleet.scope, fleet.from, fleet.to) == (.fleet, "2027-02-10", "2027-03-17"))
+  let ending = try UsageQuery(
+    scope: nil, identity: nil, from: nil, to: "2027-03-31", peer: Fleet.laptop, at: now)
+  #expect((ending.from, ending.to) == ("2027-03-01", "2027-03-31"))
+  #expect(
+    throws: GatewayProblem.invalidQuery(
+      detail: "from must be no later than to, spanning at most 400 days, both counted")
+  ) {
+    try UsageQuery(scope: nil, identity: nil, from: nil, to: "2027-02-28", peer: Fleet.laptop, at: now)
+  }
+}
+
+/// A query missing any of `scope`, `from` and `to`, or all of them, is answered with their defaults, never refused for
+/// a missing parameter: the current month to the current day, of the peer's own identity.
+@Test(.timeLimit(.minutes(1))) func aQueryMissingItsParametersIsAnswered() async throws {
+  let scene = try GatewayScene()
+  let chain = try readers(in: scene)
+  let gateway = try scene.gateway(on: try scene.enrolled(chain: chain))
+  let phone = try scene.device(Fleet.phone, chain: chain, carrier: InProcessGatewayCarrier(gateway.sessions))
+  let period = UsagePeriod(at: scene.clock.unixSeconds)
+  try gateway.database.journal(day: period.day, by: Fleet.phone, charged: 3)
+  try gateway.database.journal(day: period.month + "-01", by: Fleet.phone, charged: 5)
+  try gateway.database.journal(day: period.day, by: Fleet.laptop, charged: 7)
+  try gateway.database.journal(day: period.month(before: 1) + "-28", by: Fleet.phone, charged: 11)
+  let own = try await phone.usage(nil, from: nil, to: nil).get()
+  #expect(own.days.map(\.charged).reduce(0, +) == 8)
+  #expect(own.months.map(\.month) == [period.month])
+  #expect(own.months.first?.charged == 8)
+  let (first, today) = (period.month + "-01", period.day)
+  for query in [
+    "", "?scope=fleet", "?from=\(first)", "?to=\(today)", "?scope=fleet&from=\(first)",
+    "?scope=fleet&to=\(today)",
+    "?from=\(first)&to=\(today)", "?identity=\(Fleet.laptop)",
+  ] {
+    let response = try await phone.client.send(SessionRequest(method: "GET", path: "/model/usage" + query))
+    #expect(response.status == 200, "\(query)")
+  }
+  #expect(try await phone.usage("fleet", from: nil, to: nil).get().months.first?.charged == 15)
 }
 
 /// A roster past its bound for other work is refused 503 `roster_stale` before any grant is read, and a journal
@@ -220,7 +273,8 @@ extension Database {
     let name = scope == .fleet ? "fleet" : "identity"
     let identity: String? = if case .identity(let identity) = scope { identity } else { nil }
     return try usage.report(
-      try UsageQuery(scope: name, identity: identity, from: from, to: to, peer: Fleet.agent), at: Fleet.start)
+      try UsageQuery(scope: name, identity: identity, from: from, to: to, peer: Fleet.agent, at: 0),
+      at: Fleet.start)
   }
   let laptop = try report(.identity(Fleet.laptop), "2027-01-02", "2027-01-14")
   #expect(laptop.retainedFrom == "2026-01-01")
@@ -253,14 +307,16 @@ func theWindowIsClippedToTheRetention(months: Int64, retainedFrom: String) throw
   let usage = ModelUsage(database: database, settings: settings)
   for scope in ["identity", "fleet"] {
     let report = try usage.report(
-      try UsageQuery(scope: scope, identity: nil, from: "2025-12-01", to: "2027-01-01", peer: Fleet.laptop),
+      try UsageQuery(
+        scope: scope, identity: nil, from: "2025-12-01", to: "2027-01-01", peer: Fleet.laptop, at: 0),
       at: Fleet.start)
     #expect(report.retainedFrom == retainedFrom)
     let days = ["2026-01-01", "2026-12-31", "2027-01-01"].filter { $0 >= retainedFrom }
     #expect(report.days.map(\.name) == days, "\(scope)")
     #expect(report.months.map(\.name) == Array(Set(days.map { String($0.prefix(7)) })).sorted(), "\(scope)")
     let before = try usage.report(
-      try UsageQuery(scope: scope, identity: nil, from: "2025-01-01", to: "2025-12-31", peer: Fleet.laptop),
+      try UsageQuery(
+        scope: scope, identity: nil, from: "2025-01-01", to: "2025-12-31", peer: Fleet.laptop, at: 0),
       at: Fleet.start)
     #expect(before.days.isEmpty && before.months.isEmpty, "\(scope)")
   }
@@ -393,7 +449,8 @@ func theWindowIsClippedToTheRetention(months: Int64, retainedFrom: String) throw
     let migrated = try StateDatabase.open(GatewayDatabase.kind, in: path, at: Fleet.start + 1)
     #expect(try indexes(in: migrated).contains("model_usage_by_day"))
     let report = try ModelUsage(database: migrated, settings: GatewaySettings()).report(
-      try UsageQuery(scope: "fleet", identity: nil, from: "2027-01-15", to: "2027-01-15", peer: Fleet.laptop),
+      try UsageQuery(
+        scope: "fleet", identity: nil, from: "2027-01-15", to: "2027-01-15", peer: Fleet.laptop, at: 0),
       at: Fleet.start + 1)
     #expect(report.days.map(\.totals.charged) == [3])
     try migrated.journal(day: "2027-01-15", charged: 4)

@@ -20,11 +20,14 @@ struct UsageQuery: Equatable, Sendable {
   let from: String
   let to: String
 
-  /// The query the operation's parameters give for `peer`: `identity` or `fleet`; the identity named, the peer's own
-  /// when none is; and the days, `from` no later than `to`, spanning at most ``maximumDays``. Refused
-  /// `invalid_query`, with what it breaks, otherwise: a fleet query names no identity.
-  init(scope: String, identity: String?, from: String, to: String, peer: String) throws(GatewayProblem) {
-    switch (scope, identity) {
+  /// The query the operation's parameters give for `peer` at `now`: `identity` or `fleet`, `identity` when none is
+  /// given; the identity named, the peer's own when none is; and the days, `from` no later than `to`, spanning at
+  /// most ``maximumDays``, both counted, from the first day of the UTC month of `now` and to its day when either is
+  /// not given. Refused `invalid_query`, with what it breaks, otherwise: a fleet query names no identity.
+  init(
+    scope: String?, identity: String?, from: String?, to: String?, peer: String, at now: Int64
+  ) throws(GatewayProblem) {
+    switch (scope ?? "identity", identity) {
     case ("identity", nil): self.scope = .identity(peer)
     case ("identity", let identity?):
       guard Token.isValid(identity) else { throw .invalidQuery(detail: "identity must be a roster id") }
@@ -33,11 +36,14 @@ struct UsageQuery: Equatable, Sendable {
     case ("fleet", _): throw .invalidQuery(detail: "a fleet query names no identity")
     default: throw .invalidQuery(detail: "scope must be identity or fleet")
     }
+    let period = UsagePeriod(at: now)
+    let (from, to) = (from ?? period.month + "-01", to ?? period.day)
     guard let first = UsagePeriod.start(ofDay: from), let last = UsagePeriod.start(ofDay: to) else {
       throw .invalidQuery(detail: "from and to must be UTC days, YYYY-MM-DD")
     }
     guard first <= last, (last - first) / 86_400 < Self.maximumDays else {
-      throw .invalidQuery(detail: "from must be no later than to, at most \(Self.maximumDays) days before")
+      throw .invalidQuery(
+        detail: "from must be no later than to, spanning at most \(Self.maximumDays) days, both counted")
     }
     (self.from, self.to) = (from, to)
   }
