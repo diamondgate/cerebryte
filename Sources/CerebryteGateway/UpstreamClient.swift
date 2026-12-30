@@ -10,7 +10,7 @@ import Synchronization
 /// refused: on a 401 it reads the source once more, and a value that comes back the same is held refused until the
 /// gateway stops, and raises `model_credential_refused`.
 public final class UpstreamClient: Sendable {
-  let transport: any UpstreamTransport
+  private let transport: any UpstreamTransport
   private let credentials: any CredentialSource
   private let alerts: AlertSink
   private let logger: Logger
@@ -29,17 +29,8 @@ public final class UpstreamClient: Sendable {
     }
   }
 
-  /// Reads the credential from `credentials`: a gateway with none does not start. Each request is bounded in time
-  /// by `settings`.
-  public convenience init(
-    credentials: any CredentialSource, settings: GatewaySettings, alerts: AlertSink, logger: Logger
-  ) throws(CredentialReadError) {
-    try self.init(
-      transport: URLSessionUpstreamTransport(
-        configuration: URLSessionUpstreamTransport.configuration(settings)),
-      credentials: credentials, alerts: alerts, logger: logger)
-  }
-
+  /// Reads the credential from `credentials`, to send to the provider through `transport`: URLSession in the gateway
+  /// (``URLSessionUpstreamTransport``), a fake in tests. A gateway with no credential does not start.
   init(
     transport: any UpstreamTransport, credentials: any CredentialSource, alerts: AlertSink, logger: Logger
   ) throws(CredentialReadError) {

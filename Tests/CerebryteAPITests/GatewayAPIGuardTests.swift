@@ -35,9 +35,62 @@ struct GatewayAPIGuardTests {
     #expect(gateway.registry.isSubset(of: Set(Permission.catalog.map(\.name))))
   }
 
-  @Test(.timeLimit(.minutes(1))) func itsOperationsAreTheListingAloneAndNoneIsTheControlAPIs() {
-    #expect(gateway.operations.map(\.id) == ["listModelRoutes"])
+  /// The start body's media type (docs/spec/gateway.md, "The start body").
+  static let modelStartMediaType = "application/vnd.cerebryte.model-start"
+  /// The one class of state-changing operation whose body is signed, not a signed object of the control API's: the
+  /// start body, a `model-request` object with the provider request it binds, inside the peer's session
+  /// (#50 item 7). A second is a decision, never an edit of the API alone.
+  static let signedBodyInASession: Set<String> = ["startModelRequest"]
+  /// The operations on a request the peer started, with no body: what they do rests on the start's own signature,
+  /// the peer the session proved and the peer's grant for the request's route as the roster now has it.
+  static let onAStartedRequest: Set<String> = ["readModelStream", "cancelModelRequest"]
+
+  @Test(.timeLimit(.minutes(1))) func itsOperationsAreTheListingAndTheModelRequestsAndNoneIsTheControlAPIs() {
+    #expect(
+      Set(gateway.operations.map(\.id)) == [
+        "listModelRoutes", "startModelRequest", "readModelStream", "cancelModelRequest",
+      ])
+    #expect(gateway.operations.count == 4)
     #expect(Set(gateway.operations.map(\.id)).isDisjoint(with: Set(control.operations.map(\.id))))
+  }
+
+  /// A start's body is the start body alone, and it is the only operation with a body: the class "signed body,
+  /// session required". Reads and cancels take none, and travel only in a session too.
+  @Test(.timeLimit(.minutes(1))) func onlyTheStartTakesABodyAndItIsTheSignedStartBody() throws {
+    for op in gateway.operations {
+      if Self.signedBodyInASession.contains(op.id) {
+        #expect(op.method == "post", "\(op.id) is not a POST")
+        #expect(op.requestMediaTypes == [Self.modelStartMediaType], "\(op.id) takes another body")
+        #expect(op.authz?["session"] as? String == "required", "\(op.id) may travel outside a session")
+      } else {
+        #expect(op.requestMediaTypes == nil, "\(op.id) takes a body")
+      }
+    }
+    let start = try #require(gateway.operations.first { $0.id == "startModelRequest" })
+    #expect(start.path == "/model/requests")
+    #expect(!control.operations.contains { $0.requestMediaTypes?.contains(Self.modelStartMediaType) == true })
+  }
+
+  /// The start and the operations on a started request rest on `model.invoke` for the request's route, the catalog's
+  /// scope and condition: the grant is checked at each, so a grant that ends stops what it allowed.
+  @Test(.timeLimit(.minutes(1))) func theModelRequestOperationsRestOnModelInvokeForTheRoute() throws {
+    #expect(
+      Set(gateway.operations.map(\.id))
+        == Set(["listModelRoutes"]).union(Self.signedBodyInASession).union(Self.onAStartedRequest))
+    for id in Self.signedBodyInASession.union(Self.onAStartedRequest) {
+      let op = try #require(gateway.operations.first { $0.id == id })
+      #expect(op.path.hasPrefix("/model/requests"), "\(id)")
+      #expect(op.authz?["permission"] as? String == "model.invoke", "\(id)")
+      #expect(op.authz?["scopes"] as? [String] == ["model_routes"], "\(id)")
+      #expect(op.authz?["condition"] as? String == "none", "\(id)")
+      #expect(op.authz?["also_requires"] == nil, "\(id)")
+    }
+    let read = try #require(gateway.operations.first { $0.id == "readModelStream" })
+    #expect(read.method == "get")
+    #expect(read.path == "/model/requests/{request_id}/stream")
+    let cancel = try #require(gateway.operations.first { $0.id == "cancelModelRequest" })
+    #expect(cancel.method == "post")
+    #expect(cancel.path == "/model/requests/{request_id}/cancel")
   }
 
   /// The gateway has no listener of its own: every operation reaches it in a session, whatever carried the session.
@@ -84,6 +137,18 @@ struct GatewayAPIGuardTests {
     }
   }
 
+  /// Each model request operation answers its one success, or a `Problem`.
+  @Test(.timeLimit(.minutes(1))) func eachModelRequestOperationAnswersItsSuccessOrAProblem() throws {
+    for (id, success) in [
+      ("startModelRequest", "202"), ("readModelStream", "200"), ("cancelModelRequest", "204"),
+    ] {
+      let responses = try #require(gateway.responses[id])
+      #expect(Set(responses.keys) == [success, "default"], "\(id)")
+      let refusal = try #require(responses["default"] as? [String: Any], "\(id)")
+      #expect(refusal["$ref"] as? String == "#/components/responses/Problem", "\(id)")
+    }
+  }
+
   /// No schema closes itself to members it does not name, so the gateway can add to an answer and a client still
   /// reads it.
   @Test(.timeLimit(.minutes(1))) func everySchemaIsOpenToAdditions() throws {
@@ -93,7 +158,11 @@ struct GatewayAPIGuardTests {
     let spec = try #require(
       try Yams.load(yaml: String(contentsOf: specURL, encoding: .utf8)) as? [String: Any])
     let schemas = try #require((spec["components"] as? [String: Any])?["schemas"] as? [String: [String: Any]])
-    #expect(Set(schemas.keys) == ["ModelRoutes", "ModelRoute", "ModelPrices", "Problem"])
+    #expect(
+      Set(schemas.keys) == [
+        "ModelRoutes", "ModelRoute", "ModelPrices", "ModelRequestStarted", "ModelStream", "UpstreamHead",
+        "ModelRequestEnd", "Problem",
+      ])
     for (name, schema) in schemas {
       #expect(schema["additionalProperties"] as? Bool != false, "\(name) refuses members it does not name")
     }

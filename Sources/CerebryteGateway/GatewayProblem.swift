@@ -6,7 +6,8 @@ import Foundation
 
 /// Why the gateway refused a hello, a frame or a request (docs/spec/gateway.md, "Refusals"). Every reason is one the
 /// control API already answers, with the status and wait the coordinator gives it, and a test holds the two mappings
-/// equal: a client reads a refusal from either the same way.
+/// equal: a client reads a refusal from either the same way. Only a start's model request refused for its own reasons
+/// is the gateway's own, with the statuses docs/spec/gateway.md, "Reasons", gives them.
 enum GatewayProblem: Error, Equatable {
   /// The session table refused the hello or the frame.
   case session(SessionRefusal)
@@ -24,7 +25,13 @@ enum GatewayProblem: Error, Equatable {
   case invalidBody(detail: String)
   /// A frame over the largest a frame may be.
   case bodyTooLarge
-  /// A request for no operation of the gateway's API.
+  /// A start's model request refused (docs/spec/gateway.md, "Verification").
+  case modelRequest(ModelRequestRejection)
+  /// A start while the gateway holds as many model requests as it may, for the peer or for all.
+  case overCapacity
+  /// A query that breaks a rule of its operation, which `detail` names.
+  case invalidQuery(detail: String)
+  /// A request for no operation of the gateway's API, or for a model request that is not the peer's.
   case notFound
   /// A response too large for a frame.
   case responseTooLarge
@@ -49,6 +56,9 @@ enum GatewayProblem: Error, Equatable {
     case .rosterStale: SignedObjectRejection.rosterStale.rawValue
     case .denied(let denial): denial.rawValue
     case .invalidBody: "invalid_body"
+    case .modelRequest(let rejection): rejection.reason
+    case .overCapacity: "over_capacity"
+    case .invalidQuery: "invalid_query"
     case .bodyTooLarge: "body_too_large"
     case .notFound: "not_found"
     case .responseTooLarge: "response_too_large"
@@ -59,10 +69,12 @@ enum GatewayProblem: Error, Equatable {
   var status: Int {
     switch self {
     case .session(.handshake(let rejection)): Self.status(of: rejection)
-    case .session(.frame), .invalidBody: 400
+    case .session(.frame), .invalidBody, .invalidQuery: 400
+    case .modelRequest(let rejection): Self.status(of: rejection)
     case .session(.unknown): 401
     case .session(.relayNotAllowed), .denied: 403
     case .notFound: 404
+    case .overCapacity: 409
     case .bodyTooLarge: 413
     case .session(.rateLimited): 429
     case .session(.rosterUnavailable), .session(.capacity), .session(.verificationBusy), .sessionUnavailable,
@@ -95,6 +107,17 @@ enum GatewayProblem: Error, Equatable {
     }
   }
 
+  /// As docs/spec/gateway.md, "Reasons", gives them: the object's own checks as a signed request's.
+  private static func status(of rejection: ModelRequestRejection) -> Int {
+    switch rejection {
+    case .object(let rejection): status(of: rejection)
+    case .body, .invalidBody, .requestDigestMismatch: 400
+    case .signerNotPeer: 403
+    case .maxCostExceeded: 409
+    case .bodyTooLarge: 413
+    }
+  }
+
   private static func status(of rejection: SignedObjectRejection) -> Int {
     switch rejection {
     case .malformed, .unsupportedProtocolVersion, .protocolVersionBelowFloor, .signerListMismatch,
@@ -111,21 +134,31 @@ enum GatewayProblem: Error, Equatable {
     }
   }
 
-  /// The rule a refusal of a request's body names; nil for every other refusal.
+  /// The rule a refusal of a request's body or query names; nil for every other refusal.
   var detail: String? {
-    guard case .invalidBody(let detail) = self else { return nil }
-    return detail
+    switch self {
+    case .invalidBody(let detail), .invalidQuery(let detail): detail
+    default: nil
+    }
+  }
+
+  /// The reservation a start refused `max_cost_exceeded` was over its `max_cost` with; nil for every other refusal.
+  var reservation: Int64? {
+    guard case .modelRequest(.maxCostExceeded(let reservation)) = self else { return nil }
+    return Int64(exactly: reservation)
+  }
+
+  var problem: Components.Schemas.Problem {
+    Components.Schemas.Problem(reason: reason, detail: detail, reservation: reservation)
   }
 
   var response: Components.Responses.Problem {
-    Components.Responses.Problem(
-      headers: .init(Retry_hyphen_After: retryAfterSeconds),
-      body: .json(Components.Schemas.Problem(reason: reason, detail: detail)))
+    Components.Responses.Problem(headers: .init(Retry_hyphen_After: retryAfterSeconds), body: .json(problem))
   }
 
   /// The problem as a session response: its status and its JSON body.
   var sessionResponse: SessionResponse {
-    guard let encoded = try? JSONEncoder().encode(Components.Schemas.Problem(reason: reason, detail: detail))
+    guard let encoded = try? JSONEncoder().encode(problem)
     else {
       return SessionResponse(status: status)
     }

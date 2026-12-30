@@ -12,9 +12,9 @@ enum GatewayPrincipal {
 }
 
 /// Answers a session's request through the recorded handler of the operation it names, with the session's peer as the
-/// request's principal, and logs each as `session_read`: every operation of the gateway's API so far is a read. The
-/// handler makes every check of its operation. Unlike the coordinator's dispatcher, nothing here is withdrawn when a
-/// connection closes.
+/// request's principal, and logs each, a start and a cancel among them, as `session_read`. The handler makes every
+/// check of its operation. Unlike the coordinator's dispatcher, nothing here is withdrawn when a connection closes: a
+/// model request is not ended by its session's end.
 struct GatewayDispatcher: Sendable {
   let handlers: GatewayHandlers
   let logger: Logger
@@ -45,7 +45,8 @@ struct GatewayDispatcher: Sendable {
     let body = request.contentType.map { _ in HTTPBody(request.body) }
     do {
       return try await GatewayPrincipal.$current.withValue(exchange.peer) {
-        let (response, responseBody) = try await match.handler(http, body, ServerRequestMetadata())
+        let (response, responseBody) = try await match.handler(
+          http, body, ServerRequestMetadata(pathParameters: match.pathParameters))
         guard let bytes = try await Self.collect(responseBody) else {
           return GatewayProblem.responseTooLarge.sessionResponse
         }

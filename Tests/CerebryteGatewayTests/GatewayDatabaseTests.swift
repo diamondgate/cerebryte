@@ -17,8 +17,8 @@ import Testing
   }
   #expect(
     schema == [
-      "index replay_entries_by_retain_until", "table clock_events", "table clock_mark", "table clock_spell",
-      "table node",
+      "index model_requests_by_ended_at", "index replay_entries_by_retain_until", "table clock_events",
+      "table clock_mark", "table clock_spell", "table model_requests", "table node",
       "table replay_entries", "table roster_checkpoint", "table rosters", "table schema_migrations",
       "trigger clock_events_no_delete", "trigger clock_events_no_replace", "trigger clock_events_no_update",
       "trigger clock_mark_lowered_only_by_a_reset", "trigger clock_mark_no_delete",
@@ -32,12 +32,12 @@ import Testing
     ])
   #expect(
     GatewayDatabase.kind.migrations.map { "\($0.component) \($0.version)" } == [
-      "replay 1", "clock 1", "clock 2", "clock 3", "roster 1", "roster 2", "gateway 1",
+      "replay 1", "clock 1", "clock 2", "clock 3", "roster 1", "roster 2", "gateway 1", "gateway 2",
     ])
   #expect(GatewayDatabase.applicationID == 0x4342_4757)
 }
 
-/// A shipped migration is never edited; the checksum recorded in every gateway database must stay this.
+/// A shipped migration is never edited; the checksums recorded in every gateway database must stay these.
 @Test(.timeLimit(.minutes(1))) func theGatewayMigrationIsAsShipped() throws {
   let database = try inMemoryGatewayDatabase()
   let checksums = try database.withConnection { connection throws in
@@ -45,11 +45,14 @@ import Testing
       "SELECT version, lower(hex(checksum)) FROM schema_migrations WHERE component = 'gateway' ORDER BY version"
     ) { "\(try $0.integer(0)) \(try $0.text(1))" }
   }
-  #expect(checksums == ["1 \(pinnedGatewayChecksum)"])
+  #expect(checksums == ["1 \(pinnedGatewayChecksums[0])", "2 \(pinnedGatewayChecksums[1])"])
 }
 
-/// Recorded when the migration shipped.
-private let pinnedGatewayChecksum = "2273974f43f87863d4f0da7a04d281d90ed3e3b50ec2823eee46fe9bb004acd5"
+/// Recorded when each migration shipped.
+private let pinnedGatewayChecksums = [
+  "2273974f43f87863d4f0da7a04d281d90ed3e3b50ec2823eee46fe9bb004acd5",
+  "60d209235286b0167bba51fc4c13fed810caab88572793547d0499a4a6bee30b",
+]
 
 /// A database opened again applies nothing, and a database of another kind under the gateway's name is not opened.
 @Test(.timeLimit(.minutes(1))) func theGatewayDatabaseOpensOnlyAsItself() throws {

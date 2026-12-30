@@ -2,6 +2,7 @@ import CerebryteGatewayAPI
 import CerebryteMetrics
 import CerebryteProtocol
 import Foundation
+import OpenAPIRuntime
 
 /// The gateway's API (`Sources/CerebryteGatewayAPI/openapi.yaml`), answered for the session's peer
 /// (``GatewayPrincipal``) under the roster the gateway holds, at guarded time.
@@ -10,6 +11,7 @@ struct GatewayAPI: APIProtocol {
   let roster: GatewayRoster
   let clock: any VerifyingClock
   let metrics: MetricRegistry
+  let requests: ModelRequests
 
   /// The routes the peer's `model.invoke` grants cover, in the routes file's order, each evaluated with its name as
   /// the request's route. 403 with the evaluator's reason, `permission_not_granted` for no binding at all, when the
@@ -27,13 +29,13 @@ struct GatewayAPI: APIProtocol {
     let now = wholeSeconds(clock.now())
     let grants = GrantEvaluator(roster: roster.held.head)
     if case .denied(let denial) = grants.holds(.modelInvoke, by: peer, evidence: .none, at: now) {
-      count(.denied(denial))
+      metrics.countDecision(.denied(denial))
       return .forbidden(GatewayProblem.denied(denial).response)
     }
     let allowed = routes.routes.filter { route in
       let decision = grants.evaluate(
         .modelInvoke, by: peer, attributes: RequestAttributes(route: route.name), evidence: .none, at: now)
-      count(decision)
+      metrics.countDecision(decision)
       return decision == .allowed
     }
     let listed = allowed.map(Self.listing)
@@ -56,14 +58,96 @@ struct GatewayAPI: APIProtocol {
     )
   }
 
+  /// Starts the request the start body carries (``ModelRequests/start(_:version:betas:by:)``): 202 with its id.
+  func startModelRequest(
+    _ input: Operations.startModelRequest.Input
+  ) async throws -> Operations.startModelRequest.Output {
+    guard let peer = GatewayPrincipal.current else { return .refused(.internalError) }
+    guard case .application_vnd_period_cerebryte_period_model_hyphen_start(let body) = input.body else {
+      return .refused(.internalError)
+    }
+    let start: Data
+    do {
+      start = try await Data(collecting: body, upTo: ModelRequestObject.maximumStartSize)
+    } catch {
+      return .refused(.modelRequest(.bodyTooLarge))
+    }
+    switch requests.start(start, version: input.query.version, betas: input.query.beta ?? [], by: peer) {
+    case .success(let id):
+      return .accepted(.init(body: .json(.init(request_id: ModelRequests.text(of: id)))))
+    case .failure(let refusal):
+      return .refused(refusal)
+    }
+  }
+
+  /// The next bytes of a request's reply (``ModelRequests/read(_:from:waiting:by:)``).
+  func readModelStream(
+    _ input: Operations.readModelStream.Input
+  ) async throws -> Operations.readModelStream.Output {
+    guard let peer = GatewayPrincipal.current else { return .refused(.internalError) }
+    let read = await requests.read(
+      input.path.request_id, from: input.query.offset, waiting: input.query.wait ?? 0, by: peer)
+    switch read {
+    case .success(let read):
+      return .ok(.init(body: .json(Self.stream(read))))
+    case .failure(let refusal):
+      return .refused(refusal)
+    }
+  }
+
+  /// Stops a request (``ModelRequests/cancel(_:by:)``): 204, however often it is sent.
+  func cancelModelRequest(
+    _ input: Operations.cancelModelRequest.Input
+  ) async throws -> Operations.cancelModelRequest.Output {
+    guard let peer = GatewayPrincipal.current else { return .refused(.internalError) }
+    switch requests.cancel(input.path.request_id, by: peer) {
+    case .success: return .noContent(.init())
+    case .failure(let refusal): return .refused(refusal)
+    }
+  }
+
+  /// A read as the API gives it: the bytes as base64, the head once known, the end with the last byte, with the
+  /// reply's length once known.
+  static func stream(_ read: ModelReplyRead) -> Components.Schemas.ModelStream {
+    Components.Schemas.ModelStream(
+      offset: Int64(read.offset), bytes: Base64EncodedData(read.bytes),
+      upstream: read.upstream.map {
+        Components.Schemas.UpstreamHead(
+          status: Int64($0.status), headers: .init(additionalProperties: $0.headers))
+      },
+      end: read.end.map {
+        Components.Schemas.ModelRequestEnd(state: $0.rawValue, length: read.length.map { Int64($0) })
+      })
+  }
+}
+
+extension Operations.startModelRequest.Output {
+  fileprivate static func refused(_ refusal: GatewayProblem) -> Self {
+    .default(statusCode: refusal.status, refusal.response)
+  }
+}
+
+extension Operations.readModelStream.Output {
+  fileprivate static func refused(_ refusal: GatewayProblem) -> Self {
+    .default(statusCode: refusal.status, refusal.response)
+  }
+}
+
+extension Operations.cancelModelRequest.Output {
+  fileprivate static func refused(_ refusal: GatewayProblem) -> Self {
+    .default(statusCode: refusal.status, refusal.response)
+  }
+}
+
+extension MetricRegistry {
   /// Counts a decision on `model.invoke` as the gateway's.
-  private func count(_ decision: AuthorizationDecision) {
+  func countDecision(_ decision: AuthorizationDecision) {
     let (result, reason): (DecisionResult, Reason) =
       switch decision {
       case .allowed: (.allowed, .none)
       case .denied(let denial): (.denied, Reason(token: denial.rawValue))
       }
-    metrics.increment(
+    increment(
       MetricCatalog.authzDecisionsTotal,
       labels: [
         LabelValue(VerifierLabel.gateway), LabelValue(PermissionLabel.modelInvoke), LabelValue(result),

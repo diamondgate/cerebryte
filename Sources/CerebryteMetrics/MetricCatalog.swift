@@ -412,6 +412,17 @@ public enum MetricCatalog {
     "Sessions the worker opened after one ended, by session and why the one before ended.",
     labels: [.enumeration("session", WorkerSessionLabel.self), .enumeration("reason", SessionEndLabel.self)])
 
+  // MARK: Model gateway
+
+  public static let modelRefusalsTotal = MetricFamily(
+    "model_refusals_total", .counter,
+    "Model request starts a gateway refused for a limit of its own, by reason; over_capacity so far.",
+    labels: [.enumeration("reason", Reason.self)])
+  public static let modelRepliesEvictedTotal = MetricFamily(
+    "model_replies_evicted_total", .counter,
+    "Replies read to their end that a gateway let go before their retention passed, to keep model_retained_bytes."
+  )
+
   // MARK: Conversational client
 
   public static let tuiModelRequestsTotal = MetricFamily(
@@ -491,6 +502,7 @@ public enum MetricCatalog {
     workerOffersTotal, workerVerificationFailuresTotal, workerOutboxResults, workerOutboxRetriesTotal,
     workerRestartRecoveriesTotal, workerAttemptsRunning, workerCapacityMemoryBytes, workerCapacityCpuMillis,
     workerCoordinatorUnansweredSeconds, workerSessionsOpenedTotal, workerSessionReopensTotal,
+    modelRefusalsTotal, modelRepliesEvictedTotal,
     tuiModelRequestsTotal, tuiModelRequestSeconds, tuiToolCallSeconds, tuiTokensTotal, tuiToolCallsTotal,
     tuiApprovalsTotal, tuiTurnsTotal, tuiProviderErrorsTotal,
     tuiAuditWriteFailuresTotal, tuiAntEventsTotal,

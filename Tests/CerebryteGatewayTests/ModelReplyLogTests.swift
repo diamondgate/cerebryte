@@ -8,7 +8,9 @@ import Testing
 
 @Test(.timeLimit(.minutes(1))) func aReplyHoldsItsBytesAsReceivedAndReadsThemByOffset() throws {
   let log = ModelReplyLog(maximumBytes: 1 << 20)
-  #expect(log.read(from: 0, atMost: 10) == ModelReplyRead(offset: 0, bytes: Data(), upstream: nil, end: nil))
+  #expect(
+    log.read(from: 0, atMost: 10)
+      == ModelReplyRead(offset: 0, bytes: Data(), upstream: nil, end: nil, length: nil))
   #expect(log.append(Data("event: a\n".utf8)))
   #expect(log.append(Data("data: {}\n\n".utf8)))
   let head = UpstreamHead(status: 200, headers: ["content-type": "text/event-stream"])
@@ -17,15 +19,19 @@ import Testing
   #expect(log.read(from: 0, atMost: 5)?.bytes == Data("event".utf8))
   #expect(log.read(from: 5, atMost: 1000)?.bytes == Data(": a\ndata: {}\n\n".utf8))
   #expect(
-    log.read(from: 19, atMost: 5) == ModelReplyRead(offset: 19, bytes: Data(), upstream: head, end: nil))
+    log.read(from: 19, atMost: 5)
+      == ModelReplyRead(offset: 19, bytes: Data(), upstream: head, end: nil, length: nil))
   #expect(log.read(from: 20, atMost: 5) == nil)
   #expect(log.read(from: -1, atMost: 5) == nil)
   #expect(log.read(from: 0, atMost: -1) == nil)
-  // The end comes with the last byte read, never before.
+  // The end and the length come with the last byte read, never before.
   log.end(.completed)
   #expect(log.read(from: 0, atMost: 18)?.end == nil)
+  #expect(log.read(from: 0, atMost: 18)?.length == nil)
   #expect(log.read(from: 0, atMost: 19)?.end == .completed)
+  #expect(log.read(from: 0, atMost: 19)?.length == 19)
   #expect(log.read(from: 19, atMost: 0)?.end == .completed)
+  #expect(log.read(from: 19, atMost: 0)?.length == 19)
   #expect(log.read(from: 3, atMost: 100)?.upstream == head)
 }
 
@@ -42,6 +48,7 @@ import Testing
       let end = min(offset + count, 200)
       #expect(read?.bytes == Data((offset..<end).map { UInt8($0) }))
       #expect(read?.end == (end == 200 ? .completed : nil))
+      #expect(read?.length == (end == 200 ? 200 : nil))
     }
   }
 }
@@ -67,12 +74,37 @@ import Testing
 /// The first end stands, and nothing is added or recorded once ended.
 @Test(.timeLimit(.minutes(1))) func theFirstEndStands() {
   let log = ModelReplyLog(maximumBytes: 100)
+  #expect(log.end == nil)
   log.end(.canceled)
   log.end(.completed)
   #expect(log.snapshot.end == .canceled)
+  #expect(log.end == .canceled)
   #expect(!log.append(Data([1])))
   log.record(UpstreamHead(status: 200, headers: [:]))
   #expect(log.snapshot == ModelReply(bytes: Data(), upstream: nil, end: .canceled))
+}
+
+/// A log let go keeps only its end and its length: a read at any offset gives those alone, with no bytes and no head.
+/// One that has not ended is not let go.
+@Test(.timeLimit(.minutes(1))) func aLogLetGoGivesItsEndAndLengthAlone() {
+  let log = ModelReplyLog(maximumBytes: 100)
+  #expect(log.append(Data(repeating: 1, count: 30)))
+  log.record(UpstreamHead(status: 200, headers: [:]))
+  log.letGo()
+  #expect(log.read(from: 30, atMost: 5)?.bytes.count == 0)
+  #expect(log.read(from: 0, atMost: 5)?.bytes.count == 5)
+  log.end(.completed)
+  log.letGo()
+  #expect(log.snapshot == ModelReply(bytes: Data(), upstream: nil, end: .completed, letGo: 30))
+  #expect(log.snapshot.length == 30)
+  for offset in [0, 12, 30, 31] {
+    #expect(
+      log.read(from: offset, atMost: 5)
+        == ModelReplyRead(offset: offset, bytes: Data(), upstream: nil, end: .completed, length: 30))
+  }
+  #expect(log.read(from: -1, atMost: 5) == nil)
+  log.letGo()
+  #expect(log.snapshot.length == 30)
 }
 
 /// The head is recorded once, and keeps exactly the four headers a client is given, by their lowercase names.
@@ -96,26 +128,11 @@ import Testing
   #expect(log.snapshot.upstream == head)
 }
 
-/// Each request has a log of its own, by its peer and id, each held to the setting's most.
-@Test(.timeLimit(.minutes(1))) func eachRequestHasALogOfItsOwn() throws {
-  let logs = ModelReplyLogs(maximumBytes: 4)
-  let phone = ModelReplyLogs.Key(peer: "phone", requestID: "r1")
-  let laptop = ModelReplyLogs.Key(peer: "laptop", requestID: "r1")
-  let first = try #require(logs.open(phone))
-  #expect(logs.open(phone) == nil)
-  let other = try #require(logs.open(laptop))
-  #expect(first.append(Data("abcd".utf8)))
-  #expect(!first.append(Data("e".utf8)))
-  #expect(other.snapshot.bytes.isEmpty)
-  #expect(logs.log(for: phone) === first)
-  logs.remove(phone)
-  #expect(logs.log(for: phone) == nil)
-  #expect(logs.log(for: laptop) === other)
-}
-
 @Test(.timeLimit(.minutes(1))) func theReplySettingIsThirtyTwoMebibytesByDefault() throws {
   #expect(GatewaySettings().modelReplyMaxBytes == 33_554_432)
   var settings = GatewaySettings()
+  // So model_retained_bytes, never less than one reply, allows the largest.
+  settings.modelRetainedBytes = GatewaySettings.modelRetainedMaximum
   for (value, allowed) in [(1_048_576, true), (134_217_728, true), (1_048_575, false), (134_217_729, false)] {
     settings.modelReplyMaxBytes = Int64(value)
     #expect((try? settings.validate()) != nil || !allowed)

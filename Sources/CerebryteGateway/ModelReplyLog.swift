@@ -12,6 +12,8 @@ public struct ModelRequestEnd: RawRepresentable, Hashable, Sendable {
   public static let completed = ModelRequestEnd(rawValue: "completed")
   /// The request was stopped before its reply ended.
   public static let canceled = ModelRequestEnd(rawValue: "canceled")
+  /// No one read the reply for too long, and the gateway stopped it.
+  public static let abandoned = ModelRequestEnd(rawValue: "abandoned")
   /// No reply came: the provider could not be reached, or its connection failed before a status.
   public static let upstreamUnreachable = ModelRequestEnd(rawValue: "upstream_unreachable")
   /// The provider's connection failed after its status, partway through the reply.
@@ -20,6 +22,8 @@ public struct ModelRequestEnd: RawRepresentable, Hashable, Sendable {
   public static let credentialRefused = ModelRequestEnd(rawValue: "credential_refused")
   /// The reply grew past the most the gateway keeps, and the gateway cut it.
   public static let replyTooLarge = ModelRequestEnd(rawValue: "reply_too_large")
+  /// A roster the gateway adopted ended the peer's grant for the route.
+  public static let grantEnded = ModelRequestEnd(rawValue: "grant_ended")
   /// The gateway stopped.
   public static let shutdown = ModelRequestEnd(rawValue: "shutdown")
 }
@@ -45,20 +49,32 @@ public struct UpstreamHead: Equatable, Sendable {
 }
 
 /// What the gateway holds of a model request's reply: its bytes as received, never parsed, the provider's head
-/// once known, and its end once ended.
+/// once known, and its end once ended; once it is let go, only its end and its length.
 public struct ModelReply: Equatable, Sendable {
   public internal(set) var bytes = Data()
   public internal(set) var upstream: UpstreamHead?
   public internal(set) var end: ModelRequestEnd?
+  /// Once the gateway let go of its bytes and head, how many bytes it held; nil while it holds them.
+  public internal(set) var letGo: Int?
 
-  /// At most `count` bytes from `offset`, with the head once known, and the end once ended and every byte read;
-  /// nil for an offset past the bytes held, or a negative one.
+  /// The reply's total byte count: of the bytes held, or held before they were let go.
+  public var length: Int { letGo ?? bytes.count }
+
+  /// At most `count` bytes from `offset`, with the head once known, and the end and the length once ended and every
+  /// byte read; nil for an offset past the bytes held, or a negative one. Once let go, the end and the length alone,
+  /// at any offset.
   public func read(from offset: Int, atMost count: Int) -> ModelReplyRead? {
-    guard (0...bytes.count).contains(offset), count >= 0 else { return nil }
+    guard offset >= 0, count >= 0 else { return nil }
+    if let letGo {
+      return ModelReplyRead(offset: offset, bytes: Data(), upstream: nil, end: end, length: letGo)
+    }
+    guard offset <= bytes.count else { return nil }
     let upTo = offset + min(count, bytes.count - offset)
     let read = bytes.subdata(in: (bytes.startIndex + offset)..<(bytes.startIndex + upTo))
+    let last = upTo == bytes.count && end != nil
     return ModelReplyRead(
-      offset: offset, bytes: read, upstream: upstream, end: upTo == bytes.count ? end : nil)
+      offset: offset, bytes: read, upstream: upstream, end: last ? end : nil, length: last ? bytes.count : nil
+    )
   }
 }
 
@@ -69,6 +85,8 @@ public struct ModelReplyRead: Equatable, Sendable {
   public let upstream: UpstreamHead?
   /// The end, given only with the last byte read.
   public let end: ModelRequestEnd?
+  /// With the end, the reply's total byte count; nil without it, or when it is not known.
+  public let length: Int?
 }
 
 /// A model request's reply as it arrives, held in memory only: bytes appended as received up to ``maximumBytes``,
@@ -77,15 +95,26 @@ public final class ModelReplyLog: Sendable {
   /// The most bytes it holds: the gateway's `model_reply_max_bytes`.
   public let maximumBytes: Int
   private let reply = Mutex(ModelReply())
+  private let recordingAsked = Atomic(false)
 
   public init(maximumBytes: Int) { self.maximumBytes = maximumBytes }
+
+  /// Whether recording its end was asked before: false the first time only, whoever asks, the provider's task or
+  /// what ended it, and whether or not the gateway still holds the request.
+  func askToRecord() -> Bool {
+    !recordingAsked.compareExchange(expected: false, desired: true, ordering: .relaxed).exchanged
+  }
 
   /// What it holds now.
   public var snapshot: ModelReply { reply.withLock { $0 } }
 
-  /// ``ModelReply/read(from:atMost:)`` of what it holds now.
+  /// Its end, once it ended.
+  public var end: ModelRequestEnd? { reply.withLock { $0.end } }
+
+  /// ``ModelReply/read(from:atMost:)`` of what it holds now: sliced under the lock, so no copy of the whole reply is
+  /// held for an append to copy again.
   public func read(from offset: Int, atMost count: Int) -> ModelReplyRead? {
-    snapshot.read(from: offset, atMost: count)
+    reply.withLock { $0.read(from: offset, atMost: count) }
   }
 
   /// Records the provider's head, unless one is recorded already or the reply ended.
@@ -116,40 +145,15 @@ public final class ModelReplyLog: Sendable {
       if reply.end == nil { reply.end = end }
     }
   }
-}
 
-/// The replies the gateway holds, one log for each model request, by the peer that sent it and the request's id, each
-/// holding at most ``maximumBytes``. How many logs it holds at once is bounded by the operation that starts a
-/// request, which opens them, and not here.
-public final class ModelReplyLogs: Sendable {
-  public struct Key: Hashable, Sendable {
-    public let peer: String
-    public let requestID: String
-
-    public init(peer: String, requestID: String) {
-      self.peer = peer
-      self.requestID = requestID
+  /// Lets go of the bytes and the head of a reply that ended, keeping its end and its length, so a read still in
+  /// flight gives those alone; a reply not yet ended is left as it is.
+  func letGo() {
+    reply.withLock { reply in
+      guard reply.end != nil, reply.letGo == nil else { return }
+      reply.letGo = reply.bytes.count
+      reply.bytes = Data()
+      reply.upstream = nil
     }
   }
-
-  public let maximumBytes: Int
-  private let logs = Mutex<[Key: ModelReplyLog]>([:])
-
-  /// Logs that each hold at most `maximumBytes`: the setting `model_reply_max_bytes`.
-  public init(maximumBytes: Int) { self.maximumBytes = maximumBytes }
-
-  /// A new, empty log for `key`; nil when there is one for it already, which is left as it is.
-  func open(_ key: Key) -> ModelReplyLog? {
-    logs.withLock { logs in
-      guard logs[key] == nil else { return nil }
-      let log = ModelReplyLog(maximumBytes: maximumBytes)
-      logs[key] = log
-      return log
-    }
-  }
-
-  func log(for key: Key) -> ModelReplyLog? { logs.withLock { $0[key] } }
-
-  /// Lets the log for `key` go: what it held is gone.
-  func remove(_ key: Key) { logs.withLock { _ = $0.removeValue(forKey: key) } }
 }

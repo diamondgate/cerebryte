@@ -78,7 +78,185 @@ paths:
           $ref: "#/components/responses/Problem"
         default:
           $ref: "#/components/responses/Problem"
+  /model/requests:
+    post:
+      operationId: startModelRequest
+      summary: Start a model request
+      description: |
+        Starts the provider request a start body carries, under the
+        `model-request` object signed by the session's peer that comes with
+        it (docs/spec/gateway.md, "The start body"), and answers its id, the
+        object's unique id, at once. The body is
+        `long(SignedObject) || Salt || Body`, Body the provider's request,
+        sent to the provider exactly as received. The query names the
+        `anthropic-version` (`version`) and each `anthropic-beta` (`beta`,
+        repeated), each one the route allows; no header of the client's
+        is read. The gateway checks, in this order, and stops at the first
+        refusal: its roster within the bound for secret-bearing work, 900 s
+        (503 `roster_stale`); the start body and its object
+        (docs/spec/gateway.md, "Verification"); the peer's `model.invoke`
+        grant for the object's route, with what the object proves (403 with
+        the evaluator's reason); an exact repeat of a request it committed,
+        answered 202 with the first copy's id and never started again; the
+        provider request on its route (400 `invalid_body`, its `detail` the
+        rule, `unknown_route` for a route the gateway does not serve);
+        capacity, two places for each identity and eight in all by default,
+        a place held while a request runs and until a read gives its end
+        (409 `over_capacity`); and the reservation against
+        `max_cost` (409 `max_cost_exceeded`, with `reservation`), made as
+        the request is committed with its replay record. A refusal records
+        nothing.
+      x-cerebryte-authz:
+        permission: model.invoke
+        scopes: [model_routes]
+        condition: none
+        verifiers: [gateway]
+        transport: any
+        audit: log
+        enforced: full
+        session: required
+      parameters:
+        - name: version
+          in: query
+          required: true
+          description: The `anthropic-version` the provider request is sent with.
+          schema:
+            type: string
+            maxLength: 255
+        - name: beta
+          in: query
+          required: false
+          description: Each `anthropic-beta` the provider request is sent with, in order.
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+              maxLength: 255
+      requestBody:
+        required: true
+        description: One start body (docs/spec/gateway.md, "The start body"), exact bytes.
+        content:
+          application/vnd.cerebryte.model-start:
+            schema:
+              type: string
+              contentEncoding: binary
+      responses:
+        "202":
+          description: The request is started, or is the repeat of one started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelRequestStarted"
+        default:
+          $ref: "#/components/responses/Problem"
+  /model/requests/{request_id}/stream:
+    get:
+      operationId: readModelStream
+      summary: Read a model request's reply
+      description: |
+        The provider's reply to one of the peer's requests from `offset`,
+        exactly as it came, at most 262 144 bytes (256 KiB) of it, with the
+        provider's status and four of its headers once known, and the end
+        with the last byte, with the reply's length. It answers once bytes
+        are there, but no sooner than 250 ms after the last answer for that
+        request, held until then, and after `wait` seconds when none came;
+        reads in flight together take turns, the first come first, and one
+        whose turn has not come by the later of its wait and 250 ms after
+        the answer before it came answers with no bytes and no end. The
+        read that gives the end frees the request's place against capacity.
+        The log is kept until `model_reply_retention_seconds` (120 s by
+        default) after the request ended, whether or not its end is read,
+        within `model_retained_bytes` once it is; a running request no one
+        reads for `model_reply_abandon_seconds` (30 s by default) is
+        abandoned. Once the log is let go, a read at any offset gives the
+        end and its length alone, with no bytes and no `upstream`
+        (docs/spec/gateway.md, "Reading"). 404 `not_found` for an id that is
+        not one of the peer's requests; 403 with the evaluator's reason once
+        the peer's grant, evaluated with the evidence the request's start was
+        verified with, no longer covers the request's route; 400
+        `invalid_query` for an offset past the bytes held or a `wait` over
+        25; 503 `roster_stale` past the roster's bound for other work.
+      x-cerebryte-authz:
+        permission: model.invoke
+        scopes: [model_routes]
+        condition: none
+        verifiers: [gateway]
+        transport: any
+        audit: log
+        enforced: full
+        session: required
+      parameters:
+        - $ref: "#/components/parameters/RequestID"
+        - name: offset
+          in: query
+          required: true
+          description: Bytes of the reply already read.
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+        - name: wait
+          in: query
+          required: false
+          description: Seconds to wait for bytes, 0 to 25; 0 when absent.
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+            maximum: 25
+      responses:
+        "200":
+          description: The next bytes of the reply.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelStream"
+        default:
+          $ref: "#/components/responses/Problem"
+  /model/requests/{request_id}/cancel:
+    post:
+      operationId: cancelModelRequest
+      summary: Cancel a model request
+      description: |
+        Stops one of the peer's requests: the provider request is let go, and
+        the request ends `canceled` unless it ended already. Its reply is let
+        go and its place against capacity freed at once, so a read then gives
+        the end and its length alone. Answered the same however often it is
+        sent. It is not signed: it only ever lowers what a request costs, as
+        not reading it does after the abandon time.
+        404 `not_found` for an id that is not one of the peer's requests; 403
+        with the evaluator's reason once the peer's grant, evaluated with the
+        evidence the request's start was verified with, no longer covers the
+        request's route; 503 `roster_stale` past the roster's bound for other
+        work. It takes no body.
+      x-cerebryte-authz:
+        permission: model.invoke
+        scopes: [model_routes]
+        condition: none
+        verifiers: [gateway]
+        transport: any
+        audit: log
+        enforced: full
+        session: required
+      parameters:
+        - $ref: "#/components/parameters/RequestID"
+      responses:
+        "204":
+          description: The request is stopped, or had ended.
+        default:
+          $ref: "#/components/responses/Problem"
 components:
+  parameters:
+    RequestID:
+      name: request_id
+      in: path
+      required: true
+      description: The request's id, as its start answered it.
+      schema:
+        type: string
+        maxLength: 36
   responses:
     Problem:
       description: The request was refused; see `reason`.
@@ -215,6 +393,74 @@ components:
           format: int64
           minimum: 0
           maximum: 1000000000
+    ModelRequestStarted:
+      type: object
+      required: [request_id]
+      properties:
+        request_id:
+          type: string
+          description: |
+            The unique id of the request's object, as a lowercase UUID: with
+            the peer, it names the request.
+          maxLength: 36
+    ModelStream:
+      type: object
+      required: [offset, bytes]
+      properties:
+        offset:
+          type: integer
+          format: int64
+          description: The offset read from.
+        bytes:
+          type: string
+          contentEncoding: base64
+          description: |
+            The reply's bytes from `offset`, exactly as the provider sent them,
+            cut at any byte, as standard base64. Empty when none came.
+        upstream:
+          $ref: "#/components/schemas/UpstreamHead"
+        end:
+          $ref: "#/components/schemas/ModelRequestEnd"
+    UpstreamHead:
+      type: object
+      description: The provider's status and headers, once they came.
+      required: [status, headers]
+      properties:
+        status:
+          type: integer
+          format: int64
+        headers:
+          type: object
+          description: |
+            Of `content-type`, `retry-after`, `x-should-retry` and
+            `request-id`, by their lowercase names, each the provider sent.
+          additionalProperties:
+            type: string
+    ModelRequestEnd:
+      type: object
+      description: |
+        How the request ended, given with the last byte of its reply.
+      required: [state]
+      properties:
+        state:
+          type: string
+          description: |
+            `completed`, `canceled`, `abandoned`, `upstream_unreachable`,
+            `upstream_cut`, `credential_refused`, `reply_too_large`,
+            `grant_ended` or `shutdown` (docs/spec/gateway.md, "The reply").
+            An open set: a client takes a value it does not know as an end
+            all the same.
+        length:
+          type: integer
+          format: int64
+          minimum: 0
+          description: |
+            The reply's total byte count. A client whose offset equals it
+            has the whole reply; one whose offset is lower, given the end
+            with no bytes, lost the bytes between, which the gateway no
+            longer holds. Absent when the gateway does not know it, as for a
+            request a restart ended: the reply is then to be taken as cut.
+            Never 0 for unknown.
     Problem:
       type: object
       required: [reason]
@@ -229,4 +475,12 @@ components:
             from the table of details in docs/spec/gateway.md, "The provider
             request", which lists every one, followed for some rules by a
             space and the name it found, when that name is 1 to 64 bytes of
-            `[A-Za-z0-9_.-]`. Never a metric label.
+            `[A-Za-z0-9_.-]`; with `invalid_query`, what the query breaks.
+            Never a metric label.
+        reservation:
+          type: integer
+          format: int64
+          minimum: 0
+          description: |
+            With `max_cost_exceeded`: the gateway's reservation for the
+            request, in millionths of a USD, which its `max_cost` is under.

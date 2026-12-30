@@ -42,10 +42,13 @@ private let answers: [(GatewayProblem, APIProblem)] =
   refusals.map { (.session($0), APIProblem($0)) }
   + [
     (.sessionUnavailable, .sessionUnavailable), (.rosterStale, .queue(.object(.rosterStale))),
-    (.notFound, .queue(.notFound)), (.bodyTooLarge, .bodyTooLarge), (.responseTooLarge, .responseTooLarge),
+    (.notFound, .queue(.notFound)), (.overCapacity, .queue(.overCapacity)), (.bodyTooLarge, .bodyTooLarge),
+    (.responseTooLarge, .responseTooLarge),
     (.internalError, .unrepresentable),
     (.invalidBody(detail: "unknown_member metadata"), .queue(.invalidBody("unknown_member metadata"))),
+    (.invalidQuery(detail: "offset past the reply"), .queue(.invalidQuery("offset past the reply"))),
   ]
+  + SignedObjectRejection.allCases.map { (.modelRequest(.object($0)), .queue(.object($0))) }
   + ClockState.allCases.compactMap(\.refusalReason).map {
     (.clockRefused(reason: $0), .clockRefused(reason: $0))
   }
@@ -76,4 +79,25 @@ private func sameAnswer(_ one: SessionResponse, _ other: SessionResponse) -> Boo
 @Test(.timeLimit(.minutes(1))) func aGrantNotHeldIsRefusedAsTheControlAPIRefusesIt() {
   #expect(GatewayProblem.denied(.permissionNotGranted).status == 403)
   #expect(GatewayProblem.denied(.permissionNotGranted).reason == "permission_not_granted")
+}
+
+/// A start's own refusals have the statuses docs/spec/gateway.md, "Reasons", gives them, and `max_cost_exceeded`
+/// names its reservation; a start over capacity is 409 `over_capacity`, as the coordinator answers a node's, and
+/// names no wait: the client backs off on its own.
+@Test(.timeLimit(.minutes(1))) func aStartsOwnRefusalsAreAnsweredAsTheSpecGivesThem() throws {
+  let own: [(ModelRequestRejection, Int)] = [
+    (.body(.malformedBody), 400), (.body(.unknownField), 400), (.invalidBody, 400),
+    (.requestDigestMismatch, 400),
+    (.signerNotPeer, 403), (.maxCostExceeded(reservation: 12), 409), (.bodyTooLarge, 413),
+  ]
+  for (rejection, status) in own {
+    #expect(GatewayProblem.modelRequest(rejection).status == status, "\(rejection)")
+    #expect(GatewayProblem.modelRequest(rejection).reason == rejection.reason, "\(rejection)")
+  }
+  let over = GatewayProblem.modelRequest(.maxCostExceeded(reservation: 12))
+  let body = try JSONSerialization.jsonObject(with: over.sessionResponse.body) as? NSDictionary
+  #expect(body == ["reason": "max_cost_exceeded", "reservation": 12])
+  #expect(GatewayProblem.overCapacity.status == 409)
+  #expect(GatewayProblem.overCapacity.reason == "over_capacity")
+  #expect(GatewayProblem.overCapacity.retryAfterSeconds == nil)
 }

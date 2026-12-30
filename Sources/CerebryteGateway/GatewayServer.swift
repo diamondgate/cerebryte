@@ -9,13 +9,19 @@ import Logging
 
 /// A model gateway at work (docs/spec/gateway.md), under development trust only: it enrolls as a node when it has
 /// not, opens its state, keeps its roster current through its own session with the coordinator, sweeps its session
-/// table and writes its clock mark on an interval, and holds the table for its routed sessions until it is canceled.
-/// Nothing carries a session to it yet: its link to the coordinator comes later.
+/// table and its model requests and writes its clock mark on an interval, and holds the table for its routed sessions
+/// until it is canceled. Nothing carries a session to it yet: its link to the coordinator comes later.
 public enum GatewayServer {
   /// How often the session table is swept, the standing judged again and the clock's mark written when due.
   static let sweepInterval: Duration = .seconds(5)
   /// How far the gateway's clock may be from the coordinator's as it enrolls: a worker's refuse limit.
   static let clockOffsetRefuseMilliseconds: Int64 = 5_000
+
+  /// The transport the gateway sends to the provider through: URLSession, each request bounded in time by
+  /// `settings` (``URLSessionUpstreamTransport/configuration(_:)``).
+  static func upstreamTransport(_ settings: GatewaySettings) -> URLSessionUpstreamTransport {
+    URLSessionUpstreamTransport(configuration: URLSessionUpstreamTransport.configuration(settings))
+  }
 
   /// Runs the gateway in `stateDirectory` against the coordinator at `coordinator` until the task is canceled, with
   /// the credential sealed in the state directory.
@@ -66,19 +72,13 @@ public enum GatewayServer {
     }
     let gateway = try Gateway(
       stateDirectory: stateDirectory, database: database, clock: clock, routes: routes, settings: settings,
-      metrics: metrics, alerts: alerts, logger: logger)
-    let upstream: UpstreamClient
-    do {
-      upstream = try UpstreamClient(
-        credentials: credentials, settings: settings, alerts: alerts, logger: logger)
-    } catch {
-      throw .credential(error)
-    }
-    // Zeroed however the run ends; nothing sends with it yet, until the operation that starts a model request.
-    defer { upstream.close() }
+      credentials: credentials, transport: upstreamTransport(settings), metrics: metrics, alerts: alerts,
+      logger: logger)
+    // Zeroed however the run ends.
+    defer { gateway.upstream.close() }
     settings.warnOfChanges(logger)
     let identity = gateway.identity.session
-    let (roster, sessions) = (gateway.roster, gateway.sessions)
+    let (roster, sessions, requests) = (gateway.roster, gateway.sessions, gateway.requests)
     let coordinator = SessionClient(
       identity: identity, roster: roster, carrier: carrier, clock: clockGuard.clock,
       signingClock: clockGuard.rawClock, logger: logger)
@@ -99,6 +99,7 @@ public enum GatewayServer {
       group.addTask {
         while (try? await sleeper.sleep(for: sweepInterval)) != nil {
           sessions.sweep()
+          requests.sweep()
           roster.exportMetrics()
           clock.checkpoint()
         }
@@ -109,6 +110,7 @@ public enum GatewayServer {
         }
       }
     }
+    requests.endAll(because: .stopped)
     sessions.closeAll()
     await coordinator.close()
     clock.flush()
@@ -127,43 +129,75 @@ public enum GatewayServer {
   }
 }
 
-/// An enrolled gateway, composed: its identity, its roster, its clock, its metrics and its session table, answering
-/// its API's operations for the routes it serves.
+/// An enrolled gateway, composed: its identity, its roster, its clock, its metrics, its client of the provider, its
+/// model requests and its session table, answering its API's operations for the routes it serves.
 struct Gateway: Sendable {
   let identity: GatewayIdentity
   let roster: GatewayRoster
   let clock: GatewayClock
   let metrics: MetricRegistry
+  let upstream: UpstreamClient
+  let requests: ModelRequests
   let sessions: GatewaySessions
 
-  /// Loads the identity and roster `stateDirectory` holds (``GatewayStartup/load(stateDirectory:database:clockGuard:metrics:logger:)``)
-  /// and composes the table over them. Each roster adoption sweeps the table.
+  /// Loads the identity and roster `stateDirectory` holds (``GatewayStartup/load(stateDirectory:database:clockGuard:metrics:logger:)``),
+  /// then the credential from `credentials`, and composes the model requests and the table over them, ending as
+  /// `shutdown` every request a run before left running. Each roster adoption sweeps the table, then ends each
+  /// request whose grant it ended.
   init(
     stateDirectory: String, database: Database, clock: GatewayClock, routes: ModelRoutes,
-    settings: GatewaySettings, metrics: MetricRegistry, alerts: AlertSink, logger: Logger,
-    interleaving: GatewaySessions.Interleaving = GatewaySessions.Interleaving()
+    settings: GatewaySettings, credentials: any CredentialSource, transport: any UpstreamTransport,
+    metrics: MetricRegistry, alerts: AlertSink, logger: Logger,
+    interleaving: GatewaySessions.Interleaving = GatewaySessions.Interleaving(),
+    requestInterleaving: ModelRequests.Interleaving = ModelRequests.Interleaving()
   ) throws(GatewayStartupError) {
     let clockGuard = clock.clockGuard
     let loaded = try GatewayStartup.load(
       stateDirectory: stateDirectory, database: database, clockGuard: clockGuard, metrics: metrics,
       logger: logger)
+    let upstream: UpstreamClient
+    do {
+      upstream = try UpstreamClient(
+        transport: transport, credentials: credentials, alerts: alerts, logger: logger)
+    } catch {
+      throw .credential(error)
+    }
+    let requests: ModelRequests
+    do {
+      requests = try ModelRequests(
+        gatewayID: loaded.identity.nodeID, routes: routes, roster: loaded.roster, clockGuard: clockGuard,
+        database: database, upstream: upstream, settings: settings, metrics: metrics, logger: logger,
+        interleaving: requestInterleaving)
+    } catch {
+      upstream.close()
+      throw .storage(
+        .sqlite(error as? SQLiteError ?? SQLiteError(kind: .other, code: 0, message: "\(error)")))
+    }
     let handlers = GatewayHandlers()
     do {
-      try GatewayAPI(routes: routes, roster: loaded.roster, clock: clockGuard.clock, metrics: metrics)
-        .registerHandlers(on: handlers)
+      try GatewayAPI(
+        routes: routes, roster: loaded.roster, clock: clockGuard.clock, metrics: metrics, requests: requests
+      ).registerHandlers(on: handlers)
     } catch {
+      upstream.close()
       throw .handlers("\(error)")
     }
     let sessions = GatewaySessions(
       identity: loaded.identity.session, roster: loaded.roster, clock: clock, database: database,
-      settings: settings, handlers: handlers, metrics: metrics, alerts: alerts, logger: logger,
-      standing: loaded.standing, interleaving: interleaving)
-    // Weakly: the table holds the roster, so the roster holding the table would keep both, and the database, alive.
-    loaded.roster.onAdoption { [weak sessions] _ in sessions?.sweep() }
+      settings: settings, handlers: handlers, requests: requests, metrics: metrics, alerts: alerts,
+      logger: logger, standing: loaded.standing, interleaving: interleaving)
+    // Weakly: the table and the requests hold the roster, so the roster holding them would keep them all, and the
+    // database, alive.
+    loaded.roster.onAdoption { [weak sessions, weak requests] held in
+      sessions?.sweep()
+      requests?.endUngranted(under: held.head)
+    }
     identity = loaded.identity
     roster = loaded.roster
     self.clock = clock
     self.metrics = metrics
+    self.upstream = upstream
+    self.requests = requests
     self.sessions = sessions
   }
 }

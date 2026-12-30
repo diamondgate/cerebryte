@@ -100,7 +100,8 @@ func everySettingHasAnOptionThatReachesTheGateway(name: String) throws {
   #expect(try run.coordinatorAddress == CoordinatorAddress(CoordinatorAddress.standard))
 }
 
-/// A setting outside its range is refused by its name and range, before anything is opened.
+/// A setting outside its range is refused by its name and range, before anything is opened; a range that rests on
+/// another setting is the one that setting gives.
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
@@ -115,6 +116,44 @@ func everySettingHasAnOptionThatReachesTheGateway(name: String) throws {
       "--model-reply-max-bytes=134217729",
       "model_reply_max_bytes is 134217729; it must be from 1048576 to 134217728"
     ),
+    ("--model-streams-per-identity=0", "model_streams_per_identity is 0; it must be from 1 to 16"),
+    ("--model-streams-per-identity=17", "model_streams_per_identity is 17; it must be from 1 to 16"),
+    ("--model-streams-total=0", "model_streams_total is 0; it must be from 1 to 64"),
+    ("--model-streams-total=65", "model_streams_total is 65; it must be from 1 to 64"),
+    (
+      "--model-reply-retention-seconds=119",
+      "model_reply_retention_seconds is 119; it must be from 120 to 3600"
+    ),
+    (
+      "--model-reply-retention-seconds=3601",
+      "model_reply_retention_seconds is 3601; it must be from 120 to 3600"
+    ),
+    ("--model-reply-abandon-seconds=29", "model_reply_abandon_seconds is 29; it must be from 30 to 600"),
+    ("--model-reply-abandon-seconds=601", "model_reply_abandon_seconds is 601; it must be from 30 to 600"),
+    (
+      "--model-request-retention-seconds=364",
+      "model_request_retention_seconds is 364; it must be from 365 to 34560000"
+    ),
+    (
+      "--model-request-retention-seconds=34560001",
+      "model_request_retention_seconds is 34560001; it must be from 365 to 34560000"
+    ),
+    (
+      "--model-request-retention-seconds=419 --clock-backwards-limit-seconds=60",
+      "model_request_retention_seconds is 419; it must be from 420 to 34560000"
+    ),
+    (
+      "--model-retained-bytes=33554431",
+      "model_retained_bytes is 33554431; it must be from 33554432 to 1073741824"
+    ),
+    (
+      "--model-retained-bytes=1073741825",
+      "model_retained_bytes is 1073741825; it must be from 33554432 to 1073741824"
+    ),
+    (
+      "--model-reply-max-bytes=67108865",
+      "model_retained_bytes is 67108864; it must be from 67108865 to 1073741824"
+    ),
     ("--model-request-max-seconds=59", "model_request_max_seconds is 59; it must be from 60 to 3600"),
     ("--model-request-max-seconds=3601", "model_request_max_seconds is 3601; it must be from 60 to 3600"),
     ("--model-request-idle-seconds=29", "model_request_idle_seconds is 29; it must be from 30 to 600"),
@@ -122,7 +161,7 @@ func everySettingHasAnOptionThatReachesTheGateway(name: String) throws {
   ])
 func aSettingOutOfRangeIsRefusedByName(argument: String, message: String) {
   #expect {
-    try Run.parse(stateDir + [argument])
+    try Run.parse(stateDir + argument.split(separator: " ").map(String.init))
   } throws: { error in
     Run.message(for: error) == message
   }

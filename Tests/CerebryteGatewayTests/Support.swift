@@ -168,19 +168,38 @@ struct GatewayScene {
   /// The machine's clocks as the gateway reads them, following the fleet's clock.
   var clocks: NodeClocks { .following(clock, markWriteInterval: ClockGuard.workerMarkWriteInterval) }
 
-  /// The enrolled gateway composed on `database`, as a start composes it.
+  /// The enrolled gateway composed on `database`, as a start composes it, sending to the provider through
+  /// `transport`, which reaches no network.
   func gateway(
     on database: Database, settings: GatewaySettings = GatewaySettings(),
-    interleaving: GatewaySessions.Interleaving = GatewaySessions.Interleaving()
+    transport: FakeTransport = FakeTransport([]), routes: ModelRoutes? = nil,
+    interleaving: GatewaySessions.Interleaving = GatewaySessions.Interleaving(),
+    requestInterleaving: ModelRequests.Interleaving = ModelRequests.Interleaving()
   ) throws -> ComposedGateway {
+    let gateway = try composed(
+      on: database, settings: settings, upstream: transport, routes: routes, interleaving: interleaving,
+      requestInterleaving: requestInterleaving)
+    return ComposedGateway(
+      gateway: gateway, metrics: gateway.metrics, database: database, transport: transport,
+      replaysAtStart: try replayRecords(in: database))
+  }
+
+  /// The enrolled gateway composed on `database`, as a start composes it, sending to the provider through
+  /// `upstream`.
+  func composed(
+    on database: Database, settings: GatewaySettings = GatewaySettings(), upstream: any UpstreamTransport,
+    routes: ModelRoutes? = nil, interleaving: GatewaySessions.Interleaving = GatewaySessions.Interleaving(),
+    requestInterleaving: ModelRequests.Interleaving = ModelRequests.Interleaving()
+  ) throws -> Gateway {
     let clockGuard = try clocks.clockGuard(on: database)
     let metrics = MetricRegistry(role: .gateway, nodeID: nil, startedAt: 0)
     let alerts = AlertSink(metrics: metrics, clock: clockGuard.clock, logger: log.logger)
     let clock = GatewayClock(clockGuard: clockGuard, alerts: alerts, metrics: metrics, logger: log.logger)
-    let gateway = try Gateway(
-      stateDirectory: directory.path, database: database, clock: clock, routes: Self.routes,
-      settings: settings, metrics: metrics, alerts: alerts, logger: log.logger, interleaving: interleaving)
-    return ComposedGateway(gateway: gateway, metrics: metrics, database: database)
+    return try Gateway(
+      stateDirectory: directory.path, database: database, clock: clock, routes: routes ?? Self.routes,
+      settings: settings, credentials: FakeCredentials([fakeCredential]), transport: upstream,
+      metrics: metrics, alerts: alerts, logger: log.logger, interleaving: interleaving,
+      requestInterleaving: requestInterleaving)
   }
 
   /// A device's session client with the gateway, as `id`, holding `chain`, by default versions 1 and 2, with a
@@ -217,9 +236,14 @@ struct ComposedGateway {
   let gateway: Gateway
   let metrics: MetricRegistry
   let database: Database
+  /// What the gateway sends to the provider through.
+  let transport: FakeTransport
+  /// The replay records `database` held as the gateway was composed on it.
+  let replaysAtStart: Int64
 
   var sessions: GatewaySessions { gateway.sessions }
   var roster: GatewayRoster { gateway.roster }
+  var requests: ModelRequests { gateway.requests }
 }
 
 /// A device's side of a routed session with the gateway, and the gateway's API client carried in it.
@@ -296,6 +320,11 @@ func refusedReason(_ error: any Error) -> String? {
 func repositoryFile(_ path: String) -> URL {
   URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
     .deletingLastPathComponent().appendingPathComponent(path)
+}
+
+/// How many replay records `database` holds.
+func replayRecords(in database: Database) throws -> Int64 {
+  try database.withConnection { try $0.row("SELECT count(*) FROM replay_entries") { try $0.integer(0) } } ?? 0
 }
 
 /// A test run again in a process of its own, by the runner that runs this one, `swift test`'s or CI's: its

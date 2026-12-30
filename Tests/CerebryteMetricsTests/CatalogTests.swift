@@ -100,7 +100,7 @@ struct CatalogTests {
     "replay_rejects_total", "authz_decisions_total",
     "enrollment_attempts_total", "enrollment_pending",
     "clock_state", "clock_high_water_timestamp_seconds", "clock_behind_seconds", "clock_events_total",
-    "clock_work_refused_total", "clock_offset_seconds",
+    "clock_work_refused_total", "clock_offset_seconds", "model_refusals_total", "model_replies_evicted_total",
   ]
 
   @Test(.timeLimit(.minutes(1))) func everyReservedNameOfTheOperationsGuideHasAFamily() throws {
@@ -135,10 +135,15 @@ struct CatalogTests {
       "clock_work_refused_total": ["operation"],
       "worker_sessions_opened_total": ["session", "result"],
       "worker_session_reopens_total": ["session", "reason"],
+      "model_refusals_total": ["reason"],
+      // No identity, nor anything else a request carries.
+      "model_replies_evicted_total": [],
     ]
     for (name, labels) in expected {
       #expect(MetricCatalog.family(named: name)?.labels.map(\.name) == labels, "\(name)")
     }
+    // The gateway's refusals take the closed reason enum's values, as every other reason label does.
+    #expect(MetricCatalog.modelRefusalsTotal.labels == MetricCatalog.envelopeRejectsTotal.labels)
   }
 
   @Test(.timeLimit(.minutes(1))) func theMetricsPlanFamiliesAreAllThere() {
