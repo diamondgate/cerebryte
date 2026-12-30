@@ -458,29 +458,40 @@ struct Run: AsyncParsableCommand {
 
   @Option(
     help: """
-      Model requests one identity has a reply held for at once, at most; past it a start is refused \
-      over_capacity. From 1 to 16.
+      Model requests of one identity running, or ended with their end not yet read, at once, at most; past it a \
+      start is refused over_capacity. From 1 to 16.
       """)
   var modelStreamsPerIdentity = GatewaySettings().modelStreamsPerIdentity
 
   @Option(
     help: """
-      Model requests the gateway holds a reply for at once, at most; past it a start is refused over_capacity. \
-      From 1 to 64.
+      Model requests running, or ended with their end not yet read, at once, at most, of every identity; past it \
+      a start is refused over_capacity. From 1 to 64.
       """)
   var modelStreamsTotal = GatewaySettings().modelStreamsTotal
+
+  @Option(
+    help: """
+      Bytes of the replies read to their end the gateway keeps for a read again, at most, of every identity; past \
+      them it lets go of the oldest of the identity that keeps the most. From model_reply_max_bytes to 1073741824 \
+      (1 GiB).
+      """)
+  var modelRetainedBytes = GatewaySettings().modelRetainedBytes
 
   @Option(help: "Seconds a reply is held once it ended, read or not. From 120 to 3600.")
   var modelReplyRetentionSeconds = GatewaySettings().modelReplyRetentionSeconds
 
   @Option(
     help: """
-      Seconds a reply no one reads, before its end is read, is held; then its request is abandoned. From 30 to \
-      600.
+      Seconds a running model request no read began for is held; then it is abandoned. From 30 to 600.
       """)
   var modelReplyAbandonSeconds = GatewaySettings().modelReplyAbandonSeconds
 
-  @Option(help: "Seconds an ended model request's row is kept. From 360 to 34560000 (400 days).")
+  @Option(
+    help: """
+      Seconds an ended model request's row is kept. From 360 plus clock_backwards_limit_seconds to 34560000 (400 \
+      days).
+      """)
   var modelRequestRetentionSeconds = GatewaySettings().modelRequestRetentionSeconds
 
   @Option(
@@ -516,6 +527,7 @@ struct Run: AsyncParsableCommand {
     settings.modelReplyMaxBytes = modelReplyMaxBytes
     settings.modelStreamsPerIdentity = modelStreamsPerIdentity
     settings.modelStreamsTotal = modelStreamsTotal
+    settings.modelRetainedBytes = modelRetainedBytes
     settings.modelReplyRetentionSeconds = modelReplyRetentionSeconds
     settings.modelReplyAbandonSeconds = modelReplyAbandonSeconds
     settings.modelRequestRetentionSeconds = modelRequestRetentionSeconds

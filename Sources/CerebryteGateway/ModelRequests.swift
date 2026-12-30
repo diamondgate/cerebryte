@@ -7,9 +7,11 @@ import Synchronization
 
 /// The model requests the gateway runs (docs/spec/gateway.md, "Model requests"): each start checked in the spec's
 /// order and committed with its replay record, its reply streamed from the provider into a log of its own, read by
-/// offset, canceled, abandoned when no one reads it, and ended when the peer's grant or the gateway's standing ends.
-/// Every log counts against the capacity of its peer and of the gateway until it is let go: once the retention has
-/// passed since it ended, read or not, or once no one read it for the abandon time before a read gave its end.
+/// offset, canceled, abandoned when no one reads it while it runs, and ended when the peer's grant or the gateway's
+/// standing ends. A request holds a place against the capacity of its peer and of the gateway while it runs and, once
+/// it ended, until a read gives its end, it is canceled, or the retention has passed since it ended. A reply whose
+/// end a read gave is kept for a read again until the retention has passed, under `model_retained_bytes` for every
+/// identity's together; a cancel lets go of a reply at once.
 final class ModelRequests: Sendable {
   /// The work a start holds the roster to the bound of: a start spends the provider credential and a budget (#336).
   /// The listing, reads and cancels hold it to the bound for other work, as the sessions do
@@ -25,13 +27,43 @@ final class ModelRequests: Sendable {
   static let readSpacing: Duration = .milliseconds(250)
   /// Bytes of a reply one read gives at most.
   static let readMaximum = 256 << 10
-  /// How often a waiting read looks at the log again.
-  private static let pollInterval: Duration = .milliseconds(10)
+  /// The least a reply kept for a read again counts against `model_retained_bytes`, so even an empty one counts.
+  static let retainedLeast = 1 << 10
+  /// How often a waiting read looks at the log again, or, behind another, for its turn.
+  static let pollInterval: Duration = .milliseconds(10)
+
+  /// Points where a test runs something of its own, to fix the order of what would otherwise race; nothing outside the
+  /// tests sets one.
+  struct Interleaving: Sendable {
+    /// After a start took its place against capacity, before its commit and its send.
+    var afterClaim: @Sendable () -> Void = {}
+  }
 
   /// A request by its peer and its object's unique id.
   struct Key: Hashable, Sendable {
     let peer: String
     let requestID: UUID
+  }
+
+  /// How a request ended, as its row records it, with the provider's status for the log.
+  private struct Ending: Sendable {
+    let end: ModelRequestEnd
+    let length: Int
+    let status: Int?
+
+    /// The end `reply` holds; nil while it runs.
+    init?(_ reply: ModelReply) {
+      guard let end = reply.end else { return nil }
+      (self.end, length, status) = (end, reply.length, reply.upstream?.status)
+    }
+  }
+
+  /// A reply kept for a read again, once a read gave its end.
+  private struct Retention {
+    /// What it counts against `model_retained_bytes`: its bytes, and at least ``ModelRequests/retainedLeast``.
+    let bytes: Int
+    /// When it was kept, against every other: the first kept is the first let go of its identity's.
+    let order: Int
   }
 
   /// A request whose reply the gateway holds.
@@ -46,26 +78,89 @@ final class ModelRequests: Sendable {
     var lastRead: Duration
     /// Reads of it waiting now.
     var reading = 0
-    /// Whether a read has given its end.
-    var endRead = false
     /// On the elapsed clock: when its log ended.
     var ended: Duration?
-    /// When the last answer to a read of it was given: each answer takes its time under the lock as it is given, at
-    /// least ``ModelRequests/readSpacing`` after the one before.
-    var lastAnswer: ContinuousClock.Instant?
+    /// Whether it holds a place against capacity: from its start until a read gives its end, a cancel, or it is let
+    /// go.
+    var holdsPlace = true
+    /// Once a read gave its end, what it counts against `model_retained_bytes`.
+    var retention: Retention?
+    /// Whether its row records its end.
+    var recorded = false
+    /// The turns its reads take to answer.
+    var turns = ReadTurns()
+  }
+
+  /// A reply let go to keep `model_retained_bytes`.
+  private struct Eviction {
+    let key: Key
+    let bytes: Int
   }
 
   private struct Table {
     var held: [Key: Held] = [:]
     /// Starts each peer has under way, counted against capacity until they are held or refused.
     var claims: [String: Int] = [:]
+    /// Held requests that hold a place against capacity, by peer.
+    var places: [String: Int] = [:]
+    /// What the replies kept for a read again count against `model_retained_bytes`, by peer.
+    var retained: [String: Int] = [:]
+    /// The ends of requests no longer held whose rows could not record them: reads are given them, and each sweep
+    /// records them again, until one does.
+    var unrecorded: [Key: Ending] = [:]
+    /// The next retention's order.
+    var next = 0
     /// False while the gateway is not serving.
     var serving = true
     /// True once the gateway stops: nothing starts again.
     var stopped = false
 
-    func count(of peer: String) -> Int { held.keys.count { $0.peer == peer } + claims[peer, default: 0] }
-    var total: Int { held.count + claims.values.reduce(0, +) }
+    func count(of peer: String) -> Int { places[peer, default: 0] + claims[peer, default: 0] }
+    var total: Int { places.values.reduce(0, +) + claims.values.reduce(0, +) }
+
+    /// Frees the place `key` holds, if it holds one: once, whatever asks.
+    mutating func freePlace(of key: Key) {
+      guard held[key]?.holdsPlace == true else { return }
+      held[key]?.holdsPlace = false
+      Self.lower(&places, key.peer, by: 1)
+    }
+
+    /// Lets go of `key`'s log: its place, what it counts against `model_retained_bytes`, its bytes and its head. Its
+    /// end and its length stay, for reads, in its row, or here until its row records them.
+    mutating func letGo(_ key: Key) {
+      freePlace(of: key)
+      guard let request = held.removeValue(forKey: key) else { return }
+      if let retention = request.retention { Self.lower(&retained, key.peer, by: retention.bytes) }
+      if !request.recorded, let ending = Ending(request.log.snapshot) { unrecorded[key] = ending }
+      request.log.letGo()
+    }
+
+    /// Keeps `key`'s reply, whose end a read gave, for a read again, then lets go of others until those kept come
+    /// to `maximum` at most: first of the identity whose kept replies count the most, the first it kept first. Those
+    /// let go.
+    mutating func retain(_ key: Key, at elapsed: Duration, within maximum: Int) -> [Eviction] {
+      guard held[key]?.retention == nil, let length = held[key]?.log.snapshot.length else { return [] }
+      let retention = Retention(bytes: max(length, ModelRequests.retainedLeast), order: next)
+      next += 1
+      held[key]?.retention = retention
+      if held[key]?.ended == nil { held[key]?.ended = elapsed }
+      retained[key.peer, default: 0] += retention.bytes
+      var evicted: [Eviction] = []
+      while retained.values.reduce(0, +) > maximum,
+        let peer = retained.max(by: { ($0.value, $0.key) < ($1.value, $1.key) })?.key,
+        let first = held.filter({ $0.key.peer == peer && $0.value.retention != nil })
+          .min(by: { ($0.value.retention?.order ?? 0) < ($1.value.retention?.order ?? 0) })
+      {
+        evicted.append(Eviction(key: first.key, bytes: first.value.log.snapshot.length))
+        letGo(first.key)
+      }
+      return evicted
+    }
+
+    private static func lower(_ counts: inout [String: Int], _ peer: String, by amount: Int) {
+      counts[peer, default: 0] -= amount
+      if counts[peer] == 0 { counts[peer] = nil }
+    }
   }
 
   private let routes: ModelRoutes
@@ -77,13 +172,15 @@ final class ModelRequests: Sendable {
   private let settings: GatewaySettings
   private let metrics: MetricRegistry
   private let logger: Logger
+  private let interleaving: Interleaving
   private let table = Mutex(Table())
 
   /// Ends every request its last run left running as `shutdown`: its log went with that run. A gateway starts only
   /// serving (``GatewayStartup``), so starts are taken from the first.
   init(
     gatewayID: String, routes: ModelRoutes, roster: GatewayRoster, clockGuard: ClockGuard, database: Database,
-    upstream: UpstreamClient, settings: GatewaySettings, metrics: MetricRegistry, logger: Logger
+    upstream: UpstreamClient, settings: GatewaySettings, metrics: MetricRegistry, logger: Logger,
+    interleaving: Interleaving = Interleaving()
   ) throws {
     self.routes = routes
     self.roster = roster
@@ -95,6 +192,7 @@ final class ModelRequests: Sendable {
     self.settings = settings
     self.metrics = metrics
     self.logger = logger
+    self.interleaving = interleaving
     let ended = try ModelRequestRows.endRunning(as: .shutdown, at: now, in: database)
     if ended > 0 {
       logger.info(
@@ -109,8 +207,9 @@ final class ModelRequests: Sendable {
   /// Starts the request the start body `start` carries for `peer`, naming `version` and `betas`, and answers its id;
   /// a repeat of one committed is answered the same id, and never started again. In this order: the roster within the
   /// bound for secret-bearing work; the request's verification; `model.invoke` for its route, with what its object
-  /// proves; the answer to a repeat; capacity; the provider request on its route; then the reservation against
-  /// `max_cost`, with the replay record and the row, in one transaction. A refusal records nothing.
+  /// proves; the answer to a repeat; the provider request on its route; capacity; then the reservation against
+  /// `max_cost`, with the replay record and the row, in one transaction. A refusal records nothing. A copy committed
+  /// between this one's verification and its commit makes this one a repeat, and it is answered as one.
   func start(
     _ start: Data, version: String, betas: [String], by peer: String
   ) -> Result<UUID, GatewayProblem> {
@@ -126,27 +225,47 @@ final class ModelRequests: Sendable {
     let grants = GrantEvaluator(roster: held.head)
     switch check {
     case .repeat(let repeated):
-      let decision = grants.evaluate(
-        .modelInvoke, by: peer, attributes: RequestAttributes(route: repeated.route),
-        evidence: repeated.evidence, at: now)
-      if let refusal = settled(decision) { return .failure(refusal) }
-      return answer(repeated, by: peer)
+      return answer(repeated, under: grants, by: peer)
     case .new(let checked):
       let decision = grants.evaluate(
         .modelInvoke, by: peer, attributes: RequestAttributes(route: checked.route),
         evidence: checked.evidence,
         at: now)
       if let refusal = settled(decision) { return .failure(refusal) }
+      guard let route = routes.routes.first(where: { $0.name == checked.route }) else {
+        return .failure(.invalidBody(detail: "unknown_route"))
+      }
+      let request: ProviderRequest
+      do {
+        request = try ProviderRequest.checking(checked.body, on: route, version: version, betas: betas)
+      } catch {
+        return .failure(.invalidBody(detail: error.detail))
+      }
       if let refusal = claim(for: peer) { return .failure(refusal) }
+      interleaving.afterClaim()
       let presence = grants.recording(checked.evidence, by: peer)
-      let started = begin(checked, presence: presence, by: peer, version: version, betas: betas)
-      if case .failure = started { release(peer) }
+      let started = begin(checked, sending: request, on: route, presence: presence, by: peer)
+      guard case .failure = started else { return started }
+      release(peer)
+      if started == .failure(.modelRequest(.object(.replayed))),
+        case .repeat(let repeated)? = try? verifier.check(
+          start, peer: peer, current: held.head, highestEpochSeen: held.highestEpochSeen)
+      {
+        return answer(repeated, under: grants, by: peer)
+      }
       return started
     }
   }
 
-  /// A repeat's id, once its content hash is the one committed under its signer and unique id; `replayed` otherwise.
-  private func answer(_ repeated: RepeatedModelRequest, by peer: String) -> Result<UUID, GatewayProblem> {
+  /// A repeat's id, once `grants` give `model.invoke` for its route with what it proves and its content hash is the
+  /// one committed under its signer and unique id; `replayed` for other content.
+  private func answer(
+    _ repeated: RepeatedModelRequest, under grants: GrantEvaluator, by peer: String
+  ) -> Result<UUID, GatewayProblem> {
+    let decision = grants.evaluate(
+      .modelInvoke, by: peer, attributes: RequestAttributes(route: repeated.route),
+      evidence: repeated.evidence, at: now)
+    if let refusal = settled(decision) { return .failure(refusal) }
     do {
       let recorded = try ModelRequestRows.row(signer: peer, uniqueID: repeated.uniqueID, in: database)
       try repeated.confirm(againstRecorded: recorded?.contentHash)
@@ -181,21 +300,12 @@ final class ModelRequests: Sendable {
     }
   }
 
-  /// The provider request on its route, the reservation, the commit with `presence`, the credit of the start's
-  /// presence signature, then the request sent: its id.
+  /// The reservation, the commit with `presence`, the credit of the start's presence signature, then `request`
+  /// sent: its id.
   private func begin(
-    _ checked: CheckedModelRequest, presence: RecordedPresence?, by peer: String, version: String,
-    betas: [String]
+    _ checked: CheckedModelRequest, sending request: ProviderRequest, on route: ModelRoute,
+    presence: RecordedPresence?, by peer: String
   ) -> Result<UUID, GatewayProblem> {
-    guard let route = routes.routes.first(where: { $0.name == checked.route }) else {
-      return .failure(.invalidBody(detail: "unknown_route"))
-    }
-    let request: ProviderRequest
-    do {
-      request = try ProviderRequest.checking(checked.body, on: route, version: version, betas: betas)
-    } catch {
-      return .failure(.invalidBody(detail: error.detail))
-    }
     let reservation = Self.reservation(forBodyOf: checked.body.count, on: route)
     let committedAt = now
     let verified: VerifiedModelRequest
@@ -217,15 +327,21 @@ final class ModelRequests: Sendable {
     return .success(key.requestID)
   }
 
-  /// Holds a log for `key` in place of its claim and sends `request` into it; while the gateway is not serving, ends
-  /// it `shutdown` instead, unsent.
+  /// Holds a log for `key` in place of its claim and sends `request` into it. Under the lock that holds it, so neither
+  /// a teardown nor an adoption that runs meanwhile misses it: while the gateway is not serving, ends it `shutdown`
+  /// instead, and when the roster held now no longer gives the peer its route with `evidence`, `grant_ended`, unsent.
   private func send(_ request: ProviderRequest, as key: Key, evidence: AuthorizationEvidence) {
     let log = ModelReplyLog(maximumBytes: Int(settings.modelReplyMaxBytes))
-    let elapsed = clockGuard.elapsed
-    let held = table.withLock { table -> Bool in
+    let (elapsed, time) = (clockGuard.elapsed, now)
+    let unsent = table.withLock { table -> ModelRequestEnd? in
       table.claims[key.peer, default: 0] -= 1
       if table.claims[key.peer] == 0 { table.claims[key.peer] = nil }
-      guard table.serving, !table.stopped else { return false }
+      guard table.serving, !table.stopped else { return .shutdown }
+      // An adoption swaps the roster before it ends what the roster no longer grants, which takes this lock.
+      guard
+        granted(key.peer, route: request.route.name, evidence: evidence, under: roster.held.head, at: time)
+          == .allowed
+      else { return .grantEnded }
       // Made under the lock, so whatever ends the request finds the task to cancel.
       let task = Task { [upstream] in
         await upstream.send(request, into: log)
@@ -233,10 +349,11 @@ final class ModelRequests: Sendable {
       }
       table.held[key] = Held(
         route: request.route.name, evidence: evidence, log: log, task: task, lastRead: elapsed)
-      return true
+      table.places[key.peer, default: 0] += 1
+      return nil
     }
-    if !held {
-      log.end(.shutdown)
+    if let unsent {
+      log.end(unsent)
       recordEnd(of: key, log)
     }
   }
@@ -257,7 +374,7 @@ final class ModelRequests: Sendable {
 
   /// What the reply of `peer`'s request `id` holds from `offset`, at most ``readMaximum`` bytes: given once bytes are
   /// there, but no sooner than ``readSpacing`` after the last answer to a read of it, and after `wait` seconds when
-  /// none came. A request whose log is let go answers its end alone, with no bytes and no head.
+  /// none came. A request whose log is let go answers its end and its length alone, with no bytes and no head.
   func read(
     _ id: String, from offset: Int64, waiting wait: Int64, by peer: String
   ) async -> Result<ModelReplyRead, GatewayProblem> {
@@ -273,9 +390,14 @@ final class ModelRequests: Sendable {
     case .success(let request): found = request
     }
     switch found {
-    case .recorded(let row):
-      let end = row.state == ModelRequestRows.running ? nil : ModelRequestEnd(rawValue: row.state)
-      return .success(ModelReplyRead(offset: offset, bytes: Data(), upstream: nil, end: end))
+    case .recorded(let row, let unrecorded):
+      var (end, length): (ModelRequestEnd?, Int?) = (nil, nil)
+      if let unrecorded {
+        (end, length) = (unrecorded.end, unrecorded.length)
+      } else if row.state != ModelRequestRows.running {
+        (end, length) = (ModelRequestEnd(rawValue: row.state), row.length)
+      }
+      return .success(ModelReplyRead(offset: offset, bytes: Data(), upstream: nil, end: end, length: length))
     case .held(let key, let log, _):
       guard log.read(from: offset, atMost: 0) != nil else {
         return .failure(.invalidQuery(detail: "offset past the reply"))
@@ -284,20 +406,23 @@ final class ModelRequests: Sendable {
     }
   }
 
-  /// Stops `peer`'s request `id` as `canceled`, unless it ended already; answered the same however often it is asked.
+  /// Stops `peer`'s request `id` as `canceled`, unless it ended already, and lets go of its log and its place at
+  /// once; answered the same however often it is asked.
   func cancel(_ id: String, by peer: String) -> Result<Void, GatewayProblem> {
     switch find(id, by: peer) {
     case .failure(let refusal): return .failure(refusal)
     case .success(.recorded): return .success(())
     case .success(.held(let key, let log, let task)):
       finish([(key, log, task)], as: .canceled)
+      table.withLock { $0.letGo(key) }
       return .success(())
     }
   }
 
   private enum Found {
     case held(Key, ModelReplyLog, Task<Void, Never>)
-    case recorded(ModelRequestRow)
+    /// Its row, with the end its row could not record, if any.
+    case recorded(ModelRequestRow, Ending?)
   }
 
   /// `peer`'s request `id`, once the roster is within the bound for other work and the peer's grant still covers the
@@ -320,8 +445,9 @@ final class ModelRequests: Sendable {
         return .failure(.modelRequest(.object(.replayStoreUnavailable)))
       }
       guard let row else { return .failure(.notFound) }
+      let unrecorded = row.state == ModelRequestRows.running ? table.withLock { $0.unrecorded[key] } : nil
       (found, route, evidence) = (
-        .recorded(row), row.route, AuthorizationEvidence(recorded: row.presence)
+        .recorded(row, unrecorded), row.route, AuthorizationEvidence(recorded: row.presence)
       )
     }
     if let refusal = settled(granted(peer, route: route, evidence: evidence, under: held.head, at: now)) {
@@ -331,8 +457,9 @@ final class ModelRequests: Sendable {
   }
 
   /// Waits as a read does, keeping the request read while it waits. Once it has bytes, the end, or waited `wait`, it
-  /// answers no sooner than ``readSpacing`` after the last answer, taking its own answer's time under the lock as it
-  /// answers, so reads that answer together take turns; each reads the log again after waiting its turn.
+  /// takes its turn (``ReadTurns``), its time taken under the lock as it answers, and reads the log again as it
+  /// answers; one that gives up its turn, or whose task is canceled, answers nothing. The read that gives the end frees
+  /// the request's place, and keeps its reply for a read again.
   private func waitForReply(
     of key: Key, in log: ModelReplyLog, from offset: Int, for wait: Duration
   ) async -> ModelReplyRead {
@@ -350,51 +477,77 @@ final class ModelRequests: Sendable {
       try? await clock.sleep(for: Self.pollInterval)
       read = log.read(from: offset, atMost: Self.readMaximum)
     }
-    while !Task.isCancelled,
-      let turn = table.withLock({ table -> ContinuousClock.Instant? in
-        let now = clock.now
-        if let last = table.held[key]?.lastAnswer, now < last + Self.readSpacing {
-          return last + Self.readSpacing
-        }
-        table.held[key]?.lastAnswer = now
-        return nil
-      })
-    {
-      try? await clock.sleep(until: turn)
-      read = log.read(from: offset, atMost: Self.readMaximum)
+    let ticket = table.withLock { $0.held[key]?.turns.join(waitingUntil: deadline) }
+    var answered = true
+    while let ticket {
+      // A log let go has no turns: what is left of it is its end alone.
+      let step = table.withLock { $0.held[key]?.turns.step(ticket, at: clock.now) } ?? .answer
+      guard case .wait(let until) = step, !Task.isCancelled else {
+        answered = step == .answer && !Task.isCancelled
+        break
+      }
+      try? await clock.sleep(until: until)
     }
+    if answered { read = log.read(from: offset, atMost: Self.readMaximum) }
     let elapsed = clockGuard.elapsed
-    table.withLock { table in
+    let retained = Int(settings.modelRetainedBytes)
+    let evicted = table.withLock { table -> [Eviction] in
       table.held[key]?.reading -= 1
       table.held[key]?.lastRead = elapsed
-      if read?.end != nil { table.held[key]?.endRead = true }
+      if let ticket { table.held[key]?.turns.leave(ticket) }
+      guard answered, read?.end != nil, table.held[key]?.holdsPlace == true else { return [] }
+      table.freePlace(of: key)
+      return table.retain(key, at: elapsed, within: retained)
     }
-    // A log only grows, so an offset it held once it holds still.
-    return read ?? ModelReplyRead(offset: offset, bytes: Data(), upstream: nil, end: nil)
+    report(evicted)
+    guard answered, let read else {
+      return ModelReplyRead(offset: offset, bytes: Data(), upstream: nil, end: nil, length: nil)
+    }
+    return read
+  }
+
+  /// Counts and logs each reply let go to keep `model_retained_bytes`.
+  private func report(_ evicted: [Eviction]) {
+    for eviction in evicted {
+      metrics.increment(MetricCatalog.modelRepliesEvictedTotal)
+      logger.info(
+        "model_reply_evicted",
+        metadata: [
+          "peer": "\(eviction.key.peer)", "request_id": "\(Self.text(of: eviction.key.requestID))",
+          "bytes": "\(eviction.bytes)",
+        ])
+    }
   }
 
   // MARK: Ends
 
-  /// Lets go of each log that ended longer ago than the retention, whether or not its end was read, and abandons each
-  /// no one has read for the abandon time before a read gave its end, then ends each request whose grant has ended.
-  /// Run with each sweep.
+  /// Lets go of each log that ended the retention ago or longer, whether or not its end was read and whether or not
+  /// a read of it is in flight, abandons each running request no read began for in the abandon time, records again
+  /// each end its row could not record, then ends each request whose grant has ended. Run with each sweep.
   func sweep() {
     let elapsed = clockGuard.elapsed
     let retention = Duration.seconds(settings.modelReplyRetentionSeconds)
     let abandon = Duration.seconds(settings.modelReplyAbandonSeconds)
-    let abandoned = table.withLock { table -> [(Key, ModelReplyLog, Task<Void, Never>)] in
+    let (unrecorded, abandoned) = table.withLock {
+      table -> ([(Key, Ending)], [(Key, ModelReplyLog, Task<Void, Never>)]) in
+      var unrecorded = Array(table.unrecorded)
       var abandoned: [(Key, ModelReplyLog, Task<Void, Never>)] = []
-      for (key, held) in table.held where held.reading == 0 {
-        if let ended = held.ended, elapsed - ended >= retention {
-          table.held[key] = nil
-        } else if !held.endRead, elapsed - held.lastRead >= abandon {
-          table.held[key] = nil
+      for (key, held) in table.held {
+        if let ended = held.ended {
+          if !held.recorded, let ending = Ending(held.log.snapshot) { unrecorded.append((key, ending)) }
+          if elapsed - ended >= retention { table.letGo(key) }
+        } else if held.log.end == nil, held.reading == 0, elapsed - held.lastRead >= abandon {
+          held.log.end(.abandoned)
           abandoned.append((key, held.log, held.task))
         }
       }
-      return abandoned
+      return (unrecorded, abandoned)
     }
+    for (key, ending) in unrecorded { record(ending, of: key, retrying: true) }
     finish(abandoned, as: .abandoned)
+    table.withLock { table in
+      for (key, _, _) in abandoned { table.letGo(key) }
+    }
     endUngranted(under: roster.held.head)
   }
 
@@ -450,30 +603,48 @@ final class ModelRequests: Sendable {
     }
   }
 
-  /// Records the end `log` holds in its request's row, once, and logs it; its retention runs from now.
+  /// Records the end `log` holds in its request's row, and logs it; its retention runs from the first time this is
+  /// asked.
   private func recordEnd(of key: Key, _ log: ModelReplyLog) {
-    let reply = log.snapshot
-    guard let end = reply.end else { return }
+    guard let ending = Ending(log.snapshot) else { return }
     let elapsed = clockGuard.elapsed
     table.withLock { table in
       if table.held[key]?.ended == nil { table.held[key]?.ended = elapsed }
     }
+    record(ending, of: key, retrying: false)
+  }
+
+  /// Records `ending` in `key`'s row, once, and logs it. One the row cannot record stays to be recorded again at each
+  /// sweep, logged `model_request_end_unrecorded` the first time only, and a read of a request no longer held is given
+  /// it meanwhile.
+  private func record(_ ending: Ending, of key: Key, retrying: Bool) {
     let id = Self.text(of: key.requestID)
+    let wrote: Bool
     do {
-      guard
-        try ModelRequestRows.end(signer: key.peer, uniqueID: key.requestID, as: end, at: now, in: database)
-      else { return }
+      wrote = try ModelRequestRows.end(
+        signer: key.peer, uniqueID: key.requestID, as: ending.end, length: ending.length, at: now,
+        in: database)
     } catch {
-      logger.warning(
-        "model_request_end_unrecorded",
-        metadata: ["peer": "\(key.peer)", "request_id": "\(id)", "end": "\(end)"])
+      table.withLock { table in
+        if table.held[key] == nil { table.unrecorded[key] = ending }
+      }
+      if !retrying {
+        logger.warning(
+          "model_request_end_unrecorded",
+          metadata: ["peer": "\(key.peer)", "request_id": "\(id)", "end": "\(ending.end.rawValue)"])
+      }
       return
     }
+    table.withLock { table in
+      table.held[key]?.recorded = true
+      table.unrecorded[key] = nil
+    }
+    guard wrote else { return }
     logger.info(
       "model_request_ended",
       metadata: [
-        "peer": "\(key.peer)", "request_id": "\(id)", "end": "\(end.rawValue)",
-        "status": "\(reply.upstream.map { String($0.status) } ?? "none")", "bytes": "\(reply.bytes.count)",
+        "peer": "\(key.peer)", "request_id": "\(id)", "end": "\(ending.end.rawValue)",
+        "status": "\(ending.status.map { String($0) } ?? "none")", "bytes": "\(ending.length)",
       ])
   }
 
@@ -507,4 +678,57 @@ final class ModelRequests: Sendable {
     guard let id = UUID(uuidString: text), Self.text(of: id) == text else { return nil }
     return id
   }
+}
+
+/// The turns the reads of one request take to answer (docs/spec/gateway.md, "Reading"): the first come first, each
+/// answer at least ``ModelRequests/readSpacing`` after the one before. A read waits for its turn until the later of its
+/// own wait and the spacing after the answer before it came, so one with no read ahead of it always has its turn; past
+/// that it gives up its turn, so no read waits on those ahead of it for longer.
+struct ReadTurns: Sendable {
+  typealias Instant = ContinuousClock.Instant
+
+  /// What a read does next.
+  enum Step: Equatable {
+    /// Answers now: its turn came.
+    case answer
+    /// Answers nothing: its turn did not come in time, and it has left the line.
+    case giveUp
+    /// Looks again at this time.
+    case wait(until: Instant)
+  }
+
+  /// When the last answer was given.
+  private var lastAnswer: Instant?
+  /// The reads waiting for their turn, in the order they came, each with the time it gives up at.
+  private var waiting: [(ticket: Int, bound: Instant)] = []
+  private var next = 0
+
+  /// A read that comes for its turn, its own wait running until `deadline`: its ticket.
+  mutating func join(waitingUntil deadline: Instant) -> Int {
+    defer { next += 1 }
+    let spaced = lastAnswer.map { $0 + ModelRequests.readSpacing } ?? deadline
+    waiting.append((next, max(deadline, spaced)))
+    return next
+  }
+
+  /// What `ticket`'s read does at `now`: answers, when it is first in line and the spacing has passed since the last
+  /// answer; gives up, past the time it gives up at; or waits.
+  mutating func step(_ ticket: Int, at now: Instant) -> Step {
+    guard let index = waiting.firstIndex(where: { $0.ticket == ticket }) else { return .giveUp }
+    let turn = lastAnswer.map { $0 + ModelRequests.readSpacing } ?? now
+    if index == 0, now >= turn {
+      waiting.removeFirst()
+      lastAnswer = now
+      return .answer
+    }
+    let bound = waiting[index].bound
+    guard now < bound else {
+      waiting.remove(at: index)
+      return .giveUp
+    }
+    return .wait(until: min(bound, index == 0 ? turn : max(turn, now + ModelRequests.pollInterval)))
+  }
+
+  /// `ticket`'s read leaves the line, whether or not it had its turn.
+  mutating func leave(_ ticket: Int) { waiting.removeAll { $0.ticket == ticket } }
 }

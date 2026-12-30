@@ -97,11 +97,12 @@ paths:
         (docs/spec/gateway.md, "Verification"); the peer's `model.invoke`
         grant for the object's route, with what the object proves (403 with
         the evaluator's reason); an exact repeat of a request it committed,
-        answered 202 with the first copy's id and never started again;
-        capacity, two requests for each identity and eight in all by
-        default (409 `over_capacity`); the provider request on its route
-        (400 `invalid_body`, its `detail` the rule, `unknown_route` for a
-        route the gateway does not serve); and the reservation against
+        answered 202 with the first copy's id and never started again; the
+        provider request on its route (400 `invalid_body`, its `detail` the
+        rule, `unknown_route` for a route the gateway does not serve);
+        capacity, two places for each identity and eight in all by default,
+        a place held while a request runs and until a read gives its end
+        (409 `over_capacity`); and the reservation against
         `max_cost` (409 `max_cost_exceeded`, with `reservation`), made as
         the request is committed with its replay record. A refusal records
         nothing.
@@ -158,14 +159,20 @@ paths:
         The provider's reply to one of the peer's requests from `offset`,
         exactly as it came, at most 262 144 bytes (256 KiB) of it, with the
         provider's status and four of its headers once known, and the end
-        with the last byte. It answers once bytes are there, but no sooner
-        than 250 ms after its last answer for that request, and after `wait`
-        seconds when none came. The log is kept until
-        `model_reply_retention_seconds` (120 s by default) after the request
-        ended, whether or not its end is read; one no one reads for
-        `model_reply_abandon_seconds` (30 s by default) before its end is
-        read is abandoned. Once the log is let go, a read gives the end alone,
-        with no bytes and no `upstream`. 404 `not_found` for an id that is
+        with the last byte, with the reply's length. It answers once bytes
+        are there, but no sooner than 250 ms after the last answer for that
+        request, held until then, and after `wait` seconds when none came;
+        reads in flight together take turns, the first come first, and one
+        whose turn has not come by the later of its wait and 250 ms after
+        the answer before it came answers with no bytes and no end. The
+        read that gives the end frees the request's place against capacity.
+        The log is kept until `model_reply_retention_seconds` (120 s by
+        default) after the request ended, whether or not its end is read,
+        within `model_retained_bytes` once it is; a running request no one
+        reads for `model_reply_abandon_seconds` (30 s by default) is
+        abandoned. Once the log is let go, a read at any offset gives the
+        end and its length alone, with no bytes and no `upstream`
+        (docs/spec/gateway.md, "Reading"). 404 `not_found` for an id that is
         not one of the peer's requests; 403 with the evaluator's reason once
         the peer's grant, evaluated with the evidence the request's start was
         verified with, no longer covers the request's route; 400
@@ -214,9 +221,11 @@ paths:
       summary: Cancel a model request
       description: |
         Stops one of the peer's requests: the provider request is let go, and
-        the request ends `canceled` unless it ended already. Answered the
-        same however often it is sent. It is not signed: it only ever lowers
-        what a request costs, as not reading it does after the abandon time.
+        the request ends `canceled` unless it ended already. Its reply is let
+        go and its place against capacity freed at once, so a read then gives
+        the end and its length alone. Answered the same however often it is
+        sent. It is not signed: it only ever lowers what a request costs, as
+        not reading it does after the abandon time.
         404 `not_found` for an id that is not one of the peer's requests; 403
         with the evaluator's reason once the peer's grant, evaluated with the
         evidence the request's start was verified with, no longer covers the
@@ -441,6 +450,17 @@ components:
             `grant_ended` or `shutdown` (docs/spec/gateway.md, "The reply").
             An open set: a client takes a value it does not know as an end
             all the same.
+        length:
+          type: integer
+          format: int64
+          minimum: 0
+          description: |
+            The reply's total byte count. A client whose offset equals it
+            has the whole reply; one whose offset is lower, given the end
+            with no bytes, lost the bytes between, which the gateway no
+            longer holds. Absent when the gateway does not know it, as for a
+            request a restart ended: the reply is then to be taken as cut.
+            Never 0 for unknown.
     Problem:
       type: object
       required: [reason]

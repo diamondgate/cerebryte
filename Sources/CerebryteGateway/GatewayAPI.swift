@@ -106,7 +106,8 @@ struct GatewayAPI: APIProtocol {
     }
   }
 
-  /// A read as the API gives it: the bytes as base64, the head once known, the end with the last byte.
+  /// A read as the API gives it: the bytes as base64, the head once known, the end with the last byte, with the
+  /// reply's length once known.
   static func stream(_ read: ModelReplyRead) -> Components.Schemas.ModelStream {
     Components.Schemas.ModelStream(
       offset: Int64(read.offset), bytes: Base64EncodedData(read.bytes),
@@ -114,7 +115,9 @@ struct GatewayAPI: APIProtocol {
         Components.Schemas.UpstreamHead(
           status: Int64($0.status), headers: .init(additionalProperties: $0.headers))
       },
-      end: read.end.map { Components.Schemas.ModelRequestEnd(state: $0.rawValue) })
+      end: read.end.map {
+        Components.Schemas.ModelRequestEnd(state: $0.rawValue, length: read.length.map { Int64($0) })
+      })
   }
 }
 

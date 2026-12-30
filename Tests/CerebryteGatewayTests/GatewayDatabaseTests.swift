@@ -51,7 +51,7 @@ import Testing
 /// Recorded when each migration shipped.
 private let pinnedGatewayChecksums = [
   "2273974f43f87863d4f0da7a04d281d90ed3e3b50ec2823eee46fe9bb004acd5",
-  "6bcf4bd98f53994b8dea045c2556f4b24f438cd8896e09d64ae4acfe66e7866e",
+  "60d209235286b0167bba51fc4c13fed810caab88572793547d0499a4a6bee30b",
 ]
 
 /// A database opened again applies nothing, and a database of another kind under the gateway's name is not opened.

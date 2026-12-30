@@ -369,9 +369,9 @@ func aChallengingRefusalIsSentOnce(scheme: String) async throws {
   }
 }
 
-/// A running request read often enough never to be abandoned holds its place no longer than the gateway's time bound
-/// on it and the retention after: the bound ends it, `upstream_cut` for a provider that keeps sending, and its log is
-/// let go the retention after, so a start is taken in its place.
+/// A running request never abandoned holds its place no longer than the gateway's time bound on it and, its end
+/// unread, the retention after: the bound ends it, `upstream_cut` for a provider that keeps sending, and its log is
+/// let go the retention after, so a start is taken in its place, and a read gives its end alone.
 @Test(.timeLimit(.minutes(1))) func aRunningRequestHoldsItsPlaceNoLongerThanItsBoundAndTheRetention()
   async throws
 {
@@ -399,14 +399,13 @@ func aChallengingRefusalIsSentOnce(scheme: String) async throws {
   let text = ModelRequests.text(of: id)
   let clock = ContinuousClock()
   let deadline = clock.now + .seconds(20)
+  // Neither read, so only its bound and the retention after it let its place go, nor abandoned, since no guarded
+  // time passes meanwhile.
   while try row(id) == ModelRequestRows.running, clock.now < deadline {
-    _ = try await gateway.requests.read(text, from: 0, waiting: 0, by: Fleet.laptop).get()
-    scene.clock.advance(by: 29)
+    try await Task.sleep(for: .milliseconds(50))
     gateway.requests.sweep()
   }
   #expect(try row(id) == "upstream_cut")
-  #expect(
-    try await gateway.requests.read(text, from: 0, waiting: 0, by: Fleet.laptop).get().end == .upstreamCut)
   // The roster checkpoint delivered again, so the bound for secret-bearing work holds whatever time passed.
   _ = try gateway.roster.receive(
     DeliveredRosters(
@@ -418,6 +417,8 @@ func aChallengingRefusalIsSentOnce(scheme: String) async throws {
       == .failure(.overCapacity))
   scene.clock.advance(by: TimeInterval(settings.modelReplyRetentionSeconds))
   gateway.requests.sweep()
+  let cut = try await gateway.requests.read(text, from: 0, waiting: 0, by: Fleet.laptop).get()
+  #expect(cut.bytes.isEmpty && cut.end == .upstreamCut && cut.length != nil)
   #expect(throws: Never.self) {
     try gateway.requests.start(
       try scene.start(issuedAt: scene.clock.unixSeconds), version: allowedVersion, betas: [], by: Fleet.laptop

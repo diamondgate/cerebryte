@@ -148,7 +148,8 @@ struct Gateway: Sendable {
     stateDirectory: String, database: Database, clock: GatewayClock, routes: ModelRoutes,
     settings: GatewaySettings, credentials: any CredentialSource, transport: any UpstreamTransport,
     metrics: MetricRegistry, alerts: AlertSink, logger: Logger,
-    interleaving: GatewaySessions.Interleaving = GatewaySessions.Interleaving()
+    interleaving: GatewaySessions.Interleaving = GatewaySessions.Interleaving(),
+    requestInterleaving: ModelRequests.Interleaving = ModelRequests.Interleaving()
   ) throws(GatewayStartupError) {
     let clockGuard = clock.clockGuard
     let loaded = try GatewayStartup.load(
@@ -165,7 +166,8 @@ struct Gateway: Sendable {
     do {
       requests = try ModelRequests(
         gatewayID: loaded.identity.nodeID, routes: routes, roster: loaded.roster, clockGuard: clockGuard,
-        database: database, upstream: upstream, settings: settings, metrics: metrics, logger: logger)
+        database: database, upstream: upstream, settings: settings, metrics: metrics, logger: logger,
+        interleaving: requestInterleaving)
     } catch {
       upstream.close()
       throw .storage(

@@ -49,20 +49,32 @@ public struct UpstreamHead: Equatable, Sendable {
 }
 
 /// What the gateway holds of a model request's reply: its bytes as received, never parsed, the provider's head
-/// once known, and its end once ended.
+/// once known, and its end once ended; once it is let go, only its end and its length.
 public struct ModelReply: Equatable, Sendable {
   public internal(set) var bytes = Data()
   public internal(set) var upstream: UpstreamHead?
   public internal(set) var end: ModelRequestEnd?
+  /// Once the gateway let go of its bytes and head, how many bytes it held; nil while it holds them.
+  public internal(set) var letGo: Int?
 
-  /// At most `count` bytes from `offset`, with the head once known, and the end once ended and every byte read;
-  /// nil for an offset past the bytes held, or a negative one.
+  /// The reply's total byte count: of the bytes held, or held before they were let go.
+  public var length: Int { letGo ?? bytes.count }
+
+  /// At most `count` bytes from `offset`, with the head once known, and the end and the length once ended and every
+  /// byte read; nil for an offset past the bytes held, or a negative one. Once let go, the end and the length alone,
+  /// at any offset.
   public func read(from offset: Int, atMost count: Int) -> ModelReplyRead? {
-    guard (0...bytes.count).contains(offset), count >= 0 else { return nil }
+    guard offset >= 0, count >= 0 else { return nil }
+    if let letGo {
+      return ModelReplyRead(offset: offset, bytes: Data(), upstream: nil, end: end, length: letGo)
+    }
+    guard offset <= bytes.count else { return nil }
     let upTo = offset + min(count, bytes.count - offset)
     let read = bytes.subdata(in: (bytes.startIndex + offset)..<(bytes.startIndex + upTo))
+    let last = upTo == bytes.count && end != nil
     return ModelReplyRead(
-      offset: offset, bytes: read, upstream: upstream, end: upTo == bytes.count ? end : nil)
+      offset: offset, bytes: read, upstream: upstream, end: last ? end : nil, length: last ? bytes.count : nil
+    )
   }
 }
 
@@ -73,6 +85,8 @@ public struct ModelReplyRead: Equatable, Sendable {
   public let upstream: UpstreamHead?
   /// The end, given only with the last byte read.
   public let end: ModelRequestEnd?
+  /// With the end, the reply's total byte count; nil without it, or when it is not known.
+  public let length: Int?
 }
 
 /// A model request's reply as it arrives, held in memory only: bytes appended as received up to ``maximumBytes``,
@@ -122,6 +136,17 @@ public final class ModelReplyLog: Sendable {
   func end(_ end: ModelRequestEnd) {
     reply.withLock { reply in
       if reply.end == nil { reply.end = end }
+    }
+  }
+
+  /// Lets go of the bytes and the head of a reply that ended, keeping its end and its length, so a read still in
+  /// flight gives those alone; a reply not yet ended is left as it is.
+  func letGo() {
+    reply.withLock { reply in
+      guard reply.end != nil, reply.letGo == nil else { return }
+      reply.letGo = reply.bytes.count
+      reply.bytes = Data()
+      reply.upstream = nil
     }
   }
 }

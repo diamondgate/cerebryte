@@ -162,8 +162,9 @@ func everyEndOfTheProvidersSideIsReached(script: FakeTransport.Script, end: Stri
 /// one running stops it as it ends.
 private func holding(_ gate: Gate = Gate()) -> FakeTransport { FakeTransport([], gate: gate) }
 
-/// A cancel stops the provider request and ends the request `canceled`; it is answered the same when sent again, and a
-/// cancel of a request that ended changes nothing.
+/// A cancel stops the provider request and ends the request `canceled`; it is answered the same when sent again. A
+/// reply read to its end gives the same again when read again; a cancel of a request that ended keeps its end, and
+/// lets go of its reply, so a read gives the end and the length alone.
 @Test(.timeLimit(.minutes(1))) func aCancelStopsTheRequestAndIsAnsweredTheSameAgain() async throws {
   let scene = try GatewayScene()
   let gateway = try scene.gateway(on: try scene.enrolled(), transport: holding())
@@ -180,9 +181,12 @@ private func holding(_ gate: Gate = Gate()) -> FakeTransport { FakeTransport([],
   let reply = try await done.readToEnd(other)
   #expect(reply.end == .completed)
   #expect(try await done.ended(other) == "completed")
+  #expect(try await done.readToEnd(other) == reply)
   #expect(throws: Never.self) { try done.requests.cancel(text2, by: Fleet.laptop).get() }
   #expect(try done.row(other)?.state == "completed")
-  #expect(try await done.readToEnd(other) == reply)
+  #expect(
+    try await done.requests.read(text2, from: 0, waiting: 0, by: Fleet.laptop).get()
+      == ModelReplyRead(offset: 0, bytes: Data(), upstream: nil, end: .completed, length: 24))
   // Once its log is let go, a cancel changes nothing either: the row keeps its end.
   scene.clock.advance(by: TimeInterval(GatewaySettings().modelReplyRetentionSeconds))
   done.requests.sweep()
@@ -190,7 +194,7 @@ private func holding(_ gate: Gate = Gate()) -> FakeTransport { FakeTransport([],
   #expect(try done.row(other)?.state == "completed")
   #expect(
     try await done.requests.read(text2, from: 0, waiting: 0, by: Fleet.laptop).get()
-      == ModelReplyRead(offset: 0, bytes: Data(), upstream: nil, end: .completed))
+      == ModelReplyRead(offset: 0, bytes: Data(), upstream: nil, end: .completed, length: 24))
   #expect(
     scene.log.entries("model_request_ended").filter { $0.metadata["request_id"]?.description == text2 }.map {
       $0.metadata["end"]?.description
@@ -243,8 +247,8 @@ private func holding(_ gate: Gate = Gate()) -> FakeTransport { FakeTransport([],
   #expect(try gateway.row(id)?.state == "grant_ended")
 }
 
-/// A request no one reads for the abandon time is abandoned: its provider request stopped, its end `abandoned`, its
-/// log let go, so it no longer counts against capacity. One read meanwhile keeps it.
+/// A running request no one reads for the abandon time is abandoned: its provider request stopped, its end
+/// `abandoned`, its log let go, so it no longer counts against capacity. One read meanwhile keeps it.
 @Test(.timeLimit(.minutes(1))) func aRequestNoOneReadsIsAbandoned() async throws {
   let scene = try GatewayScene()
   var settings = GatewaySettings()
@@ -265,12 +269,13 @@ private func holding(_ gate: Gate = Gate()) -> FakeTransport { FakeTransport([],
   let read = try await gateway.requests.read(
     ModelRequests.text(of: id), from: 0, waiting: 0, by: Fleet.laptop
   ).get()
-  #expect(read == ModelReplyRead(offset: 0, bytes: Data(), upstream: nil, end: .abandoned))
+  #expect(read == ModelReplyRead(offset: 0, bytes: Data(), upstream: nil, end: .abandoned, length: 0))
   #expect(throws: Never.self) { try gateway.start(try scene.start()).get() }
 }
 
 /// A reply read from its start more often than the abandon time, never to its end, holds its place only for the
-/// retention after it ended: then its log is let go, read or not, and a start is taken in its place.
+/// retention after it ended: then its log is let go, and a start is taken in its place. A read then gives the end
+/// and the reply's length alone, so the client sees what it lost.
 @Test(.timeLimit(.minutes(1))) func aReplyReadButNeverToItsEndIsLetGoTheRetentionAfterItEnded() async throws {
   let scene = try GatewayScene()
   var settings = GatewaySettings()
@@ -294,7 +299,7 @@ private func holding(_ gate: Gate = Gate()) -> FakeTransport { FakeTransport([],
   gateway.requests.sweep()
   #expect(
     try await gateway.requests.read(text, from: 0, waiting: 0, by: Fleet.laptop).get()
-      == ModelReplyRead(offset: 0, bytes: Data(), upstream: nil, end: .completed))
+      == ModelReplyRead(offset: 0, bytes: Data(), upstream: nil, end: .completed, length: 300 << 10))
   #expect(throws: Never.self) { try gateway.start(try scene.start(issuedAt: scene.clock.unixSeconds)).get() }
 }
 
@@ -399,7 +404,8 @@ private func holding(_ gate: Gate = Gate()) -> FakeTransport { FakeTransport([],
     ModelRequests.text(of: id), from: 0, waiting: 0, by: Fleet.laptop
   )
   .get()
-  #expect(read == ModelReplyRead(offset: 0, bytes: Data(), upstream: nil, end: .shutdown))
+  // No length was recorded, so none is given: the client takes the reply as cut.
+  #expect(read == ModelReplyRead(offset: 0, bytes: Data(), upstream: nil, end: .shutdown, length: nil))
   #expect(restarted.transport.requests.isEmpty)
 }
 
@@ -455,15 +461,13 @@ private func holding(_ gate: Gate = Gate()) -> FakeTransport { FakeTransport([],
 }
 
 /// Two requests for each identity and eight in all by default; past either, a start is 409 `over_capacity`, counted
-/// with no identity, and records nothing, so the same start is taken once there is room. A log counts until it is let
-/// go: once it ended, for the retention after.
+/// with no identity, and records nothing, so the same start is taken once there is room. A cancel makes room at once.
 @Test(.timeLimit(.minutes(1))) func overCapacityIsRefusedAndRecordsNothing() async throws {
   #expect(GatewaySettings().modelStreamsPerIdentity == 2)
   #expect(GatewaySettings().modelStreamsTotal == 8)
   let scene = try GatewayScene()
   var settings = GatewaySettings()
-  // So only the end read lets a log go.
-  (settings.modelStreamsTotal, settings.modelReplyAbandonSeconds) = (3, 600)
+  settings.modelStreamsTotal = 3
   let gateway = try scene.gateway(on: try scene.enrolled(), settings: settings, transport: holding())
   defer { gateway.requests.endAll(because: .stopped) }
   let first = try gateway.start(try scene.start()).get()
@@ -477,17 +481,16 @@ private func holding(_ gate: Gate = Gate()) -> FakeTransport { FakeTransport([],
   #expect(GatewayProblem.overCapacity.status == 409)
 
   _ = try gateway.requests.cancel(ModelRequests.text(of: first), by: Fleet.laptop).get()
-  #expect(try await gateway.readToEnd(first).end == .canceled)
-  scene.clock.advance(by: 119)
-  gateway.requests.sweep()
-  #expect(gateway.start(third) == .failure(.overCapacity))
-  scene.clock.advance(by: 1)
-  gateway.requests.sweep()
   #expect(throws: Never.self) { try gateway.start(third).get() }
+  #expect(
+    try await gateway.requests.read(ModelRequests.text(of: first), from: 0, waiting: 0, by: Fleet.laptop)
+      .get()
+      == ModelReplyRead(offset: 0, bytes: Data(), upstream: nil, end: .canceled, length: 0))
 }
 
-/// The checks come in the spec's order: verification before the grant, the grant before capacity, capacity before
-/// the provider request, and the provider request before the reservation.
+/// The checks come in the spec's order: verification before the grant, the grant before the provider request, the
+/// provider request before capacity, so a start that can never pass is refused for its body whatever the capacity,
+/// and capacity before the reservation.
 @Test(.timeLimit(.minutes(1))) func theChecksComeInTheSpecsOrder() async throws {
   let scene = try GatewayScene()
   var settings = GatewaySettings()
@@ -499,7 +502,14 @@ private func holding(_ gate: Gate = Gate()) -> FakeTransport { FakeTransport([],
     gateway.start(try scene.start(provider: broken, maxCost: 0))
       == .failure(.invalidBody(detail: "stream_required")))
   _ = try gateway.start(try scene.start()).get()
-  #expect(gateway.start(try scene.start(provider: broken)) == .failure(.overCapacity))
+  #expect(
+    gateway.start(try scene.start(provider: broken)) == .failure(.invalidBody(detail: "stream_required")))
+  #expect(
+    gateway.start(try scene.start(route: "unserved")) == .failure(.invalidBody(detail: "unknown_route")))
+  #expect(gateway.start(try scene.start(maxCost: 0)) == .failure(.overCapacity))
+  #expect(
+    gateway.start(try scene.start(by: Fleet.phone, route: "claude-haiku", provider: broken), by: Fleet.phone)
+      == .failure(.denied(.outOfScope)))
   #expect(
     gateway.start(try scene.start(by: Fleet.mac), by: Fleet.mac) == .failure(.denied(.permissionNotGranted)))
   #expect(
@@ -549,14 +559,17 @@ private func holding(_ gate: Gate = Gate()) -> FakeTransport { FakeTransport([],
   #expect(try gateway.recorded == [0, 0])
 }
 
-/// A start holds the roster to the bound for secret-bearing work, 900 s; the listing, reads and cancels hold it to the
-/// bound for other work.
+/// A start holds the roster to the bound for secret-bearing work, 900 s, through its last second; the listing, reads
+/// and cancels hold it to the bound for other work.
 @Test(.timeLimit(.minutes(1))) func aStartNeedsTheSecretBearingBoundAndAReadDoesNot() async throws {
   let scene = try GatewayScene()
   let gateway = try scene.gateway(on: try scene.enrolled(), transport: holding())
   defer { gateway.requests.endAll(because: .stopped) }
   let id = try gateway.start(try scene.start()).get()
-  scene.clock.advance(by: 901)
+  scene.clock.advance(by: 900)
+  let last = try gateway.start(try scene.start(issuedAt: scene.clock.unixSeconds)).get()
+  _ = try gateway.requests.cancel(ModelRequests.text(of: last), by: Fleet.laptop).get()
+  scene.clock.advance(by: 1)
   #expect(gateway.start(try scene.start(issuedAt: scene.clock.unixSeconds)) == .failure(.rosterStale))
   #expect(throws: Never.self) {
     try gateway.requests.cancel(ModelRequests.text(of: id), by: Fleet.laptop).get()
@@ -582,33 +595,39 @@ private func holding(_ gate: Gate = Gate()) -> FakeTransport { FakeTransport([],
   #expect(try gateway.row(id)?.state == "running")
 }
 
-/// A read answers no sooner than 250 ms after the last answer for the request, and an empty one waits as asked; a
-/// wait over 25 s and an offset past the bytes held are `invalid_query`.
+/// A read answers no sooner than 250 ms after the last answer for the request, held until then, and an empty one
+/// waits as asked; a wait over 25 s and an offset past the bytes held are `invalid_query`.
 @Test(.timeLimit(.minutes(1))) func readsAreSpacedAndWaitAsAsked() async throws {
   let scene = try GatewayScene()
-  let gateway = try scene.gateway(on: try scene.enrolled(), transport: holding())
-  let text = ModelRequests.text(of: try gateway.start(try scene.start()).get())
+  let gate = Gate()
+  let gateway = try scene.gateway(
+    on: try scene.enrolled(), transport: FakeTransport([completedReply], gate: gate))
+  let id = try gateway.start(try scene.start()).get()
+  let text = ModelRequests.text(of: id)
   let clock = ContinuousClock()
   let started = clock.now
   let first = try await gateway.requests.read(text, from: 0, waiting: 1, by: Fleet.laptop).get()
   let waited = clock.now - started
-  #expect(first == ModelReplyRead(offset: 0, bytes: Data(), upstream: nil, end: nil))
+  #expect(first == ModelReplyRead(offset: 0, bytes: Data(), upstream: nil, end: nil, length: nil))
   #expect(waited >= .seconds(1))
-  _ = try gateway.requests.cancel(text, by: Fleet.laptop).get()
+  gate.open()
   let again = clock.now
-  #expect(try await gateway.requests.read(text, from: 0, waiting: 0, by: Fleet.laptop).get().end == .canceled)
+  #expect(
+    try await gateway.requests.read(text, from: 0, waiting: 0, by: Fleet.laptop).get().bytes.isEmpty == false)
   // Measured from just after the last answer, so a little under the spacing.
   #expect(clock.now - again >= ModelRequests.readSpacing - .milliseconds(10))
+  #expect(try await gateway.readToEnd(id).end == .completed)
   #expect(
     await gateway.requests.read(text, from: 0, waiting: 26, by: Fleet.laptop)
       == .failure(.invalidQuery(detail: "wait must be from 0 to 25")))
   #expect(
-    await gateway.requests.read(text, from: 1, waiting: 0, by: Fleet.laptop)
+    await gateway.requests.read(text, from: 25, waiting: 0, by: Fleet.laptop)
       == .failure(.invalidQuery(detail: "offset past the reply")))
 }
 
-/// Reads of one request in flight together are answered 250 ms apart all the same: those that answer at once, and
-/// those that wait for the same bytes.
+/// Reads of one request in flight together answer in turn, 250 ms apart: two that wait for the same bytes both give
+/// them, one turn after the other. Of two that come at once for a reply at its end, the one whose turn does not come
+/// by the later of its wait and 250 ms after the answer before it came answers nothing, rather than wait on the other.
 @Test(.timeLimit(.minutes(1))) func readsInFlightTogetherAreSpacedAllTheSame() async throws {
   let scene = try GatewayScene()
   let gate = Gate()
@@ -617,29 +636,35 @@ private func holding(_ gate: Gate = Gate()) -> FakeTransport { FakeTransport([],
   let id = try gateway.start(try scene.start()).get()
   let text = ModelRequests.text(of: id)
   let clock = ContinuousClock()
-  func together(waiting wait: Int64, opening: Bool) async -> Duration {
-    async let first: ContinuousClock.Instant = {
-      _ = await gateway.requests.read(text, from: 0, waiting: wait, by: Fleet.laptop)
-      return clock.now
+  func together(
+    waiting wait: Int64, opening: Bool
+  ) async throws -> [(at: ContinuousClock.Instant, read: ModelReplyRead)] {
+    async let first = {
+      let read = try await gateway.requests.read(text, from: 0, waiting: wait, by: Fleet.laptop).get()
+      return (clock.now, read)
     }()
-    async let second: ContinuousClock.Instant = {
-      _ = await gateway.requests.read(text, from: 0, waiting: wait, by: Fleet.laptop)
-      return clock.now
+    async let second = {
+      let read = try await gateway.requests.read(text, from: 0, waiting: wait, by: Fleet.laptop).get()
+      return (clock.now, read)
     }()
     if opening {
       try? await Task.sleep(for: .milliseconds(100))
       gate.open()
     }
-    let (one, other) = await (first, second)
-    return one > other ? one - other : other - one
+    return try await [first, second].sorted { $0.0 < $1.0 }.map { (at: $0.0, read: $0.1) }
   }
   // Measured as each read returns, which a loaded machine may delay a little after the gateway answered it.
   let spaced = ModelRequests.readSpacing - .milliseconds(50)
   // Both wait for the reply's first bytes, which come at once.
-  #expect(await together(waiting: 5, opening: true) >= spaced)
+  let waiting = try await together(waiting: 5, opening: true)
+  #expect(waiting.allSatisfy { !$0.read.bytes.isEmpty })
+  #expect(waiting[1].at - waiting[0].at >= spaced)
   #expect(try await gateway.readToEnd(id).end == .completed)
-  // Both answer at once, the reply at its end.
-  #expect(await together(waiting: 0, opening: false) >= spaced)
+  // Both come at once for the reply at its end: one has its turn and gives it, the other answers nothing.
+  let reads = try await together(waiting: 0, opening: false).map(\.read)
+  #expect(reads.count { $0.end == .completed && $0.length == 24 } == 1)
+  #expect(
+    reads.count { $0 == ModelReplyRead(offset: 0, bytes: Data(), upstream: nil, end: nil, length: nil) } == 1)
 }
 
 /// A request a presence signature started keeps that credit: a grant that needs presence lets it start, and its
@@ -808,7 +833,7 @@ func aPresenceCreditIsCheckedAgainstThePresenceKeyHeldNow(change: PresenceKeyCha
   let restarted = try scene.gateway(on: database, transport: holding())
   #expect(
     try await restarted.requests.read(text, from: 0, waiting: 0, by: Fleet.laptop).get()
-      == ModelReplyRead(offset: 0, bytes: Data(), upstream: nil, end: .canceled))
+      == ModelReplyRead(offset: 0, bytes: Data(), upstream: nil, end: .canceled, length: 0))
 }
 
 /// A presence-signed request is allowed by any grant that covers its route and whose condition it meets, whatever the
@@ -833,7 +858,7 @@ func aPresenceCreditDoesNotDependOnTheOrderOfTheGrants(conditions: [GrantConditi
   let restarted = try scene.gateway(on: database, transport: holding())
   #expect(
     try await restarted.requests.read(text, from: 0, waiting: 0, by: Fleet.laptop).get()
-      == ModelReplyRead(offset: 0, bytes: Data(), upstream: nil, end: .canceled))
+      == ModelReplyRead(offset: 0, bytes: Data(), upstream: nil, end: .canceled, length: 0))
 }
 
 /// A start, a read and a cancel through a device's own session, by the generated client: 202 with the id, the bytes
@@ -859,6 +884,7 @@ func aPresenceCreditDoesNotDependOnTheOrderOfTheGrants(conditions: [GrantConditi
   }
   #expect(bytes == Data("event: one\n\nevent: two\n\n".utf8))
   #expect(stream?.end?.state == "completed")
+  #expect(stream?.end?.length == 24)
   #expect(stream?.upstream?.status == 200)
   #expect(try await laptop.api.cancelModelRequest(path: .init(request_id: id)) == .noContent(.init()))
   let unknown = try await laptop.api.cancelModelRequest(

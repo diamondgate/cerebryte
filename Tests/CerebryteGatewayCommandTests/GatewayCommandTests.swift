@@ -100,7 +100,8 @@ func everySettingHasAnOptionThatReachesTheGateway(name: String) throws {
   #expect(try run.coordinatorAddress == CoordinatorAddress(CoordinatorAddress.standard))
 }
 
-/// A setting outside its range is refused by its name and range, before anything is opened.
+/// A setting outside its range is refused by its name and range, before anything is opened; a range that rests on
+/// another setting is the one that setting gives.
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
@@ -130,12 +131,28 @@ func everySettingHasAnOptionThatReachesTheGateway(name: String) throws {
     ("--model-reply-abandon-seconds=29", "model_reply_abandon_seconds is 29; it must be from 30 to 600"),
     ("--model-reply-abandon-seconds=601", "model_reply_abandon_seconds is 601; it must be from 30 to 600"),
     (
-      "--model-request-retention-seconds=359",
-      "model_request_retention_seconds is 359; it must be from 360 to 34560000"
+      "--model-request-retention-seconds=364",
+      "model_request_retention_seconds is 364; it must be from 365 to 34560000"
     ),
     (
       "--model-request-retention-seconds=34560001",
-      "model_request_retention_seconds is 34560001; it must be from 360 to 34560000"
+      "model_request_retention_seconds is 34560001; it must be from 365 to 34560000"
+    ),
+    (
+      "--model-request-retention-seconds=419 --clock-backwards-limit-seconds=60",
+      "model_request_retention_seconds is 419; it must be from 420 to 34560000"
+    ),
+    (
+      "--model-retained-bytes=33554431",
+      "model_retained_bytes is 33554431; it must be from 33554432 to 1073741824"
+    ),
+    (
+      "--model-retained-bytes=1073741825",
+      "model_retained_bytes is 1073741825; it must be from 33554432 to 1073741824"
+    ),
+    (
+      "--model-reply-max-bytes=67108865",
+      "model_retained_bytes is 67108864; it must be from 67108865 to 1073741824"
     ),
     ("--model-request-max-seconds=59", "model_request_max_seconds is 59; it must be from 60 to 3600"),
     ("--model-request-max-seconds=3601", "model_request_max_seconds is 3601; it must be from 60 to 3600"),
@@ -144,7 +161,7 @@ func everySettingHasAnOptionThatReachesTheGateway(name: String) throws {
   ])
 func aSettingOutOfRangeIsRefusedByName(argument: String, message: String) {
   #expect {
-    try Run.parse(stateDir + [argument])
+    try Run.parse(stateDir + argument.split(separator: " ").map(String.init))
   } throws: { error in
     Run.message(for: error) == message
   }

@@ -5,8 +5,8 @@ import Logging
 /// The gateway's settings (docs/operations.md, "Gateway settings"): the coordinator's session, rate-limit and clock
 /// guard settings, by the same names and in the same ranges, which the gateway applies again to the sessions it
 /// answers, how often it reads the directory, and the bounds of its model requests: the most of a provider's reply it
-/// holds, how many replies it holds at once, how long it keeps them, how long it keeps their rows, and how long a
-/// request to the provider may take.
+/// holds, how many replies it holds at once, how many bytes of replies read to their end it keeps, how long it keeps
+/// them, how long it keeps their rows, and how long a request to the provider may take.
 public struct GatewaySettings: Equatable, Sendable {
   public var sessions = SessionSettings()
   public var rateLimits = RateLimitSettings()
@@ -24,18 +24,31 @@ public struct GatewaySettings: Equatable, Sendable {
   public static let modelReplyMaxName = "model_reply_max_bytes"
   public static let modelReplyMaxRange: ClosedRange<Int64> = (1 << 20)...(128 << 20)
 
-  /// Model requests one identity holds a reply log for at once, at most; past it a start is refused
-  /// `over_capacity` (docs/spec/gateway.md, "Capacity").
+  /// Model requests of one identity running, or ended with their end not yet read, at once, at most; past it a start
+  /// is refused `over_capacity` (docs/spec/gateway.md, "Capacity").
   public var modelStreamsPerIdentity: Int64 = 2
 
   public static let modelStreamsPerIdentityName = "model_streams_per_identity"
   public static let modelStreamsPerIdentityRange: ClosedRange<Int64> = 1...16
 
-  /// Model requests the gateway holds a reply log for at once, at most, whoever sent them.
+  /// Model requests running, or ended with their end not yet read, at once, at most, whoever sent them.
   public var modelStreamsTotal: Int64 = 8
 
   public static let modelStreamsTotalName = "model_streams_total"
   public static let modelStreamsTotalRange: ClosedRange<Int64> = 1...64
+
+  /// Bytes of the replies whose end a read gave that the gateway keeps at most, of every identity, so a read of one
+  /// again gives the same; past them it lets go of the oldest of the identity that holds the most. Never less than
+  /// one reply's most, so any reply can be kept.
+  public var modelRetainedBytes: Int64 = 64 << 20
+
+  public static let modelRetainedName = "model_retained_bytes"
+  public static let modelRetainedMaximum: Int64 = 1 << 30
+  /// From `model_reply_max_bytes`, kept within the most so the range is always one: a `model_reply_max_bytes` out of
+  /// its own range is refused before this is checked.
+  public var modelRetainedRange: ClosedRange<Int64> {
+    min(modelReplyMaxBytes, Self.modelRetainedMaximum)...Self.modelRetainedMaximum
+  }
 
   /// Seconds a reply's log is kept once it ended, whether or not a read gave its end. The least is what the docs
   /// promise a client.
@@ -44,19 +57,27 @@ public struct GatewaySettings: Equatable, Sendable {
   public static let modelReplyRetentionName = "model_reply_retention_seconds"
   public static let modelReplyRetentionRange: ClosedRange<Int64> = 120...3_600
 
-  /// Seconds a reply no one reads, before a read gave its end, is kept; then the request is abandoned and its log let
-  /// go. The least is what the docs promise a client that reads at least that often.
+  /// Seconds a running request no read began for is kept; then it is abandoned and its log let go. The least is what
+  /// the docs promise a client that reads at least that often.
   public var modelReplyAbandonSeconds: Int64 = 30
 
   public static let modelReplyAbandonName = "model_reply_abandon_seconds"
   public static let modelReplyAbandonRange: ClosedRange<Int64> = 30...600
 
   /// Seconds an ended model request's row is kept. The least is the longest its object's replay record is held
-  /// after the request was committed, so no row is let go while a copy of its object could still be a repeat.
+  /// after the request was committed, and the most the system clock may be behind guarded time while work goes on,
+  /// `clock_backwards_limit_seconds`, so no row is let go while a copy of its object could still be a repeat.
   public var modelRequestRetentionSeconds: Int64 = 86_400
 
   public static let modelRequestRetentionName = "model_request_retention_seconds"
-  public static let modelRequestRetentionRange: ClosedRange<Int64> = ModelRequests.replayWindow...34_560_000
+  public static let modelRequestRetentionMaximum: Int64 = 34_560_000
+  /// From the replay window and the backwards limit, that limit kept within its range, so this is always a range: one
+  /// out of it is refused before this is checked.
+  public var modelRequestRetentionRange: ClosedRange<Int64> {
+    let backwards = ClockGuardSettings.backwardsLimitRange
+    let limit = min(max(clock.backwardsLimitSeconds, backwards.lowerBound), backwards.upperBound)
+    return (ModelRequests.replayWindow + limit)...Self.modelRequestRetentionMaximum
+  }
 
   /// Seconds a request to the provider may take at most, from when it is sent to its reply's last byte; past them the
   /// request ends (docs/spec/gateway.md, "The provider"). 1800 gives a reply of 64,000 output tokens about 36 tokens
@@ -113,6 +134,7 @@ public struct GatewaySettings: Equatable, Sendable {
       (
         Self.modelStreamsTotalName, modelStreamsTotal, Self.modelStreamsTotalRange, standard.modelStreamsTotal
       ),
+      (Self.modelRetainedName, modelRetainedBytes, modelRetainedRange, standard.modelRetainedBytes),
       (
         Self.modelReplyRetentionName, modelReplyRetentionSeconds, Self.modelReplyRetentionRange,
         standard.modelReplyRetentionSeconds
@@ -122,7 +144,7 @@ public struct GatewaySettings: Equatable, Sendable {
         standard.modelReplyAbandonSeconds
       ),
       (
-        Self.modelRequestRetentionName, modelRequestRetentionSeconds, Self.modelRequestRetentionRange,
+        Self.modelRequestRetentionName, modelRequestRetentionSeconds, modelRequestRetentionRange,
         standard.modelRequestRetentionSeconds
       ),
       (

@@ -173,10 +173,12 @@ struct GatewayScene {
   func gateway(
     on database: Database, settings: GatewaySettings = GatewaySettings(),
     transport: FakeTransport = FakeTransport([]), routes: ModelRoutes? = nil,
-    interleaving: GatewaySessions.Interleaving = GatewaySessions.Interleaving()
+    interleaving: GatewaySessions.Interleaving = GatewaySessions.Interleaving(),
+    requestInterleaving: ModelRequests.Interleaving = ModelRequests.Interleaving()
   ) throws -> ComposedGateway {
     let gateway = try composed(
-      on: database, settings: settings, upstream: transport, routes: routes, interleaving: interleaving)
+      on: database, settings: settings, upstream: transport, routes: routes, interleaving: interleaving,
+      requestInterleaving: requestInterleaving)
     return ComposedGateway(
       gateway: gateway, metrics: gateway.metrics, database: database, transport: transport,
       replaysAtStart: try replayRecords(in: database))
@@ -186,7 +188,8 @@ struct GatewayScene {
   /// `upstream`.
   func composed(
     on database: Database, settings: GatewaySettings = GatewaySettings(), upstream: any UpstreamTransport,
-    routes: ModelRoutes? = nil, interleaving: GatewaySessions.Interleaving = GatewaySessions.Interleaving()
+    routes: ModelRoutes? = nil, interleaving: GatewaySessions.Interleaving = GatewaySessions.Interleaving(),
+    requestInterleaving: ModelRequests.Interleaving = ModelRequests.Interleaving()
   ) throws -> Gateway {
     let clockGuard = try clocks.clockGuard(on: database)
     let metrics = MetricRegistry(role: .gateway, nodeID: nil, startedAt: 0)
@@ -195,7 +198,8 @@ struct GatewayScene {
     return try Gateway(
       stateDirectory: directory.path, database: database, clock: clock, routes: routes ?? Self.routes,
       settings: settings, credentials: FakeCredentials([fakeCredential]), transport: upstream,
-      metrics: metrics, alerts: alerts, logger: log.logger, interleaving: interleaving)
+      metrics: metrics, alerts: alerts, logger: log.logger, interleaving: interleaving,
+      requestInterleaving: requestInterleaving)
   }
 
   /// A device's session client with the gateway, as `id`, holding `chain`, by default versions 1 and 2, with a

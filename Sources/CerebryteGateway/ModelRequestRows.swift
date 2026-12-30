@@ -12,6 +12,8 @@ struct ModelRequestRow: Equatable, Sendable {
   let presence: RecordedPresence?
   /// ``ModelRequestRows/running``, or the request's end.
   let state: String
+  /// Once it ended, its reply's total byte count; nil when that was not recorded, or while it runs.
+  let length: Int?
 }
 
 /// The rows of the model requests the gateway committed: each written in the transaction that records its object
@@ -65,32 +67,38 @@ enum ModelRequestRows {
   static func row(signer: String, uniqueID: UUID, in database: Database) throws -> ModelRequestRow? {
     try database.withConnection { connection in
       try connection.row(
-        "SELECT route, content_hash, presence_key, state FROM model_requests WHERE signer = ?1 AND unique_id = ?2",
-        [.text(signer), .blob(bytes(of: uniqueID))]
+        """
+        SELECT route, content_hash, presence_key, state, reply_length FROM model_requests
+        WHERE signer = ?1 AND unique_id = ?2
+        """, [.text(signer), .blob(bytes(of: uniqueID))]
       ) { row in
         ModelRequestRow(
           route: try row.text(0), contentHash: try row.blob(1),
           presence: try row.optionalBlob(2).map(RecordedPresence.init(rehydratingFromRow:)),
-          state: try row.text(3))
+          state: try row.text(3),
+          length: try row.optionalInteger(4).map { Int($0) })
       }
     }
   }
 
-  /// Records `end` for `signer`'s request `uniqueID` at `now`; false when it had ended already, or has no row.
+  /// Records `end` for `signer`'s request `uniqueID` at `now`, with its reply's total byte count `length`; false when
+  /// it had ended already, or has no row.
   static func end(
-    signer: String, uniqueID: UUID, as end: ModelRequestEnd, at now: Int64, in database: Database
+    signer: String, uniqueID: UUID, as end: ModelRequestEnd, length: Int, at now: Int64, in database: Database
   ) throws -> Bool {
     try database.withConnection { connection in
       try connection.run(
         """
-        UPDATE model_requests SET state = ?3, ended_at = ?4
-        WHERE signer = ?1 AND unique_id = ?2 AND state = ?5
-        """, .text(signer), .blob(bytes(of: uniqueID)), .text(end.rawValue), .integer(now), .text(running))
+        UPDATE model_requests SET state = ?3, ended_at = ?4, reply_length = ?5
+        WHERE signer = ?1 AND unique_id = ?2 AND state = ?6
+        """, .text(signer), .blob(bytes(of: uniqueID)), .text(end.rawValue), .integer(now),
+        .integer(Int64(length)), .text(running))
       return connection.changes == 1
     }
   }
 
-  /// Ends every request still running as `end` at `now`, as a start finds those its last run left: how many.
+  /// Ends every request still running as `end` at `now`, as a start finds those its last run left, their length
+  /// unknown, so null: how many.
   static func endRunning(as end: ModelRequestEnd, at now: Int64, in database: Database) throws -> Int {
     try database.withConnection { connection in
       try connection.run(

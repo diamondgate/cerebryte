@@ -127,26 +127,37 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
   #expect(try recorded(in: database, past: baseline) == [1, 2])
 }
 
-/// The floor of the rows' retention is the replay window: a request's signed lifetime, at most, and the clock
-/// tolerance either side, from the constants the request's verifier holds it to, so a longer lifetime raises it. A
-/// retention below it is refused at load. An ended row is let go only after the retention, at a later commit, and a
-/// repeat inside it is answered from the row, never started again.
+/// The floor of the rows' retention is the replay window, a request's signed lifetime, at most, and the clock
+/// tolerance either side, from the constants the request's verifier holds it to, so a longer lifetime raises it, and
+/// the backwards limit on top, the most the system clock may be behind guarded time while work goes on. A retention
+/// below it is refused at load. An ended
+/// row is let go only after the retention, at a later commit, and a repeat inside the replay window is answered from
+/// the row, never started again.
 @Test(.timeLimit(.minutes(1))) func anEndedRowIsKeptForTheReplayWindowAtLeast() async throws {
   let (lifetime, tolerance) = (ModelRequestObject.maximumLifetime, SignedObjectVerifier.clockTolerance)
   #expect(ModelRequests.replayWindow == lifetime + 2 * tolerance)
   #expect(ModelRequests.replayWindow == 360)
-  #expect(GatewaySettings.modelRequestRetentionRange.lowerBound == ModelRequests.replayWindow)
-  var below = GatewaySettings()
-  below.modelRequestRetentionSeconds = ModelRequests.replayWindow - 1
-  #expect(
-    throws: GatewaySettingOutOfRange(
-      name: GatewaySettings.modelRequestRetentionName, value: ModelRequests.replayWindow - 1,
-      range: GatewaySettings.modelRequestRetentionRange)
-  ) { try below.validate() }
+  let backwards = ClockGuardSettings.defaults.backwardsLimitSeconds
+  let floor = ModelRequests.replayWindow + backwards
+  #expect(GatewaySettings().modelRequestRetentionRange.lowerBound == floor)
+  for limit in [
+    ClockGuardSettings.backwardsLimitRange.lowerBound, ClockGuardSettings.backwardsLimitRange.upperBound,
+  ] {
+    var settings = GatewaySettings()
+    settings.clock.backwardsLimitSeconds = limit
+    settings.modelRequestRetentionSeconds = ModelRequests.replayWindow + limit
+    #expect(throws: Never.self) { try settings.validate() }
+    settings.modelRequestRetentionSeconds -= 1
+    #expect(
+      throws: GatewaySettingOutOfRange(
+        name: GatewaySettings.modelRequestRetentionName, value: ModelRequests.replayWindow + limit - 1,
+        range: (ModelRequests.replayWindow + limit)...GatewaySettings.modelRequestRetentionMaximum)
+    ) { try settings.validate() }
+  }
   let scene = try GatewayScene()
   var settings = GatewaySettings()
-  settings.modelRequestRetentionSeconds = ModelRequests.replayWindow
-  let transport = FakeTransport([completedReply, completedReply, completedReply])
+  settings.modelRequestRetentionSeconds = floor
+  let transport = FakeTransport([completedReply, completedReply, completedReply, completedReply])
   let gateway = try scene.gateway(on: try scene.enrolled(), settings: settings, transport: transport)
   // The verifier holds a request to those same bounds: no longer a lifetime, and issued no further ahead.
   #expect(
@@ -165,12 +176,118 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
   #expect(gateway.start(start) == .success(id))
   _ = try await gateway.readToEnd(try gateway.start(try scene.start()).get())
   #expect(try gateway.row(id)?.state == "completed")
-  scene.clock.advance(by: 2)
+  // Past the replay window, within the backwards limit after it: the row is kept still.
+  scene.clock.advance(by: TimeInterval(backwards))
   gateway.requests.sweep()
   #expect(gateway.start(start) == .failure(.modelRequest(.object(.expired))))
   _ = try await gateway.readToEnd(try gateway.start(try scene.start()).get())
+  #expect(try gateway.row(id)?.state == "completed")
+  scene.clock.advance(by: 2)
+  gateway.requests.sweep()
+  _ = try await gateway.readToEnd(try gateway.start(try scene.start()).get())
   #expect(try gateway.row(id) == nil)
-  #expect(gateway.transport.requests.count == 3)
+  #expect(gateway.transport.requests.count == 4)
+}
+
+/// A request that runs longer than the rows' retention keeps its row: rows are let go by when they ended, never by
+/// when they started. A row that ended as long ago is let go by the same commit.
+@Test(.timeLimit(.minutes(1))) func aRequestRunningLongerThanTheRetentionKeepsItsRow() async throws {
+  let scene = try GatewayScene()
+  let retention = GatewaySettings().modelRequestRetentionRange.lowerBound
+  var settings = GatewaySettings()
+  settings.modelRequestRetentionSeconds = retention
+  let gate = Gate()
+  let gateway = try scene.gateway(
+    on: try scene.enrolled(), settings: settings,
+    transport: FakeTransport([completedReply, completedReply], gate: gate))
+  defer { gate.open() }
+  let running = try gateway.start(try scene.start()).get()
+  let ended = try gateway.start(try scene.start()).get()
+  _ = try gateway.requests.cancel(ModelRequests.text(of: ended), by: Fleet.laptop).get()
+  // Read more often than the abandon time, so it runs on.
+  var waited: Int64 = 0
+  while waited <= retention {
+    scene.clock.advance(by: 29)
+    waited += 29
+    gateway.requests.sweep()
+    _ = try await gateway.requests.read(
+      ModelRequests.text(of: running), from: 0, waiting: 0, by: Fleet.laptop
+    )
+    .get()
+  }
+  let (checked, verifier) = try scene.checked(try scene.start(), on: gateway.database)
+  _ = try ModelRequestRows.commit(
+    checked, presence: nil, reservation: 1, by: verifier, signer: Fleet.laptop, in: gateway.database,
+    at: scene.clock.unixSeconds, prunedBefore: scene.clock.unixSeconds - retention)
+  #expect(try gateway.row(ended) == nil)
+  #expect(try gateway.row(running)?.state == "running")
+  gate.open()
+  #expect(try await gateway.readToEnd(running).end == .completed)
+  #expect(try gateway.row(running)?.state == "completed")
+}
+
+/// A row's state is `running` or one of the ends the gateway gives, and nothing else; its reply's length is null while
+/// it runs, and once it ended a count of bytes or null, never below 0.
+@Test(.timeLimit(.minutes(1))) func aRowsStateIsRunningOrAnEndTheGatewayGives() throws {
+  let database = try inMemoryGatewayDatabase()
+  let ends: [ModelRequestEnd] = [
+    .completed, .canceled, .abandoned, .upstreamUnreachable, .upstreamCut, .credentialRefused, .replyTooLarge,
+    .grantEnded, .shutdown,
+  ]
+  func insert(_ state: String, endedAt: Int64?, length: Int64?) throws {
+    try database.withConnection { connection in
+      try connection.run(
+        """
+        INSERT INTO model_requests
+          (signer, unique_id, content_hash, route, presence_key, reservation, state, started_at, ended_at,
+           reply_length)
+        VALUES (?1, randomblob(16), zeroblob(32), 'claude-opus', NULL, 0, ?2, 0, ?3, ?4)
+        """, .text(Fleet.laptop), .text(state), endedAt.map { .integer($0) } ?? .null,
+        length.map { .integer($0) } ?? .null)
+    }
+  }
+  try insert(ModelRequestRows.running, endedAt: nil, length: nil)
+  for end in ends {
+    try insert(end.rawValue, endedAt: 1, length: 0)
+    try insert(end.rawValue, endedAt: 1, length: nil)
+  }
+  for state in ["", "other", "Completed", "running "] {
+    #expect(throws: SQLiteError.self) { try insert(state, endedAt: 1, length: nil) }
+  }
+  #expect(throws: SQLiteError.self) { try insert(ModelRequestRows.running, endedAt: nil, length: 0) }
+  #expect(throws: SQLiteError.self) { try insert(ModelRequestEnd.completed.rawValue, endedAt: 1, length: -1) }
+}
+
+/// The end records the reply's length; a restart that ends the requests its last run left running records none,
+/// so its row holds null, never 0, and keeps a length recorded before.
+@Test(.timeLimit(.minutes(1))) func anEndRecordsTheLengthAndARestartNone() throws {
+  let scene = try GatewayScene()
+  let database = try scene.enrolled()
+  var ids: [UUID] = []
+  for _ in 0..<2 {
+    let (checked, verifier) = try scene.checked(try scene.start(), on: database)
+    let verified = try ModelRequestRows.commit(
+      checked, presence: nil, reservation: 1, by: verifier, signer: Fleet.laptop, in: database,
+      at: scene.clock.unixSeconds, prunedBefore: 0)
+    ids.append(verified.object.header.uniqueID)
+  }
+  func row(_ id: UUID) throws -> ModelRequestRow? {
+    try ModelRequestRows.row(signer: Fleet.laptop, uniqueID: id, in: database)
+  }
+  #expect(try row(ids[0])?.length == nil)
+  #expect(
+    try ModelRequestRows.end(
+      signer: Fleet.laptop, uniqueID: ids[0], as: .completed, length: 42, at: scene.clock.unixSeconds,
+      in: database))
+  #expect(
+    try !ModelRequestRows.end(
+      signer: Fleet.laptop, uniqueID: ids[0], as: .canceled, length: 7, at: scene.clock.unixSeconds,
+      in: database))
+  #expect(try ModelRequestRows.endRunning(as: .shutdown, at: scene.clock.unixSeconds, in: database) == 1)
+  #expect(try row(ids[0])?.state == "completed")
+  #expect(try row(ids[0])?.length == 42)
+  #expect(try row(ids[1])?.state == "shutdown")
+  #expect(try row(ids[1])?.length == nil)
 }
 
 /// Gateway migration 2 adds the table of model requests and changes nothing held: the identity, the rosters and the
