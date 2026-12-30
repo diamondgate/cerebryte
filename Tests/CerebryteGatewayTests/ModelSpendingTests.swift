@@ -94,6 +94,23 @@ private let february = UsagePeriod(at: january.monthEnds)
   #expect(unlimited.raised(.modelFleetBudgetThreshold) == [0, 0])
 }
 
+/// A clock reset that takes guarded time back into a month already passed raises neither month alert again: each is
+/// raised only for a month later than the last it was raised for, so the month after raises it once more.
+@Test(.timeLimit(.minutes(1))) func aMonthAlertIsNotRaisedAgainForAnEarlierMonth() {
+  let counted = Counted(fleet: 100, percent: 80)
+  let march = UsagePeriod(at: february.monthEnds)
+  for period in [january, february, january, february, march] {
+    counted.spending.observe(rows: 1, spent: 80_000_000, in: period)
+    counted.spending.refused(.fleetMonth, fleetResetsAt: period.monthEnds)
+  }
+  #expect(counted.raised(.modelFleetBudgetThreshold) == [3, 3])
+  #expect(counted.raised(.modelFleetBudgetReached) == [3, 3])
+  #expect(
+    counted.log.entries(AlertLabel.modelFleetBudgetReached.rawValue).map { $0.metadata["resets_at"] } == [
+      "\(january.monthEnds)", "\(february.monthEnds)", "\(march.monthEnds)",
+    ])
+}
+
 /// The journal's gauges are what it holds now: its rows, what the gateway's month counts and its budget, which is
 /// cleared when it is unlimited, a value left from before included.
 @Test(.timeLimit(.minutes(1))) func theJournalsGaugesAreWhatItHolds() {

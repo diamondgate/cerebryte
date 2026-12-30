@@ -7,13 +7,14 @@ import Synchronization
 /// "Gateway metrics"), never by identity, route or model: each settlement, by its basis, with what it charged, what it
 /// let go of its reservation and the tokens it journaled; each refusal by its budget; the journal's size and what it
 /// let go; and the gateway's month against its budget. Each alert is raised once for its period or its condition,
-/// held in memory, so a restart may raise it once more.
+/// held in memory, so a restart may raise it once more; a month's, only for a month later than the last it was raised
+/// for, so a clock reset back into a month already passed raises none again.
 final class ModelSpending: Sendable {
   /// The unpriced models an alert is raised for, at most, each once.
   static let unpricedModelsAlerted = 64
 
   private struct Raised {
-    /// When the month `model_fleet_budget_reached` and `model_fleet_budget_threshold` were last raised for ends.
+    /// When the latest month `model_fleet_budget_reached` and `model_fleet_budget_threshold` were raised for ends.
     var reached: Int64?
     var threshold: Int64?
     /// The models `model_unpriced_model` was raised for.
@@ -110,10 +111,11 @@ final class ModelSpending: Sendable {
   /// Counts journal rows let go.
   func pruned(_ count: Int) { metrics.increment(MetricCatalog.modelUsagePrunedTotal, by: UInt64(count)) }
 
-  /// Whether the alert `raisedFor` remembers is raised for the period ending `ends`: the first time it is asked.
+  /// Whether the alert `raisedFor` remembers is raised for the period ending `ends`: the first time it is asked, and
+  /// only when the period ends later than the last it was raised for.
   private func once(_ raisedFor: WritableKeyPath<Raised, Int64?> & Sendable, for ends: Int64) -> Bool {
     raised.withLock { raised in
-      guard raised[keyPath: raisedFor] != ends else { return false }
+      guard raised[keyPath: raisedFor].map({ ends > $0 }) ?? true else { return false }
       raised[keyPath: raisedFor] = ends
       return true
     }
