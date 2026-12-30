@@ -136,6 +136,7 @@ private func charge(_ text: String, chunkedBy size: Int? = nil) -> UsageCharge {
       messageStart() + text + delta,
       messageStart() + text + delta + String(messageStop.dropLast()),
       stream() + "event: ping",
+      stream() + "event: ping\n",
       stream() + "data: {}\n",
       stream() + event("error", #"{"type":"error"}"#),
     ]
@@ -153,7 +154,8 @@ private func charge(_ text: String, chunkedBy size: Int? = nil) -> UsageCharge {
   }
 
   /// The bound of one event holds however the stream is split: an event of valid JSON whose data line reaches
-  /// ``ProviderUsage/eventMaximum`` is read, and one a byte past it leaves the usage unknown, in one chunk or many.
+  /// ``ProviderUsage/eventMaximum`` is read, and one a byte past it leaves the usage unknown, in one chunk or many;
+  /// the bound is of the event's data lines together, each of which may fit.
   @Test(.timeLimit(.minutes(1))) func anEventPastItsBoundIsUnknownHoweverItIsSplit() {
     func padded(to length: Int) -> String {
       let json = #"{"type":"message_delta","usage":{"output_tokens":500}}"#
@@ -166,7 +168,16 @@ private func charge(_ text: String, chunkedBy size: Int? = nil) -> UsageCharge {
     let atMost = padded(to: ProviderUsage.eventMaximum)
     let past = padded(to: ProviderUsage.eventMaximum + 1)
     let large = padded(to: 192 << 10)
+    func split(padding: Int) -> String {
+      let spaces = String(repeating: " ", count: padding)
+      return messageStart() + "event: message_delta\ndata: {\"type\":\"message_delta\"," + spaces
+        + "\ndata: \"usage\":{\"output_tokens\":500}" + spaces + "}\n\n" + messageStop
+    }
+    let linesWithin = split(padding: 32_000)
+    let linesPast = split(padding: 33_000)
     for size in [1, 7, 4_096, 65_536, 1 << 20] {
+      #expect(charge(linesWithin, chunkedBy: size) == whole, "\(size)")
+      #expect(charge(linesPast, chunkedBy: size) == .unknown, "\(size)")
       #expect(charge(atMost, chunkedBy: size) == whole, "\(size)")
       #expect(charge(past, chunkedBy: size) == .unknown, "\(size)")
       #expect(charge(large, chunkedBy: size) == .unknown, "\(size)")
@@ -276,7 +287,8 @@ private func charge(_ text: String, chunkedBy size: Int? = nil) -> UsageCharge {
   }
 
   /// An event's `data` lines are joined with line feeds, as server-sent events join them: split where JSON takes
-  /// whitespace, it reads the same, and split inside a number, the line feed between makes it no longer JSON.
+  /// whitespace, it reads the same, and split inside a number, the line feed between makes it no longer JSON. A field
+  /// named alone has an empty value: a bare `data` adds an empty line, and a bare `event` names the event nothing.
   @Test(.timeLimit(.minutes(1))) func anEventsDataLinesAreJoinedWithLineFeeds() {
     let split =
       messageStart()
@@ -288,6 +300,12 @@ private func charge(_ text: String, chunkedBy size: Int? = nil) -> UsageCharge {
       + "event: message_delta\ndata: {\"type\":\"message_delta\",\ndata\ndata:\"usage\":{\"output_tokens\":500}}\n\n"
       + messageStop
     #expect(charge(bare) == charge(stream()))
+    let unnamed =
+      messageStart()
+      + "event: message_delta\nevent\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":500}}\n\n"
+      + messageStop
+    #expect(charge(unnamed) == charge(messageStart() + messageStop))
+    #expect(charge(unnamed) != charge(stream()))
     let inNumber =
       messageStart()
       + "event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":5\ndata: 00}}\n\n"

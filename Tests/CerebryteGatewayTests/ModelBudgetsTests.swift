@@ -708,6 +708,10 @@ func theSweepKeepsTheRetentionsMonths(months: Int64, earliest: String) throws {
   let usage = Data(stream().utf8)
   let scripts: [(FakeTransport.Script, end: ModelRequestEnd, settlement: String, charged: Int64)] = [
     (.reply(status: 200, headers: [:], chunks: [usage]), .completed, "usage", 500),
+    (
+      .reply(status: 200, headers: [:], chunks: [Data((messageStart() + messageDelta()).utf8)]),
+      .completed, "reservation", tenth
+    ),
     (completedReply, .completed, "reservation", tenth),
     (
       .reply(
@@ -740,8 +744,9 @@ func theSweepKeepsTheRetentionsMonths(months: Int64, earliest: String) throws {
   }
   #expect(try gateway.database.journal(ids[0])?.model == "model-large")
   #expect(try gateway.database.journal(ids[0])?.tokens == [1_000, 500, 0, 0])
-  #expect(try gateway.database.journal(ids[2])?.model == "model-other")
   #expect(try gateway.database.journal(ids[1])?.tokens == nil)
+  #expect(try gateway.database.journal(ids[3])?.model == "model-other")
+  #expect(try gateway.database.journal(ids[2])?.tokens == nil)
   let settled = scene.log.entries("model_request_settled")
   #expect(settled.map { $0.metadata["basis"]?.description } == scripts.map(\.settlement))
   #expect(settled.map { $0.metadata["charged"]?.description } == scripts.map { "\($0.charged)" })
@@ -749,7 +754,7 @@ func theSweepKeepsTheRetentionsMonths(months: Int64, earliest: String) throws {
   #expect(unpriced.count == 1)
   #expect(unpriced.first?.level == .warning)
   #expect(unpriced.first?.metadata["model"]?.description == "model-other")
-  #expect(unpriced.first?.metadata["request_id"]?.description == ModelRequests.text(of: ids[2]))
+  #expect(unpriced.first?.metadata["request_id"]?.description == ModelRequests.text(of: ids[3]))
   #expect(try gateway.database.inconsistent == 0)
 }
 
