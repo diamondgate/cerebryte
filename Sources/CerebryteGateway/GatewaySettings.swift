@@ -6,7 +6,8 @@ import Logging
 /// guard settings, by the same names and in the same ranges, which the gateway applies again to the sessions it
 /// answers, how often it reads the directory, and the bounds of its model requests: the most of a provider's reply it
 /// holds, how many replies it holds at once, how many bytes of replies read to their end it keeps, how long it keeps
-/// them, how long it keeps their rows, and how long a request to the provider may take.
+/// them, how long it keeps their rows, and how long a request to the provider may take; and the bounds of what they
+/// spend: how many each identity may start a minute, the budgets, and how long the usage journal is kept.
 public struct GatewaySettings: Equatable, Sendable {
   public var sessions = SessionSettings()
   public var rateLimits = RateLimitSettings()
@@ -94,6 +95,40 @@ public struct GatewaySettings: Equatable, Sendable {
   public static let modelRequestIdleName = "model_request_idle_seconds"
   public static let modelRequestIdleRange: ClosedRange<Int64> = 30...600
 
+  /// Model requests one identity may start a minute at most; past it a start is refused `rate_limited`
+  /// (docs/spec/gateway.md, "Starting").
+  public var modelStartsPerMinute: Int64 = 30
+
+  public static let modelStartsPerMinuteName = "model_starts_per_minute"
+  public static let modelStartsPerMinuteRange: ClosedRange<Int64> = 1...600
+
+  /// Months the usage journal keeps a request, the current month counted (docs/spec/gateway.md, "The usage journal").
+  public var modelUsageRetentionMonths: Int64 = 13
+
+  public static let modelUsageRetentionName = "model_usage_retention_months"
+  public static let modelUsageRetentionRange: ClosedRange<Int64> = 2...120
+
+  /// What one identity's model requests may be charged in a UTC day, in whole USD; nil for no limit, `unlimited`
+  /// as it is given (docs/spec/gateway.md, "Budgets"). None is a hard cap: to stop a device spending, revoke its
+  /// grant, so 0 is refused.
+  public var modelBudgetDeviceDailyUSD: Int64? = 10
+
+  public static let modelBudgetDeviceDailyName = "model_budget_device_daily_usd"
+  public static let modelBudgetDeviceDailyRange: ClosedRange<Int64> = 1...100_000
+
+  /// What one identity's model requests may be charged in a UTC month, in whole USD; nil for no limit.
+  public var modelBudgetDeviceMonthlyUSD: Int64? = 100
+
+  public static let modelBudgetDeviceMonthlyName = "model_budget_device_monthly_usd"
+  public static let modelBudgetDeviceMonthlyRange: ClosedRange<Int64> = 1...1_000_000
+
+  /// What every model request of this gateway may be charged in a UTC month, in whole USD; nil for no limit. Two
+  /// gateways count separately.
+  public var modelBudgetFleetMonthlyUSD: Int64? = 300
+
+  public static let modelBudgetFleetMonthlyName = "model_budget_fleet_monthly_usd"
+  public static let modelBudgetFleetMonthlyRange: ClosedRange<Int64> = 1...10_000_000
+
   public init() {}
 
   /// Refuses the first setting outside its range, by its name and range.
@@ -120,6 +155,30 @@ public struct GatewaySettings: Equatable, Sendable {
     for setting in models where !setting.range.contains(setting.value) {
       throw GatewaySettingOutOfRange(name: setting.name, value: setting.value, range: setting.range)
     }
+    for setting in budgets {
+      guard let value = setting.value, !setting.range.contains(value) else { continue }
+      throw GatewaySettingOutOfRange(
+        name: setting.name, value: value, range: setting.range, unlimitedAllowed: true)
+    }
+  }
+
+  /// The budget settings, each with its value, range and default, nil for unlimited.
+  var budgets: [(name: String, value: Int64?, range: ClosedRange<Int64>, standard: Int64?)] {
+    let standard = GatewaySettings()
+    return [
+      (
+        Self.modelBudgetDeviceDailyName, modelBudgetDeviceDailyUSD, Self.modelBudgetDeviceDailyRange,
+        standard.modelBudgetDeviceDailyUSD
+      ),
+      (
+        Self.modelBudgetDeviceMonthlyName, modelBudgetDeviceMonthlyUSD, Self.modelBudgetDeviceMonthlyRange,
+        standard.modelBudgetDeviceMonthlyUSD
+      ),
+      (
+        Self.modelBudgetFleetMonthlyName, modelBudgetFleetMonthlyUSD, Self.modelBudgetFleetMonthlyRange,
+        standard.modelBudgetFleetMonthlyUSD
+      ),
+    ]
   }
 
   /// The model request settings, each with its value, range and default.
@@ -155,6 +214,14 @@ public struct GatewaySettings: Equatable, Sendable {
         Self.modelRequestIdleName, modelRequestIdleSeconds, Self.modelRequestIdleRange,
         standard.modelRequestIdleSeconds
       ),
+      (
+        Self.modelStartsPerMinuteName, modelStartsPerMinute, Self.modelStartsPerMinuteRange,
+        standard.modelStartsPerMinute
+      ),
+      (
+        Self.modelUsageRetentionName, modelUsageRetentionMonths, Self.modelUsageRetentionRange,
+        standard.modelUsageRetentionMonths
+      ),
     ]
   }
 
@@ -165,16 +232,23 @@ public struct GatewaySettings: Equatable, Sendable {
       + models.map { ($0.name, $0.value, $0.standard) }
   }
 
-  /// Warns of each setting not at its default, so a change to one is seen in the log.
+  /// Warns of each setting not at its default, so a change to one is seen in the log: a budget without a limit as
+  /// `unlimited`.
   func warnOfChanges(_ logger: Logger) {
-    for setting in values where setting.value != setting.standard {
+    let given = budgets.map { ($0.name, Self.text(of: $0.value), Self.text(of: $0.standard)) }
+    for (name, value, standard) in values.map({ ($0.name, "\($0.value)", "\($0.standard)") }) + given
+    where value != standard {
       logger.warning(
         "gateway_setting_changed",
-        metadata: [
-          "setting": "\(setting.name)", "value": "\(setting.value)", "default": "\(setting.standard)",
-        ])
+        metadata: ["setting": "\(name)", "value": "\(value)", "default": "\(standard)"])
     }
   }
+
+  /// A budget as it is given: its whole USD, or `unlimited`.
+  public static func text(of budget: Int64?) -> String { budget.map { "\($0)" } ?? unlimited }
+
+  /// How a budget with no limit is given.
+  public static let unlimited = "unlimited"
 }
 
 /// A gateway setting outside its range: the gateway does not start.
@@ -182,8 +256,11 @@ public struct GatewaySettingOutOfRange: Error, Equatable, CustomStringConvertibl
   public let name: String
   public let value: Int64
   public let range: ClosedRange<Int64>
+  /// Whether the setting may also be `unlimited`, as a budget may.
+  var unlimitedAllowed = false
 
   public var description: String {
     "\(name) is \(value); it must be from \(range.lowerBound) to \(range.upperBound)"
+      + (unlimitedAllowed ? ", or \(GatewaySettings.unlimited)" : "")
   }
 }

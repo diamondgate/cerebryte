@@ -71,6 +71,24 @@ private final class Elapsed: Sendable {
   #expect(budgets.held == 1)
 }
 
+/// Asking the wait to spend answers what a spend would, and spends nothing: through spends, refusals, refills, other
+/// identities and the cap, a budget asked before each spend spends as one never asked.
+@Test(.timeLimit(.minutes(1))) func theWaitToSpendIsWhatASpendAnswersAndSpendsNothing() {
+  var asked = IdentityBudgets(perMinute: 3, identities: 2)
+  var never = IdentityBudgets(perMinute: 3, identities: 2)
+  let steps: [(String, Duration)] = [
+    ("a", .zero), ("a", .zero), ("a", .zero), ("a", .zero), ("a", .seconds(10)), ("a", .seconds(20)),
+    ("b", .seconds(20)), ("c", .seconds(20)), ("a", .seconds(21)), ("c", .seconds(21)), ("a", .seconds(200)),
+  ]
+  for (identity, at) in steps {
+    let wait = asked.wait(toSpend: identity, at: at)
+    for _ in 0..<3 { #expect(asked.wait(toSpend: identity, at: at) == wait) }
+    #expect(asked.spend(identity, at: at) == wait, "\(identity) \(at)")
+    #expect(never.spend(identity, at: at) == wait, "\(identity) \(at)")
+  }
+  #expect(asked.held == never.held)
+}
+
 /// However many identities are charged, no more budgets are kept than the cap.
 @Test(.timeLimit(.minutes(1))) func manyIdentitiesKeepNoMoreBudgetsThanTheCap() {
   var budgets = IdentityBudgets(perMinute: 60)

@@ -508,6 +508,40 @@ struct Run: AsyncParsableCommand {
       """)
   var modelRequestIdleSeconds = GatewaySettings().modelRequestIdleSeconds
 
+  @Option(
+    help: """
+      Model requests one identity may start a minute at most; past it a start is refused rate_limited. From 1 to \
+      600.
+      """)
+  var modelStartsPerMinute = GatewaySettings().modelStartsPerMinute
+
+  @Option(
+    name: .customLong("model-budget-device-daily-usd"),
+    help: """
+      What one identity's model requests may be charged in a UTC day, in whole USD; past it a start is refused \
+      quota_exceeded. From 1 to 100000, or unlimited.
+      """)
+  var modelBudgetDeviceDailyUSD = BudgetOption(GatewaySettings().modelBudgetDeviceDailyUSD)
+
+  @Option(
+    name: .customLong("model-budget-device-monthly-usd"),
+    help: """
+      What one identity's model requests may be charged in a UTC month, in whole USD. From 1 to 1000000, or \
+      unlimited.
+      """)
+  var modelBudgetDeviceMonthlyUSD = BudgetOption(GatewaySettings().modelBudgetDeviceMonthlyUSD)
+
+  @Option(
+    name: .customLong("model-budget-fleet-monthly-usd"),
+    help: """
+      What every model request of this gateway may be charged in a UTC month, in whole USD. From 1 to 10000000, \
+      or unlimited.
+      """)
+  var modelBudgetFleetMonthlyUSD = BudgetOption(GatewaySettings().modelBudgetFleetMonthlyUSD)
+
+  @Option(help: "Months the usage journal keeps a model request, the current one counted. From 2 to 120.")
+  var modelUsageRetentionMonths = GatewaySettings().modelUsageRetentionMonths
+
   /// The settings as given.
   var settings: GatewaySettings {
     var settings = GatewaySettings()
@@ -533,6 +567,11 @@ struct Run: AsyncParsableCommand {
     settings.modelRequestRetentionSeconds = modelRequestRetentionSeconds
     settings.modelRequestMaxSeconds = modelRequestMaxSeconds
     settings.modelRequestIdleSeconds = modelRequestIdleSeconds
+    settings.modelStartsPerMinute = modelStartsPerMinute
+    settings.modelBudgetDeviceDailyUSD = modelBudgetDeviceDailyUSD.usd
+    settings.modelBudgetDeviceMonthlyUSD = modelBudgetDeviceMonthlyUSD.usd
+    settings.modelBudgetFleetMonthlyUSD = modelBudgetFleetMonthlyUSD.usd
+    settings.modelUsageRetentionMonths = modelUsageRetentionMonths
     return settings
   }
 
@@ -692,4 +731,25 @@ struct ClockGuardOptions: ParsableArguments {
         metadata: ["setting": "clock_offset_seconds", "value": "\(systemClockOffsetSeconds)", "default": "0"])
     }
   #endif
+}
+
+/// A budget as given: whole USD, or `unlimited` for none. A value out of its range is refused with the other
+/// settings, by its name and range.
+struct BudgetOption: ExpressibleByArgument {
+  /// Nil for `unlimited`.
+  let usd: Int64?
+
+  init(_ usd: Int64?) { self.usd = usd }
+
+  init?(argument: String) {
+    if argument == GatewaySettings.unlimited {
+      usd = nil
+    } else if let usd = Int64(argument) {
+      self.usd = usd
+    } else {
+      return nil
+    }
+  }
+
+  var defaultValueDescription: String { GatewaySettings.text(of: usd) }
 }

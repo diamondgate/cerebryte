@@ -67,10 +67,15 @@ final class FakeTransport: UpstreamTransport {
   enum Script: Sendable {
     /// A head, then these chunks, then the end, or `error` after them.
     case reply(status: Int, headers: [String: String], chunks: [Data], error: URLError? = nil)
-    /// No head: the transport fails.
+    /// No head: the transport fails, and the request may have reached the provider.
     case unreachable
+    /// No head, and the transport knows no byte of the request was sent.
+    case notSent
     /// A head, then chunks for as long as the reader reads.
     case endless(status: Int)
+    /// No head until the request is stopped, and then no byte of it sent, as a transport stopped while it connects
+    /// may report.
+    case notSentOnceStopped
   }
 
   private let scripts: Mutex<[Script]>
@@ -103,6 +108,11 @@ final class FakeTransport: UpstreamTransport {
     switch script {
     case .unreachable:
       throw URLError(.cannotConnectToHost)
+    case .notSent:
+      throw UpstreamTransportError.notSent
+    case .notSentOnceStopped:
+      while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(1)) }
+      throw UpstreamTransportError.notSent
     case .reply(let status, let headers, let chunks, let error):
       let body = AsyncThrowingStream<Data, any Error> { continuation in
         for chunk in chunks { continuation.yield(chunk) }

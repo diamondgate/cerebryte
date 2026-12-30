@@ -90,12 +90,30 @@ public struct ModelReplyRead: Equatable, Sendable {
 }
 
 /// A model request's reply as it arrives, held in memory only: bytes appended as received up to ``maximumBytes``,
-/// the head recorded once, and the first end kept.
+/// the head recorded once, and the first end kept, with the settlement it fixes (``Settlement``).
 public final class ModelReplyLog: Sendable {
   /// The most bytes it holds: the gateway's `model_reply_max_bytes`.
   public let maximumBytes: Int
-  private let reply = Mutex(ModelReply())
+  private let state = Mutex(State())
   private let recordingAsked = Atomic(false)
+
+  private struct State {
+    var reply = ModelReply()
+    /// Whether the request was handed to the transport, so may have reached the provider.
+    var dispatched = false
+    /// What a reply that came to its end reported it used, priced.
+    var charge: UsageCharge?
+    /// Fixed with the end.
+    var settlement: Settlement?
+
+    /// Ends the reply with `end`, unless it ended already, and fixes its settlement.
+    mutating func finish(_ end: ModelRequestEnd) {
+      guard reply.end == nil else { return }
+      reply.end = end
+      settlement = Settlement(
+        end: end, status: reply.upstream?.status, dispatched: dispatched, charge: charge)
+    }
+  }
 
   public init(maximumBytes: Int) { self.maximumBytes = maximumBytes }
 
@@ -106,54 +124,89 @@ public final class ModelReplyLog: Sendable {
   }
 
   /// What it holds now.
-  public var snapshot: ModelReply { reply.withLock { $0 } }
+  public var snapshot: ModelReply { state.withLock { $0.reply } }
 
   /// Its end, once it ended.
-  public var end: ModelRequestEnd? { reply.withLock { $0.end } }
+  public var end: ModelRequestEnd? { state.withLock { $0.reply.end } }
+
+  /// Once it ended, its end, the reply's total byte count, the provider's status, and the settlement, all read at
+  /// once; nil while it runs.
+  var ending: (end: ModelRequestEnd, length: Int, status: Int?, settlement: Settlement)? {
+    state.withLock { state in
+      guard let end = state.reply.end, let settlement = state.settlement else { return nil }
+      return (end, state.reply.length, state.reply.upstream?.status, settlement)
+    }
+  }
 
   /// ``ModelReply/read(from:atMost:)`` of what it holds now: sliced under the lock, so no copy of the whole reply is
   /// held for an append to copy again.
   public func read(from offset: Int, atMost count: Int) -> ModelReplyRead? {
-    reply.withLock { $0.read(from: offset, atMost: count) }
+    state.withLock { $0.reply.read(from: offset, atMost: count) }
+  }
+
+  /// Marks the request handed to the transport, from when it may reach the provider; false once the reply ended,
+  /// and then it is not sent.
+  func dispatch() -> Bool {
+    state.withLock { state in
+      guard state.reply.end == nil else { return false }
+      state.dispatched = true
+      return true
+    }
   }
 
   /// Records the provider's head, unless one is recorded already or the reply ended.
   func record(_ head: UpstreamHead) {
-    reply.withLock { reply in
-      guard reply.upstream == nil, reply.end == nil else { return }
-      reply.upstream = head
+    state.withLock { state in
+      guard state.reply.upstream == nil, state.reply.end == nil else { return }
+      state.reply.upstream = head
     }
   }
 
   /// Appends `chunk`; false once the reply ended, which a chunk that would take it past ``maximumBytes`` does,
   /// as `reply_too_large`, keeping nothing of that chunk. The caller then stops reading the provider.
   func append(_ chunk: Data) -> Bool {
-    reply.withLock { reply in
-      guard reply.end == nil else { return false }
-      guard chunk.count <= maximumBytes - reply.bytes.count else {
-        reply.end = .replyTooLarge
+    state.withLock { state in
+      guard state.reply.end == nil else { return false }
+      guard chunk.count <= maximumBytes - state.reply.bytes.count else {
+        state.finish(.replyTooLarge)
         return false
       }
-      reply.bytes.append(chunk)
+      state.reply.bytes.append(chunk)
       return true
     }
   }
 
   /// Ends the reply with `end`, unless it ended already: the first end stands.
   func end(_ end: ModelRequestEnd) {
-    reply.withLock { reply in
-      if reply.end == nil { reply.end = end }
+    state.withLock { $0.finish(end) }
+  }
+
+  /// Ends the reply `completed`, unless it ended already, with what its usage costs: nil when none was read.
+  func complete(charging charge: UsageCharge?) {
+    state.withLock { state in
+      guard state.reply.end == nil else { return }
+      state.charge = charge
+      state.finish(.completed)
     }
   }
 
-  /// Lets go of the bytes and the head of a reply that ended, keeping its end and its length, so a read still in
-  /// flight gives those alone; a reply not yet ended is left as it is.
+  /// Ends the reply with `end`, unless it ended already, as a request the transport sent no byte of: never sent.
+  func endUnsent(_ end: ModelRequestEnd) {
+    state.withLock { state in
+      guard state.reply.end == nil else { return }
+      state.dispatched = false
+      state.finish(end)
+    }
+  }
+
+  /// Lets go of the bytes and the head of a reply that ended, keeping its end, its length and its settlement, so a
+  /// read still in flight gives the end and length alone; a reply not yet ended is left as it is.
   func letGo() {
-    reply.withLock { reply in
-      guard reply.end != nil, reply.letGo == nil else { return }
-      reply.letGo = reply.bytes.count
-      reply.bytes = Data()
-      reply.upstream = nil
+    state.withLock { state in
+      guard state.reply.end != nil, state.reply.letGo == nil else { return }
+      state.reply.letGo = state.reply.bytes.count
+      state.reply.bytes = Data()
+      state.reply.upstream = nil
     }
   }
 }
