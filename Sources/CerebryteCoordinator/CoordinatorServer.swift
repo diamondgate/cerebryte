@@ -153,8 +153,7 @@ public enum CoordinatorServer {
       logger: logger)
     let signIns = GatewaySignIns(
       links: links, clockGuard: clockGuard, roster: { queue.heldRoster }, replayStore: queue.replayStore,
-      verifications: limits.verifications, metrics: queue.metrics, logger: logger,
-      endRouted: { store.endRouted(to: $0, $1) })
+      verifications: limits.verifications, metrics: queue.metrics, logger: logger)
     let linkEnvironment = LinkEnvironment(
       settings: linkSettings,
       instruments: LinkInstruments(metrics: queue.metrics, clock: clockGuard.rawClock, logger: logger),

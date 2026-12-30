@@ -16,11 +16,18 @@ import Testing
 // A gateway's sign-in on its link, the one link held for each gateway, and the checks of a held link again against
 // each roster adopted and its signer's last second of serving (docs/spec/link.md, "The sign-in" and "Limits").
 
-/// The ends of a gateway's routed sessions the sign-ins asked for.
-private final class Endings: Sendable {
-  private let ends = Mutex<[String]>([])
-  var reasons: [String] { ends.withLock { $0 } }
-  func record(_ reason: SessionCloseReason) { ends.withLock { $0.append(reason.rawValue) } }
+/// A change to the roster, adopted once when it is next taken.
+private final class PendingChange: Sendable {
+  private let change = Mutex<(@Sendable (inout RosterDocument) -> Void)?>(nil)
+  func set(_ change: @escaping @Sendable (inout RosterDocument) -> Void) {
+    self.change.withLock { $0 = change }
+  }
+  func take() -> (@Sendable (inout RosterDocument) -> Void)? {
+    change.withLock { change in
+      defer { change = nil }
+      return change
+    }
+  }
 }
 
 /// A coordinator whose roster binds ``Fleet/linux``, the gateway, to `model-gateway`, with its links, sign-ins and
@@ -34,7 +41,8 @@ private struct LinkScene {
   let store: SessionStore
   /// The links' instruments, shared as the coordinator's links share theirs.
   let instruments: LinkInstruments
-  let endings = Endings()
+  /// A change to the roster adopted once the links next read the roster, as a roster adopted while they are checked.
+  let adoptingOnTheLinksRead = PendingChange()
 
   /// - Parameters:
   ///   - servingUntil: when the gateway's binding expires; never when nil.
@@ -65,8 +73,17 @@ private struct LinkScene {
     let metrics = coordinator.queue.metrics
     let logger = Logger(label: "test") { [log] _ in log }
     let clockGuard = coordinator.clockGuard
+    let scene = scene
+    let adoptingOnTheLinksRead = adoptingOnTheLinksRead
     let links = GatewayLinks(
-      clock: clockGuard.clock, roster: { roster.current }, metrics: metrics, logger: logger)
+      clock: clockGuard.clock,
+      roster: {
+        let trust = roster.current
+        if let change = adoptingOnTheLinksRead.take() {
+          do { try scene.adopt(change) } catch { Issue.record(error) }
+        }
+        return trust
+      }, metrics: metrics, logger: logger)
     self.links = links
     let store = SessionStore(
       settings: SessionSettings(), clock: clockGuard.clock, signingClock: clockGuard.rawClock,
@@ -74,7 +91,6 @@ private struct LinkScene {
       alerts: alertSink(logger, metrics: metrics), logger: logger, routedEnded: links.tell)
     self.store = store
     let adopting = Mutex(adoptingDuringSignIn)
-    let scene = scene
     signIns = GatewaySignIns(
       links: links, clockGuard: clockGuard,
       roster: {
@@ -89,11 +105,7 @@ private struct LinkScene {
         return trust
       },
       replayStore: coordinator.queue.replayStore, verifications: verifications, metrics: metrics,
-      logger: logger,
-      endRouted: { [endings] in
-        endings.record($1)
-        store.endRouted(to: $0, $1)
-      })
+      logger: logger)
     instruments = LinkInstruments(metrics: metrics, clock: clockGuard.rawClock, logger: logger)
   }
 
@@ -148,6 +160,13 @@ private struct LinkScene {
   }
 
   func recheck() { links.recheck { [store] in store.endRouted(to: $0, $1) } }
+
+  /// What the coordinator does once it adopts a roster, and on each sweep: its session table is swept, then every
+  /// link held is checked again.
+  func adopted() {
+    store.sweep()
+    recheck()
+  }
 
   func signIns(_ result: HandlingResult) -> Double? {
     metrics.value(MetricCatalog.gatewayLinkSignInsTotal, ["result": result.rawValue])
@@ -402,11 +421,11 @@ func aRosterAdoptedDuringTheSignInIsTheOneTheLinkIsHeldUnder(change: String) asy
   #expect(scene.log.lines("gateway_link_closed").last?["reason"] == "identity_key_changed")
 }
 
-/// A gateway given a new identity key has its routed sessions to the old one ended as its entry changed, whichever
-/// comes first: the check of its link again, its sign-in with the new key, or, its link dropped, that sign-in alone.
-/// They are ended once, and the link signed in with the new key is kept.
-@Test(.timeLimit(.minutes(1)), arguments: ["recheck first", "sign-in first", "after a drop"])
-func aRotatedKeyEndsTheSessionsToTheOldOneInEitherOrder(order: String) async throws {
+/// A gateway given a new identity key has its routed sessions to the old one ended by the roster's adoption, as its
+/// entry changed, whether its old link is held, was dropped, or was replaced by a sign-in with the new key first:
+/// each told on the link held then. They are ended once, and the link signed in with the new key is kept.
+@Test(.timeLimit(.minutes(1)), arguments: ["link held", "after a drop", "sign-in first"])
+func aRotatedKeyEndsTheSessionsToTheOldOneHoweverTheLinkStands(order: String) async throws {
   let scene = try LinkScene()
   let old = try await scene.signedIn()
   let sessionID = try scene.forwardedHello(requestID: 4)
@@ -423,55 +442,64 @@ func aRotatedKeyEndsTheSessionsToTheOldOneInEitherOrder(order: String) async thr
   }
   let ended = LinkMessage.ended(
     requestID: 4, sessionID: sessionID.bytes, reason: LinkEndReason.rosterChanged.rawValue)
-  if order == "recheck first" {
-    scene.recheck()
-    #expect(try await old.next() == ended)
-    #expect(try await old.closeCode() == 1008)
-  }
   let new = try await scene.link()
-  try await new.send(.signIn(try scene.signIn(key: rotated)))
   if order == "sign-in first" {
-    #expect(try await old.next() == ended)
+    try await new.send(.signIn(try scene.signIn(key: rotated)))
+    #expect(try await new.next() == .signInAnswer(LinkReply(status: 200, body: Data())))
     #expect(try await old.closeCode() == 1000)
+    scene.adopted()
+    #expect(try await new.next() == ended)
+  } else {
+    scene.adopted()
+    if order == "link held" {
+      #expect(try await old.next() == ended)
+      #expect(try await old.closeCode() == 1008)
+    }
+    try await new.send(.signIn(try scene.signIn(key: rotated)))
+    #expect(try await new.next() == .signInAnswer(LinkReply(status: 200, body: Data())))
   }
-  #expect(try await new.next() == .signInAnswer(LinkReply(status: 200, body: Data())))
-  scene.recheck()
+  scene.adopted()
   #expect(try await new.nothingWritten())
   #expect(scene.links.link(for: Fleet.linux) === new.handle)
   #expect(scene.log.closeReasons == ["roster_entry_changed"])
 }
 
-/// The identity key a gateway signed in with is kept once its link is let go, so a sign-in with another ends its
-/// sessions to the old one; it is dropped once a roster adopted no longer lets the gateway serve, after which the
-/// gateway is as one that never signed in.
+/// A gateway that holds no link has its routed sessions ended by the adoption of a roster that takes its serving
+/// away, so none survives to a later grant and a sign-in with a new key; one whose serving lapses has them ended by
+/// the sweep after.
 @Test(.timeLimit(.minutes(1)), arguments: [false, true])
-func aGatewaysKeyIsForgottenOnceARosterNoLongerLetsItServe(stopsServing: Bool) async throws {
-  let scene = try LinkScene()
+func aGatewayWithNoLinkHasItsRoutedSessionsEndedOnceItMayNoLongerServe(lapses: Bool) async throws {
+  let scene = try LinkScene(servingUntil: lapses ? Fleet.start + 10 : nil)
   let old = try await scene.signedIn()
+  _ = try scene.forwardedHello(requestID: 4)
   try await old.send(frame(.connectionClose, [0x03, 0xE8]))
   #expect(try await old.closeCode() == 1000)
   try await eventually { scene.links.link(for: Fleet.linux) == nil }
-  let serving = [RoleBinding(role: "model-gateway", scope: nil, expires: nil)]
-  if stopsServing {
+  if lapses {
+    scene.coordinator.fleet.clock.advance(by: 11)
+  } else {
     try scene.scene.adopt { document in
       for index in document.identities.indices where document.identities[index].id == Fleet.linux {
         document.identities[index].bindings = []
       }
     }
-    scene.recheck()
   }
+  scene.adopted()
+  #expect(scene.log.closeReasons == [lapses ? "responder_not_serving" : "roster_entry_changed"])
   let rotated = try SoftwareCompositeSigningKey()
   try scene.scene.adopt { document in
     for index in document.identities.indices where document.identities[index].id == Fleet.linux {
-      document.identities[index].bindings = serving
+      document.identities[index].bindings = [RoleBinding(role: "model-gateway", scope: nil, expires: nil)]
       document.identities[index].identityKey.publicKey = rotated.publicKey.rawRepresentation
     }
   }
-  scene.recheck()
+  scene.adopted()
   let new = try await scene.link()
   try await new.send(.signIn(try scene.signIn(key: rotated)))
   #expect(try await new.next() == .signInAnswer(LinkReply(status: 200, body: Data())))
-  #expect(scene.endings.reasons == (stopsServing ? [] : ["roster_entry_changed"]))
+  scene.adopted()
+  #expect(try await new.nothingWritten())
+  #expect(scene.log.closeReasons.count == 1)
 }
 
 /// A clock quarantine ends every routed session, each told to its gateway as `clock_reset`, and keeps the links: they
@@ -531,6 +559,34 @@ func aGatewaysKeyIsForgottenOnceARosterNoLongerLetsItServe(stopsServing: Bool) a
   #expect(try await link.nothingWritten())
   #expect(scene.links.link(for: Fleet.linux) === link.handle)
   #expect(scene.log.closeReasons.isEmpty)
+}
+
+/// A check of the links against a roster replaced while it ran sets no serving time from it: the check against the
+/// newer roster, which follows its adoption, does.
+@Test(.timeLimit(.minutes(1))) func aCheckAgainstARosterReplacedMeanwhileMovesNoLapse() async throws {
+  let scene = try LinkScene(servingUntil: Fleet.start + 60)
+  let link = try await scene.signedIn()
+  func binding(expiring: Int64) -> @Sendable (inout RosterDocument) -> Void {
+    { document in
+      for index in document.identities.indices where document.identities[index].id == Fleet.linux {
+        document.identities[index].bindings = [
+          RoleBinding(role: "model-gateway", scope: nil, expires: expiring)
+        ]
+      }
+    }
+  }
+  try scene.scene.adopt(binding(expiring: Fleet.start + 30))
+  scene.adoptingOnTheLinksRead.set(binding(expiring: Fleet.start + 60))
+  scene.recheck()
+  // A ping asked every 19 s keeps the link from going silent; the lapse the older roster gave would pass at 31 s.
+  for (id, seconds) in [(1, 19), (2, 12), (3, 19)] as [(UInt64, Int64)] {
+    await link.advance(by: seconds)
+    #expect(link.reports.lapsed == 0)
+    try await link.send(.ping(requestID: id, .ask))
+    #expect(try await link.next() == .ping(requestID: id, .echo))
+  }
+  await link.advance(by: 11)
+  try await eventually { link.reports.lapsed == 1 }
 }
 
 /// Once the gateway's binding has expired, its link is checked again and closed with `1008`, its sessions ended; it

@@ -78,9 +78,12 @@ struct LinkEnvironment: Sendable {
 
 /// A link as the rest of the coordinator holds it: each call runs on the link's event loop.
 final class LinkHandle: Sendable {
+  /// Whether the link is held for its gateway, its sign-in passed, or has begun to close.
+  private enum Standing { case unheld, held, closed }
+
   let eventLoop: any EventLoop
   private let connection: NIOLoopBoundBox<LinkConnection?>
-  private let closing = Mutex(false)
+  private let standing = Mutex(Standing.unheld)
   /// Counts an exchange refused once the connection has let the link go.
   private let instruments: LinkInstruments
 
@@ -93,9 +96,28 @@ final class LinkHandle: Sendable {
   fileprivate func attach(_ link: LinkConnection?) { connection.value = link }
 
   /// Whether the link has begun to close: nothing more is sent on it.
-  var isClosed: Bool { closing.withLock { $0 } }
+  var isClosed: Bool { standing.withLock { $0 == .closed } }
 
-  fileprivate func markClosed() { closing.withLock { $0 = true } }
+  /// Marks the link held for its gateway, its sign-in passed, unless it has begun to close; from then on its sign-in's
+  /// deadline no longer closes it.
+  func takeHold() -> Bool {
+    standing.withLock { standing in
+      guard standing != .closed else { return false }
+      standing = .held
+      return true
+    }
+  }
+
+  fileprivate func markClosed() { standing.withLock { $0 = .closed } }
+
+  /// Marks the link closed for its sign-in's deadline, unless its sign-in has already held it.
+  fileprivate func expire() -> Bool {
+    standing.withLock { standing in
+      guard standing != .held else { return false }
+      standing = .closed
+      return true
+    }
+  }
 
   /// Sends `request` as a new exchange and answers what it came to. `beforeWriting` is given its request id once the
   /// exchange is taken, before anything of it is written; it is not called for an exchange refused.
@@ -225,6 +247,8 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
     signInDeadline?.cancel()
     signInDeadline = context.eventLoop.assumeIsolated().scheduleTask(in: environment.signInTime) {
       self.signInDeadline = nil
+      // A sign-in held for its gateway is decided already; its decision is on its way.
+      guard self.handle.expire() else { return }
       self.close(.refused, reason: "sign_in_deadline")
     }
   }
@@ -535,10 +559,10 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
       wrapOutboundOut(WebSocketFrame(fin: true, opcode: .connectionClose, data: echo)), promise: written)
   }
 
-  /// Whether an endpoint may send `code` in a close (RFC 6455 §7.4): the codes defined for it, and those registered
-  /// or private.
+  /// Whether an endpoint may send `code` in a close (RFC 6455 §7.4): the codes defined for it or since registered
+  /// with IANA, and those registered or private above them.
   private static func maySend(_ code: UInt16) -> Bool {
-    [1000...1003, 1007...1011, 3000...4999].contains { $0.contains(code) }
+    [1000...1003, 1007...1014, 3000...4999].contains { $0.contains(code) }
   }
 
   /// Ends the link, once: no timer runs on, every exchange in flight comes to nothing, and the link is let go.

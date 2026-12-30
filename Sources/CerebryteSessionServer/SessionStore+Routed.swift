@@ -98,6 +98,9 @@ extension SessionStore {
   struct Routed {
     let peer: Peer
     let responder: String
+    /// The responder's roster entry its hello was checked under: a session to it ends once the roster gives another,
+    /// a new identity key included, as its accept was signed under this one.
+    let responderEntry: RosterIdentity?
     /// The listener its hello arrived on: only a frame from there finds it.
     let origin: RequestOrigin
     var phase = RoutedPhase.awaitingAccept
@@ -202,7 +205,8 @@ extension SessionStore {
     let peer = Peer(
       id: routed.initiator, entry: document.identities.first { $0.id == routed.initiator },
       epoch: document.epoch, rosterVersion: trust.roster.rosterVersion)
-    let responderMarks = document.identities.first { $0.id == routed.responder }?.relay ?? []
+    let responderEntry = document.identities.first { $0.id == routed.responder }
+    let responderMarks = responderEntry?.relay ?? []
     let now = self.now
     let serving = serves(routed.responder, under: trust.roster, at: now)
     // The roster held now, which may have moved on since the hello was checked.
@@ -222,8 +226,8 @@ extension SessionStore {
       ended += evict(evicting, from: &state)
       state.admissions += 1
       state.routed[routed.sessionID] = Routed(
-        peer: peer, responder: routed.responder, origin: origin, heldAt: now, started: started,
-        lastFrameAt: now, admission: state.admissions)
+        peer: peer, responder: routed.responder, responderEntry: responderEntry, origin: origin, heldAt: now,
+        started: started, lastFrameAt: now, admission: state.admissions)
       return (.held, ended)
     }
     log(ended)
@@ -446,8 +450,8 @@ extension SessionStore {
   }
 
   /// Why routed session `routed` has to end at `now`: a pending one past its wait, an open one idle too long or too
-  /// old, or either whose initiator's roster entry or the roster's epoch changed since its hello. An open one with a
-  /// frame in flight is not idle.
+  /// old, or either whose initiator's or responder's roster entry or the roster's epoch changed since its hello, or
+  /// whose responder may no longer serve. An open one with a frame in flight is not idle.
   func closure(of routed: Routed, at now: Int64, under trust: RosterHolder.Trust?) -> SessionCloseReason? {
     if let openedAt = routed.openedAt {
       if routed.inFlight == nil, now - routed.lastFrameAt > settings.idleSeconds { return .idle }
@@ -455,6 +459,11 @@ extension SessionStore {
     } else if now - routed.heldAt > settings.pendingSeconds {
       return .pendingExpired
     }
-    return closure(of: routed.peer, under: trust)
+    if let reason = closure(of: routed.peer, under: trust) { return reason }
+    // Its responder is judged as its initiator is, whether or not it holds a link, and must still serve.
+    guard let roster = trust?.roster,
+      roster.document.identities.first(where: { $0.id == routed.responder }) == routed.responderEntry
+    else { return .rosterEntryChanged }
+    return serves(routed.responder, under: roster, at: now) ? nil : .responderNotServing
   }
 }

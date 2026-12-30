@@ -68,6 +68,26 @@ private let request = LinkRequest.frame(Data([1, 2, 3]))
   gate.open()
 }
 
+/// A sign-in its gateway's link is held under is decided already, so a deadline that passes before its answer is sent
+/// closes nothing: the gateway is never left with no link while the sign-in counts as accepted.
+@Test(.timeLimit(.minutes(1))) func aHeldSignInIsAnsweredThoughItsDeadlinePasses() async throws {
+  let gate = SignInGate()
+  let held = Mutex(false)
+  let link = try await TestLink { _, handle in
+    held.withLock { $0 = handle.takeHold() }
+    await gate.wait()
+    return .held(signer: Fleet.linux, lapsesIn: nil)
+  }
+  try await link.send(.signIn(Data("sign-in".utf8)))
+  try await eventually { held.withLock { $0 } }
+  await link.advance(by: 2 * LinkSettings().signInSeconds)
+  #expect(try await link.nothingWritten())
+  gate.open()
+  #expect(try await link.next() == .signInAnswer(LinkReply(status: 200, body: Data())))
+  #expect(link.channel.isActive)
+  #expect(link.closeReasons.isEmpty)
+}
+
 /// Before its sign-in passes, the link writes nothing: a WebSocket ping, however many, is not answered, and a pong
 /// changes nothing.
 @Test(.timeLimit(.minutes(1))) func aLinkNotSignedInAnswersNoPing() async throws {
@@ -259,7 +279,7 @@ func aLinkThatCannotWriteReadsNothingAndAnswersOnlyTheLatestPing() async throws 
 /// coordinator's; a close with no code is answered with none.
 @Test(
   .timeLimit(.minutes(1)),
-  arguments: [1000, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011, 3000, 4999] as [UInt16])
+  arguments: [1000, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011, 1012, 1013, 1014, 3000, 4999] as [UInt16])
 func theGatewaysCloseIsEchoed(code: UInt16) async throws {
   let link = try await TestLink()
   try await link.signIn()
@@ -278,9 +298,9 @@ func theGatewaysCloseIsEchoed(code: UInt16) async throws {
 /// `1002`, counted as the coordinator's.
 @Test(
   .timeLimit(.minutes(1)),
-  // 999, 1004, 1005, 1006, 1012, 1015, 2999, 5000 and 65535, and a payload too short for any code.
+  // 999, 1004, 1005, 1006, 1015, 1016, 2999, 5000 and 65535, and a payload too short for any code.
   arguments: [
-    [0x03, 0xE7], [0x03, 0xEC], [0x03, 0xED], [0x03, 0xEE], [0x03, 0xF4], [0x03, 0xF7], [0x0B, 0xB7],
+    [0x03, 0xE7], [0x03, 0xEC], [0x03, 0xED], [0x03, 0xEE], [0x03, 0xF7], [0x03, 0xF8], [0x0B, 0xB7],
     [0x13, 0x88], [0xFF, 0xFF], [0x03],
   ] as [[UInt8]])
 func aCloseWithACodeNoneMaySendIsAnsweredAsAProtocolError(payload: [UInt8]) async throws {

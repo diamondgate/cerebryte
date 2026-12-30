@@ -18,7 +18,7 @@ import Testing
 private let gateway = Fleet.linux
 
 /// The scene, its roster binding ``gateway`` to the `model-gateway` role, and marking it `serve` when asked.
-private func routedScene(serveMark: Bool = false) throws -> SessionScene {
+private func routedScene(serveMark: Bool = false, servingUntil: Int64? = nil) throws -> SessionScene {
   let scene = try SessionScene()
   try scene.adopt { document in
     document.roles.append(
@@ -26,7 +26,9 @@ private func routedScene(serveMark: Bool = false) throws -> SessionScene {
         name: "model-gateway", builtin: true,
         grants: [Grant(permission: "node.model.serve", scope: GrantScope(), condition: .none)]))
     for index in document.identities.indices where document.identities[index].id == gateway {
-      document.identities[index].bindings = [RoleBinding(role: "model-gateway", scope: nil, expires: nil)]
+      document.identities[index].bindings = [
+        RoleBinding(role: "model-gateway", scope: nil, expires: servingUntil)
+      ]
       if serveMark { document.identities[index].relay = [.serve] }
     }
   }
@@ -405,6 +407,46 @@ func aRelayedRoutedHelloNeedsBothRelayMarks(serveMark: Bool) throws {
   #expect(sessions.metrics.value(MetricCatalog.routedSessionsActive) == 0)
   sessions.endRouted(to: gateway, .rosterEntryChanged)
   #expect(ends.all.count == 2)
+}
+
+/// A routed session ends once its responder's roster entry is not the one its hello was checked under, a binding
+/// taken away, a revocation or a new identity key: by the sweep, with no link involved, told as `roster_changed`.
+@Test(.timeLimit(.minutes(1)), arguments: ["unbound", "revoked", "rotated"])
+func aRoutedSessionEndsOnceItsRespondersEntryChanges(change: String) throws {
+  let scene = try routedScene()
+  let log = CapturedLog()
+  let ends = RoutedEnds()
+  let sessions = store(scene, log: log, ends: ends)
+  try openRouted(sessions, scene, requestID: 1)
+  let rotated = try SoftwareCompositeSigningKey().publicKey.rawRepresentation
+  try scene.adopt { document in
+    for index in document.identities.indices where document.identities[index].id == gateway {
+      switch change {
+      case "unbound": document.identities[index].bindings = []
+      case "revoked": document.identities[index].status = .revoked
+      default: document.identities[index].identityKey.publicKey = rotated
+      }
+    }
+  }
+  sessions.sweep()
+  #expect(log.closeReasons == ["roster_entry_changed"])
+  #expect(ends.all.map(\.reason) == [.rosterChanged])
+}
+
+/// A routed session whose responder's entry is unchanged ends once the responder may no longer serve, as its serving
+/// binding expired: by the sweep, with no link involved.
+@Test(.timeLimit(.minutes(1))) func aRoutedSessionEndsOnceItsResponderNoLongerServes() throws {
+  let scene = try routedScene(servingUntil: Fleet.start + 30)
+  let log = CapturedLog()
+  let ends = RoutedEnds()
+  let sessions = store(scene, log: log, ends: ends)
+  try openRouted(sessions, scene, requestID: 1)
+  sessions.sweep()
+  #expect(log.closeReasons.isEmpty)
+  scene.clock.advance(by: 31)
+  sessions.sweep()
+  #expect(log.closeReasons == ["responder_not_serving"])
+  #expect(ends.all.map(\.reason) == [.rosterChanged])
 }
 
 /// A pending routed session past its wait ends with no `ended`: the gateway's own wait ends its side. It counts as a

@@ -11,10 +11,10 @@ import Synchronization
 ///
 /// - A sign-in that passes later replaces the link held for its gateway, however the two were issued: the old link is
 ///   closed with `1000`, and its exchanges in flight come to nothing, so their initiators are answered
-///   `responder_unavailable`. The gateway's routed sessions survive it, as they survive a link that drops, unless it
-///   signed in with a new identity key: its sessions to the old one are then over.
-/// - A link is held under the roster adopted last: one adopted while its sign-in was checked is checked again, as a
-///   held link is, as the link is held.
+///   `responder_unavailable`. The gateway's routed sessions survive it, as they survive a link that drops; the session
+///   table ends those whose gateway's roster entry changes, a new identity key included, link or none.
+/// - A link is held under the roster adopted last: one adopted while its sign-in was checked is checked against as
+///   the link is held.
 /// - Each link held is checked again against every roster the coordinator adopts, on each sweep, and once its signer's
 ///   last second of serving has passed (``recheck(ending:)``). A gateway that may no longer serve has its routed
 ///   sessions ended and its link closed with `1008`, as does one the roster gives a new identity key, since the link
@@ -28,13 +28,6 @@ final class GatewayLinks: Sendable {
     let identityKey: RosterPublicKey
   }
 
-  private struct State {
-    var links: [String: Held] = [:]
-    /// The identity key each gateway last signed in with, kept once its link is let go, as its routed sessions are,
-    /// until a roster no longer lets it serve.
-    var keys: [String: RosterPublicKey] = [:]
-  }
-
   /// What holding a link whose sign-in passed came to.
   enum Holding: Equatable {
     /// The link had begun to close, so nothing is held.
@@ -45,7 +38,7 @@ final class GatewayLinks: Sendable {
     case held(servesUntil: Int64?, replaced: Bool)
   }
 
-  private let held = Mutex(State())
+  private let held = Mutex<[String: Held]>([:])
   private let clock: any VerifyingClock
   private let roster: @Sendable () -> RosterHolder.Trust?
   private let metrics: MetricRegistry
@@ -65,24 +58,16 @@ final class GatewayLinks: Sendable {
   }
 
   /// The link held for `gateway`, if any.
-  func link(for gateway: String) -> LinkHandle? { held.withLock { $0.links[gateway]?.link } }
+  func link(for gateway: String) -> LinkHandle? { held.withLock { $0[gateway]?.link } }
 
   /// Holds `link` for the signer of `signIn`, checked under `checked` with `identityKey`, replacing the link held for
-  /// it, which is closed. A signer that signed in before with another identity key first has `ending` given it and
-  /// ``SessionCloseReason/rosterEntryChanged``, so its routed sessions to the old key end before the new link carries
-  /// any.
+  /// it, which is closed.
   func hold(
     _ link: LinkHandle, under signIn: VerifiedGatewaySignIn, checked: VerifiedRoster,
-    identityKey: RosterPublicKey,
-    ending: (_ gateway: String, _ reason: SessionCloseReason) -> Void
+    identityKey: RosterPublicKey
   ) -> Holding {
     let signer = signIn.signer
-    if held.withLock({ $0.keys[signer].map { $0 != identityKey } ?? false }) {
-      ending(signer, .rosterEntryChanged)
-    }
-    let (holding, replaced) = held.withLock { state -> (Holding, LinkHandle?) in
-      // Checked under the lock its close takes to let it go, so a link closed meanwhile is never held.
-      guard !link.isClosed else { return (.closed, nil) }
+    let (holding, replaced) = held.withLock { held -> (Holding, LinkHandle?) in
       var signIn = signIn
       // A roster adopted after this read is checked against every link held then, this one included; one adopted
       // since the sign-in's check, and before this read, is checked against here.
@@ -97,10 +82,12 @@ final class GatewayLinks: Sendable {
         let key = trust.roster.document.identities.first { $0.id == signer }?.identityKey
         guard key == identityKey else { return (.refused(.object(.invalidSignature)), nil) }
       }
-      let replaced = state.links[signer]?.link
-      state.links[signer] = Held(link: link, signIn: signIn, identityKey: identityKey)
-      state.keys[signer] = identityKey
-      metrics.set(MetricCatalog.gatewayLinks, to: Double(state.links.count))
+      // Taken under the lock its close takes to let it go, so a link closed meanwhile is never held, and one held is
+      // no longer closed for its sign-in's deadline.
+      guard link.takeHold() else { return (.closed, nil) }
+      let replaced = held[signer]?.link
+      held[signer] = Held(link: link, signIn: signIn, identityKey: identityKey)
+      metrics.set(MetricCatalog.gatewayLinks, to: Double(held.count))
       return (.held(servesUntil: signIn.servesUntil, replaced: replaced != nil), replaced)
     }
     replaced?.close(.normal, reason: "replaced")
@@ -109,20 +96,11 @@ final class GatewayLinks: Sendable {
 
   /// Lets `link` go, as it closes, when it is the one held for its gateway.
   func release(_ link: LinkHandle) {
-    held.withLock { state in
-      guard let gateway = state.links.first(where: { $0.value.link === link })?.key else { return }
-      state.links[gateway] = nil
-      metrics.set(MetricCatalog.gatewayLinks, to: Double(state.links.count))
+    held.withLock { held in
+      guard let gateway = held.first(where: { $0.value.link === link })?.key else { return }
+      held[gateway] = nil
+      metrics.set(MetricCatalog.gatewayLinks, to: Double(held.count))
     }
-  }
-
-  /// Whether `roster` lists `gateway` as a node holding `node.model.serve` at `now`.
-  private static func mayServe(_ gateway: String, in roster: VerifiedRoster, at now: Int64) -> Bool {
-    guard roster.document.identities.contains(where: { $0.id == gateway && $0.kind == .node }) else {
-      return false
-    }
-    let evaluator = GrantEvaluator(roster: roster)
-    return evaluator.holds(.nodeModelServe, by: gateway, evidence: .none, at: now) == .allowed
   }
 
   /// Tells each gateway, on the link held for it, of the routed sessions of `ends` that were forwarded to it and end
@@ -139,25 +117,26 @@ final class GatewayLinks: Sendable {
   /// Checks every link held against the roster held now, at the coordinator's clock: its signer is checked as a
   /// sign-in's is (``GatewaySignInVerifier/recheck(_:against:at:)``), and its identity key must be the one it signed in
   /// with. A link that passes may serve until the second the roster now gives, and is checked again once that has
-  /// passed. For one that fails, `ending` is given its gateway and why its routed sessions end, while its link is still
-  /// held, so each `ended` goes out on it; then the link is closed with `1008`. The identity key of a gateway the
-  /// roster no longer lets serve is forgotten.
+  /// passed, unless the roster was replaced while it was checked: the check against the newer one, which follows its
+  /// adoption, sets that. For one that fails, `ending` is given its gateway and why its routed sessions end, while its
+  /// link is still held, so each `ended` goes out on it; then the link is closed with `1008`.
   func recheck(ending: (_ gateway: String, _ reason: SessionCloseReason) -> Void) {
-    guard let trust = roster() else { return }
+    let (trust, links) = held.withLock { held in (roster(), held.map { ($0.key, $0.value) }) }
+    guard let trust else { return }
     let now = wholeSeconds(clock.now())
-    held.withLock { state in
-      state.keys = state.keys.filter { gateway, _ in Self.mayServe(gateway, in: trust.roster, at: now) }
-    }
-    for (gateway, link) in held.withLock({ $0.links.map { ($0.key, $0.value) } }) {
+    for (gateway, link) in links {
       let lost: (reason: String, sessions: SessionCloseReason)
       do {
         let kept = try GatewaySignInVerifier.recheck(link.signIn, against: trust.roster, at: now)
         let key = trust.roster.document.identities.first { $0.id == gateway }?.identityKey
         guard key != link.identityKey else {
-          held.withLock { state in
-            if state.links[gateway]?.link === link.link { state.links[gateway]?.signIn = kept }
+          held.withLock { held in
+            // Under the lock, so a check against an older roster never sets the lapse a newer one gave.
+            guard held[gateway]?.link === link.link, roster()?.roster.contentHash == trust.roster.contentHash
+            else { return }
+            held[gateway]?.signIn = kept
+            link.link.serve(lapsingIn: kept.servesUntil.map { $0 + 1 - now })
           }
-          link.link.serve(lapsingIn: kept.servesUntil.map { $0 + 1 - now })
           continue
         }
         lost = ("identity_key_changed", .rosterEntryChanged)
@@ -165,10 +144,10 @@ final class GatewayLinks: Sendable {
         lost = (error.reason, .responderNotServing)
       }
       ending(gateway, lost.sessions)
-      held.withLock { state in
-        guard state.links[gateway]?.link === link.link else { return }
-        state.links[gateway] = nil
-        metrics.set(MetricCatalog.gatewayLinks, to: Double(state.links.count))
+      held.withLock { held in
+        guard held[gateway]?.link === link.link else { return }
+        held[gateway] = nil
+        metrics.set(MetricCatalog.gatewayLinks, to: Double(held.count))
       }
       link.link.close(.refused, reason: lost.reason)
     }
