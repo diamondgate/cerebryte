@@ -339,20 +339,32 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
 }
 
 /// A recorded presence is read back from a row in one place only, the rows of the model requests: no other source
-/// may make one from bytes of its own.
+/// may make one from bytes of its own. Its initializers are its own file's, so outside it only
+/// `RecordedPresence.rehydrating(fromRow:)` makes one: the rows call it once, and no other source names it, names
+/// any other member of the type, a function reference or `.self` included, or extends it.
 @Test(.timeLimit(.minutes(1))) func aRecordedPresenceIsReadBackOnlyFromARow() throws {
   let sources = repositoryFile("Sources")
   let files = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
-  var callers: [String] = []
+  let member = try Regex(#"\bRecordedPresence\s*[.({<\[]|extension\s+RecordedPresence\b"#)
+  var (callers, members): ([String], [String]) = ([], [])
   for case let file as URL in files where file.pathExtension == "swift" {
-    let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n")
-    let uses = lines.filter {
-      !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") && $0.contains("rehydratingFromRow")
+    let name = file.lastPathComponent
+    let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n").filter {
+      !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//")
     }
-    callers += uses.map { _ in file.lastPathComponent }
+    callers += lines.filter { $0.contains("rehydrating") }.map { _ in name }
+    if name != "GrantEvaluator.swift" {
+      members += lines.filter { $0.contains(member) }.map {
+        "\(name): \($0.trimmingCharacters(in: .whitespaces))"
+      }
+    }
   }
   // The declaration, and the one call.
   #expect(callers.sorted() == ["GrantEvaluator.swift", "ModelRequestRows.swift"])
+  #expect(
+    members == [
+      "ModelRequestRows.swift: presence: try row.optionalBlob(2).flatMap(RecordedPresence.rehydrating(fromRow:)),"
+    ])
 }
 
 private func tables(in database: Database) throws -> [String] {

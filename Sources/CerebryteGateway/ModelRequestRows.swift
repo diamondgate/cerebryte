@@ -74,7 +74,7 @@ enum ModelRequestRows {
       ) { row in
         ModelRequestRow(
           route: try row.text(0), contentHash: try row.blob(1),
-          presence: try row.optionalBlob(2).map(RecordedPresence.init(rehydratingFromRow:)),
+          presence: try row.optionalBlob(2).flatMap(RecordedPresence.rehydrating(fromRow:)),
           state: try row.text(3),
           length: try row.optionalInteger(4).map { Int($0) })
       }

@@ -408,7 +408,10 @@ func aDimensionTheRequestDoesNotSupplyNeverMatches(scope: GrantScope) {
     ])
   let recorded = try #require(roster.evaluator.recording(touched, by: "alice"))
   #expect(recorded.keyDigest == Data(SHA256.hash(data: Data("presence-alice".utf8))))
-  #expect(RecordedPresence(rehydratingFromRow: recorded.keyDigest) == recorded)
+  #expect(RecordedPresence.rehydrating(fromRow: recorded.keyDigest) == recorded)
+  for wrong in [Data(), recorded.keyDigest.dropLast(), recorded.keyDigest + [0]] {
+    #expect(RecordedPresence.rehydrating(fromRow: Data(wrong)) == nil)
+  }
   let credit = AuthorizationEvidence(recorded: recorded)
   #expect(roster.invoke("alice", evidence: credit) == .allowed)
   #expect(roster.read("alice", evidence: credit) == .denied(.presenceRequired))

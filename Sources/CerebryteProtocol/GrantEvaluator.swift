@@ -80,20 +80,27 @@ public struct AuthorizationEvidence: Sendable {
 }
 
 /// A presence signature by a model request's signer, verified with its start, recorded for the request's checks under
-/// later rosters as the SHA-256 digest of the presence key that made it. Opaque: only
+/// later rosters as the SHA-256 digest of the presence key that made it. Its initializers are this file's alone:
 /// ``GrantEvaluator/recording(_:by:)`` makes one, from evidence verified under its roster, and
-/// ``init(rehydratingFromRow:)`` reads one back from where the model gateway stored it, and nothing else may call
-/// that (a test pins its callers). It counts only for `model.invoke`, and only while the roster evaluated holds the
-/// same key for the signer.
+/// ``rehydrating(fromRow:)`` reads one back from the row the model gateway stored it in, its one caller (a test pins
+/// that, and that no other code names this type's members or extends it). The digest is of a public key, so code
+/// that could call ``rehydrating(fromRow:)`` with bytes of its own could make a credit: only the gateway's row may
+/// give them. It counts only for `model.invoke`, and only while the roster evaluated holds the same key for the
+/// signer.
 package struct RecordedPresence: Equatable, Sendable {
   /// The SHA-256 digest of the presence key's RFC 10073 public key, as the roster encodes it.
   package let keyDigest: Data
 
-  /// The credit of a signature by `key`.
-  fileprivate init(madeBy key: RosterPublicKey) { keyDigest = GrantEvaluator.digest(of: key) }
+  fileprivate init(keyDigest: Data) { self.keyDigest = keyDigest }
 
-  /// The credit the model gateway stored with a request's row, as ``keyDigest``.
-  package init(rehydratingFromRow keyDigest: Data) { self.keyDigest = keyDigest }
+  /// The credit of a signature by `key`.
+  fileprivate init(madeBy key: RosterPublicKey) { self.init(keyDigest: GrantEvaluator.digest(of: key)) }
+
+  /// The credit the model gateway stored with a request's row, as ``keyDigest``: nil for anything but a SHA-256
+  /// digest, which then credits nothing.
+  package static func rehydrating(fromRow keyDigest: Data) -> RecordedPresence? {
+    keyDigest.count == SHA256.byteCount ? RecordedPresence(keyDigest: keyDigest) : nil
+  }
 }
 
 public enum AuthorizationDecision: Equatable, Sendable {
