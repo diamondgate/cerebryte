@@ -37,6 +37,10 @@ final class ModelRequests: Sendable {
   struct Interleaving: Sendable {
     /// After a start took its place against capacity, before its commit and its send.
     var afterClaim: @Sendable () -> Void = {}
+    /// As a start is sent, after the roster it is checked against is read, before the request is held.
+    var beforeHold: @Sendable () -> Void = {}
+    /// When the provider's task is done: it recorded the end it gave, or found the request ended before it sent.
+    var afterReply: @Sendable () -> Void = {}
   }
 
   /// A request by its peer and its object's unique id.
@@ -85,8 +89,6 @@ final class ModelRequests: Sendable {
     var holdsPlace = true
     /// Once a read gave its end, what it counts against `model_retained_bytes`.
     var retention: Retention?
-    /// Whether recording its end in its row was asked, so a failure to is logged once.
-    var askedToRecord = false
     /// Whether its row records its end.
     var recorded = false
     /// The turns its reads take to answer.
@@ -329,23 +331,30 @@ final class ModelRequests: Sendable {
     return .success(key.requestID)
   }
 
-  /// Holds a log for `key` in place of its claim and sends `request` into it. Under the lock that holds it, so neither
-  /// a teardown nor an adoption that runs meanwhile misses it: while the gateway is not serving, ends it `shutdown`
-  /// instead, and when the roster held now no longer gives the peer its route with `evidence`, `grant_ended`, unsent.
+  /// Holds a log for `key` in place of its claim and sends `request` into it, unless the gateway is not serving, then
+  /// ending it `shutdown`, or the roster held no longer gives the peer its route with `evidence`, then `grant_ended`,
+  /// each unsent. The roster is read before the table's lock, which reads and sweeps take, so a delivery being stored
+  /// never holds them up; its task reads it again before it sends, so no adoption is missed: one before that read is
+  /// seen there, and one after it ends the request where it finds it held, since the task was made under the lock
+  /// that holds it.
   private func send(_ request: ProviderRequest, as key: Key, evidence: AuthorizationEvidence) {
     let log = ModelReplyLog(maximumBytes: Int(settings.modelReplyMaxBytes))
     let (elapsed, time) = (clockGuard.elapsed, now)
+    let checked = roster.held.head
+    let allowed =
+      granted(key.peer, route: request.route.name, evidence: evidence, under: checked, at: time) == .allowed
+    interleaving.beforeHold()
     let unsent = table.withLock { table -> ModelRequestEnd? in
       table.claims[key.peer, default: 0] -= 1
       if table.claims[key.peer] == 0 { table.claims[key.peer] = nil }
       guard table.serving, !table.stopped else { return .shutdown }
-      // An adoption swaps the roster before it ends what the roster no longer grants, which takes this lock.
-      guard
-        granted(key.peer, route: request.route.name, evidence: evidence, under: roster.held.head, at: time)
-          == .allowed
-      else { return .grantEnded }
+      guard allowed else { return .grantEnded }
       // Made under the lock, so whatever ends the request finds the task to cancel.
-      let task = Task { [upstream] in
+      let task = Task { [upstream, roster] in
+        defer { self.interleaving.afterReply() }
+        let head = roster.held.head
+        if head.contentHash != checked.contentHash { self.endUngranted(under: head) }
+        guard log.end == nil, !Task.isCancelled else { return }
         await upstream.send(request, into: log)
         self.recordEnd(of: key, log)
       }
@@ -606,16 +615,15 @@ final class ModelRequests: Sendable {
   }
 
   /// Records the end `log` holds in its request's row, and logs it; its retention runs from the first time this is
-  /// asked, and a failure is logged only the first time.
+  /// asked. A failure is logged only the first time, as the log keeps, since the provider's task may ask again after
+  /// what ended the request let go of it.
   private func recordEnd(of key: Key, _ log: ModelReplyLog) {
     guard let ending = Ending(log.snapshot) else { return }
     let elapsed = clockGuard.elapsed
-    let asked = table.withLock { table -> Bool in
+    table.withLock { table in
       if table.held[key]?.ended == nil { table.held[key]?.ended = elapsed }
-      defer { table.held[key]?.askedToRecord = true }
-      return table.held[key]?.askedToRecord == true
     }
-    record(ending, of: key, retrying: asked)
+    record(ending, of: key, retrying: log.askToRecord())
   }
 
   /// Records `ending` in `key`'s row, once, and logs it. One the row cannot record stays to be recorded again at each

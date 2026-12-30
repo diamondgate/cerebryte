@@ -95,8 +95,15 @@ public final class ModelReplyLog: Sendable {
   /// The most bytes it holds: the gateway's `model_reply_max_bytes`.
   public let maximumBytes: Int
   private let reply = Mutex(ModelReply())
+  private let recordingAsked = Atomic(false)
 
   public init(maximumBytes: Int) { self.maximumBytes = maximumBytes }
+
+  /// Whether recording its end was asked before: false the first time only, whoever asks, the provider's task or
+  /// what ended it, and whether or not the gateway still holds the request.
+  func askToRecord() -> Bool {
+    !recordingAsked.compareExchange(expected: false, desired: true, ordering: .relaxed).exchanged
+  }
 
   /// What it holds now.
   public var snapshot: ModelReply { reply.withLock { $0 } }

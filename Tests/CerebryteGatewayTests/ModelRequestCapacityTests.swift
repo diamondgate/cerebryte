@@ -34,7 +34,10 @@ private final class Point: Sendable {
     run?()
   }
 
+  /// Run after the start took its place.
   var interleaving: ModelRequests.Interleaving { ModelRequests.Interleaving(afterClaim: { self.run() }) }
+  /// Run after the send read the roster, before it held the request.
+  var beforeHold: ModelRequests.Interleaving { ModelRequests.Interleaving(beforeHold: { self.run() }) }
 }
 
 /// A read of `peer`'s request `id` from `offset`, answered at once.
@@ -52,8 +55,8 @@ private func endAlone(_ end: ModelRequestEnd, length: Int?, from offset: Int = 0
 // MARK: Places
 
 /// A request holds its place while it runs and, once ended, until a read gives its end: a turn and a title, both
-/// finished, hold two places until both are read to their end, and then new starts are taken at once in their places.
-/// A cancel of one whose end was read frees nothing more.
+/// finished, hold two places until both are read to their end, and then new starts are taken at once in their places,
+/// with no cancel and before any retention passes.
 @Test(.timeLimit(.minutes(1))) func aTurnAndATitleReadToTheirEndLeaveRoomForAnother() async throws {
   let scene = try GatewayScene()
   let gateway = try scene.gateway(
@@ -65,9 +68,6 @@ private func endAlone(_ end: ModelRequestEnd, length: Int?, from offset: Int = 0
   #expect(gateway.start(try scene.start()) == .failure(.overCapacity))
   #expect(try await gateway.readToEnd(turn).end == .completed)
   #expect(try await gateway.readToEnd(title).end == .completed)
-  for id in [turn, title] {
-    _ = try gateway.requests.cancel(ModelRequests.text(of: id), by: Fleet.laptop).get()
-  }
   for _ in 0..<2 { #expect(throws: Never.self) { try gateway.start(try scene.start()).get() } }
   #expect(gateway.start(try scene.start()) == .failure(.overCapacity))
 }
@@ -318,6 +318,42 @@ private func endAlone(_ end: ModelRequestEnd, length: Int?, from offset: Int = 0
   #expect(scene.log.entries("model_request_end_unrecorded").count == 1)
 }
 
+/// A running request canceled or abandoned while its row cannot record its end is warned
+/// `model_request_end_unrecorded` once, though its provider's task asks to record the end again after the request was
+/// let go, and a sweep records it again: once the task is done, and that sweep, one warning, with the end.
+@Test(.timeLimit(.minutes(1)), arguments: [ModelRequestEnd.canceled, .abandoned])
+func aRunningRequestEndedUnrecordedIsWarnedOnce(as end: ModelRequestEnd) async throws {
+  let scene = try GatewayScene()
+  let replies = Counter()
+  let gateway = try scene.gateway(
+    on: try scene.enrolled(), transport: FakeTransport([], gate: Gate()),
+    requestInterleaving: ModelRequests.Interleaving(afterReply: { replies.add() }))
+  try gateway.database.withConnection {
+    try $0.execute(
+      "CREATE TEMP TRIGGER fault BEFORE UPDATE ON model_requests BEGIN SELECT RAISE(ABORT, 'injected'); END")
+  }
+  let id = try gateway.start(try scene.start()).get()
+  while gateway.transport.requests.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+  if end == .canceled {
+    _ = try gateway.requests.cancel(ModelRequests.text(of: id), by: Fleet.laptop).get()
+  } else {
+    scene.clock.advance(by: TimeInterval(GatewaySettings().modelReplyAbandonSeconds))
+    gateway.requests.sweep()
+  }
+  while replies.count == 0 { try await Task.sleep(for: .milliseconds(1)) }
+  gateway.requests.sweep()
+  #expect(
+    scene.log.entries("model_request_end_unrecorded").map { $0.metadata["end"]?.description } == [
+      end.rawValue
+    ])
+  #expect(try gateway.row(id)?.state == "running")
+  #expect(try await read(id, on: gateway) == endAlone(end, length: 0))
+  try gateway.database.withConnection { try $0.execute("DROP TRIGGER temp.fault") }
+  gateway.requests.sweep()
+  #expect(try gateway.row(id)?.state == end.rawValue)
+  #expect(scene.log.entries("model_request_end_unrecorded").count == 1)
+}
+
 // MARK: Lengths
 
 /// The reply's length comes with its end: after a normal end, from the row once the reply is let go, and after a
@@ -377,6 +413,32 @@ private func endAlone(_ end: ModelRequestEnd, length: Int?, from offset: Int = 0
   point.set { [roster = gateway.roster] in _ = try? roster.receive(delivered) }
   let id = try gateway.start(try scene.start()).get()
   #expect(try gateway.row(id)?.state == "grant_ended")
+  try await Task.sleep(for: .milliseconds(20))
+  #expect(gateway.transport.requests.isEmpty)
+  #expect(
+    await gateway.requests.read(ModelRequests.text(of: id), from: 0, waiting: 0, by: Fleet.laptop)
+      == .failure(.denied(.permissionNotGranted)))
+}
+
+/// A revocation adopted after a start's send read the roster, before it held the request, ends it `grant_ended`,
+/// never sent: its task reads the roster again before it sends.
+@Test(.timeLimit(.minutes(1))) func aRevocationAsAStartIsHeldEndsItUnsent() async throws {
+  let scene = try GatewayScene()
+  let point = Point()
+  let gateway = try scene.gateway(
+    on: try scene.enrolled(), transport: FakeTransport([completedReply]),
+    requestInterleaving: point.beforeHold)
+  let revoked = try scene.fleet.successor(of: scene.roster) { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.laptop {
+      document.identities[index].bindings.removeAll { $0.role == "model-user" }
+    }
+  }
+  let delivered = DeliveredRosters(
+    rosters: [revoked.encoded], rosterVersion: revoked.rosterVersion,
+    checkpoint: try scene.fleet.checkpoint(of: revoked))
+  point.set { [roster = gateway.roster] in _ = try? roster.receive(delivered) }
+  let id = try gateway.start(try scene.start()).get()
+  #expect(try await gateway.ended(id) == "grant_ended")
   try await Task.sleep(for: .milliseconds(20))
   #expect(gateway.transport.requests.isEmpty)
   #expect(
