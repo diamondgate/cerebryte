@@ -338,7 +338,9 @@ package final class SessionStore: Sendable {
       wasPending = !routed.isOpen
       routedEnd = routed.requestID.flatMap { requestID in
         reason.routedEnd.map {
-          RoutedEnd(sessionID: id, responder: routed.responder, requestID: requestID, reason: $0)
+          RoutedEnd(
+            sessionID: id, responder: routed.responder, requestID: requestID, reason: $0,
+            frames: (routed.inFlight.map { [$0] } ?? []) + routed.waiting)
         }
       }
     }

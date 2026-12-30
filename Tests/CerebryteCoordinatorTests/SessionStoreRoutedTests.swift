@@ -274,7 +274,9 @@ func aRelayedRoutedHelloNeedsBothRelayMarks(serveMark: Bool) throws {
   _ = try sessions.open(try scene.initiator().hello, as: scene.identity, from: .direct)
   #expect(log.closeReasons == ["evicted"])
   #expect(
-    ends.all == [RoutedEnd(sessionID: routed.sessionID, responder: gateway, requestID: 41, reason: .evicted)])
+    ends.all == [
+      RoutedEnd(sessionID: routed.sessionID, responder: gateway, requestID: 41, reason: .evicted, frames: [])
+    ])
 
   // A routed hello at the limit ends the identity's oldest pending session, the coordinator's own.
   _ = try forwarded(sessions, scene, requestID: 42)
@@ -339,7 +341,7 @@ func aRelayedRoutedHelloNeedsBothRelayMarks(serveMark: Bool) throws {
   scene.clock.advance(by: 1)
   sessions.sweep()
   #expect(log.closeReasons == ["idle"])
-  #expect(ends.all == [RoutedEnd(sessionID: id, responder: gateway, requestID: 7, reason: .idle)])
+  #expect(ends.all == [RoutedEnd(sessionID: id, responder: gateway, requestID: 7, reason: .idle, frames: [])])
 }
 
 /// A frame in flight keeps a routed session from being idle; its maximum age still ends it.
@@ -675,6 +677,47 @@ extension RoutedAdmission {
   for _ in 0..<11 { refuse() }
   #expect(alerts(log, "routed_frames_refused").count == 2)
   #expect(sessions.metrics.series(MetricCatalog.alertsTotal) == [["alert": "routed_frames_refused"]: 2])
+}
+
+/// How the coordinator ends a routed session that has frames unanswered.
+enum UnansweredEnding: CaseIterable {
+  case sweep
+  case eviction
+  case clockReset
+}
+
+/// The frames a routed session had in flight and waiting when the coordinator ended it come back with its end, so each
+/// is answered at once; a settle of one then finds no session.
+@Test(.timeLimit(.minutes(1)), arguments: UnansweredEnding.allCases)
+func aRoutedSessionsUnansweredFramesComeBackWithItsEnd(ending: UnansweredEnding) throws {
+  let scene = try routedScene()
+  let ends = RoutedEnds()
+  var settings = SessionSettings()
+  settings.perIdentity = 1
+  settings.maximumAgeSeconds = 300
+  let sessions = store(scene, settings, log: CapturedLog(), ends: ends)
+  let id = try openRouted(sessions, scene)
+  let inFlight = try #require(sessions.admitRouted(frame(.request, id, counter: 1), from: .direct).forwarded)
+  let waiting = try #require(
+    sessions.admitRouted(frame(.request, id, counter: 1, fill: 0x00), from: .direct).queued)
+  let reason: LinkEndReason
+  switch ending {
+  case .sweep:
+    scene.clock.advance(by: 301)
+    sessions.sweep()
+    reason = .aged
+  case .eviction:
+    try forwarded(sessions, scene, requestID: 8)
+    reason = .evicted
+  case .clockReset:
+    sessions.closeAll(.clockReset)
+    reason = .clockReset
+  }
+  #expect(
+    ends.all == [
+      RoutedEnd(sessionID: id, responder: gateway, requestID: 7, reason: reason, frames: [inFlight, waiting])
+    ])
+  #expect(throws: RoutedFrameRefusal.unknown) { try sessions.settleRouted(inFlight, opened: false) }
 }
 
 /// A routed session that has to end as a frame arrives is ended first, and the frame finds no session.

@@ -18,6 +18,9 @@ package struct RoutedEnd: Equatable, Sendable {
   /// The link request id of the hello that opened the session, kept when the link it came on has been replaced.
   package let requestID: UInt64
   package let reason: LinkEndReason
+  /// The session's frames the store took and its responder had not answered: the one in flight, if it was unsettled,
+  /// then those waiting behind it. None will settle, so each is to be answered at once as of no session.
+  package let frames: [AdmittedRoutedFrame]
 }
 
 extension SessionCloseReason {
@@ -137,9 +140,8 @@ extension SessionStore {
     var toInitiator: UInt32 = 0
     /// When a frame of it last opened, either way.
     var lastFrameAt: Int64
-    /// The ticket of the frame other than a close that was forwarded and not yet answered: the one exchange it may
-    /// have in flight.
-    var inFlight: UInt64?
+    /// The frame other than a close that was forwarded and not yet answered: the one exchange it may have in flight.
+    var inFlight: AdmittedRoutedFrame?
     /// The frames with the right counter that arrived while one was in flight, in order: each is forwarded in turn as
     /// the one ahead of it settles without opening.
     var waiting: [AdmittedRoutedFrame] = []
@@ -168,7 +170,7 @@ extension SessionStore {
     mutating func forwardNext() -> AdmittedRoutedFrame? {
       guard !waiting.isEmpty else { return nil }
       let next = waiting.removeFirst()
-      inFlight = next.ticket
+      inFlight = next
       return next
     }
 
@@ -387,7 +389,7 @@ extension SessionStore {
       routed.waiting.append(admitted)
       return .success(.queued(admitted))
     }
-    if !isClose { routed.inFlight = ticket }
+    if !isClose { routed.inFlight = admitted }
     return .success(.forward(admitted))
   }
 
@@ -409,7 +411,7 @@ extension SessionStore {
     let now = self.now
     let settled = state.withLock { state -> Settled? in
       guard var routed = state.routed[frame.sessionID],
-        frame.type == .close || routed.inFlight == frame.ticket
+        frame.type == .close || routed.inFlight?.ticket == frame.ticket
       else { return nil }
       if frame.type != .close { routed.inFlight = nil }
       guard opened else {
