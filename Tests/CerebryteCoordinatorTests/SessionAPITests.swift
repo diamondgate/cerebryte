@@ -576,7 +576,7 @@ func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSetting
     settings: SessionSettings(), clock: elsewhere.clock, signingClock: elsewhere.clock,
     roster: { roster.current },
     replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
-    logger: Logger(label: "test"))
+    logger: Logger(label: "test"), frameFreshness: JobQueue.heartbeatFreshness)
   let handshake = try elsewhere.initiator()
   let (session, finish) = try handshake.accept(
     try otherStore.open(handshake.hello, as: elsewhere.identity, from: .direct))
@@ -593,7 +593,8 @@ func anApplicationWithASessionSettingOutOfRangeIsNotMade(setting: SessionSetting
       settings: SessionSettings(), clock: scene.fleet.clock, signingClock: scene.fleet.clock,
       roster: { queue.heldRoster },
       replayStore: queue.replayStore, metrics: queue.metrics,
-      alerts: alertSink(Logger(label: "test"), metrics: queue.metrics), logger: Logger(label: "test")),
+      alerts: alertSink(Logger(label: "test"), metrics: queue.metrics), logger: Logger(label: "test"),
+      frameFreshness: JobQueue.heartbeatFreshness),
     responder: ResponderIdentity(
       queue: queue, loadKey: { _ in key }, clock: scene.fleet.clock, logger: Logger(label: "test"),
       failureLogWindow: SessionSettings().refusalAlertWindowSeconds),

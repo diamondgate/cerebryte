@@ -62,6 +62,7 @@ private func store(
   return SessionStore(
     settings: settings, clock: scene.clock, signingClock: scene.clock, roster: read ?? { roster.current },
     replayStore: replayStore, metrics: instruments.metrics, alerts: instruments.alerts, logger: logger,
+    frameFreshness: JobQueue.heartbeatFreshness,
     linkSettings: link,
     rateLimits: rateLimits.map {
       RateLimits(

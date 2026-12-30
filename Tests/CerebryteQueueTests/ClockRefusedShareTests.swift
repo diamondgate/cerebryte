@@ -2,6 +2,7 @@ import CerebryteCore
 import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
+import CerebryteSession
 import CerebryteTestSupport
 import Foundation
 import Testing

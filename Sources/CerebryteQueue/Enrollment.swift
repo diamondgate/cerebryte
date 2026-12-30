@@ -1,6 +1,7 @@
 import CerebryteEnrollment
 import CerebryteMetrics
 import CerebryteProtocol
+import CerebryteSession
 import CerebryteStorage
 import Foundation
 

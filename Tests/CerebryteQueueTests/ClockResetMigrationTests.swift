@@ -1,4 +1,5 @@
 import CerebryteProtocol
+import CerebryteSession
 import CerebryteStorage
 import CerebryteTestSupport
 import Foundation

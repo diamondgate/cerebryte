@@ -1,6 +1,5 @@
 import CerebryteMetrics
 import CerebryteProtocol
-import CerebryteQueue
 import CerebryteSession
 import Foundation
 import Logging
@@ -95,7 +94,7 @@ package struct SessionExchange: Sendable {
   package let sessionID: SessionID
   /// The roster id of the session's peer: who the request is from.
   package let peer: String
-  /// Whether the frame opened no later than ``JobQueue/heartbeatFreshness`` after its session's previous frame, either
+  /// Whether the frame opened no later than the store's ``frameFreshness`` after its session's previous frame, either
   /// way, by the coordinator's monotonic clock: the peer sealed it after it opened that frame, so it was alive that
   /// recently (docs/spec/session.md, "Liveness").
   let recent: Bool
@@ -152,6 +151,9 @@ package final class SessionStore: Sendable {
   private let signingClock: any SigningClock
   /// The roster requests are checked against now.
   let roster: @Sendable () -> RosterHolder.Trust?
+  /// The window within which a frame counts as recent evidence of its peer's liveness: the longest a frame may open
+  /// after its session's previous frame.
+  let frameFreshness: Duration
   /// Where hellos are recorded against replay: the queue's, which survives a restart.
   let replayStore: any ReplayStore
   let logger: Logger
@@ -188,6 +190,7 @@ package final class SessionStore: Sendable {
   }
 
   /// - Parameters:
+  ///   - frameFreshness: the window within which a frame counts as recent evidence of liveness; every caller states it.
   ///   - service: the service whose hellos the store answers, which sets their audience: the coordinator's own, or a
   ///     routed service's, whose audience is the roster id of the identity each hello is answered as.
   ///   - linkSettings: the limits on the routed sessions the store carries.
@@ -201,7 +204,8 @@ package final class SessionStore: Sendable {
     settings: SessionSettings, clock: any VerifyingClock, signingClock: any SigningClock,
     roster: @escaping @Sendable () -> RosterHolder.Trust?,
     replayStore: any ReplayStore, metrics: MetricRegistry, alerts: AlertSink, logger: Logger,
-    service: ResponderService = .coordinator, linkSettings: LinkSettings = LinkSettings(),
+    frameFreshness: Duration, service: ResponderService = .coordinator,
+    linkSettings: LinkSettings = LinkSettings(),
     rateLimits: RateLimits? = nil, verifications: VerificationSlots? = nil,
     elapsed: (@Sendable () -> Duration)? = nil, interleaving: Interleaving = Interleaving(),
     routedEnded: @escaping @Sendable ([RoutedEnd]) -> Void = { _ in },
@@ -219,6 +223,7 @@ package final class SessionStore: Sendable {
     self.elapsed = elapsed ?? { start.duration(to: .now) }
     self.signingClock = signingClock
     self.roster = roster
+    self.frameFreshness = frameFreshness
     self.replayStore = replayStore
     self.logger = logger
     self.metrics = metrics
@@ -699,13 +704,15 @@ package final class SessionStore: Sendable {
   }
 
   /// Whether a frame that opened at `opened` is recent after its session's previous frame at `previous`, both by the
-  /// monotonic clock, and the session's last frame time after it. A frame opened before `previous` was recorded, as a
+  /// monotonic clock, within `freshness`, and the session's last frame time after it. A frame opened before `previous` was recorded, as a
   /// request whose close, on another connection, opened after it but took the lock first, is not recent, and leaves
   /// the time as it was: the session's frame time never moves backward.
-  static func frameTiming(openedAt opened: Duration, after previous: Duration) -> (
-    recent: Bool, last: Duration
-  ) {
-    (opened >= previous && opened - previous <= JobQueue.heartbeatFreshness, max(previous, opened))
+  static func frameTiming(openedAt opened: Duration, after previous: Duration, within freshness: Duration)
+    -> (
+      recent: Bool, last: Duration
+    )
+  {
+    (opened >= previous && opened - previous <= freshness, max(previous, opened))
   }
 
   /// Opens a frame of an open session. Only a frame that opened is the session's activity: one refused before it opened
@@ -720,7 +727,7 @@ package final class SessionStore: Sendable {
       let withdrawal = Withdrawal()
       let (held, recent) = state.withLock { state -> (Bool, Bool) in
         guard let previous = state.open[id]?.lastFrameElapsed else { return (false, false) }
-        let timing = Self.frameTiming(openedAt: opened, after: previous)
+        let timing = Self.frameTiming(openedAt: opened, after: previous, within: frameFreshness)
         state.open[id]?.lastFrameAt = now
         state.open[id]?.lastFrameElapsed = timing.last
         state.open[id]?.framesIn += 1

@@ -178,7 +178,8 @@ private struct SessionsServed {
     store = SessionStore(
       settings: settings, clock: scene.fleet.clock, signingClock: scene.fleet.clock,
       roster: { queue.heldRoster }, replayStore: queue.replayStore, metrics: queue.metrics,
-      alerts: alertSink(logger, metrics: queue.metrics), logger: logger, interleaving: interleaving)
+      alerts: alertSink(logger, metrics: queue.metrics), logger: logger,
+      frameFreshness: JobQueue.heartbeatFreshness, interleaving: interleaving)
     handlers = RecordedHandlers()
     sessions = SessionService(
       store: store,

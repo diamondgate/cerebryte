@@ -168,7 +168,7 @@ private final class FakeGateway: Sendable {
       settings: sessions, clock: fleet.clock, signingClock: fleet.clock,
       roster: { queue.heldRoster },
       replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
-      logger: logger,
+      logger: logger, frameFreshness: JobQueue.heartbeatFreshness,
       service: .model)
   }
 

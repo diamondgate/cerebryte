@@ -54,7 +54,8 @@ final class FakeCoordinator: SessionCarrier, EnrollmentTransport {
         }
       },
       replayStore: InMemoryReplayStore(), metrics: metrics,
-      alerts: AlertSink(metrics: metrics, clock: scene.clock, logger: logger), logger: logger)
+      alerts: AlertSink(metrics: metrics, clock: scene.clock, logger: logger), logger: logger,
+      frameFreshness: JobQueue.heartbeatFreshness)
   }
 
   func publish(_ roster: VerifiedRoster, checkpoint: Data?) {

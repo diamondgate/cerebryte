@@ -1,5 +1,6 @@
 import CerebryteJobs
 import CerebryteProtocol
+import CerebryteSession
 import CerebryteTestSupport
 import Foundation
 import Testing

@@ -1,5 +1,6 @@
 import CerebryteMetrics
 import CerebryteProtocol
+import CerebryteQueue
 import CerebryteSession
 import CerebryteSessionServer
 import CerebryteStorage
@@ -77,7 +78,8 @@ final class GatewaySessions: Sendable {
     store = SessionStore(
       settings: settings.sessions, clock: clockGuard.clock, signingClock: clockGuard.rawClock,
       roster: { roster.held.sessionTrust }, replayStore: SQLiteReplayStore(database: database),
-      metrics: metrics, alerts: alerts, logger: logger, service: .model,
+      metrics: metrics, alerts: alerts, logger: logger, frameFreshness: JobQueue.heartbeatFreshness,
+      service: .model,
       rateLimits: RateLimits(
         settings: settings.rateLimits, elapsed: elapsed, metrics: metrics, alerts: alerts, logger: logger),
       verifications: VerificationSlots(

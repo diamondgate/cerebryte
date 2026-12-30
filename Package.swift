@@ -63,7 +63,7 @@ var targets: [Target] = [
     name: "CerebryteQueue",
     dependencies: [
       "CerebryteCore", "CerebryteEnrollment", "CerebryteJobs", "CerebryteMetrics", "CerebryteProtocol",
-      "CerebryteStorage",
+      "CerebryteSession", "CerebryteStorage",
     ],
     swiftSettings: strict
   ),
@@ -73,7 +73,7 @@ var targets: [Target] = [
   .target(
     name: "CerebryteSessionServer",
     dependencies: [
-      "CerebryteCore", "CerebryteMetrics", "CerebryteProtocol", "CerebryteQueue", "CerebryteSession",
+      "CerebryteCore", "CerebryteMetrics", "CerebryteProtocol", "CerebryteSession",
       .product(name: "Logging", package: "swift-log"),
     ],
     swiftSettings: strict
