@@ -228,7 +228,7 @@ package enum CredentialFiles {
     -> P256.KeyAgreement.PublicKey
   {
     do {
-      try OwnerOnlyPath.checkDirectory(stateDirectory)
+      try checkDirectory(stateDirectory)
     } catch {
       throw .storage(error)
     }
@@ -236,6 +236,27 @@ package enum CredentialFiles {
       return try CredentialKeyFile.publicKey(at: keyPath(in: stateDirectory))
     } catch .noKey {
       throw isFile(at: sealedPath(in: stateDirectory)) ? .sealedWithoutKey : .noKey
+    }
+  }
+
+  /// The state directory, checked as every state directory is (``OwnerOnlyPath/checkDirectory(_:)``), and each
+  /// directory above it, from `/`: none may be open to the writes of others, its group's or everyone's, unless it is
+  /// sticky, as `/tmp` is, so no other user can move or replace a directory on the way to the credential's files.
+  static func checkDirectory(_ stateDirectory: String) throws(StorageError) {
+    try OwnerOnlyPath.checkDirectory(stateDirectory)
+    let absolute =
+      stateDirectory.hasPrefix("/")
+      ? stateDirectory : "\(FileManager.default.currentDirectoryPath)/\(stateDirectory)"
+    var ancestors = ["/"]
+    for component in absolute.split(separator: "/").dropLast() {
+      ancestors.append((ancestors.count == 1 ? "" : ancestors[ancestors.count - 1]) + "/\(component)")
+    }
+    for ancestor in ancestors {
+      var info = stat()
+      guard lstat(ancestor, &info) == 0 else { throw .io(path: ancestor, errno: errno) }
+      guard info.st_mode & 0o022 == 0 || info.st_mode & S_ISVTX != 0 else {
+        throw .insecurePermissions(path: ancestor)
+      }
     }
   }
 
@@ -270,7 +291,7 @@ package enum CredentialFiles {
   package static func remove(in stateDirectory: String, owner: uid_t = geteuid()) throws(CredentialFileError)
   {
     do {
-      try OwnerOnlyPath.checkDirectory(stateDirectory)
+      try checkDirectory(stateDirectory)
     } catch {
       throw .storage(error)
     }
@@ -299,7 +320,13 @@ public struct SealedCredentialSource: CredentialSource {
 
   public init(stateDirectory: String) { self.stateDirectory = stateDirectory }
 
+  /// The state directory is checked each time, before either file is (``CredentialFiles/checkDirectory(_:)``).
   public func read() throws(CredentialReadError) -> ModelCredential {
+    do {
+      try CredentialFiles.checkDirectory(stateDirectory)
+    } catch {
+      throw .unreadable(detail: "state directory: \(error)")
+    }
     let keyPath = CredentialFiles.keyPath(in: stateDirectory)
     let sealed: Data?
     do {

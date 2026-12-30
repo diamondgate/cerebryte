@@ -593,7 +593,7 @@ A start refuses to run, logging `gateway_start_refused` with its `reason`, one o
 | `roster_unverified` | The stored chain fails re-verification, or cannot be read |
 | `unlisted_operation` | An operation was registered that the gateway's table does not list: a defect of the build |
 | `credential_missing` | The gateway is enrolled, but holds no credential: set one with `cerebryte-gateway credential set`; the first start makes the key it is sealed to |
-| `credential_unreadable` | The credential's files cannot be read, are not owner-only files of the gateway's user, or do not open with the gateway's Secure Enclave key, damaged, altered or sealed to another key: set it again |
+| `credential_unreadable` | The credential's files cannot be read, are not owner-only files of the gateway's user, or do not open with the gateway's Secure Enclave key, damaged, altered or sealed to another key: set it again. Or a directory above the state directory is open to the writes of its group or everyone and not sticky, as a shared folder may be, or Homebrew's `var`: move the state directory, or close the directory to others' writes |
 | `core_dumps_on` | The gateway could not turn core dumps off (`RLIMIT_CORE` 0, soft and hard) as it starts, before anything else |
 | `network_diagnostics_on` | `CFNETWORK_DIAGNOSTICS` is set in the gateway's environment, so CFNetwork could log the headers a request carries, the credential's among them: unset it |
 | `deterministic_hashing_on` | `SWIFT_DETERMINISTIC_HASHING` is set in the gateway's environment, so hashes are the same in every run and a request's member names could be chosen to collide, making it slow to check: unset it |

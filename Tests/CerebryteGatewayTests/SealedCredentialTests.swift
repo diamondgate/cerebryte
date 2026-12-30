@@ -160,6 +160,64 @@ private func keyFile(in directory: TemporaryDirectory, for key: P256.KeyAgreemen
   #expect(throws: CredentialFileError.self) { try CredentialFiles.write(try credential(), in: linked.path) }
 }
 
+/// A directory above the state directory that others may write to, its group or everyone, is refused wherever the
+/// credential's files are reached: as they are set, removed and read, each read, the one after a 401 included,
+/// checking again. One that is sticky, as `/tmp` is, or that only its owner writes, is not.
+@Test(.timeLimit(.minutes(1))) func aDirectoryAboveOthersMayWriteIsRefused() throws {
+  let base = try TemporaryDirectory()
+  let shared = base.file("shared")
+  let state = "\(shared)/state"
+  #expect(mkdir(shared, 0o700) == 0)
+  #expect(mkdir(state, 0o700) == 0)
+  try CredentialKeyFile.write(
+    blob: Data(repeating: 0x5A, count: 300), publicKey: P256.KeyAgreement.PrivateKey().publicKey,
+    at: CredentialFiles.keyPath(in: state))
+  let source = SealedCredentialSource(stateDirectory: state)
+  #expect(throws: CredentialReadError.missing) { try source.read() }
+  let refused = StorageError.insecurePermissions(path: shared)
+  for mode: mode_t in [0o770, 0o720, 0o757, 0o702, 0o777] {
+    #expect(chmod(shared, mode) == 0)
+    #expect(throws: CredentialFileError.storage(refused), "\(String(mode, radix: 8))") {
+      try CredentialFiles.write(try credential(), in: state)
+    }
+    #expect(throws: CredentialFileError.storage(refused), "\(String(mode, radix: 8))") {
+      try CredentialFiles.remove(in: state)
+    }
+    #expect(throws: CredentialReadError.unreadable(detail: "state directory: \(refused)")) {
+      try source.read()
+    }
+  }
+  #expect(FileManager.default.fileExists(atPath: CredentialFiles.keyPath(in: state)))
+  for mode: mode_t in [0o1777, 0o1770, 0o755, 0o700] {
+    #expect(chmod(shared, mode) == 0)
+    #expect(throws: CredentialReadError.missing, "\(String(mode, radix: 8))") { try source.read() }
+    try CredentialFiles.write(try credential(), in: state)
+    #expect(unlink(CredentialFiles.sealedPath(in: state)) == 0)
+  }
+}
+
+/// A state directory named from the working directory has the directories above the working directory checked
+/// too. Alone in a process of its own, as it changes the working directory.
+@Test(.timeLimit(.minutes(1)), .enabled(if: Alone.isPossible))
+func aStateDirectoryFromTheWorkingOneHasTheDirectoriesAboveItChecked() throws {
+  guard Alone.isAlone else {
+    try Alone.run("aStateDirectoryFromTheWorkingOneHasTheDirectoriesAboveItChecked")
+    return
+  }
+  let base = try TemporaryDirectory()
+  let shared = base.file("shared")
+  #expect(mkdir(shared, 0o775) == 0)
+  #expect(chmod(shared, 0o775) == 0)
+  #expect(mkdir("\(shared)/working", 0o700) == 0)
+  #expect(mkdir("\(shared)/working/state", 0o700) == 0)
+  #expect(chdir("\(shared)/working") == 0)
+  #expect(throws: CredentialFileError.storage(.insecurePermissions(path: shared))) {
+    try CredentialFiles.remove(in: "state")
+  }
+  #expect(chmod(shared, 0o700) == 0)
+  try CredentialFiles.remove(in: "state")
+}
+
 /// Setting a credential puts a new file in place of the old one, never writing into it, and needs the gateway's
 /// key: without one it says to start the gateway first.
 @Test(.timeLimit(.minutes(1))) func settingACredentialReplacesTheFileWhole() throws {
