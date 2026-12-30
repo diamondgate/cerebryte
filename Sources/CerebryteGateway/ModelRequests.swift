@@ -138,8 +138,8 @@ final class ModelRequests: Sendable {
         at: now)
       if let refusal = settled(decision) { return .failure(refusal) }
       if let refusal = claim(for: peer) { return .failure(refusal) }
-      let evidence = grants.recording(checked.evidence, by: peer)
-      let started = begin(checked, evidence: evidence, by: peer, version: version, betas: betas)
+      let presence = grants.recording(checked.evidence, by: peer)
+      let started = begin(checked, presence: presence, by: peer, version: version, betas: betas)
       if case .failure = started { release(peer) }
       return started
     }
@@ -181,10 +181,10 @@ final class ModelRequests: Sendable {
     }
   }
 
-  /// The provider request on its route, the reservation, the commit with `evidence`, what its start was verified with
-  /// recorded, then the request sent: its id.
+  /// The provider request on its route, the reservation, the commit with `presence`, the credit of the start's
+  /// presence signature, then the request sent: its id.
   private func begin(
-    _ checked: CheckedModelRequest, evidence: AuthorizationEvidence, by peer: String, version: String,
+    _ checked: CheckedModelRequest, presence: RecordedPresence?, by peer: String, version: String,
     betas: [String]
   ) -> Result<UUID, GatewayProblem> {
     guard let route = routes.routes.first(where: { $0.name == checked.route }) else {
@@ -201,7 +201,7 @@ final class ModelRequests: Sendable {
     let verified: VerifiedModelRequest
     do {
       verified = try ModelRequestRows.commit(
-        checked, presenceKey: evidence.presenceKey, reservation: reservation, by: verifier, signer: peer,
+        checked, presence: presence, reservation: reservation, by: verifier, signer: peer,
         in: database, at: committedAt, prunedBefore: committedAt - settings.modelRequestRetentionSeconds)
     } catch {
       return .failure(.modelRequest(error))
@@ -213,7 +213,7 @@ final class ModelRequests: Sendable {
         "peer": "\(peer)", "request_id": "\(Self.text(of: key.requestID))", "route": "\(route.name)",
         "reservation": "\(reservation)", "development": "\(verified.acceptedUnderDevelopmentKey)",
       ])
-    send(request, as: key, evidence: evidence)
+    send(request, as: key, evidence: AuthorizationEvidence(recorded: presence))
     return .success(key.requestID)
   }
 
@@ -321,7 +321,7 @@ final class ModelRequests: Sendable {
       }
       guard let row else { return .failure(.notFound) }
       (found, route, evidence) = (
-        .recorded(row), row.route, AuthorizationEvidence(recordedPresenceKey: row.presenceKey)
+        .recorded(row), row.route, AuthorizationEvidence(recorded: row.presence)
       )
     }
     if let refusal = settled(granted(peer, route: route, evidence: evidence, under: held.head, at: now)) {

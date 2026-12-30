@@ -7,9 +7,9 @@ struct ModelRequestRow: Equatable, Sendable {
   let route: String
   /// ``SignedObject/contentHash`` of the object committed, which a repeat must match.
   let contentHash: Data
-  /// The digest of the presence key whose signature by the signer came with it, as the start's evidence recorded it
-  /// (``AuthorizationEvidence/presenceKey``); nil when none came.
-  let presenceKey: Data?
+  /// The credit of the presence signature by the signer that came with it, as the start's evidence recorded it
+  /// (``GrantEvaluator/recording(_:by:)``), read back; nil when none came.
+  let presence: RecordedPresence?
   /// ``ModelRequestRows/running``, or the request's end.
   let state: String
 }
@@ -23,11 +23,11 @@ enum ModelRequestRows {
   static let pruneBatch: Int64 = 256
 
   /// In one transaction: `checked`'s reservation against its `max_cost`, its replay record, through `verifier`, which
-  /// checked it, and its row, as `running` from `now` with `presenceKey`; and up to ``pruneBatch`` rows that ended
+  /// checked it, and its row, as `running` from `now` with `presence`'s key digest; and up to ``pruneBatch`` rows that ended
   /// before `prunedBefore` let go. A refusal records nothing, and so does a storage error, refused
   /// `replay_store_unavailable`.
   static func commit(
-    _ checked: CheckedModelRequest, presenceKey: Data?, reservation: UInt64,
+    _ checked: CheckedModelRequest, presence: RecordedPresence?, reservation: UInt64,
     by verifier: ModelRequestVerifier, signer: String, in database: Database, at now: Int64,
     prunedBefore: Int64
   ) throws(ModelRequestRejection) -> VerifiedModelRequest {
@@ -49,7 +49,7 @@ enum ModelRequestRows {
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL)
             """, .text(signer), .blob(bytes(of: verified.object.header.uniqueID)),
             .blob(verified.object.contentHash), .text(verified.route),
-            presenceKey.map { .blob($0) } ?? .null, .integer(Int64(reservation)),
+            presence.map { .blob($0.keyDigest) } ?? .null, .integer(Int64(reservation)),
             .text(running), .integer(now))
           return verified
         }
@@ -69,7 +69,8 @@ enum ModelRequestRows {
         [.text(signer), .blob(bytes(of: uniqueID))]
       ) { row in
         ModelRequestRow(
-          route: try row.text(0), contentHash: try row.blob(1), presenceKey: try row.optionalBlob(2),
+          route: try row.text(0), contentHash: try row.blob(1),
+          presence: try row.optionalBlob(2).map(RecordedPresence.init(rehydratingFromRow:)),
           state: try row.text(3))
       }
     }

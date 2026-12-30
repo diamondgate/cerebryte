@@ -33,34 +33,33 @@ public struct RequestAttributes: Equatable, Sendable {
 
 /// What a request proves beyond its signer, and under which roster it was checked. Built only from a verified
 /// signed object, or as ``none``, so a caller cannot claim a presence signature that was never verified; within the
-/// package also from what such an object proved, recorded when it was verified
-/// (``GrantEvaluator/recording(_:by:)``).
+/// package also from a ``RecordedPresence``, which only the evaluator records from such an object.
 public struct AuthorizationEvidence: Sendable {
   /// A presence-key signature by the request's own signer, verified with the object.
   let presence: Bool
-  /// For recorded presence, the SHA-256 digest of the presence key that made the signature, as the roster encodes it:
-  /// the signature counts only while the roster evaluated holds that key for the signer. Nil otherwise.
-  package let presenceKey: Data?
+  /// A presence signature recorded when a model request's start was verified, for its checks under later rosters;
+  /// nil otherwise.
+  let recorded: RecordedPresence?
   /// The content hash of the roster the object's signers were resolved in. Nil for ``none``, which proves
-  /// nothing, and for recorded presence, which the roster evaluated checks afresh: either fits any roster.
+  /// nothing, and for a recorded presence, which the roster evaluated checks afresh: either fits any roster.
   let rosterContentHash: Data?
 
   /// Nothing beyond the subject: a request read over a session.
   public static let none = AuthorizationEvidence(presence: false, rosterContentHash: nil)
 
-  /// What a verified object proved, recorded when it was verified as the ``presenceKey`` that made its presence
-  /// signature, or nil for none, for a check of the request it started under a later roster: it names no roster, so
-  /// it fits any, and the roster then decides afresh whether the signer still holds that key, and whether the key's
-  /// protection proves a touch.
-  package init(recordedPresenceKey: Data?) {
-    presence = recordedPresenceKey != nil
-    presenceKey = recordedPresenceKey
+  /// The evidence of a model request's later checks: `recorded`, the presence signature its start carried, or nil
+  /// for none. It names no roster, so it fits any, and the roster evaluated decides afresh whether the signer still
+  /// holds the key that made it, and whether that key's protection proves a touch. It counts for `model.invoke`
+  /// alone.
+  package init(recorded: RecordedPresence?) {
+    presence = false
+    self.recorded = recorded
     rosterContentHash = nil
   }
 
   init(presence: Bool, rosterContentHash: Data?) {
     self.presence = presence
-    presenceKey = nil
+    recorded = nil
     self.rosterContentHash = rosterContentHash
   }
 
@@ -75,9 +74,26 @@ public struct AuthorizationEvidence: Sendable {
 
   private init(header: SignedObjectHeader, rosterContentHash: Data) {
     presence = header.presenceSigner != nil && header.presenceSigner == header.signer
-    presenceKey = nil
+    recorded = nil
     self.rosterContentHash = rosterContentHash
   }
+}
+
+/// A presence signature by a model request's signer, verified with its start, recorded for the request's checks under
+/// later rosters as the SHA-256 digest of the presence key that made it. Opaque: only
+/// ``GrantEvaluator/recording(_:by:)`` makes one, from evidence verified under its roster, and
+/// ``init(rehydratingFromRow:)`` reads one back from where the model gateway stored it, and nothing else may call
+/// that (a test pins its callers). It counts only for `model.invoke`, and only while the roster evaluated holds the
+/// same key for the signer.
+package struct RecordedPresence: Equatable, Sendable {
+  /// The SHA-256 digest of the presence key's RFC 10073 public key, as the roster encodes it.
+  package let keyDigest: Data
+
+  /// The credit of a signature by `key`.
+  fileprivate init(madeBy key: RosterPublicKey) { keyDigest = GrantEvaluator.digest(of: key) }
+
+  /// The credit the model gateway stored with a request's row, as ``keyDigest``.
+  package init(rehydratingFromRow keyDigest: Data) { self.keyDigest = keyDigest }
 }
 
 public enum AuthorizationDecision: Equatable, Sendable {
@@ -146,14 +162,15 @@ public struct GrantEvaluator: Sendable {
     decide(permission, by: subject, attributes: nil, evidence: evidence, at: now)
   }
 
-  /// `evidence`, checked under this roster, recorded for the checks under later rosters of the request it started: a
-  /// presence signature by `subject` as the presence key this roster holds for it, so a roster that holds another key,
-  /// or none, no longer credits it. Evidence checked under another roster, or recorded already, records none.
-  package func recording(_ evidence: AuthorizationEvidence, by subject: String) -> AuthorizationEvidence {
+  /// `evidence`, checked under this roster, recorded for the checks under later rosters of the model request it
+  /// started: a presence signature by `subject` as the presence key this roster holds for it, so a roster that holds
+  /// another key, or none, no longer credits it. Nil for evidence with no such signature, checked under another
+  /// roster, or recorded already.
+  package func recording(_ evidence: AuthorizationEvidence, by subject: String) -> RecordedPresence? {
     guard evidence.presence, evidence.rosterContentHash == contentHash,
       let key = document.identities.first(where: { $0.id == subject })?.presenceKey
-    else { return AuthorizationEvidence(recordedPresenceKey: nil) }
-    return AuthorizationEvidence(recordedPresenceKey: Self.digest(of: key))
+    else { return nil }
+    return RecordedPresence(madeBy: key)
   }
 
   /// - Parameter attributes: nil to skip the scope check.
@@ -201,7 +218,7 @@ public struct GrantEvaluator: Sendable {
     guard live else { return .denied(.bindingExpired) }
     guard let first = covering.first else { return .denied(.outOfScope) }
     func unmet(_ grant: Grant) -> AuthorizationDenial? {
-      unmetRequirement(floor.union([.condition(grant.condition)]), of: identity, evidence)
+      unmetRequirement(floor.union([.condition(grant.condition)]), of: identity, evidence, for: permission)
     }
     if covering.contains(where: { unmet($0) == nil }) { return .allowed }
     return .denied(unmet(first) ?? .outOfScope)
@@ -227,13 +244,12 @@ public struct GrantEvaluator: Sendable {
   /// The strictest of the requirements applies, which is all of them: the first one not met, in a fixed order.
   /// A template comes first, since nothing else the client could add would meet it.
   private func unmetRequirement(
-    _ requirements: Set<FloorRequirement>, of identity: RosterIdentity, _ evidence: AuthorizationEvidence
+    _ requirements: Set<FloorRequirement>, of identity: RosterIdentity, _ evidence: AuthorizationEvidence,
+    for permission: Permission
   ) -> AuthorizationDenial? {
     if requirements.contains(.template) { return .templateRequired }
     if requirements.contains(.condition(.device)) {
-      // A recorded presence counts only for the key that made it: rotating the key ends the credit.
-      guard evidence.presence, let presenceKey = identity.presenceKey,
-        evidence.presenceKey.map({ $0 == Self.digest(of: presenceKey) }) ?? true
+      guard let presenceKey = identity.presenceKey, Self.credits(evidence, to: presenceKey, for: permission)
       else { return .presenceRequired }
       // A composite signature needs both halves, so one presence-gated hardware half proves the touch.
       let protection = presenceKey.protection
@@ -247,8 +263,18 @@ public struct GrantEvaluator: Sendable {
     return nil
   }
 
+  /// Whether `evidence` holds a presence signature by `key` for `permission`: one verified with the request's object,
+  /// or one recorded with a model request's start, which counts for `model.invoke` alone, and only for the key that
+  /// made it, so rotating the key ends the credit.
+  private static func credits(
+    _ evidence: AuthorizationEvidence, to key: RosterPublicKey, for permission: Permission
+  ) -> Bool {
+    guard let recorded = evidence.recorded else { return evidence.presence }
+    return permission == .modelInvoke && recorded.keyDigest == digest(of: key)
+  }
+
   /// What a recorded presence names its key by: the SHA-256 digest of its RFC 10073 public key.
-  private static func digest(of key: RosterPublicKey) -> Data { Data(SHA256.hash(data: key.publicKey)) }
+  fileprivate static func digest(of key: RosterPublicKey) -> Data { Data(SHA256.hash(data: key.publicKey)) }
 
   private static func covers(
     _ scope: GrantScope, _ attributes: RequestAttributes, on dimensions: Set<ScopeDimension>

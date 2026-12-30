@@ -75,7 +75,7 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
     let (checked, verifier) = try scene.checked(try scene.start(), on: database)
     #expect(throws: ModelRequestRejection.object(.replayStoreUnavailable)) {
       try ModelRequestRows.commit(
-        checked, presenceKey: nil, reservation: 1, by: verifier, signer: Fleet.laptop, in: database,
+        checked, presence: nil, reservation: 1, by: verifier, signer: Fleet.laptop, in: database,
         at: scene.clock.unixSeconds,
         prunedBefore: 0)
     }
@@ -86,7 +86,7 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
     #expect(try recorded(in: restarted, past: baseline) == [0, 0])
     let (next, verifier) = try scene.checked(try scene.start(), on: restarted)
     _ = try ModelRequestRows.commit(
-      next, presenceKey: nil, reservation: 1, by: verifier, signer: Fleet.laptop, in: restarted,
+      next, presence: nil, reservation: 1, by: verifier, signer: Fleet.laptop, in: restarted,
       at: scene.clock.unixSeconds,
       prunedBefore: 0)
   }
@@ -103,12 +103,12 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
   let (first, verifier) = try scene.checked(start, on: database)
   let (second, _) = try scene.checked(start, on: database)
   _ = try ModelRequestRows.commit(
-    first, presenceKey: nil, reservation: 1, by: verifier, signer: Fleet.laptop, in: database,
+    first, presence: nil, reservation: 1, by: verifier, signer: Fleet.laptop, in: database,
     at: scene.clock.unixSeconds,
     prunedBefore: 0)
   #expect(throws: ModelRequestRejection.object(.checkedByAnotherVerifier)) {
     try ModelRequestRows.commit(
-      second, presenceKey: nil, reservation: 1, by: verifier, signer: Fleet.laptop, in: database,
+      second, presence: nil, reservation: 1, by: verifier, signer: Fleet.laptop, in: database,
       at: scene.clock.unixSeconds,
       prunedBefore: 0)
   }
@@ -120,7 +120,7 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
     at: scene.clock.now())
   #expect(throws: ModelRequestRejection.object(.replayed)) {
     try ModelRequestRows.commit(
-      late, presenceKey: nil, reservation: 1, by: lateVerifier, signer: Fleet.laptop, in: database,
+      late, presence: nil, reservation: 1, by: lateVerifier, signer: Fleet.laptop, in: database,
       at: scene.clock.unixSeconds,
       prunedBefore: 0)
   }
@@ -219,6 +219,23 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
   let again = try StateDatabase.open(GatewayDatabase.kind, in: path, at: Fleet.start + 5)
   #expect(try tables(in: again).contains("model_requests"))
   #expect(try recorded(in: again) == [0, 1])
+}
+
+/// A recorded presence is read back from a row in one place only, the rows of the model requests: no other source
+/// may make one from bytes of its own.
+@Test(.timeLimit(.minutes(1))) func aRecordedPresenceIsReadBackOnlyFromARow() throws {
+  let sources = repositoryFile("Sources")
+  let files = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+  var callers: [String] = []
+  for case let file as URL in files where file.pathExtension == "swift" {
+    let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n")
+    let uses = lines.filter {
+      !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") && $0.contains("rehydratingFromRow")
+    }
+    callers += uses.map { _ in file.lastPathComponent }
+  }
+  // The declaration, and the one call.
+  #expect(callers.sorted() == ["GrantEvaluator.swift", "ModelRequestRows.swift"])
 }
 
 private func tables(in database: Database) throws -> [String] {

@@ -392,40 +392,51 @@ func aDimensionTheRequestDoesNotSupplyNeverMatches(scope: GrantScope) {
 }
 
 /// A presence signature recorded for later rosters names the SHA-256 digest of the presence key that made it, and
-/// counts only while the roster evaluated holds that key for the signer, protected so it proves a touch: another
-/// key, however protected, or none, is `presence_required`, and the same key made software only
-/// `presence_key_not_hardware`. Evidence with no presence by the subject, or checked under another roster, records
-/// none.
-@Test(.timeLimit(.minutes(1))) func aRecordedPresenceCountsOnlyForTheKeyThatMadeIt() {
-  let reader = role("reader", read(condition: .device))
+/// counts for `model.invoke` alone, and only while the roster evaluated holds that key for the signer, protected so it
+/// proves a touch: another key, however protected, or none, is `presence_required`, and the same key made software
+/// only `presence_key_not_hardware`. Any other permission takes nothing from it, the right key or not. Evidence with
+/// no presence by the subject, or checked under another roster, records none; a credit read back from a row is the one
+/// recorded.
+@Test(.timeLimit(.minutes(1))) func aRecordedPresenceCountsOnlyForTheKeyThatMadeIt() throws {
+  let invoker = RosterRole(
+    name: "invoker", builtin: false,
+    grants: [grant(.modelInvoke, condition: .device), read(condition: .device)])
   let roster = GrantRoster(
-    roles: [reader], identities: [identity("alice", roles: ["reader"]), identity("keyless", presence: nil)])
-  let recorded = roster.evaluator.recording(touched, by: "alice")
-  #expect(recorded.presenceKey == Data(SHA256.hash(data: Data("presence-alice".utf8))))
-  #expect(roster.read("alice", evidence: recorded) == .allowed)
+    roles: [invoker],
+    identities: [
+      identity("alice", roles: ["invoker"]), identity("keyless", roles: ["invoker"], presence: nil),
+    ])
+  let recorded = try #require(roster.evaluator.recording(touched, by: "alice"))
+  #expect(recorded.keyDigest == Data(SHA256.hash(data: Data("presence-alice".utf8))))
+  #expect(RecordedPresence(rehydratingFromRow: recorded.keyDigest) == recorded)
+  let credit = AuthorizationEvidence(recorded: recorded)
+  #expect(roster.invoke("alice", evidence: credit) == .allowed)
+  #expect(roster.read("alice", evidence: credit) == .denied(.presenceRequired))
+  #expect(roster.read("alice", evidence: touched) == .allowed)
   func rotated(to key: RosterPublicKey?) -> GrantRoster {
-    var alice = identity("alice", roles: ["reader"])
+    var alice = identity("alice", roles: ["invoker"])
     alice.presenceKey = key
-    return GrantRoster(roles: [reader], identities: [alice])
+    return GrantRoster(roles: [invoker], identities: [alice])
   }
   let same = RosterPublicKey(publicKey: Data("presence-alice".utf8), protection: hardwareKeys)
   let other = RosterPublicKey(publicKey: Data("presence-alice-2".utf8), protection: hardwareKeys)
   let softwareOnly = RosterPublicKey(
     publicKey: same.publicKey, protection: KeyProtection(mldsa: .software, ecdsa: .software))
-  #expect(rotated(to: same).read("alice", evidence: recorded) == .allowed)
-  #expect(rotated(to: other).read("alice", evidence: recorded) == .denied(.presenceRequired))
-  #expect(rotated(to: other).read("alice", evidence: touched) == .allowed)
-  #expect(rotated(to: nil).read("alice", evidence: recorded) == .denied(.presenceRequired))
-  #expect(rotated(to: softwareOnly).read("alice", evidence: recorded) == .denied(.presenceKeyNotHardware))
+  #expect(rotated(to: same).invoke("alice", evidence: credit) == .allowed)
+  #expect(rotated(to: same).read("alice", evidence: credit) == .denied(.presenceRequired))
+  #expect(rotated(to: other).invoke("alice", evidence: credit) == .denied(.presenceRequired))
+  #expect(rotated(to: other).invoke("alice", evidence: touched) == .allowed)
+  #expect(rotated(to: nil).invoke("alice", evidence: credit) == .denied(.presenceRequired))
+  #expect(rotated(to: softwareOnly).invoke("alice", evidence: credit) == .denied(.presenceKeyNotHardware))
   let stale = AuthorizationEvidence(presence: true, rosterContentHash: Data(repeating: 0x22, count: 32))
   for none in [
     roster.evaluator.recording(.none, by: "alice"), roster.evaluator.recording(stale, by: "alice"),
     roster.evaluator.recording(touched, by: "keyless"), roster.evaluator.recording(touched, by: "mallory"),
-    AuthorizationEvidence(recordedPresenceKey: nil),
   ] {
-    #expect(none.presenceKey == nil)
-    #expect(roster.read("alice", evidence: none) == .denied(.presenceRequired))
+    #expect(none == nil)
   }
+  #expect(
+    roster.invoke("alice", evidence: AuthorizationEvidence(recorded: nil)) == .denied(.presenceRequired))
 }
 
 // MARK: - Tiers
@@ -969,6 +980,12 @@ struct GrantRoster {
       .jobsStatusRead, by: subject, attributes: RequestAttributes(jobClass: jobClass, own: own),
       evidence: evidence,
       at: time)
+  }
+
+  func invoke(_ subject: String, evidence: AuthorizationEvidence) -> AuthorizationDecision {
+    evaluator.evaluate(
+      .modelInvoke, by: subject, attributes: RequestAttributes(route: "claude-opus"), evidence: evidence,
+      at: now)
   }
 
   func run(_ subject: String, jobClass: String = "build", labels: Set<String>? = ["macos"])

@@ -665,7 +665,7 @@ private func holding(_ gate: Gate = Gate()) -> FakeTransport { FakeTransport([],
   // A repeat proves what the first copy proved.
   #expect(gateway.start(start) == .success(id))
   gateway.requests.sweep()
-  #expect(try gateway.row(id)?.presenceKey?.count == 32)
+  #expect(try gateway.row(id)?.presence?.keyDigest.count == 32)
   #expect(throws: Never.self) {
     try gateway.requests.cancel(ModelRequests.text(of: id), by: Fleet.laptop).get()
   }
@@ -775,8 +775,8 @@ func aPresenceCreditIsCheckedAgainstThePresenceKeyHeldNow(change: PresenceKeyCha
     let next = try gateway.start(try scene.start(presence: true, presenceKey: rotated, roster: changed)).get()
     gateway.requests.sweep()
     #expect(try gateway.row(next)?.state == "running")
-    #expect(try gateway.row(next)?.presenceKey?.count == 32)
-    #expect(try gateway.row(next)?.presenceKey != gateway.row(id)?.presenceKey)
+    #expect(try gateway.row(next)?.presence?.keyDigest.count == 32)
+    #expect(try gateway.row(next)?.presence != gateway.row(id)?.presence)
   case .kept, .removed: break
   }
   #expect(
