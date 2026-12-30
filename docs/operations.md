@@ -1321,7 +1321,7 @@ It records the session table's families as the coordinator does ([Sessions](#ses
 | Family | Labels | Counts or reads |
 |---|---|---|
 | `model_budget_refusals_total` | `budget` (`device_day`, `device_month`, `fleet_month`) | starts refused `quota_exceeded`, by the budget named |
-| `model_settlements_total` | `basis` (`usage`, `reservation`, `none`) | requests settled as their end was recorded ([gateway.md](spec/gateway.md#settlement)) |
+| `model_settlements_total` | `basis` (`usage`, `reservation`, `none`) | requests settled as their end was recorded, and those a start settled at their reservation, `reservation`, as it ended what its last run left running ([gateway.md](spec/gateway.md#settlement)) |
 | `model_charged_microusd_total` | `basis` | what those settled were charged |
 | `model_released_microusd_total` | none | what settling let go of the reservations: each request's reservation less its charge |
 | `model_tokens_total` | `kind` (`input`, `output`, `cache_write`, `cache_read`) | the tokens the provider reported for the requests settled with a reported usage, priced or not |

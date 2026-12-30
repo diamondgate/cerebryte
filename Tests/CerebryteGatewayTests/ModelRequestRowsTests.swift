@@ -299,7 +299,8 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
     try ModelRequestRows.end(
       signer: Fleet.laptop, uniqueID: ids[0], as: .canceled, length: 7, settlement: reserved,
       at: scene.clock.unixSeconds, in: database) == nil)
-  #expect(try ModelRequestRows.endRunning(as: .shutdown, at: scene.clock.unixSeconds, in: database) == 1)
+  #expect(
+    try ModelRequestRows.endRunning(as: .shutdown, at: scene.clock.unixSeconds, in: database).requests == 1)
   #expect(try row(ids[0])?.state == "completed")
   #expect(try row(ids[0])?.length == 42)
   #expect(try row(ids[1])?.state == "shutdown")

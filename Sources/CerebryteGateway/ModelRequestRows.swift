@@ -125,17 +125,24 @@ enum ModelRequestRows {
     }
   }
 
+  /// What ``endRunning(as:at:in:)`` ended: how many requests, and the journal rows it settled.
+  struct EndedRunning: Equatable, Sendable {
+    let requests: Int
+    let settled: ModelUsageRows.SettledReserved
+  }
+
   /// Ends every request still running as `end` at `now`, as a start finds those its last run left, their length
-  /// unknown, so null, and settles their journal rows at their reservation, in one transaction: how many.
-  static func endRunning(as end: ModelRequestEnd, at now: Int64, in database: Database) throws -> Int {
+  /// unknown, so null, and settles their journal rows at their reservation, in one transaction: what it ended.
+  static func endRunning(as end: ModelRequestEnd, at now: Int64, in database: Database) throws -> EndedRunning
+  {
     try database.withConnection { connection in
       try connection.transaction {
         try connection.run(
           "UPDATE model_requests SET state = ?1, ended_at = ?2 WHERE state = ?3", .text(end.rawValue),
           .integer(now), .text(running))
         let ended = connection.changes
-        try ModelUsageRows.settleReserved(at: now, on: connection)
-        return ended
+        return EndedRunning(
+          requests: ended, settled: try ModelUsageRows.settleReserved(at: now, on: connection))
       }
     }
   }

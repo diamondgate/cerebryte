@@ -61,6 +61,16 @@ final class ModelSpending: Sendable {
     if first { alerts.raise(.modelUsageUnpriced, ["model": "\(model)"]) }
   }
 
+  /// Counts the rows a start settled at their reservation, `settled`, ending what its last run left running: each
+  /// charged its whole reservation, so none let go of any, and none journaled tokens.
+  func count(_ settled: ModelUsageRows.SettledReserved) {
+    guard settled.count > 0 else { return }
+    let basis = LabelValue(SettlementBasisLabel.reservation)
+    metrics.increment(MetricCatalog.modelSettlementsTotal, by: UInt64(settled.count), labels: [basis])
+    metrics.increment(
+      MetricCatalog.modelChargedMicrousdTotal, by: UInt64(clamping: settled.charged), labels: [basis])
+  }
+
   /// Counts a start refused for `budget`, which resets at `resetsAt`; for the gateway's own month, raises
   /// `model_fleet_budget_reached` with its limit, once a month.
   func refused(_ budget: Budget, resetsAt: Int64) {

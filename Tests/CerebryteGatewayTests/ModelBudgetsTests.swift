@@ -420,7 +420,7 @@ private func over(_ budget: Budget, at time: Int64) -> Result<UUID, GatewayProbl
 }
 
 /// A start ends what its last run left running, and charges each its reservation: it cannot know what they
-/// generated. A request settled before keeps its charge.
+/// generated. A request settled before keeps its charge, and is not among those it settled.
 @Test(.timeLimit(.minutes(1))) func aRestartChargesWhatWasLeftRunningItsReservation() throws {
   let scene = try GatewayScene()
   let database = try scene.enrolled()
@@ -432,7 +432,9 @@ private func over(_ budget: Budget, at time: Int64) -> Result<UUID, GatewayProbl
   _ = try ModelRequestRows.end(
     signer: Fleet.laptop, uniqueID: settled, as: .completed, length: 0, settlement: used(7),
     at: scene.clock.unixSeconds, in: database)
-  #expect(try ModelRequestRows.endRunning(as: .shutdown, at: scene.clock.unixSeconds, in: database) == 1)
+  #expect(
+    try ModelRequestRows.endRunning(as: .shutdown, at: scene.clock.unixSeconds, in: database)
+      == ModelRequestRows.EndedRunning(requests: 1, settled: .init(count: 1, charged: tenth)))
   #expect(try database.journal(settled)?.charged == 7)
   #expect(try database.journal(running)?.settlement == "reservation")
   #expect(try database.journal(running)?.charged == tenth)
@@ -990,6 +992,13 @@ func aCopyCommittedBeforeTheLimitsLeavesTheOtherARepeat(pastTheRate: Bool) throw
   #expect(try database.journal(id)?.settlement == "reservation")
   #expect(try database.journal(id)?.charged == tenth)
   #expect(try database.inconsistent == 0)
+  #expect(restarted.metrics.series(MetricCatalog.modelSettlementsTotal) == [["basis": "reservation"]: 1])
+  #expect(
+    restarted.metrics.series(MetricCatalog.modelChargedMicrousdTotal) == [
+      ["basis": "reservation"]: Double(tenth)
+    ])
+  #expect(restarted.metrics.series(MetricCatalog.modelReleasedMicrousdTotal).isEmpty)
+  #expect(before.metrics.series(MetricCatalog.modelSettlementsTotal).isEmpty)
 }
 
 /// A request in no journal, as one committed before the journal was added, logs its end and no settlement.
@@ -1010,13 +1019,15 @@ func aCopyCommittedBeforeTheLimitsLeavesTheOtherARepeat(pastTheRate: Bool) throw
   #expect(logged("model_request_settled") == [ModelRequests.text(of: journaled)])
 }
 
-/// Every request a stop ends is settled with its end, in the same transaction: none is left ended and reserved.
+/// Every request a stop ends is settled with its end, in the same transaction: none is left ended and reserved. Each
+/// is counted once, though its provider's task asks to record its end again once the stop let go of it.
 @Test(.timeLimit(.minutes(1))) func aStopSettlesEveryRequestItEnds() async throws {
   let scene = try GatewayScene()
-  let gate = Gate()
+  let (gate, replies) = (Gate(), Counter())
   let transport = FakeTransport([], gate: gate)
   let gateway = try scene.gateway(
-    on: try scene.enrolled(), settings: budgeted(), transport: transport, routes: try tenthRoutes)
+    on: try scene.enrolled(), settings: budgeted(), transport: transport, routes: try tenthRoutes,
+    requestInterleaving: ModelRequests.Interleaving(afterReply: { replies.add() }))
   defer { gate.open() }
   let ids = try (0..<3).map { _ in try gateway.start(try scene.start()).get() }
   while transport.requests.count < 3 { try await Task.sleep(for: .milliseconds(1)) }
@@ -1026,7 +1037,14 @@ func aCopyCommittedBeforeTheLimitsLeavesTheOtherARepeat(pastTheRate: Bool) throw
     #expect(try gateway.database.journal(id)?.settlement == "reservation")
   }
   gate.open()
+  while replies.count < 3 { try await Task.sleep(for: .milliseconds(1)) }
   #expect(try gateway.database.inconsistent == 0)
+  #expect(gateway.metrics.series(MetricCatalog.modelSettlementsTotal) == [["basis": "reservation"]: 3])
+  #expect(
+    gateway.metrics.series(MetricCatalog.modelChargedMicrousdTotal) == [
+      ["basis": "reservation"]: Double(3 * tenth)
+    ])
+  #expect(gateway.metrics.value(MetricCatalog.modelReleasedMicrousdTotal) == 0)
 }
 
 /// A point in a start where a test runs something of its own, set once the gateway it runs in exists, and run once.

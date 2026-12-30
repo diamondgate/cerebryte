@@ -133,14 +133,24 @@ enum ModelUsageRows {
     ) { Settled(charged: try $0.integer(0), reservation: try $0.integer(1), tokens: tokens) }
   }
 
+  /// Rows a start settled at their reservation: how many, and what they were charged in all, in millionths of a USD.
+  struct SettledReserved: Equatable, Sendable {
+    let count: Int
+    let charged: Int64
+  }
+
   /// Settles every reserved row at its reservation at `now`, on `connection`, as a start ends what its last run left
-  /// running: the gateway cannot know what those generated.
-  static func settleReserved(at now: Int64, on connection: Connection) throws {
+  /// running: the gateway cannot know what those generated. What it settled.
+  static func settleReserved(at now: Int64, on connection: Connection) throws -> SettledReserved {
+    let settled = try connection.row(
+      "SELECT count(*), coalesce(sum(reservation), 0) FROM model_usage WHERE settlement = 'reserved'"
+    ) { SettledReserved(count: Int(try $0.integer(0)), charged: try $0.integer(1)) }
     try connection.run(
       """
       UPDATE model_usage SET settlement = 'reservation', charged = reservation, ended_at = ?1
       WHERE settlement = 'reserved'
       """, .integer(now))
+    return settled ?? SettledReserved(count: 0, charged: 0)
   }
 
   /// Lets go of up to ``pruneBatch`` rows of months before `month`, `YYYY-MM`, never a reserved one: how many.

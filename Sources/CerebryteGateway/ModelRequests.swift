@@ -192,7 +192,8 @@ final class ModelRequests: Sendable {
   private let spending: ModelSpending
   private let lines = Mutex(RecentLines())
 
-  /// Ends every request its last run left running as `shutdown`: its log went with that run, then gauges the journal.
+  /// Ends every request its last run left running as `shutdown`: its log went with that run, and counts their
+  /// settlements, then gauges the journal.
   /// A gateway starts only serving (``GatewayStartup``), so starts are taken from the first.
   init(
     gatewayID: String, routes: ModelRoutes, roster: GatewayRoster, clockGuard: ClockGuard, database: Database,
@@ -214,10 +215,12 @@ final class ModelRequests: Sendable {
     budgets = BudgetLimits(settings)
     spending = ModelSpending(metrics: metrics, alerts: alerts, settings: settings)
     let ended = try ModelRequestRows.endRunning(as: .shutdown, at: now, in: database)
-    if ended > 0 {
+    if ended.requests > 0 {
       logger.info(
-        "model_requests_ended", metadata: ["reason": "\(Teardown.stopped.rawValue)", "count": "\(ended)"])
+        "model_requests_ended",
+        metadata: ["reason": "\(Teardown.stopped.rawValue)", "count": "\(ended.requests)"])
     }
+    spending.count(ended.settled)
     observeJournal()
   }
 
