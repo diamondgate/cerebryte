@@ -81,8 +81,10 @@ enum AnthropicMessages {
   static func check(_ value: StrictJSONView, on route: ModelRoute) throws(ProviderBodyRefusal) {
     var body: [String: StrictJSONView] = [:]
     for (name, member) in value.members {
-      let name = String(decoding: name, as: UTF8.self)
-      guard Self.members.contains(name) else { throw ProviderBodyRefusal("unknown_member", naming: name) }
+      let name = name.map { String(decoding: $0, as: UTF8.self) }
+      guard let name, Self.members.contains(name) else {
+        throw ProviderBodyRefusal("unknown_member", naming: name)
+      }
       body[name] = member
     }
     if let fallbacks = body["fallbacks"] {
@@ -233,8 +235,8 @@ private struct Object {
     var members: [String: StrictJSONView] = [:]
     var hasOthers = false
     for (name, member) in value.members {
-      let name = String(decoding: name, as: UTF8.self)
-      if allowed.contains(name) { members[name] = member } else { hasOthers = true }
+      let name = name.map { String(decoding: $0, as: UTF8.self) }
+      if let name, allowed.contains(name) { members[name] = member } else { hasOthers = true }
     }
     self.members = members
     self.hasOthers = hasOthers
@@ -258,11 +260,12 @@ private struct Object {
 }
 
 extension StrictJSONView {
-  /// The string as text, for a detail to repeat when it is a short token, or for a token check.
-  fileprivate var text: String? { string.map { String(decoding: $0, as: UTF8.self) } }
+  /// The string as text, for a detail to repeat, when it is no longer than a detail repeats: a longer one is never
+  /// decoded.
+  fileprivate var text: String? {
+    string(atMost: ProviderBodyRefusal.longestEchoedName).map { String(decoding: $0, as: UTF8.self) }
+  }
 
   /// Whether the value is the string `expected`, byte for byte.
-  fileprivate func isString(_ expected: String) -> Bool {
-    string.map { $0.elementsEqual(expected.utf8) } ?? false
-  }
+  fileprivate func isString(_ expected: String) -> Bool { isString(expected.utf8) }
 }

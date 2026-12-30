@@ -365,12 +365,17 @@ func cacheControlIsEphemeralOnly(control: String, allowed: Bool) {
   let value = try StrictJSONBody.view(Data(#" {"a":[1,2.5,"x\u0041",true,false,null,{}],"b":-0} "#.utf8))
   #expect(value.kind == .object)
   let members = Array(value.members)
-  #expect(members.map { String(decoding: $0.name, as: UTF8.self) } == ["a", "b"])
+  #expect(members.map { $0.name.map { String(decoding: $0, as: UTF8.self) } } == ["a", "b"])
   let elements = Array(members[0].value.elements)
   #expect(elements.map(\.kind) == [.number, .number, .string, .bool, .bool, .null, .object])
   #expect(elements[0].number == "1")
   #expect(elements[1].number == "2.5")
-  #expect(elements[2].string == Array("xA".utf8))
+  #expect(elements[2].string(atMost: 2) == Array("xA".utf8))
+  #expect(elements[2].string(atMost: 1) == nil)
+  #expect(elements[2].isString("xA".utf8))
+  #expect(!elements[2].isString("x".utf8))
+  #expect(!elements[2].isString("xAB".utf8))
+  #expect(!elements[0].isString("1".utf8))
   #expect(elements[3].bool == true)
   #expect(elements[4].bool == false)
   #expect(Array(elements[6].members).isEmpty)
@@ -425,9 +430,9 @@ func cacheControlIsEphemeralOnly(control: String, allowed: Bool) {
 }
 
 /// What the rules do not read is scanned and never held: a 4 MiB body whose tool schema is two million elements
-/// is checked with little more memory than its bytes, where building it as values cost about 75 MiB more. Memory
-/// is the process's, which every test running beside this one shares, so the check is measured in a process of its
-/// own: this test, run again alone by the runner that runs it.
+/// is checked with no more memory than the one copy of its bytes the check reads, where building it as values cost
+/// about 75 MiB more. Memory is the process's, which every test running beside this one shares, so the check is
+/// measured in a process of its own: this test, run again alone by the runner that runs it.
 @Test(.timeLimit(.minutes(1)), .enabled(if: Alone.isPossible))
 func whatTheRulesDoNotReadIsNeverHeld() throws {
   guard Alone.isAlone else {
@@ -441,13 +446,30 @@ func whatTheRulesDoNotReadIsNeverHeld() throws {
   let tools = #"[{"name":"a","description":"b","input_schema":\#(schema)}]"#
   let wide = body(["tools": tools])
   #expect(wide.count > 4_000_000)
-  let growth = try peakFootprintGrowth { #expect(refusal(wide) == nil) }
-  #expect(growth < 24 << 20, "grew \(growth >> 20) MiB")
+  let growth = try peakAllocationGrowth { #expect(refusal(wide) == nil) }
+  #expect(growth < wide.count * 3 / 2, "grew \(growth) bytes")
+}
+
+/// A string the rules do not read is checked where it stands, never copied: a 4 MiB body that is one text block's
+/// string is checked with no more memory than the one copy of its bytes the check reads, where decoding the string,
+/// and copying it again to check its UTF-8, cost about twice that. Measured alone, as above.
+@Test(.timeLimit(.minutes(1)), .enabled(if: Alone.isPossible))
+func aLongStringIsCheckedWhereItStands() throws {
+  guard Alone.isAlone else {
+    try Alone.run("aLongStringIsCheckedWhereItStands")
+    return
+  }
+  let text = String(repeating: "Lorem ipsum dolor sit amet, caf\u{E9} \\u00e9 \\n. ", count: 90_000)
+  let long = body(["messages": #"[{"role":"user","content":[{"type":"text","text":"\#(text)"}]}]"#])
+  #expect(long.count > 4_000_000)
+  let growth = try peakAllocationGrowth { #expect(refusal(long) == nil) }
+  #expect(growth < long.count * 3 / 2, "grew \(growth) bytes")
 }
 
 /// An object of many names costs a word for each, not a copy of each: a 4 MiB body whose tool schema is one object
-/// of some 460 thousand names, each unique ignoring case, is checked within the same bound, where holding each name
-/// cost 25 MiB. Measured alone, as above.
+/// of some 460 thousand names, each unique ignoring case, is checked with the one copy of its bytes and the set of
+/// their hashes, a word each in a table that doubles as it grows, where holding each name cost 25 MiB more.
+/// Measured alone, as above.
 @Test(.timeLimit(.minutes(1)), .enabled(if: Alone.isPossible))
 func manyNamesCostAWordEach() throws {
   guard Alone.isAlone else {
@@ -475,8 +497,8 @@ func manyNamesCostAWordEach() throws {
     #"[{"name":"a","description":"b","input_schema":"# + String(decoding: schema, as: UTF8.self) + "}]"
   let wide = body(["tools": tools])
   #expect(names > 450_000)
-  let growth = try peakFootprintGrowth { #expect(refusal(wide) == nil) }
-  #expect(growth < 24 << 20, "grew \(growth >> 20) MiB")
+  let growth = try peakAllocationGrowth { #expect(refusal(wide) == nil) }
+  #expect(growth < wide.count * 3 / 2 + names * 32, "grew \(growth) bytes")
 }
 
 /// A test run again in a process of its own, by the runner that runs this one, `swift test`'s or CI's: its
@@ -521,32 +543,30 @@ private enum Alone {
   }
 }
 
-/// How far the process's memory footprint rose above where it was while `body` ran, sampled every half
-/// millisecond.
-private func peakFootprintGrowth(_ body: () throws -> Void) throws -> Int {
-  let before = try #require(footprint())
+/// How far the bytes the process has allocated, in every malloc zone, rose above where they were while `body` ran,
+/// sampled every fifth of a millisecond. Bytes allocated, rather than the pages the process holds: memory let go
+/// while a body was built is held by the allocator and used again, so pages would hide what the check allocates.
+private func peakAllocationGrowth(_ body: () throws -> Void) throws -> Int {
+  let before = allocated()
   let peak = Mutex(before)
   let done = Mutex(false)
   let sampler = Thread {
     while !done.withLock({ $0 }) {
-      if let now = footprint() { peak.withLock { $0 = max($0, now) } }
-      usleep(500)
+      let now = allocated()
+      peak.withLock { $0 = max($0, now) }
+      usleep(200)
     }
   }
   sampler.start()
   defer { done.withLock { $0 = true } }
   try body()
-  if let now = footprint() { peak.withLock { $0 = max($0, now) } }
+  let now = allocated()
+  peak.withLock { $0 = max($0, now) }
   return peak.withLock { $0 } - before
 }
 
-private func footprint() -> Int? {
-  var info = task_vm_info_data_t()
-  var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
-  let result = withUnsafeMutablePointer(to: &info) {
-    $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-      task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
-    }
-  }
-  return result == KERN_SUCCESS ? Int(info.phys_footprint) : nil
+private func allocated() -> Int {
+  var statistics = malloc_statistics_t()
+  malloc_zone_statistics(nil, &statistics)
+  return Int(statistics.size_in_use)
 }
