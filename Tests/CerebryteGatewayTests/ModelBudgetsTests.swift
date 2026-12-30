@@ -973,10 +973,5 @@ private final class Once: Sendable {
 }
 
 extension Result {
-  fileprivate var isSuccess: Bool {
-    guard case .success = self else { return false }
-    return true
-  }
-
   fileprivate var isFailure: Bool { !isSuccess }
 }

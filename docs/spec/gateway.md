@@ -1,6 +1,6 @@
 # Model gateway
 
-Status: the `model-request` object and the start body that carries it are implemented in `CerebryteProtocol` (`ModelRequestObject`, `ModelStart`, `ModelRequestVerifier`), with test vectors in [`spec/vectors/model-request.json`](../../spec/vectors/model-request.json). The gateway's library, `CerebryteGateway`, and its executable, `cerebryte-gateway` ([operations.md](../operations.md#model-gateway-state)), are built for development fleets only: its identity and enrollment as a node, its roster through its own session with the coordinator, its clock guard, its session table as a routed responder, its routes, the check of a provider request, its client of the provider and its credential, and its operations, described by a document of their own ([Operations](#operations)): the route listing, and the start, read and cancel of a model request ([Model requests](#model-requests)), with each identity's starts a minute, the budgets, the settlement of each request and the usage journal. Nothing reaches its sessions yet: its link to the coordinator is still to come, as is reading the journal ([Not yet](#not-yet)).
+Status: the `model-request` object and the start body that carries it are implemented in `CerebryteProtocol` (`ModelRequestObject`, `ModelStart`, `ModelRequestVerifier`), with test vectors in [`spec/vectors/model-request.json`](../../spec/vectors/model-request.json). The gateway's library, `CerebryteGateway`, and its executable, `cerebryte-gateway` ([operations.md](../operations.md#model-gateway-state)), are built for development fleets only: its identity and enrollment as a node, its roster through its own session with the coordinator, its clock guard, its session table as a routed responder, its routes, the check of a provider request, its client of the provider and its credential, and its operations, described by a document of their own ([Operations](#operations)): the route listing, the start, read and cancel of a model request ([Model requests](#model-requests)), with each identity's starts a minute, the budgets, the settlement of each request and the usage journal, and reading the journal. Nothing reaches its sessions yet: its link to the coordinator is still to come ([Not yet](#not-yet)).
 
 A model gateway is a node of its own that holds a model provider's credential and ends its own sessions. A device reaches a model through it, in a session with it. The gateway holds `node.model.serve`, and a device that may use a route holds `model.invoke` for it ([grants.md](grants.md#catalog)). A model request debits a persisted budget and is journaled, so each one is signed by the device that sends it, as every state-changing or journaled operation is.
 
@@ -372,6 +372,16 @@ Each budget's sum is read from an index of its own, by signer and day for a devi
 
 The journal keeps `model_usage_retention_months` months, 13 by default and never fewer than 2, the current month counted ([data-lifecycle.md](../data-lifecycle.md)). Each sweep lets go of up to 256 rows of earlier months, never one still `reserved`, and logs `model_usage_pruned` with the count. A request committed before the journal was added is in none. The months are guarded time's ([time.md](time.md)), which keeps the highest time the clock has shown: a clock that steps forward past the end of a month, and is adopted, makes the sweep take that month as begun, so it can let go of the earliest month kept one month early, and a correction back does not bring it back.
 
+### Reading the journal
+
+`getModelUsage` reads the journal's totals, for one identity's requests or for every request of the gateway, from one UTC day to another, both counted: `from` no later than `to`, and at most 400 days before it. The window is read from `retained_from` at the earliest, the first day of the earliest month the journal keeps by guarded time, so a row a sweep has yet to let go of is never read; its last day is as asked. The answer holds:
+
+- `days`: each day of the window with a request, in order, with `requests`, the requests that count in it, running or settled; `charged`, what those settled were charged; and `running`, what those still running reserve.
+- `months`: the same for each month the window touches, whole, so a window that starts or ends mid-month still gives the month's totals.
+- `budgets`: each budget of the scope as it stands now, the one a start is checked against: `device_day` and `device_month` of the identity, or `fleet_month`, each with `limit`, absent when it is `unlimited`; `charged`, every settled request of its period at its charge and every running one at its reservation; and `resets_at`.
+
+Amounts are in millionths of a USD. A day's or a month's sums are read from an index of their own, by signer and day for an identity's and by day (gateway migration 4) or month for the gateway's, so no sum reads a row or its object. The reads are made together on the gateway's one connection, so no commit falls between them.
+
 ## Operations
 
 The gateway's operations are described by `Sources/CerebryteGatewayAPI/openapi.yaml`, a document of its own, since they travel only inside a routed session with a gateway and are never asked of the coordinator ([permissions.md](../permissions.md#model-gateway-operations)). Every operation is a request inside a session, from any origin, checked by the gateway for the session's peer under the roster it holds. Responses may gain members in a later release: a client ignores members it does not know.
@@ -382,10 +392,13 @@ The gateway's operations are described by `Sources/CerebryteGatewayAPI/openapi.y
 | `startModelRequest` | `POST /model/requests?version=<v>&beta=<b>...`, a start body | `model.invoke` for the object's route | 202 `{"request_id"}` ([Starting](#starting)) |
 | `readModelStream` | `GET /model/requests/{request_id}/stream?offset=<n>&wait=<s>` | `model.invoke` for the request's route | `{"offset", "bytes", "upstream"?, "end"?}` ([Reading](#reading)) |
 | `cancelModelRequest` | `POST /model/requests/{request_id}/cancel` | `model.invoke` for the request's route | 204 ([Canceling](#canceling)) |
+| `getModelUsage` | `GET /model/usage?scope=identity\|fleet&identity=<id>&from=<day>&to=<day>` | `model.usage.read`, scoped by `own` | `{"retained_from", "days": [{"day", "requests", "charged", "running"}], "months": [{"month", ...}], "budgets": [{"budget", "limit"?, "charged", "resets_at"}]}` ([Reading the journal](#reading-the-journal)) |
 
 The gateway first asks whether the peer holds a live `model.invoke` grant whose condition a session meets, whatever its scope (`GrantEvaluator.holds`, with no route and no evidence): when it does not, the listing is 403 with the evaluator's reason, `permission_not_granted` for a peer with no binding to it, `binding_expired` for one whose bindings to it have all expired, and `presence_required` for one whose only grant of it carries `condition: device`, since a session carries no presence. When it does, each route is evaluated with its name as the request's `model_routes` attribute ([grants.md](grants.md#steps)), and the answer is 200 with the routes allowed: an exact entry, a `prefix*` entry, or a grant with no `model_routes`, which covers every route. A peer that covers none of them is answered 200 with an empty list. Past the roster's bound it is 503 `roster_stale`. Each decision that settles the answer is counted in `authz_decisions_total`, with `verifier` `gateway`: the refusal, or each route's.
 
 The routes come from the routes file the gateway is given ([Routes](#routes)). A suggested `max_cost` is not listed yet.
+
+`getModelUsage` asks the same first of `model.usage.read`, 403 with the evaluator's reason when the peer holds no live grant of it a session meets. Then its query: `scope` `identity`, the peer's own requests unless `identity` names another roster id, or `fleet`, which names none; a query that breaks a rule is 400 `invalid_query`, with the rule as its `detail`. Then the grant is evaluated for it, with the request's `own` attribute true only for the peer's own identity ([grants.md](grants.md#steps)): a grant scoped `own` reads its own identity's requests alone, and is 403 `out_of_scope` for another identity's and for the fleet's, which only an unscoped grant reads. Past the roster's bound it is 503 `roster_stale`, and a journal that cannot be read is 503 `store_unavailable`. Each decision that settles the answer is counted in `authz_decisions_total` with `permission` `model.usage.read`.
 
 ### Refusals
 
@@ -393,7 +406,7 @@ Every refusal is a `Problem` with a stable `reason`, each one the control API al
 
 ## Not yet
 
-The vault's holding of the credential; reading the usage journal, with `model.usage.read`, and the metrics of what requests spend; the gateway's scrape listener; its link to the coordinator, through which sessions reach it; and the delivery of a clock reset to it.
+The vault's holding of the credential; the metrics of what requests spend; the gateway's scrape listener; its link to the coordinator, through which sessions reach it; and the delivery of a clock reset to it.
 
 ## Test vectors
 

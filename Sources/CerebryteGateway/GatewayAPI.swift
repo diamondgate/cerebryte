@@ -12,6 +12,7 @@ struct GatewayAPI: APIProtocol {
   let clock: any VerifyingClock
   let metrics: MetricRegistry
   let requests: ModelRequests
+  let usage: ModelUsage
 
   /// The routes the peer's `model.invoke` grants cover, in the routes file's order, each evaluated with its name as
   /// the request's route. 403 with the evaluator's reason, `permission_not_granted` for no binding at all, when the
@@ -29,13 +30,13 @@ struct GatewayAPI: APIProtocol {
     let now = wholeSeconds(clock.now())
     let grants = GrantEvaluator(roster: roster.held.head)
     if case .denied(let denial) = grants.holds(.modelInvoke, by: peer, evidence: .none, at: now) {
-      metrics.countDecision(.denied(denial))
+      metrics.countDecision(.denied(denial), on: .modelInvoke)
       return .forbidden(GatewayProblem.denied(denial).response)
     }
     let allowed = routes.routes.filter { route in
       let decision = grants.evaluate(
         .modelInvoke, by: peer, attributes: RequestAttributes(route: route.name), evidence: .none, at: now)
-      metrics.countDecision(decision)
+      metrics.countDecision(decision, on: .modelInvoke)
       return decision == .allowed
     }
     let listed = allowed.map(Self.listing)
@@ -106,6 +107,67 @@ struct GatewayAPI: APIProtocol {
     }
   }
 
+  /// The usage journal's totals for the query (``ModelUsage/report(_:at:)``), at guarded time. First whether the peer
+  /// holds a live `model.usage.read` grant whose condition a session meets, whatever its scope, with no evidence, as
+  /// the listing asks of `model.invoke`: 403 with the evaluator's reason when it does not. Then the query, 400
+  /// `invalid_query` when it breaks a rule; then the grant evaluated for it, its own identity's requests being the
+  /// peer's alone, so a grant scoped `own` reads no other identity's and never the fleet's: 403 `out_of_scope`. 503
+  /// `roster_stale` past the roster's bound for other work, and `store_unavailable` when the journal cannot be read.
+  /// Each decision that settles the answer is counted under `model.usage.read`.
+  func getModelUsage(_ input: Operations.getModelUsage.Input) async throws -> Operations.getModelUsage.Output
+  {
+    guard let peer = GatewayPrincipal.current else { return .refused(.internalError) }
+    guard roster.isFresh(on: clock) else { return .refused(.rosterStale) }
+    let now = wholeSeconds(clock.now())
+    let grants = GrantEvaluator(roster: roster.held.head)
+    if case .denied(let denial) = grants.holds(.modelUsageRead, by: peer, evidence: .none, at: now) {
+      metrics.countDecision(.denied(denial), on: .modelUsageRead)
+      return .refused(.denied(denial))
+    }
+    let query: UsageQuery
+    do {
+      let asked = input.query
+      query = try UsageQuery(
+        scope: asked.scope, identity: asked.identity, from: asked.from, to: asked.to, peer: peer)
+    } catch {
+      return .refused(error)
+    }
+    let decision = grants.evaluate(
+      .modelUsageRead, by: peer, attributes: RequestAttributes(own: query.isOwn(by: peer)), evidence: .none,
+      at: now)
+    metrics.countDecision(decision, on: .modelUsageRead)
+    if case .denied(let denial) = decision { return .refused(.denied(denial)) }
+    let report: UsageReport
+    do {
+      report = try usage.report(query, at: now)
+    } catch {
+      return .refused(.storeUnavailable)
+    }
+    return .ok(.init(body: .json(Self.usage(report))))
+  }
+
+  /// A report as the API gives it: a budget's limit left out when it is unlimited.
+  static func usage(_ report: UsageReport) -> Components.Schemas.ModelUsage {
+    func totals(_ period: UsageReport.Period) -> (Int64, Int64, Int64) {
+      (period.totals.requests, period.totals.charged, period.totals.running)
+    }
+    return Components.Schemas.ModelUsage(
+      retained_from: report.retainedFrom,
+      days: report.days.map {
+        let (requests, charged, running) = totals($0)
+        return .init(day: $0.name, requests: requests, charged: charged, running: running)
+      },
+      months: report.months.map {
+        let (requests, charged, running) = totals($0)
+        return .init(month: $0.name, requests: requests, charged: charged, running: running)
+      },
+      budgets: report.budgets.map {
+        .init(
+          budget: $0.budget.rawValue, limit: $0.limit.flatMap { Int64(exactly: $0) }, charged: $0.charged,
+          resets_at: $0.resetsAt)
+      })
+  }
+
   /// A read as the API gives it: the bytes as base64, the head once known, the end with the last byte, with the
   /// reply's length once known.
   static func stream(_ read: ModelReplyRead) -> Components.Schemas.ModelStream {
@@ -139,9 +201,15 @@ extension Operations.cancelModelRequest.Output {
   }
 }
 
+extension Operations.getModelUsage.Output {
+  fileprivate static func refused(_ refusal: GatewayProblem) -> Self {
+    .default(statusCode: refusal.status, refusal.response)
+  }
+}
+
 extension MetricRegistry {
-  /// Counts a decision on `model.invoke` as the gateway's.
-  func countDecision(_ decision: AuthorizationDecision) {
+  /// Counts a decision on `permission` as the gateway's.
+  func countDecision(_ decision: AuthorizationDecision, on permission: PermissionLabel) {
     let (result, reason): (DecisionResult, Reason) =
       switch decision {
       case .allowed: (.allowed, .none)
@@ -150,7 +218,7 @@ extension MetricRegistry {
     increment(
       MetricCatalog.authzDecisionsTotal,
       labels: [
-        LabelValue(VerifierLabel.gateway), LabelValue(PermissionLabel.modelInvoke), LabelValue(result),
+        LabelValue(VerifierLabel.gateway), LabelValue(permission), LabelValue(result),
         LabelValue(reason),
       ])
   }

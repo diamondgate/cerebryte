@@ -261,6 +261,80 @@ paths:
           description: The request is stopped, or had ended.
         default:
           $ref: "#/components/responses/Problem"
+  /model/usage:
+    get:
+      operationId: getModelUsage
+      summary: Read what model requests were charged
+      description: |
+        The usage journal's totals (docs/spec/gateway.md, "Reading the
+        journal"), for one identity's requests, `scope=identity`, the
+        session's peer's unless `identity` names another, or for every
+        request of the gateway, `scope=fleet`, which names none. `from` and
+        `to` are UTC days, `YYYY-MM-DD`, both counted, `from` no later than
+        `to` and at most 400 days before it; the window is read from
+        `retained_from` at the earliest, the first day of the earliest month
+        the journal keeps. The answer holds each day of the window with a
+        request, each month the window touches with a request, whole, and
+        each budget of the scope as it stands now: `device_day` and
+        `device_month` of the identity, or `fleet_month`. Amounts are in
+        millionths of a USD. The peer must hold `model.usage.read`: a grant
+        scoped `own` reads its own identity's requests alone, and only an
+        unscoped one reads another identity's or the fleet's. 403 with the
+        evaluator's reason, `permission_not_granted` for no binding to it
+        and `out_of_scope` for an identity or a fleet the grant does not
+        cover; 400 `invalid_query` for a query that breaks a rule, its
+        `detail` the rule; 503 `roster_stale` past the roster's bound for
+        other work, and `store_unavailable` when the journal cannot be read.
+        It takes no body.
+      x-cerebryte-authz:
+        permission: model.usage.read
+        scopes: [own]
+        condition: none
+        verifiers: [gateway]
+        transport: any
+        audit: log
+        enforced: full
+        session: required
+      parameters:
+        - name: scope
+          in: query
+          required: true
+          description: '`identity` or `fleet`.'
+          schema:
+            type: string
+            maxLength: 8
+        - name: identity
+          in: query
+          required: false
+          description: |
+            With `scope=identity`, the roster id whose requests are read; the
+            peer's own when absent.
+          schema:
+            type: string
+            maxLength: 255
+        - name: from
+          in: query
+          required: true
+          description: The first UTC day, `YYYY-MM-DD`.
+          schema:
+            type: string
+            maxLength: 10
+        - name: to
+          in: query
+          required: true
+          description: The last UTC day, `YYYY-MM-DD`.
+          schema:
+            type: string
+            maxLength: 10
+      responses:
+        "200":
+          description: The journal's totals.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelUsage"
+        default:
+          $ref: "#/components/responses/Problem"
 components:
   parameters:
     RequestID:
@@ -477,6 +551,108 @@ components:
             longer holds. Absent when the gateway does not know it, as for a
             request a restart ended: the reply is then to be taken as cut.
             Never 0 for unknown.
+    ModelUsage:
+      type: object
+      required: [retained_from, days, months, budgets]
+      properties:
+        retained_from:
+          type: string
+          description: |
+            The first day of the earliest month the journal keeps,
+            `YYYY-MM-DD`: no day before it is read, whatever `from` asks.
+        days:
+          type: array
+          description: Each day of the window with a request, in order.
+          maxItems: 400
+          items:
+            $ref: "#/components/schemas/UsageDay"
+        months:
+          type: array
+          description: |
+            Each month the window touches with a request, in order, its totals
+            of the whole month.
+          maxItems: 15
+          items:
+            $ref: "#/components/schemas/UsageMonth"
+        budgets:
+          type: array
+          description: |
+            Each budget of the scope: `device_day` and `device_month` for an
+            identity, `fleet_month` for the fleet.
+          maxItems: 3
+          items:
+            $ref: "#/components/schemas/UsageBudget"
+    UsageDay:
+      type: object
+      required: [day, requests, charged, running]
+      properties:
+        day:
+          type: string
+          description: The UTC day, `YYYY-MM-DD`.
+        requests:
+          type: integer
+          format: int64
+          minimum: 1
+          description: The requests that count in it, running or settled.
+        charged:
+          type: integer
+          format: int64
+          minimum: 0
+          description: What the settled ones were charged, in millionths of a USD.
+        running:
+          type: integer
+          format: int64
+          minimum: 0
+          description: |
+            What those still running reserve, in millionths of a USD: a budget
+            counts them at it until they are settled.
+    UsageMonth:
+      type: object
+      required: [month, requests, charged, running]
+      properties:
+        month:
+          type: string
+          description: The UTC month, `YYYY-MM`.
+        requests:
+          type: integer
+          format: int64
+          minimum: 1
+        charged:
+          type: integer
+          format: int64
+          minimum: 0
+        running:
+          type: integer
+          format: int64
+          minimum: 0
+    UsageBudget:
+      type: object
+      required: [budget, charged, resets_at]
+      properties:
+        budget:
+          type: string
+          description: |
+            `device_day`, `device_month` or `fleet_month`. An open set: a
+            client takes a value it does not know as a budget all the same.
+        limit:
+          type: integer
+          format: int64
+          minimum: 1000000
+          description: |
+            The budget's limit, in millionths of a USD; absent when it is
+            unlimited.
+        charged:
+          type: integer
+          format: int64
+          minimum: 0
+          description: |
+            What the budget counts now, in millionths of a USD: every settled
+            request at its charge and every running one at its reservation,
+            as a start is checked against it.
+        resets_at:
+          type: integer
+          format: int64
+          description: When the budget starts again, in Unix seconds.
     Problem:
       type: object
       required: [reason]

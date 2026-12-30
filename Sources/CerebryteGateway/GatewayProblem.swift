@@ -38,6 +38,8 @@ enum GatewayProblem: Error, Equatable {
   case invalidQuery(detail: String)
   /// A request for no operation of the gateway's API, or for a model request that is not the peer's.
   case notFound
+  /// The gateway's database could not be read.
+  case storeUnavailable
   /// A response too large for a frame.
   case responseTooLarge
   /// A handler answered nothing the API defines: a build defect.
@@ -67,6 +69,7 @@ enum GatewayProblem: Error, Equatable {
     case .invalidQuery: "invalid_query"
     case .bodyTooLarge: "body_too_large"
     case .notFound: "not_found"
+    case .storeUnavailable: "store_unavailable"
     case .responseTooLarge: "response_too_large"
     case .internalError: "internal_error"
     }
@@ -84,7 +87,7 @@ enum GatewayProblem: Error, Equatable {
     case .bodyTooLarge: 413
     case .session(.rateLimited), .startsRateLimited, .quotaExceeded: 429
     case .session(.rosterUnavailable), .session(.capacity), .session(.verificationBusy), .sessionUnavailable,
-      .clockRefused, .rosterStale:
+      .clockRefused, .rosterStale, .storeUnavailable:
       503
     case .responseTooLarge, .internalError: 500
     }

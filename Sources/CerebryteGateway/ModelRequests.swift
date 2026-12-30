@@ -654,7 +654,7 @@ final class ModelRequests: Sendable {
   /// Lets go of up to ``ModelUsageRows/pruneBatch`` journal rows of months before the last
   /// `model_usage_retention_months`, the current month, by guarded time, counted among them; never a reserved one.
   private func pruneJournal() {
-    let before = UsagePeriod(at: now).month(before: Int(settings.modelUsageRetentionMonths) - 1)
+    let before = UsagePeriod(at: now).earliestMonth(keeping: settings.modelUsageRetentionMonths)
     do {
       let pruned = try ModelUsageRows.prune(before: before, in: database)
       if pruned > 0 {
@@ -795,7 +795,7 @@ final class ModelRequests: Sendable {
 
   /// Counts `decision` as the gateway's, and answers its refusal; nil when it allows.
   private func settled(_ decision: AuthorizationDecision) -> GatewayProblem? {
-    metrics.countDecision(decision)
+    metrics.countDecision(decision, on: .modelInvoke)
     guard case .denied(let denial) = decision else { return nil }
     return .denied(denial)
   }

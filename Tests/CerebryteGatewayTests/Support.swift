@@ -368,3 +368,11 @@ enum Alone {
     #expect(shown.contains("Test run with 1 test"), "\(shown)")
   }
 }
+
+extension Result {
+  /// Whether it is a success.
+  var isSuccess: Bool {
+    guard case .success = self else { return false }
+    return true
+  }
+}

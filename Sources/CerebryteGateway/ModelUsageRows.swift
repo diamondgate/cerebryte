@@ -25,6 +25,35 @@ enum ModelUsageRows {
     FROM model_usage WHERE month = ?1
     """
 
+  // The totals of `getModelUsage` (``ModelUsage``), each period with a request: its requests, what those settled were
+  // charged, which a running one is not, and what those running reserve. Each reads an index alone, which holds every
+  // column it reads, and each takes the signer as ?1, which the fleet's do not read.
+
+  /// The days of `signer` (?1) from ?2 to ?3, from `model_usage_by_signer_day`.
+  static let signerDays: StaticString = """
+    SELECT day, count(*), sum(charged), sum(CASE settlement WHEN 'reserved' THEN reservation ELSE 0 END)
+    FROM model_usage WHERE signer = ?1 AND day BETWEEN ?2 AND ?3 GROUP BY day ORDER BY day
+    """
+
+  /// The months of `signer` (?1) whose days run from ?2 to ?3, from `model_usage_by_signer_day`.
+  static let signerMonths: StaticString = """
+    SELECT substr(day, 1, 7), count(*), sum(charged),
+      sum(CASE settlement WHEN 'reserved' THEN reservation ELSE 0 END)
+    FROM model_usage WHERE signer = ?1 AND day BETWEEN ?2 AND ?3 GROUP BY substr(day, 1, 7) ORDER BY 1
+    """
+
+  /// Every device's days from ?2 to ?3, from `model_usage_by_day`.
+  static let fleetDays: StaticString = """
+    SELECT day, count(*), sum(charged), sum(CASE settlement WHEN 'reserved' THEN reservation ELSE 0 END)
+    FROM model_usage WHERE day BETWEEN ?2 AND ?3 GROUP BY day ORDER BY day
+    """
+
+  /// Every device's months from ?2 to ?3, from `model_usage_by_month`.
+  static let fleetMonths: StaticString = """
+    SELECT month, count(*), sum(charged), sum(CASE settlement WHEN 'reserved' THEN reservation ELSE 0 END)
+    FROM model_usage WHERE month BETWEEN ?2 AND ?3 GROUP BY month ORDER BY month
+    """
+
   /// The budget a start of `reservation` by `signer` in `period` does not fit under `limits`, on `connection`, in the
   /// transaction that would commit it, so starts committed together are each counted; nil when it fits every
   /// budget. Every request of the period counts, running ones at their reservation. Of several it does not fit, the

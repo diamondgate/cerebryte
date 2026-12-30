@@ -43,7 +43,7 @@ private let answers: [(GatewayProblem, APIProblem)] =
   + [
     (.sessionUnavailable, .sessionUnavailable), (.rosterStale, .queue(.object(.rosterStale))),
     (.notFound, .queue(.notFound)), (.overCapacity, .queue(.overCapacity)), (.bodyTooLarge, .bodyTooLarge),
-    (.responseTooLarge, .responseTooLarge),
+    (.responseTooLarge, .responseTooLarge), (.storeUnavailable, .queue(.storeUnavailable)),
     (.internalError, .unrepresentable),
     (.invalidBody(detail: "unknown_member metadata"), .queue(.invalidBody("unknown_member metadata"))),
     (.invalidQuery(detail: "offset past the reply"), .queue(.invalidQuery("offset past the reply"))),

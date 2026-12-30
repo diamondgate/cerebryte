@@ -13,7 +13,7 @@ import Testing
   let handlers = GatewayHandlers()
   try GatewayAPI(
     routes: try GatewayScene.routes, roster: gateway.roster, clock: scene.clock, metrics: gateway.metrics,
-    requests: gateway.requests
+    requests: gateway.requests, usage: ModelUsage(database: gateway.database, settings: GatewaySettings())
   ).registerHandlers(on: handlers)
   for (route, operation) in GatewayHandlers.routes {
     let path = route.path.replacing("{request_id}", with: "r1")
@@ -35,7 +35,7 @@ import Testing
   let handlers = GatewayHandlers()
   try GatewayAPI(
     routes: try GatewayScene.routes, roster: gateway.roster, clock: scene.clock, metrics: gateway.metrics,
-    requests: gateway.requests
+    requests: gateway.requests, usage: ModelUsage(database: gateway.database, settings: GatewaySettings())
   ).registerHandlers(on: handlers)
   let match = try #require(handlers.match(.get, "/model/requests/a%2Fb/stream?offset=0"))
   #expect(match.operation == "readModelStream")

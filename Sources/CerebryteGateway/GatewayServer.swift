@@ -176,7 +176,8 @@ struct Gateway: Sendable {
     let handlers = GatewayHandlers()
     do {
       try GatewayAPI(
-        routes: routes, roster: loaded.roster, clock: clockGuard.clock, metrics: metrics, requests: requests
+        routes: routes, roster: loaded.roster, clock: clockGuard.clock, metrics: metrics, requests: requests,
+        usage: ModelUsage(database: database, settings: settings)
       ).registerHandlers(on: handlers)
     } catch {
       upstream.close()
