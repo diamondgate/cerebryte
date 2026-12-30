@@ -1542,23 +1542,44 @@ func endingStopsRepeatingAtItsLimit(step: Duration, expected: Int) throws {
   #expect(String(decoding: client.standardOutputContent, as: UTF8.self).contains("\nexit handlers ran\n"))
 }
 
-/// The client's own groups warn on standard error of what their ending left running. The client is an exit test's
-/// process, whose groups are made as the client's are, but with kills sent nowhere that each find two members.
+/// The client's own groups warn on standard error of what their ending left running, once it has gone on for its
+/// whole limit, as a group that never empties keeps it going. The client is an exit test's process, whose groups are
+/// made as the client's are, but with kills sent nowhere that each find two members.
 @Test(.timeLimit(.minutes(1))) func clientsGroupsWarnOfWhatTheirEndingLeftRunning() async throws {
   let client = try #require(
-    await #expect(processExitsWith: .success, observing: [\.standardErrorContent]) {
+    await #expect(processExitsWith: .success, observing: [\.standardOutputContent, \.standardErrorContent]) {
       let groups = ChildGroups.ofTheClient(
         signals: ProcessSignals(process: { _, _ in }, group: { _, _ in false }, members: { _ in 2 }))
       guard let slot = groups.reserve() else { exit(EXIT_FAILURE) }
       groups.hold(leaders[0], in: slot)
 
-      groups.killAll()
+      tellingHowLongItTook { groups.killAll() }
       exit(EXIT_SUCCESS)
     })
 
   #expect(
     String(decoding: client.standardErrorContent, as: UTF8.self).contains(
       "warning tui_quit_left_running members=2\n"))
+  try expectEndingTookTheWholeLimit(client)
+}
+
+/// Runs `ending` and tells on standard output how long it took, by the clock the ending keeps its limit by, from a
+/// time read before it can begin.
+private func tellingHowLongItTook(_ ending: () -> Void) {
+  let start = ContinuousClock.now
+  ending()
+  let took = Int64(((ContinuousClock.now - start) / .microseconds(1)).rounded(.down))
+  try? FileHandle.standardOutput.write(contentsOf: Data("\nending took \(took) microseconds\n".utf8))
+}
+
+/// Expects the client's ending, as it told by ``tellingHowLongItTook(_:)``, to have gone on for the whole 3 s
+/// docs/tui.md promises a group that does not empty, not the client's own limit, which a change could cut short. The
+/// tolerance is only for the ending reading its clock just before it is marked as begun.
+private func expectEndingTookTheWholeLimit(_ client: ExitTest.Result) throws {
+  let told = String(decoding: client.standardOutputContent, as: UTF8.self)
+    .firstMatch(of: /\nending took (\d+) microseconds\n/)
+  let took = try #require(told.flatMap { Int64($0.1) })
+  #expect(.microseconds(took) >= .seconds(3) - .milliseconds(50), "ended after \(took) µs")
 }
 
 /// A round is one that reaches a process when any of its groups' kills does, whichever group comes last: here the
@@ -3125,13 +3146,14 @@ private func endAtExitSignalingItself(lettingGoOfTheTerminal lettingGo: Bool) th
   let started = try #require(startTime(of: sleeper))
   try FileHandle.standardOutput.write(contentsOf: Data("\nsleeper \(sleeper) \(started)\n".utf8))
 
-  ChildGroups.endAtExit(groups)
+  tellingHowLongItTook { ChildGroups.endAtExit(groups) }
   close(master)
   exit(EXIT_SUCCESS)
 }
 
 /// Expects the client of ``endAtExitSignalingItself(lettingGoOfTheTerminal:)`` to have warned of the two members it
-/// counted, and its sleeper's group to be empty, killing the sleeper if it is not.
+/// counted, once its ending had gone on for its whole limit, and its sleeper's group to be empty, killing the sleeper
+/// if it is not.
 private func expectEndedAtExit(_ client: ExitTest.Result) async throws {
   let told = String(decoding: client.standardOutputContent, as: UTF8.self)
     .firstMatch(of: /\nsleeper (\d+) (\d+)\n/)
@@ -3143,6 +3165,7 @@ private func expectEndedAtExit(_ client: ExitTest.Result) async throws {
   #expect(
     String(decoding: client.standardErrorContent, as: UTF8.self).contains(
       "warning tui_quit_left_running members=2\n"))
+  try expectEndingTookTheWholeLimit(client)
   #expect(await eventually { groupMembers(sleeper).isEmpty })
 }
 
