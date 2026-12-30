@@ -31,8 +31,9 @@ public protocol ModelStartSigner: Sendable {
 ///
 /// A start is signed once, and its bytes are sent again, never signed again, while the gateway may have carried
 /// them out (docs/spec/gateway.md, "Repeats"): after its session failed, or after a refusal the gateway makes before
-/// it looks for a repeat. Once a start may have been carried out, or its id is known, whatever ends the request is
-/// final, so the provider never sends it again as a new start. A `rate_limited` sends the same bytes again once,
+/// it looks for a repeat, or an `over_capacity`, which another copy may commit after. Once a start may have been
+/// carried out, or its id is known, whatever ends the request is final, so the provider never sends it again as a
+/// new start. A `rate_limited` sends the same bytes again once,
 /// after 2 s, and an `over_capacity` after 1 s, then 2 s, then 4 s, as does a failed session. A start is signed
 /// again only after a refusal that says no copy of it was carried out and that the routes may have changed: an
 /// `unknown_route`, a `max_cost_exceeded` or a broken bound, started again once on the routes listed again. No
@@ -164,7 +165,7 @@ public final class FleetModelTransport: ModelTransport {
           try await backOff(&start, then: FinalProviderError(.unreachable))
           continue
         }
-        start.mayHaveCommitted = false
+        if refusal.settles { start.mayHaveCommitted = false }
         switch refusal.reason {
         case "over_capacity":
           try await backOff(&start, then: FinalProviderError(.overloaded))
@@ -306,7 +307,9 @@ struct Refusal {
   /// The refusals the gateway makes only once it looked for a repeat (docs/spec/gateway.md, "Starting", steps 5 to
   /// 10), so that one of a copy says that no copy was carried out. A `rate_limited` may be the session's own request
   /// budget, refused before that, so it is not among them.
-  static let settlingReasons: Set = ["invalid_body", "over_capacity", "max_cost_exceeded", "quota_exceeded"]
+  /// An `over_capacity` is not among them either: it depends on what runs at that moment, so a copy still being
+  /// checked may commit after it.
+  static let settlingReasons: Set = ["invalid_body", "max_cost_exceeded", "quota_exceeded"]
 
   init(status: Int, _ response: Components.Responses.Problem) throws {
     problem = try response.body.json
@@ -324,8 +327,11 @@ struct Refusal {
   /// Whether it says that no copy of the start it refused was carried out.
   var settles: Bool { Self.settlingReasons.contains(reason) }
 
-  /// Whether the same start may pass if it is sent again soon: a 503, or a `rate_limited`.
-  var mayPass: Bool { status == 503 || (status == 429 && reason == "rate_limited") }
+  /// Whether the same start may pass if it is sent again soon: a 503, a `rate_limited` or an `over_capacity`.
+  var mayPass: Bool {
+    status == 503 || (status == 429 && reason == "rate_limited")
+      || (status == 409 && reason == "over_capacity")
+  }
 
   /// Whether the routes may have changed since they were listed, so that a start signed on them again may pass.
   var asksForTheRoutes: Bool {

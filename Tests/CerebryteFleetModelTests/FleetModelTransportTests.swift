@@ -651,6 +651,23 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
   #expect(clock.slept == [.seconds(1), .seconds(2)])
 }
 
+/// An over_capacity says nothing of a copy still being checked, so after a lost answer it is no proof that none
+/// committed: the same bytes go again, and running out of waits is final unreachable, not overloaded.
+@Test(.timeLimit(.minutes(1))) func overCapacityAfterALostAnswerProvesNothing() async throws {
+  let full = GatewayAnswer.problem(409, .init(reason: "over_capacity"))
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .fail, full, full, full)
+  let (signer, clock) = (FakeSigner(), RecordingClock())
+
+  await #expect(throws: FinalProviderError(.unreachable)) {
+    try await transport(gateway, signer, clock).send(providerRequest())
+  }
+  #expect(gateway.calls("startModelRequest").count == 4)
+  #expect(Set(gateway.calls("startModelRequest").map(\.body)).count == 1)
+  #expect(signer.signed.count == 1)
+  #expect(clock.slept == [.seconds(1), .seconds(2), .seconds(4)])
+}
+
 @Test(.timeLimit(.minutes(1))) func overCapacityPastTheWaitsIsOverloaded() async throws {
   let full = GatewayAnswer.problem(409, .init(reason: "over_capacity"))
   let gateway = FakeGateway()
