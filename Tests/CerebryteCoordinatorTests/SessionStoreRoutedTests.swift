@@ -95,11 +95,23 @@ private func alerts(_ log: CapturedLog, _ token: String) -> [Logger.Metadata] {
   log.lines(token).filter { $0["alert"]?.description == "true" }
 }
 
-/// A frame header of `type` and `counter` for session `id`, and a ciphertext the coordinator never opens.
-private func frame(_ type: FrameType, _ id: SessionID, counter: UInt32) -> Data {
+/// A frame of `type` and `counter` for session `id`, laid out as a session's, with a ciphertext of `buckets` buckets
+/// of `fill` the coordinator never opens.
+private func frame(
+  _ type: FrameType, _ id: SessionID, counter: UInt32, buckets: Int = 1, fill: UInt8 = 0xA5
+) -> Data {
   var bytes = Data([0, 1, type.rawValue]) + id.bytes
-  withUnsafeBytes(of: counter.bigEndian) { bytes.append(contentsOf: $0) }
-  return bytes + Data(repeating: 0xA5, count: 32)
+  func append<T: FixedWidthInteger>(_ value: T) {
+    withUnsafeBytes(of: value.bigEndian) { bytes.append(contentsOf: $0) }
+  }
+  func appendLong(_ data: Data) {
+    append(UInt32(data.count))
+    bytes += data
+  }
+  append(counter)
+  if type == .finish { appendLong(Data(repeating: 0x5A, count: SealedBox.encapsulationCount)) }
+  appendLong(Data(repeating: fill, count: buckets * SealedBox.bucketCount + SealedBox.tagCount))
+  return bytes
 }
 
 /// A routed session the gateway accepted and whose finish it acknowledged: open, at counter 1 toward the gateway.
@@ -109,8 +121,9 @@ private func openRouted(
 ) throws -> SessionID {
   let hello = try forwarded(store, scene, as: id, requestID: requestID)
   #expect(store.routedAccepted(hello.sessionID))
-  let finish = try store.admitRouted(frame(.finish, hello.sessionID, counter: 0), from: .direct)
-  try store.settleRouted(finish, opened: true)
+  let finish = try #require(
+    store.admitRouted(frame(.finish, hello.sessionID, counter: 0), from: .direct).forwarded)
+  _ = try store.settleRouted(finish, opened: true)
   return hello.sessionID
 }
 
@@ -408,6 +421,20 @@ func aRelayedRoutedHelloNeedsBothRelayMarks(serveMark: Bool) throws {
 
 // MARK: Frames
 
+extension RoutedAdmission {
+  /// The frame, when it is to be forwarded at once.
+  fileprivate var forwarded: AdmittedRoutedFrame? {
+    guard case .forward(let frame) = self else { return nil }
+    return frame
+  }
+
+  /// The frame, when it waits behind the one in flight.
+  fileprivate var queued: AdmittedRoutedFrame? {
+    guard case .queued(let frame) = self else { return nil }
+    return frame
+  }
+}
+
 /// A routed session opens when its gateway acknowledges its finish, and counts among the open sessions.
 @Test(.timeLimit(.minutes(1))) func aRoutedSessionOpensWithItsAcknowledgedFinish() throws {
   let scene = try routedScene()
@@ -420,13 +447,12 @@ func aRelayedRoutedHelloNeedsBothRelayMarks(serveMark: Bool) throws {
   }
   #expect(sessions.routedAccepted(hello.sessionID))
   #expect(!sessions.routedAccepted(hello.sessionID))
-  let finish = try sessions.admitRouted(frame(.finish, hello.sessionID, counter: 0), from: .direct)
-  #expect(
-    finish
-      == AdmittedRoutedFrame(
-        sessionID: hello.sessionID, responder: gateway, type: .finish, counter: 0, responseCounter: 0))
+  let sent = frame(.finish, hello.sessionID, counter: 0)
+  let finish = try #require(sessions.admitRouted(sent, from: .direct).forwarded)
+  #expect(finish.sessionID == hello.sessionID && finish.responder == gateway && finish.type == .finish)
+  #expect(finish.counter == 0 && finish.responseCounter == 0 && finish.frame == sent)
   #expect(sessions.metrics.value(MetricCatalog.sessionsActive) == nil)
-  try sessions.settleRouted(finish, opened: true)
+  #expect(try sessions.settleRouted(finish, opened: true) == RoutedSettlement(next: nil, refused: []))
   #expect(sessions.metrics.series(MetricCatalog.handshakesTotal) == [["result": "opened"]: 1])
   #expect(sessions.metrics.value(MetricCatalog.sessionsActive) == 1)
   #expect(sessions.metrics.value(MetricCatalog.routedSessionsActive) == 1)
@@ -436,7 +462,8 @@ func aRelayedRoutedHelloNeedsBothRelayMarks(serveMark: Bool) throws {
       == [["result": "opened"]: 1, ["result": "refused_in_flight"]: 1])
 }
 
-/// A frame of no routed session held for its origin is unknown, and one whose header does not parse is malformed.
+/// A frame of no routed session held for its origin is unknown, and one no session could open, by its layout, is
+/// malformed.
 @Test(.timeLimit(.minutes(1))) func aFrameOfNoRoutedSessionHeldIsRefused() throws {
   let scene = try routedScene()
   let sessions = store(scene, log: CapturedLog())
@@ -448,63 +475,116 @@ func aRelayedRoutedHelloNeedsBothRelayMarks(serveMark: Bool) throws {
     try sessions.admitRouted(frame(.request, SessionID(prefixOf: Data(count: 32)), counter: 1), from: .direct)
   }
   #expect(throws: RoutedFrameRefusal.malformed) { try sessions.admitRouted(Data([0, 1]), from: .direct) }
+  #expect(throws: RoutedFrameRefusal.malformed) {
+    try sessions.admitRouted(frame(.request, id, counter: 1).dropLast(), from: .direct)
+  }
   #expect(
     sessions.metrics.series(MetricCatalog.envelopeRejectsTotal)
-      == [["reason": "session_unknown"]: 2, ["reason": "malformed_frame"]: 1])
+      == [["reason": "session_unknown"]: 2, ["reason": "malformed_frame"]: 2])
   #expect(sessions.metrics.series(MetricCatalog.routedFramesTotal) == [["result": "opened"]: 1])
 }
 
 /// A frame must carry the counter its direction has reached, which moves only once the gateway's answer shows a
-/// frame opened: one already passed, one ahead, and one after a frame that did not open are each taken as such.
+/// frame opened: one already passed and one ahead are refused, and the frame after one that did not open is taken.
 @Test(.timeLimit(.minutes(1))) func aRoutedFrameMustCarryTheCounterItsDirectionReached() throws {
   let scene = try routedScene()
-  let elapsed = Elapsed()
-  let sessions = store(scene, log: CapturedLog(), elapsed: elapsed)
+  let sessions = store(scene, log: CapturedLog())
   let id = try openRouted(sessions, scene)
   for counter: UInt32 in [0, 2] {
     #expect(throws: RoutedFrameRefusal.counter) {
       try sessions.admitRouted(frame(.request, id, counter: counter), from: .direct)
     }
   }
-  let junk = try sessions.admitRouted(frame(.request, id, counter: 1), from: .direct)
+  let junk = try #require(sessions.admitRouted(frame(.request, id, counter: 1), from: .direct).forwarded)
   #expect(junk.responseCounter == 0)
-  try sessions.settleRouted(junk, opened: false)
-  let request = try sessions.admitRouted(frame(.request, id, counter: 1), from: .direct)
-  try sessions.settleRouted(request, opened: true)
+  #expect(try sessions.settleRouted(junk, opened: false) == RoutedSettlement(next: nil, refused: []))
+  let request = try #require(sessions.admitRouted(frame(.request, id, counter: 1), from: .direct).forwarded)
+  _ = try sessions.settleRouted(request, opened: true)
   #expect(throws: RoutedFrameRefusal.counter) {
     try sessions.admitRouted(frame(.request, id, counter: 1), from: .direct)
   }
-  let next = try sessions.admitRouted(frame(.request, id, counter: 2), from: .direct)
+  let next = try #require(sessions.admitRouted(frame(.request, id, counter: 2), from: .direct).forwarded)
   #expect(next.responseCounter == 1)
   #expect(
     sessions.metrics.series(MetricCatalog.routedFramesTotal)
       == [["result": "opened"]: 2, ["result": "refused_counter"]: 3])
 }
 
-/// One exchange is in flight at a time; a close is forwarded all the same, at the counter after the frame in flight,
-/// and ends the session once acknowledged, which the gateway, having ended it, is not told.
-@Test(.timeLimit(.minutes(1))) func aCloseIsForwardedWhileAFrameIsInFlight() throws {
+/// A junk frame with the right counter, which anyone who sees the session id can send, holds no place: the genuine
+/// frame sent while it is in flight waits behind it, and is forwarded as the junk is refused.
+@Test(.timeLimit(.minutes(1))) func aJunkFrameAheadOfTheGenuineOneHoldsNoPlace() throws {
   let scene = try routedScene()
-  let log = CapturedLog()
-  let ends = RoutedEnds()
-  let sessions = store(scene, log: log, ends: ends)
+  let sessions = store(scene, log: CapturedLog())
   let id = try openRouted(sessions, scene)
-  let request = try sessions.admitRouted(frame(.request, id, counter: 1), from: .direct)
-  #expect(throws: RoutedFrameRefusal.inFlight) {
-    try sessions.admitRouted(frame(.request, id, counter: 1), from: .direct)
-  }
-  #expect(throws: RoutedFrameRefusal.counter) {
-    try sessions.admitRouted(frame(.close, id, counter: 3), from: .direct)
-  }
-  let close = try sessions.admitRouted(frame(.close, id, counter: 2), from: .direct)
-  try sessions.settleRouted(close, opened: true)
-  #expect(log.closeReasons == ["peer_closed"])
-  #expect(ends.all.isEmpty)
-  #expect(throws: RoutedFrameRefusal.unknown) { try sessions.settleRouted(request, opened: true) }
-  #expect(sessions.metrics.value(MetricCatalog.routedSessionsActive) == 0)
+  let junk = try #require(
+    sessions.admitRouted(frame(.request, id, counter: 1, fill: 0x00), from: .direct).forwarded)
+  let sent = frame(.request, id, counter: 1)
+  let genuine = try #require(sessions.admitRouted(sent, from: .direct).queued)
+  #expect(genuine.frame == sent && genuine.ticket != junk.ticket)
+  #expect(try sessions.settleRouted(junk, opened: false) == RoutedSettlement(next: genuine, refused: []))
+  #expect(try sessions.settleRouted(genuine, opened: true) == RoutedSettlement(next: nil, refused: []))
+  _ = try #require(sessions.admitRouted(frame(.request, id, counter: 2), from: .direct).forwarded)
+  #expect(sessions.metrics.series(MetricCatalog.routedFramesTotal) == [["result": "opened"]: 2])
 }
 
-/// At most `routed_frames_per_second` frames of a session are forwarded in a second, closes counted among them.
+/// A frame waiting behind one that then opened carries a counter its direction has passed, and is refused so, to be
+/// answered as a frame refused at once would be.
+@Test(.timeLimit(.minutes(1))) func aFrameQueuedBehindOneThatOpenedIsRefusedItsCounter() throws {
+  let scene = try routedScene()
+  let sessions = store(scene, log: CapturedLog())
+  let id = try openRouted(sessions, scene)
+  let genuine = try #require(sessions.admitRouted(frame(.request, id, counter: 1), from: .direct).forwarded)
+  let junk = try #require(
+    sessions.admitRouted(frame(.request, id, counter: 1, fill: 0x00), from: .direct).queued)
+  #expect(
+    try sessions.settleRouted(genuine, opened: true)
+      == RoutedSettlement(next: nil, refused: [RefusedRoutedFrame(frame: junk, refusal: .counter)]))
+  _ = try #require(sessions.admitRouted(frame(.request, id, counter: 2), from: .direct).forwarded)
+  #expect(
+    sessions.metrics.series(MetricCatalog.routedFramesTotal)
+      == [["result": "opened"]: 2, ["result": "refused_counter"]: 1])
+}
+
+/// The frames waiting behind the one in flight hold at most `routed_session_bytes_in_flight` between them; past it a
+/// frame is refused as in flight. A `close` is never held to it, so a device can always end its session.
+@Test(.timeLimit(.minutes(1))) func theFramesWaitingAreBoundedByRoutedSessionBytesInFlight() throws {
+  let scene = try routedScene()
+  let sessions = store(scene, log: CapturedLog())
+  let id = try openRouted(sessions, scene)
+  // Two of these fit in the default bound, one frame's largest message, and a third does not.
+  let half = frame(.request, id, counter: 1, buckets: 2_048)
+  #expect(2 * half.count <= LinkMessage.maximumCount && 3 * half.count > LinkMessage.maximumCount)
+  let junk = try #require(sessions.admitRouted(half, from: .direct).forwarded)
+  let first = try #require(sessions.admitRouted(half, from: .direct).queued)
+  _ = try #require(sessions.admitRouted(half, from: .direct).queued)
+  #expect(throws: RoutedFrameRefusal.inFlight) { try sessions.admitRouted(half, from: .direct) }
+  _ = try #require(sessions.admitRouted(frame(.close, id, counter: 2), from: .direct).forwarded)
+  // Forwarding a waiting frame makes room for another.
+  #expect(try sessions.settleRouted(junk, opened: false) == RoutedSettlement(next: first, refused: []))
+  _ = try #require(sessions.admitRouted(half, from: .direct).queued)
+  #expect(sessions.metrics.series(MetricCatalog.routedFramesTotal)[["result": "refused_in_flight"]] == 1)
+}
+
+/// A frame that does not open gives back its place in `routed_frames_per_second`, so junk sent as fast as the rate
+/// allows starves no genuine frame of it.
+@Test(.timeLimit(.minutes(1))) func junkAtTheRateStarvesNoGenuineFrame() throws {
+  let scene = try routedScene()
+  let elapsed = Elapsed()
+  let sessions = store(scene, log: CapturedLog(), elapsed: elapsed)
+  let id = try openRouted(sessions, scene)
+  elapsed.advance(by: .seconds(1))
+  for _ in 0..<LinkSettings().routedFramesPerSecond {
+    let junk = try #require(
+      sessions.admitRouted(frame(.request, id, counter: 1, fill: 0x00), from: .direct).forwarded)
+    _ = try sessions.settleRouted(junk, opened: false)
+  }
+  let genuine = try #require(sessions.admitRouted(frame(.request, id, counter: 1), from: .direct).forwarded)
+  _ = try sessions.settleRouted(genuine, opened: true)
+  #expect(sessions.metrics.series(MetricCatalog.routedFramesTotal) == [["result": "opened"]: 2])
+}
+
+/// At most `routed_frames_per_second` frames of a session are forwarded in a second that open or have yet to settle,
+/// closes counted among them.
 @Test(.timeLimit(.minutes(1))) func aRoutedSessionIsForwardedNoFasterThanItsRate() throws {
   let scene = try routedScene()
   let elapsed = Elapsed()
@@ -513,24 +593,57 @@ func aRelayedRoutedHelloNeedsBothRelayMarks(serveMark: Bool) throws {
   let sessions = store(scene, link: link, log: CapturedLog(), elapsed: elapsed)
   let id = try openRouted(sessions, scene)
   elapsed.advance(by: .seconds(1))
-  for _ in 0..<3 {
-    try sessions.settleRouted(
-      try sessions.admitRouted(frame(.request, id, counter: 1), from: .direct), opened: false)
+  for counter: UInt32 in 1...3 {
+    let request = try #require(
+      sessions.admitRouted(frame(.request, id, counter: counter), from: .direct).forwarded)
+    _ = try sessions.settleRouted(request, opened: true)
   }
-  _ = try sessions.admitRouted(frame(.close, id, counter: 1), from: .direct)
+  let close = try #require(sessions.admitRouted(frame(.close, id, counter: 4), from: .direct).forwarded)
   #expect(throws: RoutedFrameRefusal.rate) {
-    try sessions.admitRouted(frame(.request, id, counter: 1), from: .direct)
+    try sessions.admitRouted(frame(.request, id, counter: 4), from: .direct)
   }
   #expect(throws: RoutedFrameRefusal.rate) {
-    try sessions.admitRouted(frame(.close, id, counter: 1), from: .direct)
+    try sessions.admitRouted(frame(.close, id, counter: 4), from: .direct)
+  }
+  // The close did not open, and gives its place back.
+  _ = try sessions.settleRouted(close, opened: false)
+  let request = try #require(sessions.admitRouted(frame(.request, id, counter: 4), from: .direct).forwarded)
+  _ = try sessions.settleRouted(request, opened: true)
+  #expect(throws: RoutedFrameRefusal.rate) {
+    try sessions.admitRouted(frame(.request, id, counter: 5), from: .direct)
   }
   elapsed.advance(by: .milliseconds(999))
   #expect(throws: RoutedFrameRefusal.rate) {
-    try sessions.admitRouted(frame(.request, id, counter: 1), from: .direct)
+    try sessions.admitRouted(frame(.request, id, counter: 5), from: .direct)
   }
   elapsed.advance(by: .milliseconds(1))
-  _ = try sessions.admitRouted(frame(.request, id, counter: 1), from: .direct)
-  #expect(sessions.metrics.series(MetricCatalog.routedFramesTotal)[["result": "refused_rate"]] == 3)
+  _ = try #require(sessions.admitRouted(frame(.request, id, counter: 5), from: .direct).forwarded)
+  #expect(sessions.metrics.series(MetricCatalog.routedFramesTotal)[["result": "refused_rate"]] == 4)
+}
+
+/// A close is forwarded while a frame is in flight, at the counter after it, and ends the session once acknowledged,
+/// which the gateway, having ended it, is not told; the frames waiting are then of no session, and a settle of the
+/// frame in flight finds none and counts nothing.
+@Test(.timeLimit(.minutes(1))) func aCloseIsForwardedWhileAFrameIsInFlight() throws {
+  let scene = try routedScene()
+  let log = CapturedLog()
+  let ends = RoutedEnds()
+  let sessions = store(scene, log: log, ends: ends)
+  let id = try openRouted(sessions, scene)
+  let request = try #require(sessions.admitRouted(frame(.request, id, counter: 1), from: .direct).forwarded)
+  let waiting = try #require(sessions.admitRouted(frame(.request, id, counter: 1), from: .direct).queued)
+  #expect(throws: RoutedFrameRefusal.counter) {
+    try sessions.admitRouted(frame(.close, id, counter: 3), from: .direct)
+  }
+  let close = try #require(sessions.admitRouted(frame(.close, id, counter: 2), from: .direct).forwarded)
+  #expect(
+    try sessions.settleRouted(close, opened: true)
+      == RoutedSettlement(next: nil, refused: [RefusedRoutedFrame(frame: waiting, refusal: .unknown)]))
+  #expect(log.closeReasons == ["peer_closed"])
+  #expect(ends.all.isEmpty)
+  #expect(throws: RoutedFrameRefusal.unknown) { try sessions.settleRouted(request, opened: true) }
+  #expect(sessions.metrics.series(MetricCatalog.envelopeRejectsTotal).isEmpty)
+  #expect(sessions.metrics.value(MetricCatalog.routedSessionsActive) == 0)
 }
 
 /// More refused frames of one routed session than the threshold within the window raise `routed_frames_refused`

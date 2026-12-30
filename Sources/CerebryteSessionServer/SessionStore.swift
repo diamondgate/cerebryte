@@ -247,6 +247,8 @@ package final class SessionStore: Sendable {
     var routed: [SessionID: Routed] = [:]
     /// The pending sessions held so far, which numbers the next one's admission.
     var admissions: UInt64 = 0
+    /// The frames of routed sessions taken so far, which numbers the next one's ticket.
+    var routedTickets: UInt64 = 0
 
     /// Each session `peer` holds, with where it comes in the order a hello at its limit ends them in.
     func held(by peer: String) -> [(id: SessionID, rank: EvictionRank)] {
