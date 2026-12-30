@@ -744,12 +744,7 @@ struct Run: AsyncParsableCommand {
       try scrapeSettings.checkWaitCap()
       try GatewayServer.checkDescriptors(scrape: scrapeSettings, in: DescriptorBudget.current())
     }
-    // Made before anything starts, so a token that cannot be read or written stops the command.
-    let scrape = try metricsListen.map { address in
-      ScrapeListener.Configuration(
-        address: address, token: try ScrapeToken.loadOrCreate(inStateDirectory: state.stateDir),
-        settings: scrapeSettings)
-    }
+    let scrape = metricsListen.map { GatewayServer.Scrape(address: $0, settings: scrapeSettings) }
     do throws(GatewayStartupError) {
       try await GatewayServer.run(
         stateDirectory: state.stateDir, coordinator: coordinator, routes: routes, settings: settings,

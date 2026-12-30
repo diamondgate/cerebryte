@@ -38,11 +38,23 @@ public enum GatewayServer {
       [settings.connectionLimit], reserved: descriptorsReserved, reserveSetting: nil, in: usage)
   }
 
+  /// A scrape listener the gateway runs: where it listens and its settings. Its token is the one in the state
+  /// directory, made the first time.
+  public struct Scrape: Sendable {
+    public let address: ScrapeAddress
+    public let settings: ScrapeSettings
+
+    public init(address: ScrapeAddress, settings: ScrapeSettings) {
+      self.address = address
+      self.settings = settings
+    }
+  }
+
   /// Runs the gateway in `stateDirectory` against the coordinator at `coordinator` until the task is canceled, with
   /// the credential sealed in the state directory, and with `scrape`, its scrape listener.
   public static func run(
     stateDirectory: String, coordinator: CoordinatorAddress, routes: ModelRoutes, settings: GatewaySettings,
-    clocks: NodeClocks, scrape: ScrapeListener.Configuration?, logger: Logger
+    clocks: NodeClocks, scrape: Scrape?, logger: Logger
   ) async throws(GatewayStartupError) {
     try await run(
       stateDirectory: stateDirectory, carrier: APICarrier(address: coordinator, logger: logger),
@@ -57,10 +69,12 @@ public enum GatewayServer {
   ///   - credentials: where the credential the gateway sends to the provider comes from, read once the gateway is
   ///     enrolled and its state loaded; a start without one is refused.
   ///   - hardening: done first, before anything is read: ``GatewayStartup/harden(environment:)`` but in tests.
-  ///   - scrape: the scrape listener, run beside the gateway over its metrics. It binds once the database is open,
-  ///     before the gateway enrolls or sends anything, and a listener that fails, such as one that cannot bind its
-  ///     address, stops the gateway as `metrics_listener_failed`. Its settings not at their defaults are logged as
-  ///     `gateway_setting_changed`. `onScrapeListening` is called with its port once it listens.
+  ///   - scrape: the scrape listener, run beside the gateway over its metrics. Its token is loaded, or made, once
+  ///     the database is open, after the hardening, the settings and the trust are checked, so a start they refuse
+  ///     makes none. It binds then, before the gateway enrolls or sends anything, and a token that cannot be read
+  ///     or made, or a listener that fails, such as one that cannot bind its address, stops the gateway as
+  ///     `metrics_listener_failed`. Its settings not at their defaults are logged as `gateway_setting_changed`.
+  ///     `onScrapeListening` is called with its port once it listens.
   ///   - serving: handed the gateway once it serves, as what carries sessions to it.
   static func run(
     stateDirectory: String, carrier: any SessionCarrier & EnrollmentTransport, serverURL: URL,
@@ -70,7 +84,7 @@ public enum GatewayServer {
     hardening: () throws(GatewayStartupError) -> Void = { () throws(GatewayStartupError) in
       try GatewayStartup.harden()
     },
-    scrape: ScrapeListener.Configuration? = nil,
+    scrape: Scrape? = nil,
     onScrapeListening: @escaping @Sendable (Int?) async -> Void = { _ in },
     serving: (@Sendable (Gateway) -> Void)? = nil
   ) async throws(GatewayStartupError) {
@@ -86,7 +100,10 @@ public enum GatewayServer {
     let (listening, signal) = AsyncStream<Void>.makeStream()
     let listener: (@Sendable () async throws -> Void)?
     do {
-      listener = try scrape.map { configuration in
+      listener = try scrape.map { scrape in
+        let configuration = ScrapeListener.Configuration(
+          address: scrape.address, token: try ScrapeToken.loadOrCreate(inStateDirectory: stateDirectory),
+          settings: scrape.settings)
         let application = try ScrapeListener.makeApplication(
           configuration: configuration, metrics: metrics, clock: clockGuard.rawClock, logger: logger
         ) { port in
