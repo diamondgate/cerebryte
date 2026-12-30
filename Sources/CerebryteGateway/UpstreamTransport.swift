@@ -41,22 +41,26 @@ enum UpstreamTransportError: Error, Equatable {
 
 /// The gateway's transport to the provider: one URLSession, HTTPS only, under the system's default trust, keeping
 /// nothing between requests. Its configuration is ephemeral, with no cookies, no cache and no credential storage,
-/// and its delegates follow no redirect and answer no authentication challenge but the server's trust, which they
-/// leave to the system. A redirect's own answer is the reply.
+/// and bounds each request in time; its delegates follow no redirect and answer no authentication challenge but the
+/// server's trust, which they leave to the system. A redirect's own answer is the reply.
 final class URLSessionUpstreamTransport: UpstreamTransport {
   private let session: URLSession
 
-  /// - Parameter configuration: ``configuration``, but in tests, which add a protocol of their own to it.
-  init(configuration: URLSessionConfiguration = configuration) {
+  /// - Parameter configuration: ``configuration(_:)``, but in tests, which add a protocol of their own to it.
+  init(configuration: URLSessionConfiguration = configuration()) {
     session = URLSession(configuration: configuration, delegate: RefusingDelegate(), delegateQueue: nil)
   }
 
   deinit { session.invalidateAndCancel() }
 
   /// Ephemeral, with no cookie, cache or credential storage, no proxy, whatever the system's settings, nothing
-  /// sent but what each request carries, and TLS 1.2 at least.
-  static var configuration: URLSessionConfiguration {
+  /// sent but what each request carries, and TLS 1.2 at least. A request takes at most `settings`'
+  /// `model_request_max_seconds` whole, and waits at most its `model_request_idle_seconds` for each next byte: past
+  /// either, it fails as timed out, before its head or partway through its reply.
+  static func configuration(_ settings: GatewaySettings = GatewaySettings()) -> URLSessionConfiguration {
     let configuration = URLSessionConfiguration.ephemeral
+    configuration.timeoutIntervalForResource = TimeInterval(settings.modelRequestMaxSeconds)
+    configuration.timeoutIntervalForRequest = TimeInterval(settings.modelRequestIdleSeconds)
     configuration.httpCookieStorage = nil
     configuration.httpCookieAcceptPolicy = .never
     configuration.httpShouldSetCookies = false

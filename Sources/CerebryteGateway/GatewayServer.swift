@@ -69,7 +69,8 @@ public enum GatewayServer {
       metrics: metrics, alerts: alerts, logger: logger)
     let upstream: UpstreamClient
     do {
-      upstream = try UpstreamClient(credentials: credentials, alerts: alerts, logger: logger)
+      upstream = try UpstreamClient(
+        credentials: credentials, settings: settings, alerts: alerts, logger: logger)
     } catch {
       throw .credential(error)
     }

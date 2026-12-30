@@ -445,6 +445,20 @@ struct Run: AsyncParsableCommand {
       """)
   var modelReplyMaxBytes = GatewaySettings().modelReplyMaxBytes
 
+  @Option(
+    help: """
+      Seconds a request to the model provider may take at most, from when it is sent to its reply's last byte; \
+      past them the request ends. From 60 to 3600.
+      """)
+  var modelRequestMaxSeconds = GatewaySettings().modelRequestMaxSeconds
+
+  @Option(
+    help: """
+      Seconds a request to the model provider may wait at most for its reply's head, and then between the \
+      reply's bytes; past them the request ends. From 30 to 600.
+      """)
+  var modelRequestIdleSeconds = GatewaySettings().modelRequestIdleSeconds
+
   /// The settings as given.
   var settings: GatewaySettings {
     var settings = GatewaySettings()
@@ -462,6 +476,8 @@ struct Run: AsyncParsableCommand {
     settings.clock = clockGuard.settings
     settings.rosterRefreshSeconds = rosterRefreshSeconds
     settings.modelReplyMaxBytes = modelReplyMaxBytes
+    settings.modelRequestMaxSeconds = modelRequestMaxSeconds
+    settings.modelRequestIdleSeconds = modelRequestIdleSeconds
     return settings
   }
 

@@ -33,7 +33,7 @@ private func challenge(_ method: String) -> URLAuthenticationChallenge {
 
 /// The session's delegate and a request's, each with a task of the transport's own session that never runs.
 private func delegates() throws -> (URLSession, URLSessionDataTask, [any URLSessionTaskDelegate]) {
-  let session = URLSession(configuration: URLSessionUpstreamTransport.configuration)
+  let session = URLSession(configuration: URLSessionUpstreamTransport.configuration())
   let url = try #require(ModelDialect.anthropicMessages.destination)
   let task = session.dataTask(with: url)
   return (session, task, [RefusingDelegate(), ReplyDelegate(task: task, maximumBytes: 1 << 20)])
@@ -97,7 +97,7 @@ func everyChallengeIsCanceledButTheServersTrust(
 /// The session keeps nothing between requests: no cookies, no cache, no credential storage, no proxy, no header of
 /// its own.
 @Test(.timeLimit(.minutes(1))) func theSessionKeepsNothing() {
-  let configuration = URLSessionUpstreamTransport.configuration
+  let configuration = URLSessionUpstreamTransport.configuration()
   #expect(configuration.httpCookieStorage == nil)
   #expect(configuration.httpCookieAcceptPolicy == .never)
   #expect(!configuration.httpShouldSetCookies)
@@ -107,6 +107,31 @@ func everyChallengeIsCanceledButTheServersTrust(
   #expect(configuration.httpAdditionalHeaders == nil)
   #expect((configuration.connectionProxyDictionary ?? ["unset": 1]).isEmpty)
   #expect(configuration.tlsMinimumSupportedProtocolVersion == .TLSv12)
+}
+
+/// Each request is bounded in time by the gateway's settings: the whole of it by `model_request_max_seconds`, 1800 by
+/// default, from 60 to 3600, and each wait for its next byte by `model_request_idle_seconds`, 300 by default, from 30
+/// to 600; URLSession's own bounds, seven days and a minute, are never left in place.
+@Test(.timeLimit(.minutes(1))) func eachRequestIsBoundedInTimeByTheSettings() throws {
+  let standard = URLSessionUpstreamTransport.configuration()
+  #expect(standard.timeoutIntervalForResource == 1_800)
+  #expect(standard.timeoutIntervalForRequest == 300)
+  var settings = GatewaySettings()
+  settings.modelRequestMaxSeconds = 3_600
+  settings.modelRequestIdleSeconds = 30
+  let changed = URLSessionUpstreamTransport.configuration(settings)
+  #expect(changed.timeoutIntervalForResource == 3_600)
+  #expect(changed.timeoutIntervalForRequest == 30)
+  for (value, allowed) in [(60, true), (3_600, true), (59, false), (3_601, false)] {
+    var settings = GatewaySettings()
+    settings.modelRequestMaxSeconds = Int64(value)
+    #expect(((try? settings.validate()) != nil) == allowed, "\(value)")
+  }
+  for (value, allowed) in [(30, true), (600, true), (29, false), (601, false)] {
+    var settings = GatewaySettings()
+    settings.modelRequestIdleSeconds = Int64(value)
+    #expect(((try? settings.validate()) != nil) == allowed, "\(value)")
+  }
 }
 
 /// Only HTTPS is sent: any other scheme is refused before anything leaves the process.
@@ -191,7 +216,7 @@ final class LongReplyProtocol: StubProtocol, @unchecked Sendable {
 }
 
 private func stubbed(_ protocolClass: AnyClass) -> URLSessionUpstreamTransport {
-  let configuration = URLSessionUpstreamTransport.configuration
+  let configuration = URLSessionUpstreamTransport.configuration()
   configuration.protocolClasses = [protocolClass]
   return URLSessionUpstreamTransport(configuration: configuration)
 }
@@ -252,14 +277,13 @@ private func stubbed(_ protocolClass: AnyClass) -> URLSessionUpstreamTransport {
     #"Basic realm="api""#, #"Digest realm="api", nonce="bm9uY2U=", qop="auth""#, "Negotiate", "NTLM",
   ])
 func aChallengingRefusalIsSentOnce(scheme: String) async throws {
-  let server = try CountingServer(answering: scheme)
+  let answer =
+    "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: \(scheme)\r\nContent-Type: application/json\r\n"
+    + "Content-Length: 16\r\nConnection: close\r\n\r\n{\"type\":\"error\"}"
+  let server = try LoopbackServer { _ in .reply(Array(answer.utf8), thenClose: true) }
   defer { server.stop() }
   let transport = URLSessionUpstreamTransport()
-  var request = URLRequest(url: try #require(URL(string: "http://127.0.0.1:\(server.port)/v1/messages")))
-  request.httpMethod = "POST"
-  request.httpBody = Data(#"{"model":"model-large"}"#.utf8)
-  request.setValue("test-credential-not-real", forHTTPHeaderField: "x-api-key")
-  let reply = try await transport.transfer(request, atMost: 1 << 20)
+  let reply = try await transport.transfer(try server.request(), atMost: 1 << 20)
   #expect(reply.status == 401)
   for try await _ in reply.body {}
   // Long enough for a request sent again to arrive.
@@ -268,20 +292,88 @@ func aChallengingRefusalIsSentOnce(scheme: String) async throws {
   #expect(server.requests == 1)
 }
 
-/// An HTTP/1.1 server on the loopback address that answers every request 401, asking for a credential by `scheme`,
-/// and closes the connection, as a server that refuses a request may, and counts the requests that reach it, on as
-/// many connections as come. Its sockets are closed only by the threads that use them, so no number is closed
-/// while another thread may still use it, and none of them raises `SIGPIPE` in the test process.
-final class CountingServer: Sendable {
+/// A provider that sends nothing ends the request once the idle bound passes, before any head: the request ends
+/// `upstream_unreachable`. One that sends its head and some of the body, then nothing, ends it partway through: the
+/// request ends `upstream_cut`, with the bytes that came. One that keeps sending ends it at the whole request's
+/// bound, `upstream_cut` too.
+@Test(.timeLimit(.minutes(1))) func aRequestPastItsTimeEndsByWhatHadCome() async throws {
+  let head = Array(
+    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 100000\r\n\r\n".utf8)
+  let ping = Array("event: ping\n\n".utf8)
+  let stalls = LoopbackServer.Answer.trickle(head: head, chunk: ping, times: 3, every: 100_000)
+  let keepsOn = LoopbackServer.Answer.trickle(head: head, chunk: ping, times: 1_000, every: 200_000)
+  let cases: [(LoopbackServer.Answer, ModelRequestEnd, Bool)] = [
+    (.silence, .upstreamUnreachable, false), (stalls, .upstreamCut, true), (keepsOn, .upstreamCut, true),
+  ]
+  for (answer, end, hasBytes) in cases {
+    let server = try LoopbackServer { _ in answer }
+    defer { server.stop() }
+    let configuration = URLSessionUpstreamTransport.configuration()
+    configuration.timeoutIntervalForRequest = 1
+    configuration.timeoutIntervalForResource = 3
+    let transport = LoopbackTransport(
+      server: server, transport: URLSessionUpstreamTransport(configuration: configuration))
+    let client = try UpstreamClient(
+      transport: transport, credentials: FakeCredentials([fakeCredential]),
+      alerts: AlertSink(
+        metrics: MetricRegistry(role: .gateway, nodeID: nil, startedAt: 0), clock: SystemWallClock(),
+        logger: CapturedLog().logger),
+      logger: CapturedLog().logger)
+    let log = ModelReplyLog(maximumBytes: 1 << 20)
+    let route = try #require(try GatewayScene.routes.routes.first)
+    let body = Data(#"{"model":"\#(route.model)","max_tokens":1,"stream":true,"messages":[]}"#.utf8)
+    let started = Date()
+    await client.send(
+      try ProviderRequest.checking(body, on: route, version: "2023-06-01", betas: []), into: log)
+    let took = Date().timeIntervalSince(started)
+    let reply = log.snapshot
+    #expect(reply.end == end, "\(answer)")
+    #expect(reply.upstream?.status == (hasBytes ? 200 : nil), "\(answer)")
+    #expect(reply.bytes.isEmpty == !hasBytes, "\(answer)")
+    #expect(took < 10, "\(answer) took \(took) s")
+    #expect(server.requests == 1, "\(answer)")
+  }
+}
+
+/// A transport that sends each request to the test's server, over plain HTTP on the loopback address, in place of
+/// the provider, through the gateway's own URLSession transport.
+private struct LoopbackTransport: UpstreamTransport {
+  let server: LoopbackServer
+  let transport: URLSessionUpstreamTransport
+
+  func send(_ request: URLRequest, atMost maximumBytes: Int) async throws -> UpstreamReply {
+    var local = request
+    local.url = try server.request().url
+    return try await transport.transfer(local, atMost: maximumBytes)
+  }
+}
+
+/// An HTTP/1.1 server on the loopback address that answers each request as `answer` says, by its number from 1, and
+/// counts the requests whose head reaches it and the connections they come on. Its sockets are closed only by the
+/// threads that use them, so no number is closed while another thread may still use it, and none of them raises
+/// `SIGPIPE` in the test process.
+final class LoopbackServer: Sendable {
+  enum Answer: Sendable {
+    /// `bytes`, once the whole request is read, then the connection is closed, or kept for the next request.
+    case reply([UInt8], thenClose: Bool)
+    /// The connection is closed as soon as the request's head is read, as a stale connection is.
+    case closeAtHead
+    /// Nothing, ever, until the client lets the connection go or the server stops.
+    case silence
+    /// `head` once the request is read, then `chunk` `times` times, `every` microseconds apart, then nothing.
+    case trickle(head: [UInt8], chunk: [UInt8], times: Int, every: useconds_t)
+  }
+
   let port: UInt16
   private let counted = Counted()
 
   private final class Counted: Sendable {
-    let value = Mutex(0)
+    let requests = Mutex(0)
+    let connections = Mutex(0)
     let isStopped = Mutex(false)
   }
 
-  init(answering scheme: String) throws {
+  init(answering answer: @escaping @Sendable (_ request: Int) -> Answer) throws {
     let listening = Darwin.socket(AF_INET, SOCK_STREAM, 0)
     guard listening >= 0 else { throw POSIXError(.EMFILE) }
     var address = sockaddr_in()
@@ -301,51 +393,108 @@ final class CountingServer: Sendable {
     }
     port = UInt16(bigEndian: address.sin_port)
     let counted = counted
-    let answer = Array(
-      ("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: \(scheme)\r\nContent-Type: application/json\r\n"
-        + "Content-Length: 16\r\nConnection: close\r\n\r\n{\"type\":\"error\"}").utf8)
     Thread.detachNewThread {
       defer { close(listening) }
       while !counted.isStopped.withLock({ $0 }) {
-        var waiting = pollfd(fd: listening, events: Int16(POLLIN), revents: 0)
-        guard poll(&waiting, 1, 20) > 0 else { continue }
+        guard Self.isReadable(listening) else { continue }
         let connection = accept(listening, nil, nil)
         guard connection >= 0 else { continue }
+        counted.connections.withLock { $0 += 1 }
         var on: Int32 = 1
         _ = setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
         Thread.detachNewThread {
           defer { close(connection) }
-          var pending: [UInt8] = []
-          var buffer = [UInt8](repeating: 0, count: 4096)
-          while true {
-            let read = Darwin.read(connection, &buffer, buffer.count)
-            guard read > 0 else { return }
-            pending += buffer[0..<read]
-            // Each request whole: its head, then as many bytes as its Content-Length says.
-            while let end = Self.headEnd(in: pending) {
-              let head = String(decoding: pending[..<end], as: UTF8.self).lowercased()
-              let bodyCount =
-                head.split(separator: "\r\n").compactMap { line -> Int? in
-                  guard line.hasPrefix("content-length:") else { return nil }
-                  return Int(line.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces))
-                }.first ?? 0
-              guard pending.count >= end + 4 + bodyCount else { break }
-              pending.removeFirst(end + 4 + bodyCount)
-              counted.value.withLock { $0 += 1 }
-              _ = answer.withUnsafeBytes { write(connection, $0.baseAddress, $0.count) }
-              return
-            }
-          }
+          Self.serve(connection, counted: counted, answer: answer)
         }
       }
     }
   }
 
-  /// The requests that reached it so far.
-  var requests: Int { counted.value.withLock { $0 } }
+  /// The requests whose head reached it so far.
+  var requests: Int { counted.requests.withLock { $0 } }
+  /// The connections it took so far.
+  var connections: Int { counted.connections.withLock { $0 } }
 
-  /// Takes no more connections; its socket is closed within moments.
+  /// Takes no more connections, and lets go of those it holds, within moments.
   func stop() { counted.isStopped.withLock { $0 = true } }
+
+  /// A POST of a small body to the server, with a fake credential.
+  func request() throws -> URLRequest {
+    var request = URLRequest(url: try #require(URL(string: "http://127.0.0.1:\(port)/v1/messages")))
+    request.httpMethod = "POST"
+    request.httpBody = Data(#"{"model":"model-large"}"#.utf8)
+    request.setValue("test-credential-not-real", forHTTPHeaderField: "x-api-key")
+    return request
+  }
+
+  /// Reads each request on `connection`, its head and then as many bytes as its Content-Length says, and answers it.
+  private static func serve(
+    _ connection: Int32, counted: Counted, answer: @Sendable (Int) -> Answer
+  ) {
+    var pending: [UInt8] = []
+    var buffer = [UInt8](repeating: 0, count: 4096)
+    while !counted.isStopped.withLock({ $0 }) {
+      guard isReadable(connection) else { continue }
+      let read = Darwin.read(connection, &buffer, buffer.count)
+      guard read > 0 else { return }
+      pending += buffer[0..<read]
+      while let end = headEnd(in: pending) {
+        let head = String(decoding: pending[..<end], as: UTF8.self).lowercased()
+        let bodyCount =
+          head.split(separator: "\r\n").compactMap { line -> Int? in
+            guard line.hasPrefix("content-length:") else { return nil }
+            return Int(line.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces))
+          }.first ?? 0
+        let number = counted.requests.withLock { requests in
+          requests += 1
+          return requests
+        }
+        let reply = answer(number)
+        if case .closeAtHead = reply { return }
+        // The rest of the request, then the answer.
+        while pending.count < end + 4 + bodyCount {
+          guard !counted.isStopped.withLock({ $0 }) else { return }
+          guard isReadable(connection) else { continue }
+          let more = Darwin.read(connection, &buffer, buffer.count)
+          guard more > 0 else { return }
+          pending += buffer[0..<more]
+        }
+        pending.removeFirst(end + 4 + bodyCount)
+        switch reply {
+        case .reply(let bytes, let thenClose):
+          guard write(bytes, to: connection), !thenClose else { return }
+        case .closeAtHead: return
+        case .silence:
+          while !counted.isStopped.withLock({ $0 }) {
+            guard isReadable(connection) else { continue }
+            guard Darwin.read(connection, &buffer, buffer.count) > 0 else { return }
+          }
+          return
+        case .trickle(let head, let chunk, let times, let every):
+          guard write(head, to: connection) else { return }
+          for _ in 0..<times {
+            guard !counted.isStopped.withLock({ $0 }), write(chunk, to: connection) else { return }
+            usleep(every)
+          }
+          while !counted.isStopped.withLock({ $0 }) {
+            guard isReadable(connection) else { continue }
+            guard Darwin.read(connection, &buffer, buffer.count) > 0 else { return }
+          }
+          return
+        }
+      }
+    }
+  }
+
+  /// Whether `socket` has something to read, or has ended, within 20 ms.
+  private static func isReadable(_ socket: Int32) -> Bool {
+    var waiting = pollfd(fd: socket, events: Int16(POLLIN), revents: 0)
+    return poll(&waiting, 1, 20) > 0
+  }
+
+  private static func write(_ bytes: [UInt8], to connection: Int32) -> Bool {
+    bytes.withUnsafeBytes { Darwin.write(connection, $0.baseAddress, $0.count) } == bytes.count
+  }
 
   private static func headEnd(in bytes: [UInt8]) -> Int? {
     guard bytes.count >= 4 else { return nil }

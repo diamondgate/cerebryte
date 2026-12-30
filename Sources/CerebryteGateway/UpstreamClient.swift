@@ -29,12 +29,15 @@ public final class UpstreamClient: Sendable {
     }
   }
 
-  /// Reads the credential from `credentials`: a gateway with none does not start.
+  /// Reads the credential from `credentials`: a gateway with none does not start. Each request is bounded in time
+  /// by `settings`.
   public convenience init(
-    credentials: any CredentialSource, alerts: AlertSink, logger: Logger
+    credentials: any CredentialSource, settings: GatewaySettings, alerts: AlertSink, logger: Logger
   ) throws(CredentialReadError) {
     try self.init(
-      transport: URLSessionUpstreamTransport(), credentials: credentials, alerts: alerts, logger: logger)
+      transport: URLSessionUpstreamTransport(
+        configuration: URLSessionUpstreamTransport.configuration(settings)),
+      credentials: credentials, alerts: alerts, logger: logger)
   }
 
   init(

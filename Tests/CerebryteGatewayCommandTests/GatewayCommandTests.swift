@@ -115,6 +115,10 @@ func everySettingHasAnOptionThatReachesTheGateway(name: String) throws {
       "--model-reply-max-bytes=134217729",
       "model_reply_max_bytes is 134217729; it must be from 1048576 to 134217728"
     ),
+    ("--model-request-max-seconds=59", "model_request_max_seconds is 59; it must be from 60 to 3600"),
+    ("--model-request-max-seconds=3601", "model_request_max_seconds is 3601; it must be from 60 to 3600"),
+    ("--model-request-idle-seconds=29", "model_request_idle_seconds is 29; it must be from 30 to 600"),
+    ("--model-request-idle-seconds=601", "model_request_idle_seconds is 601; it must be from 30 to 600"),
   ])
 func aSettingOutOfRangeIsRefusedByName(argument: String, message: String) {
   #expect {

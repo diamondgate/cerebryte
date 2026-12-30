@@ -610,6 +610,8 @@ A start refused for its standing judges the roster it stored, and reads no newer
 | `clock_backwards_limit_seconds`, `clock_step_settle_seconds`, `clock_drift_drain_ppm`, `clock_read_spread_milliseconds` | as the coordinator's | as the coordinator's | the clock guard ([time.md](spec/time.md#settings)) |
 | `roster_refresh_seconds` | 300 | 30 to 3,600 | how often the gateway reads the directory in its session with the coordinator |
 | `model_reply_max_bytes` | 33,554,432 (32 MiB) | 1,048,576 (1 MiB) to 134,217,728 (128 MiB) | the most of a provider's reply the gateway holds in memory for one model request; past it the gateway cuts the reply, which ends `reply_too_large` ([gateway.md](spec/gateway.md#the-reply)) |
+| `model_request_max_seconds` | 1,800 (30 minutes) | 60 to 3,600 | the longest a request to the provider may take, from when it is sent to its reply's last byte; past it the request ends, `upstream_unreachable` if no status had come and `upstream_cut` if one had ([gateway.md](spec/gateway.md#the-provider)). The default gives a reply of 64,000 output tokens about 36 tokens a second; raise it for routes whose replies run longer |
+| `model_request_idle_seconds` | 300 (5 minutes) | 30 to 600 | the longest a request to the provider may wait for its next byte: for the reply's status once the request is sent, then between the reply's bytes; past it the request ends as above |
 
 Each is given to `cerebryte-gateway run` as an option of the same name, with dashes, such as `--roster-refresh-seconds`. Each setting not at its default is logged at start as `gateway_setting_changed` (warning), with `setting`, `value` and `default`; one out of its range stops the start.
 
