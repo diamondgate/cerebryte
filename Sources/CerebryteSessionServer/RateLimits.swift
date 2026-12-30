@@ -5,7 +5,7 @@ import Synchronization
 
 /// One kind of budget for every identity: a minute's worth to spend at once, refilled at its rate per minute. Kept as
 /// the time each identity's budget is whole again, so a budget costs one value and refills by time passing alone.
-struct IdentityBudgets: Sendable {
+package struct IdentityBudgets: Sendable {
   /// The budgets kept at most: the most sessions the coordinator can be set to hold, so each identity that could
   /// hold one has a budget kept. Only an identity a roster names is charged, so the rosters bound them too.
   static let identities = 4_096
@@ -17,7 +17,7 @@ struct IdentityBudgets: Sendable {
   private let capacity: Int
   private var wholeAt: [String: Duration] = [:]
 
-  init(perMinute: Int64, identities: Int = Self.identities) {
+  package init(perMinute: Int64, identities: Int = Self.identities) {
     interval = .seconds(60) / Int(perMinute)
     tolerance = .seconds(60) - interval
     capacity = identities
@@ -28,7 +28,7 @@ struct IdentityBudgets: Sendable {
 
   /// Spends one of `identity`'s budget at `now`; when it has none left, spends nothing and answers how long until it
   /// has one.
-  mutating func spend(_ identity: String, at now: Duration) -> Duration? {
+  package mutating func spend(_ identity: String, at now: Duration) -> Duration? {
     let whole = max(wholeAt[identity] ?? now, now)
     guard whole - now <= tolerance else { return whole - now - tolerance }
     if wholeAt[identity] == nil { makeRoom(at: now) }
