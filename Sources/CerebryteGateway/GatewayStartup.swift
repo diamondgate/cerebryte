@@ -38,6 +38,9 @@ public enum GatewayStartupError: Error, Equatable, Sendable, CustomStringConvert
   /// `SWIFT_DETERMINISTIC_HASHING` is set, so hashes are the same in every run and a client could choose member
   /// names that collide.
   case deterministicHashing
+  /// The metrics scrape listener was configured and failed, such as on an address it cannot bind: a scrape that
+  /// never answers would go unnoticed.
+  case metricsListener(String)
 
   public var reason: String {
     switch self {
@@ -59,6 +62,7 @@ public enum GatewayStartupError: Error, Equatable, Sendable, CustomStringConvert
     case .coreDumps: "core_dumps_on"
     case .networkDiagnostics: "network_diagnostics_on"
     case .deterministicHashing: "deterministic_hashing_on"
+    case .metricsListener: "metrics_listener_failed"
     }
   }
 
@@ -68,7 +72,8 @@ public enum GatewayStartupError: Error, Equatable, Sendable, CustomStringConvert
     case .productionTrust: "\(reason): the gateway runs only in a development fleet for now"
     case .trust(let error): "\(reason): \(error)"
     case .storage(let error): "\(reason): gateway database: \(error)"
-    case .clock(let error), .adoption(let error), .handlers(let error): "\(reason): \(error)"
+    case .clock(let error), .adoption(let error), .handlers(let error), .metricsListener(let error):
+      "\(reason): \(error)"
     case .enrollment(let error): "\(reason): \(error)"
     case .identity(.notEnrolled):
       "\(reason): this state directory has a trust file but no node id; enroll into a new, empty state directory"

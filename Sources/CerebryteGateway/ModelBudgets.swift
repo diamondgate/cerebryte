@@ -39,6 +39,22 @@ struct UsagePeriod: Equatable, Sendable {
     return String(format: "%04d-%02d", parts.year ?? 0, parts.month ?? 0)
   }
 
+  /// The earliest month a journal that keeps `months` months, this one counted, keeps, `YYYY-MM`.
+  func earliestMonth(keeping months: Int64) -> String { month(before: Int(months) - 1) }
+
+  /// The Unix second the UTC day `text`, `YYYY-MM-DD`, starts; nil for text that is not a day in that form, such as
+  /// `2027-02-30`.
+  static func start(ofDay text: String) -> Int64? {
+    let parts = text.split(separator: "-", omittingEmptySubsequences: false)
+    guard parts.map(\.utf8.count) == [4, 2, 2],
+      parts.allSatisfy({ $0.utf8.allSatisfy { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) } }),
+      let date = calendar.date(
+        from: DateComponents(year: Int(parts[0]), month: Int(parts[1]), day: Int(parts[2])))
+    else { return nil }
+    let start = seconds(date)
+    return UsagePeriod(at: start).day == text ? start : nil
+  }
+
   private static func seconds(_ date: Date?) -> Int64 {
     Int64((date ?? .distantFuture).timeIntervalSince1970)
   }

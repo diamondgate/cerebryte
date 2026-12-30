@@ -3,6 +3,7 @@ import CerebryteDeviceEnrollment
 import CerebryteEnrollment
 import CerebrytePreflight
 import CerebryteProtocol
+import CerebryteScrape
 import CerebryteStorage
 import CerebryteTestSupport
 import CryptoKit
@@ -160,8 +161,18 @@ func everySettingHasAnOptionThatReachesTheGateway(name: String) throws {
     ("--model-request-idle-seconds=601", "model_request_idle_seconds is 601; it must be from 30 to 600"),
     ("--model-starts-per-minute=0", "model_starts_per_minute is 0; it must be from 1 to 600"),
     ("--model-starts-per-minute=601", "model_starts_per_minute is 601; it must be from 1 to 600"),
+    ("--model-usage-reads-per-minute=0", "model_usage_reads_per_minute is 0; it must be from 1 to 120"),
+    ("--model-usage-reads-per-minute=121", "model_usage_reads_per_minute is 121; it must be from 1 to 120"),
     ("--model-usage-retention-months=1", "model_usage_retention_months is 1; it must be from 2 to 120"),
     ("--model-usage-retention-months=121", "model_usage_retention_months is 121; it must be from 2 to 120"),
+    (
+      "--model-fleet-budget-alert-percent=0",
+      "model_fleet_budget_alert_percent is 0; it must be from 1 to 100"
+    ),
+    (
+      "--model-fleet-budget-alert-percent=101",
+      "model_fleet_budget_alert_percent is 101; it must be from 1 to 100"
+    ),
     (
       "--model-budget-device-daily-usd=0",
       "model_budget_device_daily_usd is 0; it must be from 1 to 100000, or unlimited"
@@ -853,4 +864,85 @@ private func killingSignal(_ status: Int32?) -> Int32? {
   close(ends[1])
   defer { close(ends[0]) }
   #expect(try SetCredential.readLine(from: ends[0], promptingOn: STDERR_FILENO) == nil)
+}
+
+// MARK: - The scrape listener
+
+@Test(.timeLimit(.minutes(1))) func withoutTheOptionTheGatewayHasNoScrapeListener() throws {
+  let run = try Run.parse(stateDir)
+  #expect(run.metricsListen == nil)
+  #expect(run.scrapeSettings == ScrapeSettings())
+  #expect(Run.helpMessage(columns: 400).contains("--metrics-listen"))
+}
+
+@Test(.timeLimit(.minutes(1))) func theGatewaysScrapeListenerTakesALoopbackAddress() throws {
+  let run = try Run.parse(stateDir + ["--metrics-listen", "127.0.0.1:9466"])
+  #expect(run.metricsListen == (try ScrapeAddress(parsing: "127.0.0.1:9466")))
+  #expect(try Run.parse(stateDir + ["--metrics-listen", "[::1]:9466"]).metricsListen?.host == "::1")
+}
+
+/// The address is the listener's own check, parsed as the option is read: off loopback, or not in the form, the
+/// command is refused before anything is opened.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: ["0.0.0.0:9466", "192.168.1.10:9466", "localhost:9466", "[::]:9466", "127.0.0.1", "127.0.0.1:0"])
+func aGatewayScrapeAddressItCannotTakeIsRefused(address: String) throws {
+  let refusal = try #require(throws: ScrapeAddress.Refusal.self) { try ScrapeAddress(parsing: address) }
+  #expect {
+    try Run.parse(stateDir + ["--metrics-listen", address])
+  } throws: { error in
+    Run.message(for: error)
+      == "The value '\(address)' is invalid for '--metrics-listen <address:port>': \(refusal.reason)"
+  }
+}
+
+/// The coordinator's own address is not the gateway's to listen on.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    ([] as [String], "127.0.0.1:23732"),
+    (["--coordinator", "http://[::1]:24000"], "[::1]:24000"),
+  ])
+func aGatewayScrapeListenerOnTheCoordinatorsAddressIsRefused(options: [String], address: String) {
+  #expect {
+    try Run.parse(stateDir + options + ["--metrics-listen", address])
+  } throws: { error in
+    Run.message(for: error).hasPrefix(
+      "--metrics-listen is \(address), the coordinator's own address and port")
+  }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: ScrapeSettings.settings.map(\.name))
+func aGatewayScrapeSettingIsTakenInItsRangeAndRefusedOutside(name: String) throws {
+  let setting = try #require(ScrapeSettings.settings.first { $0.name == name })
+  let option = "--\(setting.name.replacingOccurrences(of: "_", with: "-"))"
+  #expect(Run.helpMessage(columns: 400).contains(option))
+  for value in [setting.range.lowerBound, setting.range.upperBound] {
+    #expect(try Run.parse(stateDir + [option, "\(value)"]).scrapeSettings[keyPath: setting.keyPath] == value)
+  }
+  for value in [setting.range.lowerBound - 1, setting.range.upperBound + 1] {
+    #expect {
+      try Run.parse(stateDir + ["\(option)=\(value)"])
+    } throws: { error in
+      Run.message(for: error)
+        == "\(setting.name) is \(value); it must be from \(setting.range.lowerBound) to \(setting.range.upperBound)"
+    }
+  }
+}
+
+/// A cap on how long the listener's answers may wait that its largest answer would outlast refuses the run before
+/// the state directory is written to: no database and no token are made.
+@Test(.timeLimit(.minutes(1))) func aScrapeWaitCapTooShortRefusesTheRunAndMakesNothing() async throws {
+  let directory = try TemporaryDirectory()
+  try Fleet(trust: .development).writeTrustFile(in: directory.path)
+  let routesFile = directory.file("routes.json")
+  try Data(#"{"routes":[\#(route("claude-opus"))]}"#.utf8).write(to: URL(fileURLWithPath: routesFile))
+  let before = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+  let parsed = try Run.parse(
+    [
+      "--state-dir", directory.path, "--routes-file", routesFile, "--metrics-listen", "127.0.0.1:9466",
+      "--metrics-scrape-write-min-bytes-per-second", "2048", "--metrics-scrape-write-wait-max-seconds", "30",
+    ])
+  await #expect(throws: WaitCapTooShort.self) { try await parsed.run(logger: CapturedLog().logger) }
+  #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == before)
 }

@@ -104,5 +104,13 @@ public enum GatewayDatabase {
         CREATE INDEX model_usage_by_month ON model_usage (month, settlement, reservation, charged);
         CREATE INDEX model_usage_by_started_at ON model_usage (started_at);
         """),
+    // The journal's days for every device (ModelUsageRows, getModelUsage): an index of the days, which holds every
+    // column the sums of a fleet's days read, as the signer's days already do for one device's. Only adds an index,
+    // so a database of the build before carries on with every row.
+    Migration(
+      component: "gateway", version: 4,
+      sql: """
+        CREATE INDEX model_usage_by_day ON model_usage (day, settlement, reservation, charged);
+        """),
   ]
 }

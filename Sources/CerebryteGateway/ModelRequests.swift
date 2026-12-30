@@ -40,6 +40,8 @@ final class ModelRequests: Sendable {
   struct Interleaving: Sendable {
     /// After a start's provider request was checked, before the peer's starts a minute and capacity.
     var beforeLimits: @Sendable () -> Void = {}
+    /// As a start refused at its limits is verified again, once its peer's row shows a copy of it was committed.
+    var verifyingCopy: @Sendable () -> Void = {}
     /// After a start took its place against capacity, before its commit and its send.
     var afterClaim: @Sendable () -> Void = {}
     /// As a start is sent, after the roster it is checked against is read, before the request is held.
@@ -187,14 +189,16 @@ final class ModelRequests: Sendable {
   /// Each identity's starts a minute, in memory only, so a restart makes them whole again.
   private let starts: Mutex<IdentityBudgets>
   private let budgets: BudgetLimits
+  private let spending: ModelSpending
   private let lines = Mutex(RecentLines())
 
-  /// Ends every request its last run left running as `shutdown`: its log went with that run. A gateway starts only
-  /// serving (``GatewayStartup``), so starts are taken from the first.
+  /// Ends every request its last run left running as `shutdown`: its log went with that run, and counts their
+  /// settlements, then gauges the journal.
+  /// A gateway starts only serving (``GatewayStartup``), so starts are taken from the first.
   init(
     gatewayID: String, routes: ModelRoutes, roster: GatewayRoster, clockGuard: ClockGuard, database: Database,
-    upstream: UpstreamClient, settings: GatewaySettings, metrics: MetricRegistry, logger: Logger,
-    interleaving: Interleaving = Interleaving()
+    upstream: UpstreamClient, settings: GatewaySettings, metrics: MetricRegistry, alerts: AlertSink,
+    logger: Logger, interleaving: Interleaving = Interleaving()
   ) throws {
     self.routes = routes
     self.roster = roster
@@ -209,11 +213,15 @@ final class ModelRequests: Sendable {
     self.interleaving = interleaving
     starts = Mutex(IdentityBudgets(perMinute: settings.modelStartsPerMinute))
     budgets = BudgetLimits(settings)
+    spending = ModelSpending(metrics: metrics, alerts: alerts, settings: settings)
     let ended = try ModelRequestRows.endRunning(as: .shutdown, at: now, in: database)
-    if ended > 0 {
+    if ended.requests > 0 {
       logger.info(
-        "model_requests_ended", metadata: ["reason": "\(Teardown.stopped.rawValue)", "count": "\(ended)"])
+        "model_requests_ended",
+        metadata: ["reason": "\(Teardown.stopped.rawValue)", "count": "\(ended.requests)"])
     }
+    spending.count(ended.settled)
+    observeJournal()
   }
 
   private var now: Int64 { wholeSeconds(clockGuard.clock.now()) }
@@ -284,12 +292,15 @@ final class ModelRequests: Sendable {
 
   /// `start` as the repeat it became, when a copy of it was committed since it was checked as `checked`; nil
   /// otherwise. The copy's row is looked for first, so a start refused before its commit is verified again only when
-  /// a copy was committed, and a start past its limits costs the gateway no second verification.
+  /// a copy of the same content was committed, and a start past its limits costs the gateway no second
+  /// verification, even one that reuses the unique id of an older request of its peer's with other content.
   private func committedCopy(
     of start: Data, _ checked: CheckedModelRequest, under held: HeldRoster, by peer: String
   ) -> RepeatedModelRequest? {
     let row = try? ModelRequestRows.row(signer: peer, uniqueID: checked.object.header.uniqueID, in: database)
-    guard row != nil,
+    guard row?.contentHash == checked.object.contentHash else { return nil }
+    interleaving.verifyingCopy()
+    guard
       case .repeat(let repeated)? = try? verifier.check(
         start, peer: peer, current: held.head, highestEpochSeen: held.highestEpochSeen)
     else { return nil }
@@ -413,13 +424,13 @@ final class ModelRequests: Sendable {
       spending ? starts.spend(peer, at: elapsed) : starts.wait(toSpend: peer, at: elapsed)
     }
     guard let wait else { return nil }
-    let (seconds, attoseconds) = wait.components
-    return .startsRateLimited(retryAfterSeconds: max(1, seconds + (attoseconds > 0 ? 1 : 0)))
+    return .startsRateLimited(retryAfterSeconds: GatewayProblem.seconds(toWait: wait))
   }
 
-  /// Counts a start refused for a limit of the gateway's own, over capacity, past its starts a minute or a budget, and
-  /// logs the last two, at most once a minute for each identity and budget, and for the gateway's own budget once a
-  /// minute in all.
+  /// Counts a start refused for a limit of the gateway's own, over capacity, past its starts a minute or a budget, the
+  /// last by the budget it names too, and logs the last two, at most once a minute for each identity and budget, and
+  /// for the gateway's own budget once a minute in all, whenever the start does not fit it, named or not, which also
+  /// raises its alert once a month.
   private func refused(_ refusal: GatewayProblem, by peer: String) {
     let elapsed = clockGuard.elapsed
     switch refusal {
@@ -430,23 +441,29 @@ final class ModelRequests: Sendable {
       guard lines.withLock({ $0.admit("starts \(peer)", at: elapsed) }) else { return }
       logger.notice(
         "model_start_rate_limited", metadata: ["peer": "\(peer)", "retry_after_seconds": "\(seconds)"])
-    case .quotaExceeded(let budget, let resetsAt):
+    case .quotaExceeded(let budget, let resetsAt, let fleetResetsAt):
       metrics.increment(MetricCatalog.modelRefusalsTotal, labels: [LabelValue(Reason.quotaExceeded)])
-      let limit = GatewaySettings.text(of: budgets.limit(of: budget).map { Int64($0 / 1_000_000) })
-      if budget == .fleetMonth {
-        guard lines.withLock({ $0.admit(budget.rawValue, at: elapsed) }) else { return }
-        logger.warning(
-          "model_budget_reached",
-          metadata: ["budget": "\(budget.rawValue)", "limit_usd": "\(limit)", "resets_at": "\(resetsAt)"])
-      } else {
-        guard lines.withLock({ $0.admit("\(budget.rawValue) \(peer)", at: elapsed) }) else { return }
+      spending.refused(budget, fleetResetsAt: fleetResetsAt)
+      func limit(of budget: Budget) -> String {
+        GatewaySettings.text(of: budgets.limit(of: budget).map { Int64($0 / 1_000_000) })
+      }
+      if budget != .fleetMonth, lines.withLock({ $0.admit("\(budget.rawValue) \(peer)", at: elapsed) }) {
         logger.info(
           "model_device_budget_reached",
           metadata: [
-            "peer": "\(peer)", "budget": "\(budget.rawValue)", "limit_usd": "\(limit)",
+            "peer": "\(peer)", "budget": "\(budget.rawValue)", "limit_usd": "\(limit(of: budget))",
             "resets_at": "\(resetsAt)",
           ])
       }
+      guard let fleetResetsAt, lines.withLock({ $0.admit(Budget.fleetMonth.rawValue, at: elapsed) }) else {
+        return
+      }
+      logger.warning(
+        "model_budget_reached",
+        metadata: [
+          "budget": "\(Budget.fleetMonth.rawValue)", "limit_usd": "\(limit(of: .fleetMonth))",
+          "resets_at": "\(fleetResetsAt)",
+        ])
     default: return
     }
   }
@@ -617,7 +634,7 @@ final class ModelRequests: Sendable {
   /// Lets go of each log that ended the retention ago or longer, whether or not its end was read and whether or not
   /// a read of it is in flight, abandons each running request no read began for in the abandon time, records again
   /// each end its row could not record, ends each request whose grant has ended, then lets go of journal rows past
-  /// their retention. Run with each sweep.
+  /// their retention and gauges the journal. Run with each sweep.
   func sweep() {
     let elapsed = clockGuard.elapsed
     let retention = Duration.seconds(settings.modelReplyRetentionSeconds)
@@ -644,20 +661,40 @@ final class ModelRequests: Sendable {
     }
     endUngranted(under: roster.held.head)
     pruneJournal()
+    observeJournal()
   }
 
   /// Lets go of up to ``ModelUsageRows/pruneBatch`` journal rows of months before the last
   /// `model_usage_retention_months`, the current month, by guarded time, counted among them; never a reserved one.
   private func pruneJournal() {
-    let before = UsagePeriod(at: now).month(before: Int(settings.modelUsageRetentionMonths) - 1)
+    let before = UsagePeriod(at: now).earliestMonth(keeping: settings.modelUsageRetentionMonths)
     do {
       let pruned = try ModelUsageRows.prune(before: before, in: database)
       if pruned > 0 {
+        spending.pruned(pruned)
         logger.info("model_usage_pruned", metadata: ["count": "\(pruned)", "before": "\(before)"])
       }
     } catch {
       guard lines.withLock({ $0.admit("prune", at: clockGuard.elapsed) }) else { return }
       logger.warning("model_usage_prune_failed")
+    }
+  }
+
+  /// Gauges the journal's rows and what the gateway's month by guarded time counts against its budget, which may raise
+  /// its alert. A journal that cannot be read is logged once a minute at most, and its gauges are left as they were.
+  private func observeJournal() {
+    let period = UsagePeriod(at: now)
+    do {
+      let (rows, spent) = try database.withConnection { connection in
+        (
+          try connection.row("SELECT count(*) FROM model_usage") { try $0.integer(0) } ?? 0,
+          try connection.row(ModelUsageRows.fleetSpent, [.text(period.month)]) { try $0.integer(0) } ?? 0
+        )
+      }
+      spending.observe(rows: rows, spent: spent, in: period)
+    } catch {
+      guard lines.withLock({ $0.admit("observe", at: clockGuard.elapsed) }) else { return }
+      logger.warning("model_usage_unread")
     }
   }
 
@@ -758,12 +795,12 @@ final class ModelRequests: Sendable {
         "status": "\(ending.status.map { String($0) } ?? "none")", "bytes": "\(ending.length)",
       ])
     // A request committed before the journal is in none, so it is settled by nothing.
-    guard let charged = recorded.charged else { return }
+    guard let settled = recorded.settled else { return }
     logger.info(
       "model_request_settled",
       metadata: [
         "peer": "\(key.peer)", "request_id": "\(id)", "basis": "\(ending.settlement.basis.rawValue)",
-        "charged": "\(charged)",
+        "charged": "\(settled.charged)",
       ])
     if let model = ending.settlement.unpriced {
       logger.warning(
@@ -773,6 +810,7 @@ final class ModelRequests: Sendable {
           "model": "\(Token.isValid(model) ? model : "unnamed")",
         ])
     }
+    spending.count(ending.settlement, settled)
   }
 
   // MARK: Grants
@@ -790,7 +828,7 @@ final class ModelRequests: Sendable {
 
   /// Counts `decision` as the gateway's, and answers its refusal; nil when it allows.
   private func settled(_ decision: AuthorizationDecision) -> GatewayProblem? {
-    metrics.countDecision(decision)
+    metrics.countDecision(decision, on: .modelInvoke)
     guard case .denied(let denial) = decision else { return nil }
     return .denied(denial)
   }
@@ -809,7 +847,7 @@ final class ModelRequests: Sendable {
 
 /// The lines logged in the last minute, by what each is of, so a refusal met again and again is logged once a minute
 /// at most. Bounded by what is refused in a minute: every identity of the roster, for each budget.
-private struct RecentLines {
+struct RecentLines {
   static let window: Duration = .seconds(60)
   private var logged: [String: Duration] = [:]
 

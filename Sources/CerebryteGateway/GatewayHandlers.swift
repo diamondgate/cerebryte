@@ -32,6 +32,7 @@ final class GatewayHandlers: ServerTransport, Sendable {
     Route(method: .post, path: "/model/requests"): "startModelRequest",
     Route(method: .get, path: "/model/requests/{request_id}/stream"): "readModelStream",
     Route(method: .post, path: "/model/requests/{request_id}/cancel"): "cancelModelRequest",
+    Route(method: .get, path: "/model/usage"): "getModelUsage",
   ]
 
   private let recorded = Mutex<[Route: Handler]>([:])

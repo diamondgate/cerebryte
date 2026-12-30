@@ -148,9 +148,13 @@ private func used(_ amount: UInt64) -> Settlement {
 
 private let nothing = Settlement(end: .completed, status: 500, dispatched: true, charge: nil)
 
-/// The refusal of a start past `budget` at `time`.
-private func over(_ budget: Budget, at time: Int64) -> Result<UUID, GatewayProblem> {
-  .failure(.quotaExceeded(budget: budget, resetsAt: budget.resets(UsagePeriod(at: time))))
+/// The refusal of a start past `budget` at `time`, which does not fit the gateway's own month either when `fleetToo`.
+private func over(_ budget: Budget, at time: Int64, fleetToo: Bool = false) -> Result<UUID, GatewayProblem> {
+  let period = UsagePeriod(at: time)
+  return .failure(
+    .quotaExceeded(
+      budget: budget, resetsAt: budget.resets(period),
+      fleetResetsAt: budget == .fleetMonth || fleetToo ? period.monthEnds : nil))
 }
 
 // MARK: Budgets
@@ -183,21 +187,23 @@ private func over(_ budget: Budget, at time: Int64) -> Result<UUID, GatewayProbl
 }
 
 /// Of several budgets a start does not fit, the one named is the one that resets last: the device's month before
-/// the gateway's, and either before the day. With none limited, nothing is refused.
+/// the gateway's, and either before the day. The refusal also says when the gateway's month resets whenever the start
+/// does not fit it, named or not. With none limited, nothing is refused.
 @Test(.timeLimit(.minutes(1))) func theBudgetNamedIsTheOneThatResetsLast() throws {
   let scene = try GatewayScene()
   let database = try scene.enrolled()
   let now = scene.clock.unixSeconds
   let big: Int64 = 5_000_000_000_000
-  let cases: [(BudgetLimits, Budget)] = [
-    (BudgetLimits(budgeted(daily: 1, monthly: 1, fleet: 1)), .deviceMonth),
-    (BudgetLimits(budgeted(daily: 1, monthly: nil, fleet: 1)), .fleetMonth),
-    (BudgetLimits(budgeted(daily: 1, monthly: nil, fleet: nil)), .deviceDay),
-    (BudgetLimits(budgeted(daily: nil, monthly: 1, fleet: nil)), .deviceMonth),
+  let cases: [(BudgetLimits, Budget, fleetToo: Bool)] = [
+    (BudgetLimits(budgeted(daily: 1, monthly: 1, fleet: 1)), .deviceMonth, true),
+    (BudgetLimits(budgeted(daily: 1, monthly: nil, fleet: 1)), .fleetMonth, true),
+    (BudgetLimits(budgeted(daily: 1, monthly: nil, fleet: nil)), .deviceDay, false),
+    (BudgetLimits(budgeted(daily: nil, monthly: 1, fleet: nil)), .deviceMonth, false),
   ]
-  for (limits, budget) in cases {
+  for (limits, budget, fleetToo) in cases {
     #expect(
-      try scene.commit(reserving: big, under: limits, on: database) == over(budget, at: now), "\(budget)")
+      try scene.commit(reserving: big, under: limits, on: database)
+        == over(budget, at: now, fleetToo: fleetToo), "\(budget)")
   }
   let unlimited = BudgetLimits(budgeted(daily: nil, monthly: nil, fleet: nil))
   for _ in 0..<2 { #expect(try scene.commit(reserving: big, under: unlimited, on: database).isSuccess) }
@@ -239,7 +245,8 @@ private func over(_ budget: Budget, at time: Int64) -> Result<UUID, GatewayProbl
   let period = UsagePeriod(at: Fleet.start)
   func over(_ limits: BudgetLimits, on connection: Connection) throws -> Budget? {
     try ModelUsageRows.overBudget(
-      limits, reservation: 1, signer: Fleet.laptop, period: period, on: connection)
+      limits, reservation: 1, signer: Fleet.laptop, period: period, on: connection
+    ).first
   }
   try database.withConnection { connection throws in
     try connection.execute("CREATE TEMP VIEW model_usage AS SELECT 1 AS unreadable")
@@ -285,7 +292,7 @@ private func over(_ budget: Budget, at time: Int64) -> Result<UUID, GatewayProbl
     try ModelRequestRows.end(
       signer: Fleet.laptop, uniqueID: id, as: .completed, length: 0, settlement: settlement, at: now,
       in: database
-    ).map(\.charged)
+    ).map(\.settled?.charged)
   }
   let first = try scene.commit(reserving: 1_000_000, under: limits, on: database).get()
   #expect(try scene.commit(reserving: 1, under: limits, on: database) == over(.deviceDay, at: now))
@@ -314,7 +321,7 @@ private func over(_ budget: Budget, at time: Int64) -> Result<UUID, GatewayProbl
     #expect(
       try ModelRequestRows.end(
         signer: Fleet.laptop, uniqueID: id, as: .completed, length: 0, settlement: used(amount),
-        at: scene.clock.unixSeconds, in: database)?.charged == tenth, "\(amount)")
+        at: scene.clock.unixSeconds, in: database)?.settled?.charged == tenth, "\(amount)")
     #expect(try database.journal(id)?.charged == tenth)
     #expect(try database.journal(id)?.settlement == "usage")
   }
@@ -332,7 +339,7 @@ private func over(_ budget: Budget, at time: Int64) -> Result<UUID, GatewayProbl
     try ModelRequestRows.end(
       signer: Fleet.laptop, uniqueID: id, as: .canceled, length: 0,
       settlement: Settlement(end: .canceled, status: nil, dispatched: true, charge: nil), at: lastSecond + 6,
-      in: database)?.charged == 1_000_000)
+      in: database)?.settled?.charged == 1_000_000)
   #expect(try database.journal(id)?.day == "2027-01-31")
   #expect(try database.journal(id)?.month == "2027-01")
   #expect(
@@ -403,7 +410,7 @@ private func over(_ budget: Budget, at time: Int64) -> Result<UUID, GatewayProbl
     try ModelRequestRows.end(
       signer: Fleet.laptop, uniqueID: id, as: .completed, length: 9, settlement: used(40),
       at: scene.clock.unixSeconds, in: database
-    ).map(\.charged)
+    ).map(\.settled?.charged)
   }
   #expect(throws: SQLiteError.self) { try end() }
   #expect(try ModelRequestRows.row(signer: Fleet.laptop, uniqueID: id, in: database)?.state == "running")
@@ -420,7 +427,7 @@ private func over(_ budget: Budget, at time: Int64) -> Result<UUID, GatewayProbl
 }
 
 /// A start ends what its last run left running, and charges each its reservation: it cannot know what they
-/// generated. A request settled before keeps its charge.
+/// generated. A request settled before keeps its charge, and is not among those it settled.
 @Test(.timeLimit(.minutes(1))) func aRestartChargesWhatWasLeftRunningItsReservation() throws {
   let scene = try GatewayScene()
   let database = try scene.enrolled()
@@ -432,7 +439,9 @@ private func over(_ budget: Budget, at time: Int64) -> Result<UUID, GatewayProbl
   _ = try ModelRequestRows.end(
     signer: Fleet.laptop, uniqueID: settled, as: .completed, length: 0, settlement: used(7),
     at: scene.clock.unixSeconds, in: database)
-  #expect(try ModelRequestRows.endRunning(as: .shutdown, at: scene.clock.unixSeconds, in: database) == 1)
+  #expect(
+    try ModelRequestRows.endRunning(as: .shutdown, at: scene.clock.unixSeconds, in: database)
+      == ModelRequestRows.EndedRunning(requests: 1, settled: .init(count: 1, charged: tenth)))
   #expect(try database.journal(settled)?.charged == 7)
   #expect(try database.journal(running)?.settlement == "reservation")
   #expect(try database.journal(running)?.charged == tenth)
@@ -515,8 +524,43 @@ func theSweepKeepsTheRetentionsMonths(months: Int64, earliest: String) throws {
   gateway.requests.sweep()
   #expect(try gateway.database.journaledMonths == ["2020-01", earliest, "2027-01"])
   #expect(scene.log.entries("model_usage_pruned").map { $0.metadata["count"]?.description } == ["1"])
+  #expect(gateway.metrics.value(MetricCatalog.modelUsagePrunedTotal) == 1)
+  #expect(gateway.metrics.value(MetricCatalog.modelUsageJournalRows) == 3)
   gateway.requests.sweep()
   #expect(scene.log.entries("model_usage_pruned").count == 1)
+  #expect(gateway.metrics.value(MetricCatalog.modelUsagePrunedTotal) == 1)
+}
+
+/// A gateway gauges its journal as it starts and at each sweep: its rows, and what its month by guarded time counts,
+/// running requests at their reservation, against its budget; past `model_fleet_budget_alert_percent` of it, the
+/// threshold alert is raised once. A journal that cannot be read is logged once a minute and leaves the gauges.
+@Test(.timeLimit(.minutes(1))) func theSweepGaugesTheJournalAndRaisesTheThresholdOnce() throws {
+  let scene = try GatewayScene()
+  let database = try scene.enrolled()
+  try database.journal(month: "2027-01", charged: 700_000, reservation: 1_000_000)
+  try database.journal(month: "2026-12", charged: 900_000, reservation: 1_000_000)
+  var settings = budgeted(fleet: 1)
+  settings.modelFleetBudgetAlertPercent = 80
+  let gateway = try scene.gateway(on: database, settings: settings)
+  defer { gateway.requests.endAll(because: .stopped) }
+  #expect(gateway.metrics.value(MetricCatalog.modelUsageJournalRows) == 2)
+  #expect(gateway.metrics.value(MetricCatalog.modelFleetMonthChargedMicrousd) == 700_000)
+  #expect(gateway.metrics.value(MetricCatalog.modelFleetMonthBudgetMicrousd) == 1_000_000)
+  #expect(gateway.metrics.value(MetricCatalog.alertsTotal, ["alert": "model_fleet_budget_threshold"]) == nil)
+  try database.journal(month: "2027-01", settlement: "reserved", reservation: 100_000)
+  gateway.requests.sweep()
+  #expect(gateway.metrics.value(MetricCatalog.modelUsageJournalRows) == 3)
+  #expect(gateway.metrics.value(MetricCatalog.modelFleetMonthChargedMicrousd) == 800_000)
+  gateway.requests.sweep()
+  #expect(gateway.metrics.value(MetricCatalog.alertsTotal, ["alert": "model_fleet_budget_threshold"]) == 1)
+  #expect(scene.log.entries("model_fleet_budget_threshold").count == 1)
+  try database.withConnection { connection in
+    try connection.execute("CREATE TEMP VIEW model_usage AS SELECT 1 AS unreadable")
+  }
+  gateway.requests.sweep()
+  gateway.requests.sweep()
+  #expect(scene.log.entries("model_usage_unread").count == 1)
+  #expect(gateway.metrics.value(MetricCatalog.modelUsageJournalRows) == 3)
 }
 
 // MARK: Starts through the gateway
@@ -548,6 +592,60 @@ func theSweepKeepsTheRetentionsMonths(months: Int64, earliest: String) throws {
   #expect(logged.first?.metadata["budget"]?.description == "device_day")
   #expect(logged.first?.metadata["limit_usd"]?.description == "1")
   #expect(scene.log.entries("model_budget_reached").isEmpty)
+  #expect(gateway.metrics.series(MetricCatalog.modelBudgetRefusalsTotal) == [["budget": "device_day"]: 3])
+  #expect(gateway.metrics.value(MetricCatalog.alertsTotal, ["alert": "model_fleet_budget_reached"]) == nil)
+}
+
+/// Starts past the gateway's own budget are each counted by it, and raise its alert once for the month, with the
+/// log line of the refusal.
+@Test(.timeLimit(.minutes(1))) func startsPastTheFleetBudgetRaiseItsAlertOnce() throws {
+  let scene = try GatewayScene()
+  let gateway = try scene.gateway(
+    on: try scene.enrolled(), settings: budgeted(daily: nil, monthly: nil, fleet: 1),
+    transport: FakeTransport([], gate: Gate()), routes: try tenthRoutes)
+  defer { gateway.requests.endAll(because: .stopped) }
+  for _ in 0..<10 { #expect(gateway.start(try scene.start()).isSuccess) }
+  for _ in 0..<3 {
+    #expect(gateway.start(try scene.start()) == over(.fleetMonth, at: scene.clock.unixSeconds))
+  }
+  #expect(gateway.metrics.series(MetricCatalog.modelBudgetRefusalsTotal) == [["budget": "fleet_month"]: 3])
+  #expect(gateway.metrics.value(MetricCatalog.alertsTotal, ["alert": "model_fleet_budget_reached"]) == 1)
+  let raised = scene.log.entries("model_fleet_budget_reached")
+  #expect(raised.map { $0.metadata["limit_usd"]?.description } == ["1"])
+  #expect(scene.log.entries("model_budget_reached").count == 1)
+}
+
+/// A start that does not fit the gateway's own month raises its alert, and logs its line, though the device's month,
+/// which resets with it, is the budget named: three devices each at their month, which fill the gateway's.
+@Test(.timeLimit(.minutes(1))) func startsPastTheFleetBudgetUnderADevicesNameRaiseItsAlertOnce() throws {
+  let scene = try GatewayScene()
+  let gateway = try scene.gateway(
+    on: try scene.enrolled(), settings: budgeted(daily: nil, monthly: 1, fleet: 3),
+    transport: FakeTransport([], gate: Gate()), routes: try tenthRoutes)
+  defer { gateway.requests.endAll(because: .stopped) }
+  let day = UsagePeriod(at: scene.clock.unixSeconds).day
+  for device in [Fleet.laptop, Fleet.phone, GatewayScene.tablet] {
+    try gateway.database.journal(day: day, by: device, charged: 1_000_000)
+  }
+  let refused = over(.deviceMonth, at: scene.clock.unixSeconds, fleetToo: true)
+  #expect(gateway.start(try scene.start()) == refused)
+  #expect(gateway.start(try scene.start()) == refused)
+  #expect(gateway.start(try scene.start(by: Fleet.phone), by: Fleet.phone) == refused)
+  #expect(gateway.metrics.series(MetricCatalog.modelBudgetRefusalsTotal) == [["budget": "device_month"]: 3])
+  #expect(gateway.metrics.value(MetricCatalog.alertsTotal, ["alert": "model_fleet_budget_reached"]) == 1)
+  let raised = scene.log.entries("model_fleet_budget_reached")
+  #expect(raised.map { $0.metadata["budget"]?.description } == ["fleet_month"])
+  #expect(raised.map { $0.metadata["limit_usd"]?.description } == ["3"])
+  let line = scene.log.entries("model_budget_reached")
+  #expect(line.map { $0.metadata["budget"]?.description } == ["fleet_month"])
+  #expect(line.map { $0.metadata["limit_usd"]?.description } == ["3"])
+  #expect(
+    line.map { $0.metadata["resets_at"]?.description }
+      == ["\(UsagePeriod(at: scene.clock.unixSeconds).monthEnds)"])
+  #expect(
+    scene.log.entries("model_device_budget_reached").map { $0.metadata["peer"]?.description } == [
+      Fleet.laptop, Fleet.phone,
+    ])
 }
 
 /// A copy committed while another copy of the same start waits makes the other a repeat, answered its id, though
@@ -571,17 +669,21 @@ func theSweepKeepsTheRetentionsMonths(months: Int64, earliest: String) throws {
   #expect(gateway.start(start) == first)
 }
 
-/// A copy committed while another copy of the same start waits before its limits makes the other a repeat, answered
-/// its id, though the copy spent the peer's last start, or took its last place: neither refusal is counted.
+/// A copy committed while another copy of the same start waits before its limits makes the other a repeat, verified
+/// again and answered its id, though the copy spent the peer's last start, or took its last place: neither refusal is
+/// counted.
 @Test(.timeLimit(.minutes(1)), arguments: [true, false])
 func aCopyCommittedBeforeTheLimitsLeavesTheOtherARepeat(pastTheRate: Bool) throws {
   let scene = try GatewayScene()
   let once = Once()
   var settings = budgeted(perMinute: pastTheRate ? 1 : 600)
   if !pastTheRate { settings.modelStreamsPerIdentity = 1 }
+  let verified = Mutex(0)
   let gateway = try scene.gateway(
     on: try scene.enrolled(), settings: settings, transport: FakeTransport([], gate: Gate()),
-    routes: try tenthRoutes, requestInterleaving: ModelRequests.Interleaving(beforeLimits: { once.run() }))
+    routes: try tenthRoutes,
+    requestInterleaving: ModelRequests.Interleaving(
+      beforeLimits: { once.run() }, verifyingCopy: { verified.withLock { $0 += 1 } }))
   defer { gateway.requests.endAll(because: .stopped) }
   let start = try scene.start()
   let copy = Mutex<Result<UUID, GatewayProblem>?>(nil)
@@ -589,6 +691,7 @@ func aCopyCommittedBeforeTheLimitsLeavesTheOtherARepeat(pastTheRate: Bool) throw
   let first = gateway.start(start)
   #expect(first.isSuccess)
   #expect(copy.withLock { $0 } == first)
+  #expect(verified.withLock { $0 } == 1)
   #expect(gateway.metrics.series(MetricCatalog.modelRefusalsTotal).isEmpty)
   let refusal: GatewayProblem = pastTheRate ? .startsRateLimited(retryAfterSeconds: 60) : .overCapacity
   #expect(gateway.start(try scene.start()) == .failure(refusal))
@@ -596,6 +699,31 @@ func aCopyCommittedBeforeTheLimitsLeavesTheOtherARepeat(pastTheRate: Bool) throw
     gateway.metrics.series(MetricCatalog.modelRefusalsTotal) == [
       ["reason": pastTheRate ? "rate_limited" : "over_capacity"]: 1
     ])
+  #expect(try journaled(in: gateway.database) == 1)
+}
+
+/// A start past its limits that reuses the unique id of an older request of its peer's, whose replay record has
+/// expired while its row is kept, with other content, is no copy of it: the row's content hash tells them apart, so
+/// it is not verified again and its refusal stands, counted.
+@Test(.timeLimit(.minutes(1))) func aStartPastItsLimitsWithAnOlderRequestsIDIsNotVerifiedAgain() throws {
+  let scene = try GatewayScene()
+  var settings = budgeted()
+  settings.modelStreamsPerIdentity = 1
+  let verified = Mutex(0)
+  let gateway = try scene.gateway(
+    on: try scene.enrolled(), settings: settings, transport: FakeTransport([], gate: Gate()),
+    routes: try tenthRoutes,
+    requestInterleaving: ModelRequests.Interleaving(verifyingCopy: { verified.withLock { $0 += 1 } }))
+  defer { gateway.requests.endAll(because: .stopped) }
+  let id = SignedObjectHeader.newUniqueID()
+  #expect(try gateway.start(try scene.start(uniqueID: id)).get() == id)
+  scene.clock.advance(by: TimeInterval(ModelRequests.replayWindow + 1))
+  let other = try scene.start(maxCost: 9_000_000, uniqueID: id)
+  #expect(gateway.start(other) == .failure(.overCapacity))
+  #expect(verified.withLock { $0 } == 0)
+  #expect(gateway.metrics.series(MetricCatalog.modelRefusalsTotal) == [["reason": "over_capacity"]: 1])
+  #expect(gateway.start(try scene.start()) == .failure(.overCapacity))
+  #expect(verified.withLock { $0 } == 0)
   #expect(try journaled(in: gateway.database) == 1)
 }
 
@@ -789,6 +917,24 @@ func aCopyCommittedBeforeTheLimitsLeavesTheOtherARepeat(pastTheRate: Bool) throw
   #expect(unpriced.first?.metadata["model"]?.description == "model-other")
   #expect(unpriced.first?.metadata["request_id"]?.description == ModelRequests.text(of: ids[3]))
   #expect(try gateway.database.inconsistent == 0)
+  #expect(
+    gateway.metrics.series(MetricCatalog.modelSettlementsTotal) == [
+      ["basis": "usage"]: 1, ["basis": "reservation"]: 5, ["basis": "none"]: 3,
+    ])
+  #expect(
+    gateway.metrics.series(MetricCatalog.modelChargedMicrousdTotal) == [
+      ["basis": "usage"]: 500, ["basis": "reservation"]: Double(5 * tenth), ["basis": "none"]: 0,
+    ])
+  #expect(gateway.metrics.value(MetricCatalog.modelReleasedMicrousdTotal) == Double(tenth - 500 + 3 * tenth))
+  #expect(
+    gateway.metrics.series(MetricCatalog.modelTokensTotal) == [
+      ["kind": "input"]: 2_000, ["kind": "output"]: 1_000, ["kind": "cache_write"]: 0,
+      ["kind": "cache_read"]: 0,
+    ])
+  #expect(gateway.metrics.value(MetricCatalog.modelUnpricedRepliesTotal) == 1)
+  #expect(gateway.metrics.value(MetricCatalog.alertsTotal, ["alert": "model_unpriced_model"]) == 1)
+  #expect(
+    scene.log.entries("model_unpriced_model").map { $0.metadata["model"]?.description } == ["model-other"])
 }
 
 /// A cancel of a request handed to the provider, and an abandoned one, charge the reservation: a cancel only ever
@@ -888,6 +1034,13 @@ func aCopyCommittedBeforeTheLimitsLeavesTheOtherARepeat(pastTheRate: Bool) throw
   #expect(try database.journal(id)?.settlement == "reservation")
   #expect(try database.journal(id)?.charged == tenth)
   #expect(try database.inconsistent == 0)
+  #expect(restarted.metrics.series(MetricCatalog.modelSettlementsTotal) == [["basis": "reservation"]: 1])
+  #expect(
+    restarted.metrics.series(MetricCatalog.modelChargedMicrousdTotal) == [
+      ["basis": "reservation"]: Double(tenth)
+    ])
+  #expect(restarted.metrics.series(MetricCatalog.modelReleasedMicrousdTotal).isEmpty)
+  #expect(before.metrics.series(MetricCatalog.modelSettlementsTotal).isEmpty)
 }
 
 /// A request in no journal, as one committed before the journal was added, logs its end and no settlement.
@@ -908,13 +1061,15 @@ func aCopyCommittedBeforeTheLimitsLeavesTheOtherARepeat(pastTheRate: Bool) throw
   #expect(logged("model_request_settled") == [ModelRequests.text(of: journaled)])
 }
 
-/// Every request a stop ends is settled with its end, in the same transaction: none is left ended and reserved.
+/// Every request a stop ends is settled with its end, in the same transaction: none is left ended and reserved. Each
+/// is counted once, though its provider's task asks to record its end again once the stop let go of it.
 @Test(.timeLimit(.minutes(1))) func aStopSettlesEveryRequestItEnds() async throws {
   let scene = try GatewayScene()
-  let gate = Gate()
+  let (gate, replies) = (Gate(), Counter())
   let transport = FakeTransport([], gate: gate)
   let gateway = try scene.gateway(
-    on: try scene.enrolled(), settings: budgeted(), transport: transport, routes: try tenthRoutes)
+    on: try scene.enrolled(), settings: budgeted(), transport: transport, routes: try tenthRoutes,
+    requestInterleaving: ModelRequests.Interleaving(afterReply: { replies.add() }))
   defer { gate.open() }
   let ids = try (0..<3).map { _ in try gateway.start(try scene.start()).get() }
   while transport.requests.count < 3 { try await Task.sleep(for: .milliseconds(1)) }
@@ -924,7 +1079,14 @@ func aCopyCommittedBeforeTheLimitsLeavesTheOtherARepeat(pastTheRate: Bool) throw
     #expect(try gateway.database.journal(id)?.settlement == "reservation")
   }
   gate.open()
+  while replies.count < 3 { try await Task.sleep(for: .milliseconds(1)) }
   #expect(try gateway.database.inconsistent == 0)
+  #expect(gateway.metrics.series(MetricCatalog.modelSettlementsTotal) == [["basis": "reservation"]: 3])
+  #expect(
+    gateway.metrics.series(MetricCatalog.modelChargedMicrousdTotal) == [
+      ["basis": "reservation"]: Double(3 * tenth)
+    ])
+  #expect(gateway.metrics.value(MetricCatalog.modelReleasedMicrousdTotal) == 0)
 }
 
 /// A point in a start where a test runs something of its own, set once the gateway it runs in exists, and run once.
@@ -943,10 +1105,5 @@ private final class Once: Sendable {
 }
 
 extension Result {
-  fileprivate var isSuccess: Bool {
-    guard case .success = self else { return false }
-    return true
-  }
-
   fileprivate var isFailure: Bool { !isSuccess }
 }
