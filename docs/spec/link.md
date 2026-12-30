@@ -1,6 +1,6 @@
 # Links
 
-Status: the `gateway-sign-in` object is implemented in `CerebryteProtocol` (`GatewaySignIn`, `GatewaySignInVerifier`), with test vectors in [`spec/vectors/gateway-sign-in.json`](../../spec/vectors/gateway-sign-in.json). So is the link's message codec (`LinkMessage`, with the constants in `Link` and `LinkCloseCode`), with test vectors in [`spec/vectors/link-frames.json`](../../spec/vectors/link-frames.json). No link is built yet: no WebSocket upgrade, listener side or dialer side. The link's design is decided ([the gateway decisions](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8109206578), [the link's wire details](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8128195818), [the details they left open](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8129023817)).
+Status: the `gateway-sign-in` object is implemented in `CerebryteProtocol` (`GatewaySignIn`, `GatewaySignInVerifier`), with test vectors in [`spec/vectors/gateway-sign-in.json`](../../spec/vectors/gateway-sign-in.json). So is the link's message codec (`LinkMessage`, with the constants in `Link` and `LinkCloseCode`), with test vectors in [`spec/vectors/link-frames.json`](../../spec/vectors/link-frames.json). No link is built yet: no WebSocket upgrade, listener side or dialer side. The link's design is decided ([the gateway decisions](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8109206578), [the link's wire details](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8128195818), [the details they left open](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8129023817), [the questions after those](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8129900740) as [accepted](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8188185110)).
 
 A link is one long-lived connection that carries many routed sessions at once ([session.md](session.md)). It has two roles:
 
@@ -87,7 +87,7 @@ The listener assigns the request id of every exchange: one per hello and one per
 
 ### Replies
 
-An `accept` or an `answer` holds the status and body the HTTP operation would answer, `POST /sessions` for a hello and `POST /sessions/frames` for a frame: on success the accept or the response frame, 204 with no body for a `finish` or a `close`, and the Problem otherwise. The sign-in's answer is 200 with no body when the sign-in passes. On a refusal it holds the Problem, and the listener then closes the link with `1008`.
+An `accept` or an `answer` holds the status and body the HTTP operation would answer, `POST /sessions` for a hello and `POST /sessions/frames` for a frame: on success the accept or the response frame, 204 with no body for a `finish` or a `close`, and the Problem otherwise. The sign-in's answer is 200 with no body when the sign-in passes. On a refusal it holds the Problem, and the listener then closes the link with `1008`. A reply's status is a final HTTP status, 200 to 599; any other is a protocol error ([Refusals](#refusals)).
 
 ### Origin
 
@@ -106,6 +106,8 @@ Either side sends an `ended` when it ends a routed session. It carries the reque
 | `idle` | It reached the idle limit |
 | `aged` | It reached the session's age limit |
 | `roster_changed` | The roster moved under the session, or the dialer lost the right to serve |
+| `evicted` | The listener ended it to make room for a newer hello of its initiator at `sessions_per_identity` ([session.md](session.md#roster-changes)) |
+| `clock_reset` | A reset of the listener's clock, which ends every session it holds ([time.md](time.md#quarantine)) |
 
 The first four are the session spec's end names. A receiver takes a reason it does not know as an end with no further meaning, so a later name does not break an older party. The reason is for logs and metrics only, and never changes what either side does.
 
@@ -125,6 +127,7 @@ A receiver checks a message's size, then its header, then its payload, so a mess
 - a kind not in the table;
 - kind 0 with a request id other than 0, or request id 0 on any other kind;
 - a payload no message of its kind has: a hello with no origin byte, a `Reply` shorter than its status, an `ended` too short for its session id and reason length, or a ping of other than one byte;
+- a `Reply` whose status is outside 200 to 599, which no final HTTP answer has;
 - a sign-in's answer of 200 with a body;
 - an `ended` whose reason runs past the payload, is not a token, or is followed by more bytes;
 - a ping whose flag is neither 0 nor 1;
@@ -192,4 +195,4 @@ The cases cover an accepted sign-in, a copy and a mirrored copy refused as `repl
 - `closed`: the receiver closes the link with `close_code`.
 - `refused`: the receiver answers the hello with an `accept` of `status`, holding a Problem whose reason is `reason`, `invalid_body` in every such case, with request id `request_id`, and the link stays open.
 
-The cases cover each kind and both kind 0 messages, each origin, ping flag and end reason, a reason no party knows yet and the longest reason, empty payloads the link carries as they are, the largest request id, the largest message and one a byte over it, and each refusal. Each refusal is made with a message that is wrong in one respect only. A message over the size limit is refused by its size even when its kind is unknown. Which side sends a kind is the link's rule, not the codec's, so the vectors hold no case of a kind from the wrong side. The file holds no keys, so it is generated deterministically: regenerate it with `CEREBRYTE_WRITE_VECTORS=1 swift test --filter write`, and the tests fail until the file is what the generator writes.
+The cases cover each kind and both kind 0 messages, each origin, ping flag and end reason, a reason no party knows yet and the longest reason, empty payloads the link carries as they are, the lowest and highest status of each `Reply` and a status just outside each end and 0, the largest request id, the largest message and one a byte over it, and each refusal. Each refusal is made with a message that is wrong in one respect only. A message over the size limit is refused by its size even when its kind is unknown. Which side sends a kind is the link's rule, not the codec's, so the vectors hold no case of a kind from the wrong side. The file holds no keys, so it is generated deterministically: regenerate it with `CEREBRYTE_WRITE_VECTORS=1 swift test --filter write`, and the tests fail until the file is what the generator writes.

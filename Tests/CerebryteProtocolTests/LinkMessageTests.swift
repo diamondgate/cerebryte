@@ -35,6 +35,30 @@ private let sessionID = Data(repeating: 0xA5, count: 16)
   }
 }
 
+/// A reply holds a final HTTP status: nothing below 200 or above 599 is sent, whichever kind carries it.
+@Test(.timeLimit(.minutes(1))) func linkMessageRefusesToEncodeAReplyStatusOutsideItsRange() throws {
+  let replies: [(UInt16) -> LinkMessage] = [
+    { .signInAnswer(LinkReply(status: $0, body: Data("{}".utf8))) },
+    { .accept(requestID: 1, LinkReply(status: $0, body: Data())) },
+    { .answer(requestID: 1, LinkReply(status: $0, body: Data())) },
+  ]
+  for reply in replies {
+    for status: UInt16 in [0, 99, 199, 600, .max] {
+      #expect(throws: LinkMessageError.statusOutOfRange, "\(status)") { try reply(status).encoded() }
+    }
+    for status: UInt16 in [201, 599] { #expect(throws: Never.self) { try reply(status).encoded() } }
+  }
+  #expect(LinkReply.statusRange == 200...599)
+}
+
+@Test(.timeLimit(.minutes(1))) func linkEndReasonsAreTheDecidedNames() {
+  #expect(
+    LinkEndReason.allCases.map(\.rawValue) == [
+      "peer_closed", "closed", "frame_rejected", "frame_limit", "idle", "aged", "roster_changed", "evicted",
+      "clock_reset",
+    ])
+}
+
 @Test(.timeLimit(.minutes(1))) func linkMessageSizeIsTheHeaderAFrameAndItsMargin() throws {
   #expect(LinkMessage.maximumCount == 9 + 4_194_304 + 65_536)
   let room = LinkMessage.maximumCount - LinkMessage.headerCount
@@ -45,7 +69,7 @@ private let sessionID = Data(repeating: 0xA5, count: 16)
   #expect(LinkMessageError.tooLarge.outcome == .close(.tooLarge))
   for error: LinkMessageError in [
     .shortHeader, .unknownKind, .signInRequestID, .zeroRequestID, .payloadLength, .unknownPingFlag,
-    .truncatedReason, .invalidReason, .trailingBytes, .passedSignInWithBody,
+    .truncatedReason, .invalidReason, .trailingBytes, .passedSignInWithBody, .statusOutOfRange,
   ] {
     #expect(error.outcome == .close(.protocolError), "\(error)")
   }

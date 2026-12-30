@@ -167,6 +167,45 @@
     },
     {
       "decoded" : {
+        "body" : "7b22726561736f6e223a227065726d697373696f6e5f6e6f745f6772616e746564227d",
+        "kind" : "sign_in",
+        "request_id" : "0",
+        "status" : 599
+      },
+      "description" : "A sign-in's answer of 599, the highest status a reply carries, and a Problem.",
+      "expect" : "decoded",
+      "message" : "00000000000000000002577b22726561736f6e223a227065726d697373696f6e5f6e6f745f6772616e746564227d",
+      "name" : "sign-in-answer-status-599",
+      "sent_by" : "listener"
+    },
+    {
+      "decoded" : {
+        "body" : "7b22726561736f6e223a227065726d697373696f6e5f6e6f745f6772616e746564227d",
+        "kind" : "accept",
+        "request_id" : "1",
+        "status" : 599
+      },
+      "description" : "An accept of 599, the highest status a reply carries, and a Problem.",
+      "expect" : "decoded",
+      "message" : "02000000000000000102577b22726561736f6e223a227065726d697373696f6e5f6e6f745f6772616e746564227d",
+      "name" : "accept-status-599",
+      "sent_by" : "dialer"
+    },
+    {
+      "decoded" : {
+        "body" : "7b22726561736f6e223a227065726d697373696f6e5f6e6f745f6772616e746564227d",
+        "kind" : "answer",
+        "request_id" : "4",
+        "status" : 599
+      },
+      "description" : "An answer of 599, the highest status a reply carries, and a Problem.",
+      "expect" : "decoded",
+      "message" : "04000000000000000402577b22726561736f6e223a227065726d697373696f6e5f6e6f745f6772616e746564227d",
+      "name" : "answer-status-599",
+      "sent_by" : "dialer"
+    },
+    {
+      "decoded" : {
         "kind" : "ended",
         "reason" : "peer_closed",
         "request_id" : "1",
@@ -254,6 +293,32 @@
       "expect" : "decoded",
       "message" : "050000000000000007a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0e726f737465725f6368616e676564",
       "name" : "ended-roster-changed",
+      "sent_by" : "listener"
+    },
+    {
+      "decoded" : {
+        "kind" : "ended",
+        "reason" : "evicted",
+        "request_id" : "8",
+        "session_id" : "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+      },
+      "description" : "An ended for the session hello 8 opened, with the reason evicted.",
+      "expect" : "decoded",
+      "message" : "050000000000000008a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0765766963746564",
+      "name" : "ended-evicted",
+      "sent_by" : "dialer"
+    },
+    {
+      "decoded" : {
+        "kind" : "ended",
+        "reason" : "clock_reset",
+        "request_id" : "9",
+        "session_id" : "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+      },
+      "description" : "An ended for the session hello 9 opened, with the reason clock_reset.",
+      "expect" : "decoded",
+      "message" : "050000000000000009a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0b636c6f636b5f7265736574",
+      "name" : "ended-clock-reset",
       "sent_by" : "listener"
     },
     {
@@ -495,6 +560,78 @@
     },
     {
       "close_code" : 1002,
+      "description" : "A sign-in's answer of status 0, outside 200 to 599.",
+      "expect" : "closed",
+      "message" : "00000000000000000000007b22726561736f6e223a227065726d697373696f6e5f6e6f745f6772616e746564227d",
+      "name" : "sign-in-answer-status-0",
+      "sent_by" : "listener"
+    },
+    {
+      "close_code" : 1002,
+      "description" : "A sign-in's answer of status 199, outside 200 to 599.",
+      "expect" : "closed",
+      "message" : "00000000000000000000c77b22726561736f6e223a227065726d697373696f6e5f6e6f745f6772616e746564227d",
+      "name" : "sign-in-answer-status-199",
+      "sent_by" : "listener"
+    },
+    {
+      "close_code" : 1002,
+      "description" : "A sign-in's answer of status 600, outside 200 to 599.",
+      "expect" : "closed",
+      "message" : "00000000000000000002587b22726561736f6e223a227065726d697373696f6e5f6e6f745f6772616e746564227d",
+      "name" : "sign-in-answer-status-600",
+      "sent_by" : "listener"
+    },
+    {
+      "close_code" : 1002,
+      "description" : "An accept of status 0, outside 200 to 599.",
+      "expect" : "closed",
+      "message" : "02000000000000000100007b22726561736f6e223a227065726d697373696f6e5f6e6f745f6772616e746564227d",
+      "name" : "accept-status-0",
+      "sent_by" : "dialer"
+    },
+    {
+      "close_code" : 1002,
+      "description" : "An accept of status 199, outside 200 to 599.",
+      "expect" : "closed",
+      "message" : "02000000000000000100c77b22726561736f6e223a227065726d697373696f6e5f6e6f745f6772616e746564227d",
+      "name" : "accept-status-199",
+      "sent_by" : "dialer"
+    },
+    {
+      "close_code" : 1002,
+      "description" : "An accept of status 600, outside 200 to 599.",
+      "expect" : "closed",
+      "message" : "02000000000000000102587b22726561736f6e223a227065726d697373696f6e5f6e6f745f6772616e746564227d",
+      "name" : "accept-status-600",
+      "sent_by" : "dialer"
+    },
+    {
+      "close_code" : 1002,
+      "description" : "An answer of status 0, outside 200 to 599.",
+      "expect" : "closed",
+      "message" : "04000000000000000400007b22726561736f6e223a227065726d697373696f6e5f6e6f745f6772616e746564227d",
+      "name" : "answer-status-0",
+      "sent_by" : "dialer"
+    },
+    {
+      "close_code" : 1002,
+      "description" : "An answer of status 199, outside 200 to 599.",
+      "expect" : "closed",
+      "message" : "04000000000000000400c77b22726561736f6e223a227065726d697373696f6e5f6e6f745f6772616e746564227d",
+      "name" : "answer-status-199",
+      "sent_by" : "dialer"
+    },
+    {
+      "close_code" : 1002,
+      "description" : "An answer of status 600, outside 200 to 599.",
+      "expect" : "closed",
+      "message" : "04000000000000000402587b22726561736f6e223a227065726d697373696f6e5f6e6f745f6772616e746564227d",
+      "name" : "answer-status-600",
+      "sent_by" : "dialer"
+    },
+    {
+      "close_code" : 1002,
       "description" : "An ended with no payload.",
       "expect" : "closed",
       "message" : "050000000000000001",
@@ -653,7 +790,9 @@
       "frame_limit",
       "idle",
       "aged",
-      "roster_changed"
+      "roster_changed",
+      "evicted",
+      "clock_reset"
     ],
     "exchanges_in_flight" : {
       "default" : 64,
