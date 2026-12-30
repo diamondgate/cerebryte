@@ -268,9 +268,14 @@ struct HandshakeVerifier: Sendable {
   }
 
   func verifier(audience: String, replayStore: any ReplayStore) -> SignedObjectVerifier {
+    verifier(audiences: [audience], replayStore: replayStore)
+  }
+
+  /// A verifier that answers to `audiences`, which may be none, so every object it checks is `wrong_audience`.
+  func verifier(audiences: Set<String>, replayStore: any ReplayStore) -> SignedObjectVerifier {
     SignedObjectVerifier(
       policy: VerifierPolicy(
-        fleetID: roster.document.fleetID, audiences: [audience],
+        fleetID: roster.document.fleetID, audiences: audiences,
         minimumSuite: SignatureSuite(rawValue: roster.document.minimumSuite),
         maximumLifetimes: SessionHandshake.maximumLifetimes),
       clock: clock, replayStore: replayStore)
