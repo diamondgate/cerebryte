@@ -246,3 +246,28 @@ private func property(_ name: String, in text: String) -> [String: String] {
         + #""prices":\#(priced),"versions":["2026-10-21"]}"#,
     ])
 }
+
+/// A route lists at most 32 versions, betas, efforts and fallback models, as the listing's schema promises.
+@Test(.timeLimit(.minutes(1))) func aRouteListsAtMost32OfEach() throws {
+  let cap = ModelRoute.maximumListCount
+  #expect(cap == 32)
+  func tokens(_ count: Int, _ prefix: String) -> String {
+    "[" + (0..<count).map { #""\#(prefix)\#($0)""# }.joined(separator: ",") + "]"
+  }
+  func fallbacks(_ count: Int) -> String {
+    let priced = #"{"input":1,"output":2,"cache_write":3,"cache_read":4}"#
+    let models = (0..<count).map { #""m-\#($0)":\#(priced)"# }.joined(separator: ",")
+    return #","fallbacks":true,"fallback_prices":{\#(models)}"#
+  }
+  func parse(versions: Int = 1, betas: Int = 0, more: String = "") throws(ModelRoutesError) -> ModelRoutes {
+    try ModelRoutes(
+      parsing: Data(
+        #"{"routes":[\#(GatewayScene.route("a", model: "m", versions: tokens(versions, "v"), betas: tokens(betas, "b"), more: more))]}"#
+          .utf8))
+  }
+  _ = try parse(versions: cap, betas: cap, more: #","efforts":\#(tokens(cap, "e"))"# + fallbacks(cap))
+  #expect(throws: ModelRoutesError.invalidVersion) { try parse(versions: cap + 1) }
+  #expect(throws: ModelRoutesError.invalidBeta) { try parse(betas: cap + 1) }
+  #expect(throws: ModelRoutesError.invalidEffort) { try parse(more: #","efforts":\#(tokens(cap + 1, "e"))"#) }
+  #expect(throws: ModelRoutesError.invalidFallbackModel) { try parse(more: fallbacks(cap + 1)) }
+}

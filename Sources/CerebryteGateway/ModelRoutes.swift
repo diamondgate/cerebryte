@@ -58,6 +58,9 @@ public struct ModelRoute: Equatable, Sendable {
   /// The `output_config.effort` values a request may name; empty for none, so a request on the route names none.
   public let efforts: [String]
 
+  /// The most versions, betas, efforts or fallback models a route may list.
+  public static let maximumListCount = 32
+
   /// The most output tokens any route may allow a request.
   public static let maximumTokensCap: Int64 = 128_000
 
@@ -118,16 +121,23 @@ public struct ModelRoutes: Equatable, Sendable {
     guard (1...ModelRoute.maximumTokensCap).contains(route.maxTokens) else { throw .maxTokensOutOfRange }
     guard route.prices.isInRange else { throw .priceOutOfRange }
     guard !route.versions.isEmpty else { throw .noVersions }
-    guard route.versions.allSatisfy(Token.isValid) else { throw .invalidVersion }
+    guard route.versions.count <= ModelRoute.maximumListCount, route.versions.allSatisfy(Token.isValid) else {
+      throw .invalidVersion
+    }
     // A comma would split the one header the betas travel in.
-    guard route.betas.allSatisfy({ Token.isValid($0) && !$0.contains(",") }) else { throw .invalidBeta }
+    guard route.betas.count <= ModelRoute.maximumListCount,
+      route.betas.allSatisfy({ Token.isValid($0) && !$0.contains(",") })
+    else { throw .invalidBeta }
     let efforts = route.efforts ?? []
     // Tokens are ASCII, so a set of them compares them byte for byte.
-    guard efforts.allSatisfy(Token.isValid), Set(efforts).count == efforts.count else { throw .invalidEffort }
+    guard efforts.count <= ModelRoute.maximumListCount, efforts.allSatisfy(Token.isValid),
+      Set(efforts).count == efforts.count
+    else { throw .invalidEffort }
     let fallbacks = route.fallbacks ?? false
     let fallbackPrices = route.fallbackPrices ?? [:]
     if fallbacks {
       guard !fallbackPrices.isEmpty else { throw .fallbackPricesMissing }
+      guard fallbackPrices.count <= ModelRoute.maximumListCount else { throw .invalidFallbackModel }
       for (model, prices) in fallbackPrices {
         guard Token.isValid(model), model != route.model else { throw .invalidFallbackModel }
         guard prices.isInRange else { throw .priceOutOfRange }

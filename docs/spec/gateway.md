@@ -133,11 +133,11 @@ The gateway reads its routes from a file it is given, once, at start: strict I-J
 | `model` | string | The provider's model id, a token: a request's `model` must be exactly this |
 | `max_tokens` | integer | The most output tokens a request may ask for: 1 to 128000 |
 | `prices` | object | What the model's tokens cost: `input`, `output`, `cache_write` and `cache_read`, each an integer of millionths of a USD per million tokens, from 0 to 10^9 (1,000 USD per million tokens). Every one is required, so no route runs unpriced |
-| `versions` | array of strings | The `anthropic-version` values a request may name: tokens, at least one |
-| `betas` | array of strings | The `anthropic-beta` values a request may name: tokens without a comma, since one header carries them all; may be empty |
-| `efforts` | array of strings | Optional, none when absent: the `output_config.effort` values a request may name, tokens, each listed once, compared byte for byte. A route that lists none takes no request that names an effort, so a request on it runs at the model's default |
+| `versions` | array of strings | The `anthropic-version` values a request may name: tokens, at least one and at most 32 |
+| `betas` | array of strings | The `anthropic-beta` values a request may name: tokens without a comma, since one header carries them all; at most 32, and may be empty |
+| `efforts` | array of strings | Optional, none when absent: the `output_config.effort` values a request may name, tokens, each listed once, at most 32, compared byte for byte. A route that lists none takes no request that names an effort, so a request on it runs at the model's default |
 | `fallbacks` | boolean | Optional, false when absent: whether a request may ask the provider to answer with another model when the route's model declines (`"fallbacks": "default"` in the request) |
-| `fallback_prices` | object | Required with `fallbacks`, and refused without it: an object from each other model id that may answer, a token other than `model`, to its prices, in the shape of `prices`. At least one |
+| `fallback_prices` | object | Required with `fallbacks`, and refused without it: an object from each other model id that may answer, a token other than `model`, to its prices, in the shape of `prices`. At least one and at most 32 |
 
 A route without `fallbacks` lists no beta that starts `server-side-fallback-`, in any case, the provider's betas for answering with another model, so no request on it carries one. The gateway cannot know which models the provider may answer with: the file is the operator's statement that `fallback_prices` names every one.
 
