@@ -428,8 +428,9 @@ final class ModelRequests: Sendable {
   }
 
   /// Counts a start refused for a limit of the gateway's own, over capacity, past its starts a minute or a budget, the
-  /// last by its budget too, and logs the last two, at most once a minute for each identity and budget, and for the
-  /// gateway's own budget once a minute in all, which also raises its alert once a month.
+  /// last by the budget it names too, and logs the last two, at most once a minute for each identity and budget, and
+  /// for the gateway's own budget once a minute in all, whenever the start does not fit it, named or not, which also
+  /// raises its alert once a month.
   private func refused(_ refusal: GatewayProblem, by peer: String) {
     let elapsed = clockGuard.elapsed
     switch refusal {
@@ -440,24 +441,29 @@ final class ModelRequests: Sendable {
       guard lines.withLock({ $0.admit("starts \(peer)", at: elapsed) }) else { return }
       logger.notice(
         "model_start_rate_limited", metadata: ["peer": "\(peer)", "retry_after_seconds": "\(seconds)"])
-    case .quotaExceeded(let budget, let resetsAt):
+    case .quotaExceeded(let budget, let resetsAt, let fleetResetsAt):
       metrics.increment(MetricCatalog.modelRefusalsTotal, labels: [LabelValue(Reason.quotaExceeded)])
-      spending.refused(budget, resetsAt: resetsAt)
-      let limit = GatewaySettings.text(of: budgets.limit(of: budget).map { Int64($0 / 1_000_000) })
-      if budget == .fleetMonth {
-        guard lines.withLock({ $0.admit(budget.rawValue, at: elapsed) }) else { return }
-        logger.warning(
-          "model_budget_reached",
-          metadata: ["budget": "\(budget.rawValue)", "limit_usd": "\(limit)", "resets_at": "\(resetsAt)"])
-      } else {
-        guard lines.withLock({ $0.admit("\(budget.rawValue) \(peer)", at: elapsed) }) else { return }
+      spending.refused(budget, fleetResetsAt: fleetResetsAt)
+      func limit(of budget: Budget) -> String {
+        GatewaySettings.text(of: budgets.limit(of: budget).map { Int64($0 / 1_000_000) })
+      }
+      if budget != .fleetMonth, lines.withLock({ $0.admit("\(budget.rawValue) \(peer)", at: elapsed) }) {
         logger.info(
           "model_device_budget_reached",
           metadata: [
-            "peer": "\(peer)", "budget": "\(budget.rawValue)", "limit_usd": "\(limit)",
+            "peer": "\(peer)", "budget": "\(budget.rawValue)", "limit_usd": "\(limit(of: budget))",
             "resets_at": "\(resetsAt)",
           ])
       }
+      guard let fleetResetsAt, lines.withLock({ $0.admit(Budget.fleetMonth.rawValue, at: elapsed) }) else {
+        return
+      }
+      logger.warning(
+        "model_budget_reached",
+        metadata: [
+          "budget": "\(Budget.fleetMonth.rawValue)", "limit_usd": "\(limit(of: .fleetMonth))",
+          "resets_at": "\(fleetResetsAt)",
+        ])
     default: return
     }
   }

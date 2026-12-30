@@ -34,8 +34,9 @@ enum GatewayProblem: Error, Equatable {
   /// A usage read past `model_usage_reads_per_minute` for its peer, which may read once more in this many seconds.
   case usageReadsRateLimited(retryAfterSeconds: Int64)
   /// A start whose reservation does not fit `budget`, which starts again at the Unix second `resetsAt`
-  /// (docs/spec/gateway.md, "Budgets").
-  case quotaExceeded(budget: Budget, resetsAt: Int64)
+  /// (docs/spec/gateway.md, "Budgets"); and when it does not fit the gateway's own month either, named or not, when
+  /// that resets, which the answer does not carry.
+  case quotaExceeded(budget: Budget, resetsAt: Int64, fleetResetsAt: Int64?)
   /// A query that breaks a rule of its operation, which `detail` names.
   case invalidQuery(detail: String)
   /// A request for no operation of the gateway's API, or for a model request that is not the peer's.
@@ -170,7 +171,7 @@ enum GatewayProblem: Error, Equatable {
 
   /// The budget a start refused `quota_exceeded` does not fit, and when it resets; nil for every other refusal.
   var budget: (name: String, resetsAt: Int64)? {
-    guard case .quotaExceeded(let budget, let resetsAt) = self else { return nil }
+    guard case .quotaExceeded(let budget, let resetsAt, _) = self else { return nil }
     return (budget.rawValue, resetsAt)
   }
 

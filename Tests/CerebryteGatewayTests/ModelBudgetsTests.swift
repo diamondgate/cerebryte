@@ -148,9 +148,13 @@ private func used(_ amount: UInt64) -> Settlement {
 
 private let nothing = Settlement(end: .completed, status: 500, dispatched: true, charge: nil)
 
-/// The refusal of a start past `budget` at `time`.
-private func over(_ budget: Budget, at time: Int64) -> Result<UUID, GatewayProblem> {
-  .failure(.quotaExceeded(budget: budget, resetsAt: budget.resets(UsagePeriod(at: time))))
+/// The refusal of a start past `budget` at `time`, which does not fit the gateway's own month either when `fleetToo`.
+private func over(_ budget: Budget, at time: Int64, fleetToo: Bool = false) -> Result<UUID, GatewayProblem> {
+  let period = UsagePeriod(at: time)
+  return .failure(
+    .quotaExceeded(
+      budget: budget, resetsAt: budget.resets(period),
+      fleetResetsAt: budget == .fleetMonth || fleetToo ? period.monthEnds : nil))
 }
 
 // MARK: Budgets
@@ -183,21 +187,23 @@ private func over(_ budget: Budget, at time: Int64) -> Result<UUID, GatewayProbl
 }
 
 /// Of several budgets a start does not fit, the one named is the one that resets last: the device's month before
-/// the gateway's, and either before the day. With none limited, nothing is refused.
+/// the gateway's, and either before the day. The refusal also says when the gateway's month resets whenever the start
+/// does not fit it, named or not. With none limited, nothing is refused.
 @Test(.timeLimit(.minutes(1))) func theBudgetNamedIsTheOneThatResetsLast() throws {
   let scene = try GatewayScene()
   let database = try scene.enrolled()
   let now = scene.clock.unixSeconds
   let big: Int64 = 5_000_000_000_000
-  let cases: [(BudgetLimits, Budget)] = [
-    (BudgetLimits(budgeted(daily: 1, monthly: 1, fleet: 1)), .deviceMonth),
-    (BudgetLimits(budgeted(daily: 1, monthly: nil, fleet: 1)), .fleetMonth),
-    (BudgetLimits(budgeted(daily: 1, monthly: nil, fleet: nil)), .deviceDay),
-    (BudgetLimits(budgeted(daily: nil, monthly: 1, fleet: nil)), .deviceMonth),
+  let cases: [(BudgetLimits, Budget, fleetToo: Bool)] = [
+    (BudgetLimits(budgeted(daily: 1, monthly: 1, fleet: 1)), .deviceMonth, true),
+    (BudgetLimits(budgeted(daily: 1, monthly: nil, fleet: 1)), .fleetMonth, true),
+    (BudgetLimits(budgeted(daily: 1, monthly: nil, fleet: nil)), .deviceDay, false),
+    (BudgetLimits(budgeted(daily: nil, monthly: 1, fleet: nil)), .deviceMonth, false),
   ]
-  for (limits, budget) in cases {
+  for (limits, budget, fleetToo) in cases {
     #expect(
-      try scene.commit(reserving: big, under: limits, on: database) == over(budget, at: now), "\(budget)")
+      try scene.commit(reserving: big, under: limits, on: database)
+        == over(budget, at: now, fleetToo: fleetToo), "\(budget)")
   }
   let unlimited = BudgetLimits(budgeted(daily: nil, monthly: nil, fleet: nil))
   for _ in 0..<2 { #expect(try scene.commit(reserving: big, under: unlimited, on: database).isSuccess) }
@@ -239,7 +245,8 @@ private func over(_ budget: Budget, at time: Int64) -> Result<UUID, GatewayProbl
   let period = UsagePeriod(at: Fleet.start)
   func over(_ limits: BudgetLimits, on connection: Connection) throws -> Budget? {
     try ModelUsageRows.overBudget(
-      limits, reservation: 1, signer: Fleet.laptop, period: period, on: connection)
+      limits, reservation: 1, signer: Fleet.laptop, period: period, on: connection
+    ).first
   }
   try database.withConnection { connection throws in
     try connection.execute("CREATE TEMP VIEW model_usage AS SELECT 1 AS unreadable")
@@ -606,6 +613,39 @@ func theSweepKeepsTheRetentionsMonths(months: Int64, earliest: String) throws {
   let raised = scene.log.entries("model_fleet_budget_reached")
   #expect(raised.map { $0.metadata["limit_usd"]?.description } == ["1"])
   #expect(scene.log.entries("model_budget_reached").count == 1)
+}
+
+/// A start that does not fit the gateway's own month raises its alert, and logs its line, though the device's month,
+/// which resets with it, is the budget named: three devices each at their month, which fill the gateway's.
+@Test(.timeLimit(.minutes(1))) func startsPastTheFleetBudgetUnderADevicesNameRaiseItsAlertOnce() throws {
+  let scene = try GatewayScene()
+  let gateway = try scene.gateway(
+    on: try scene.enrolled(), settings: budgeted(daily: nil, monthly: 1, fleet: 3),
+    transport: FakeTransport([], gate: Gate()), routes: try tenthRoutes)
+  defer { gateway.requests.endAll(because: .stopped) }
+  let day = UsagePeriod(at: scene.clock.unixSeconds).day
+  for device in [Fleet.laptop, Fleet.phone, GatewayScene.tablet] {
+    try gateway.database.journal(day: day, by: device, charged: 1_000_000)
+  }
+  let refused = over(.deviceMonth, at: scene.clock.unixSeconds, fleetToo: true)
+  #expect(gateway.start(try scene.start()) == refused)
+  #expect(gateway.start(try scene.start()) == refused)
+  #expect(gateway.start(try scene.start(by: Fleet.phone), by: Fleet.phone) == refused)
+  #expect(gateway.metrics.series(MetricCatalog.modelBudgetRefusalsTotal) == [["budget": "device_month"]: 3])
+  #expect(gateway.metrics.value(MetricCatalog.alertsTotal, ["alert": "model_fleet_budget_reached"]) == 1)
+  let raised = scene.log.entries("model_fleet_budget_reached")
+  #expect(raised.map { $0.metadata["budget"]?.description } == ["fleet_month"])
+  #expect(raised.map { $0.metadata["limit_usd"]?.description } == ["3"])
+  let line = scene.log.entries("model_budget_reached")
+  #expect(line.map { $0.metadata["budget"]?.description } == ["fleet_month"])
+  #expect(line.map { $0.metadata["limit_usd"]?.description } == ["3"])
+  #expect(
+    line.map { $0.metadata["resets_at"]?.description }
+      == ["\(UsagePeriod(at: scene.clock.unixSeconds).monthEnds)"])
+  #expect(
+    scene.log.entries("model_device_budget_reached").map { $0.metadata["peer"]?.description } == [
+      Fleet.laptop, Fleet.phone,
+    ])
 }
 
 /// A copy committed while another copy of the same start waits makes the other a repeat, answered its id, though

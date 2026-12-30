@@ -54,16 +54,16 @@ enum ModelUsageRows {
     FROM model_usage WHERE month BETWEEN ?2 AND ?3 GROUP BY month ORDER BY month
     """
 
-  /// The budget a start of `reservation` by `signer` in `period` does not fit under `limits`, on `connection`, in the
-  /// transaction that would commit it, so starts committed together are each counted; nil when it fits every
-  /// budget. Every request of the period counts, running ones at their reservation. Of several it does not fit, the
-  /// one that resets last, the device's month before the gateway's. A day's prefix is its month, so the signer's
+  /// The budgets a start of `reservation` by `signer` in `period` does not fit under `limits`, on `connection`, in
+  /// the transaction that would commit it, so starts committed together are each counted; none when it fits every
+  /// budget. Every request of the period counts, running ones at their reservation. The one that resets last comes
+  /// first, the one a refusal names: the device's month before the gateway's, and either before the day. A day's prefix is its month, so the signer's
   /// month is read as a range of its days; each sum reads its index alone, which holds every column it reads, and a
   /// sum no budget limits is not read.
   static func overBudget(
     _ limits: BudgetLimits, reservation: UInt64, signer: String, period: UsagePeriod,
     on connection: Connection
-  ) throws -> Budget? {
+  ) throws -> [Budget] {
     var spent: [Budget: Int64] = [:]
     if limits.deviceDay != nil || limits.deviceMonth != nil {
       let device = try connection.row(
@@ -75,7 +75,7 @@ enum ModelUsageRows {
     if limits.fleetMonth != nil {
       spent[.fleetMonth] = try connection.row(fleetSpent, [.text(period.month)]) { try $0.integer(0) }
     }
-    return [Budget.deviceMonth, .fleetMonth, .deviceDay].first { budget in
+    return [Budget.deviceMonth, .fleetMonth, .deviceDay].filter { budget in
       guard let limit = limits.limit(of: budget) else { return false }
       return UInt64(max(0, spent[budget] ?? 0)) + reservation > limit
     }

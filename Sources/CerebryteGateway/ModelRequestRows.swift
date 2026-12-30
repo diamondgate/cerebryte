@@ -49,10 +49,12 @@ enum ModelRequestRows {
           let verified = try verifier.commit(checked, reservation: reservation) { key, retainUntil, at in
             try SQLiteReplayStore.insert(key, retainUntil: retainUntil, at: at, in: connection)
           }
-          if let budget = try ModelUsageRows.overBudget(
+          let over = try ModelUsageRows.overBudget(
             budgets, reservation: reservation, signer: signer, period: period, on: connection)
-          {
-            throw GatewayProblem.quotaExceeded(budget: budget, resetsAt: budget.resets(period))
+          if let budget = over.first {
+            throw GatewayProblem.quotaExceeded(
+              budget: budget, resetsAt: budget.resets(period),
+              fleetResetsAt: over.contains(.fleetMonth) ? Budget.fleetMonth.resets(period) : nil)
           }
           try connection.run(
             """

@@ -40,23 +40,30 @@ private struct Counted {
 private let january = UsagePeriod(at: Fleet.start)
 private let february = UsagePeriod(at: january.monthEnds)
 
-/// The gateway's budget alert is raised once a month, the first time its month refuses a start, with its limit in
-/// whole USD and when it resets; every refusal is counted by its budget, and a device's budget raises none.
+/// The gateway's budget alert is raised once a month, the first time a start does not fit its month, whichever budget
+/// the refusal names, with its limit in whole USD and when it resets; every refusal is counted by the budget it
+/// names, and one that fits the gateway's month raises none.
 @Test(.timeLimit(.minutes(1))) func theFleetBudgetAlertIsRaisedOnceAMonth() {
   let counted = Counted()
-  for _ in 0..<3 { counted.spending.refused(.fleetMonth, resetsAt: january.monthEnds) }
-  counted.spending.refused(.deviceDay, resetsAt: january.dayEnds)
-  counted.spending.refused(.deviceMonth, resetsAt: january.monthEnds)
+  counted.spending.refused(.deviceDay, fleetResetsAt: nil)
+  counted.spending.refused(.deviceMonth, fleetResetsAt: nil)
+  #expect(counted.raised(.modelFleetBudgetReached) == [0, 0])
+  for _ in 0..<3 { counted.spending.refused(.fleetMonth, fleetResetsAt: january.monthEnds) }
+  counted.spending.refused(.deviceMonth, fleetResetsAt: january.monthEnds)
   #expect(counted.raised(.modelFleetBudgetReached) == [1, 1])
   let raised = counted.log.entries(AlertLabel.modelFleetBudgetReached.rawValue).first
   #expect(raised?.level == .warning)
+  #expect(raised?.metadata["budget"] == "fleet_month")
   #expect(raised?.metadata["limit_usd"] == "100")
   #expect(raised?.metadata["resets_at"] == "\(january.monthEnds)")
-  counted.spending.refused(.fleetMonth, resetsAt: february.monthEnds)
+  counted.spending.refused(.deviceMonth, fleetResetsAt: february.monthEnds)
   #expect(counted.raised(.modelFleetBudgetReached) == [2, 2])
   #expect(
+    counted.log.entries(AlertLabel.modelFleetBudgetReached.rawValue).last?.metadata["budget"] == "fleet_month"
+  )
+  #expect(
     counted.metrics.series(MetricCatalog.modelBudgetRefusalsTotal) == [
-      ["budget": "fleet_month"]: 4, ["budget": "device_day"]: 1, ["budget": "device_month"]: 1,
+      ["budget": "fleet_month"]: 3, ["budget": "device_day"]: 1, ["budget": "device_month"]: 3,
     ])
 }
 

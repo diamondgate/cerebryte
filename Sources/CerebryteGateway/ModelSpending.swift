@@ -71,16 +71,16 @@ final class ModelSpending: Sendable {
       MetricCatalog.modelChargedMicrousdTotal, by: UInt64(clamping: settled.charged), labels: [basis])
   }
 
-  /// Counts a start refused for `budget`, which resets at `resetsAt`; for the gateway's own month, raises
-  /// `model_fleet_budget_reached` with its limit, once a month.
-  func refused(_ budget: Budget, resetsAt: Int64) {
+  /// Counts a start refused for `budget`, the one it names; when it does not fit the gateway's own month either,
+  /// which resets at `fleetResetsAt`, named or not, raises `model_fleet_budget_reached` with its limit, once a month.
+  func refused(_ budget: Budget, fleetResetsAt: Int64?) {
     metrics.increment(MetricCatalog.modelBudgetRefusalsTotal, labels: [LabelValue(BudgetLabel(budget))])
-    guard budget == .fleetMonth, once(\.reached, for: resetsAt) else { return }
+    guard let fleetResetsAt, once(\.reached, for: fleetResetsAt) else { return }
     alerts.raise(
       .modelFleetBudgetReached,
       [
-        "budget": "\(budget.rawValue)", "limit_usd": "\(GatewaySettings.text(of: fleetLimit.map(Self.usd)))",
-        "resets_at": "\(resetsAt)",
+        "budget": "\(Budget.fleetMonth.rawValue)",
+        "limit_usd": "\(GatewaySettings.text(of: fleetLimit.map(Self.usd)))", "resets_at": "\(fleetResetsAt)",
       ])
   }
 

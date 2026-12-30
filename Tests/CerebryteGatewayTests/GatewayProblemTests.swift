@@ -119,7 +119,8 @@ private func sameAnswer(_ one: SessionResponse, _ other: SessionResponse) -> Boo
       ])
   }
   for budget in Budget.allCases {
-    let quota = GatewayProblem.quotaExceeded(budget: budget, resetsAt: 1_801_440_000)
+    let quota = GatewayProblem.quotaExceeded(
+      budget: budget, resetsAt: 1_801_440_000, fleetResetsAt: 1_801_440_000)
     #expect(quota.status == 429)
     #expect(quota.reason == "quota_exceeded")
     #expect(quota.retryAfterSeconds == nil)
