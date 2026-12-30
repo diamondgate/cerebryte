@@ -75,6 +75,9 @@ public enum LinkEndReason: String, CaseIterable, Sendable {
   case evicted
   /// Ended as the listener's clock was reset: every session ends in the reset's quarantine.
   case clockReset = "clock_reset"
+  /// Ended as no answer came, within the listener's wait, to a frame of it the listener wrote on a link that stayed
+  /// up: neither side can know whether the frame opened.
+  case answerLost = "answer_lost"
 }
 
 /// `u16 status || body`: a sign-in's answer, an accept, or an answer. The status and body are those of the HTTP

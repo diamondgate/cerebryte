@@ -342,7 +342,7 @@ func aRosterAdoptedDuringTheSignInIsTheOneTheLinkIsHeldUnder(change: String) asy
   _ = try await old.next()
   let new = try await scene.signedIn()
   #expect(try await old.closeCode() == 1000)
-  #expect(try await inFlight.get() == .unavailable)
+  #expect(try await inFlight.get() == .abandoned)
   #expect(scene.links.link(for: Fleet.linux) === new.handle)
   #expect(scene.heldLinks == 1)
   #expect(scene.log.lines("gateway_link_signed_in").map { $0["replaced"] } == ["false", "true"])
@@ -649,45 +649,45 @@ func aGatewayWithNoLinkHasItsRoutedSessionsEndedOnceItMayNoLongerServe(lapses: B
 
 // MARK: Forwarding
 
-/// A frame whose answer does not come within `link_exchange_seconds` is answered `responder_unavailable` and settled
-/// unopened, so it holds no exchange in flight; the answer that comes later is counted and ignored, and the same bytes
-/// sent again are forwarded and open.
-@Test(.timeLimit(.minutes(1))) func aFrameAnsweredTooLateIsUnavailableAndItsBytesOpenWhenSentAgain()
-  async throws
-{
+/// A frame written on a link that stays up, whose answer does not come within `link_exchange_seconds`, may have opened
+/// at the gateway: its session ends as `answer_lost`, told to the gateway in an `ended`, and the frame, and any later
+/// one of the session, is answered `session_unknown`. The answer that comes later is counted and ignored.
+@Test(.timeLimit(.minutes(1))) func aFrameWhoseAnswerExpiresEndsItsSessionAsAnswerLost() async throws {
   let routed = try await RoutedOverLink(exchangeSeconds: 30)
-  let (scene, link, service, gatewayTable, finish) =
-    (routed.scene, routed.link, routed.service, routed.gatewayTable, routed.finish)
+  try await routed.open()
+  let request = junk(.request, routed.id, counter: 1)
+  let (answer, requestID) = try await routed.forward(request)
+  await routed.link.advance(by: 30)
+  #expect(try await refusal(of: answer) == "session_unknown")
+  #expect(
+    try await routed.nextMessage()
+      == .ended(
+        requestID: routed.helloID, sessionID: routed.id.bytes, reason: LinkEndReason.answerLost.rawValue))
+  #expect(routed.closes == [["answer_lost", nil]])
+  let metrics = routed.scene.metrics
+  #expect(metrics.value(MetricCatalog.routedFramesTotal, ["result": "answer_lost"]) == 1)
+  #expect(metrics.value(MetricCatalog.routedSessionsActive) == 0)
+  try await routed.link.send(
+    .answer(requestID: requestID, LinkReply(status: 200, body: junk(.response, routed.id, counter: 0))))
+  try await eventually { metrics.value(MetricCatalog.linkLateAnswersTotal) == 1 }
+  #expect(try await refusal(of: request, through: routed) == "session_unknown")
+  #expect(try await routed.link.nothingWritten())
+}
 
-  let unanswered = Task { try await service.exchangeRouted(finish, from: .direct, over: scene.links) }
-  guard case .frame(let lateID, let forwarded) = try await link.next() else {
-    throw SessionSceneError.unexpected("no frame")
-  }
-  #expect(forwarded == finish)
-  await link.advance(by: 30)
-  do {
-    _ = try await value(of: unanswered)
-    Issue.record("a frame with no answer was answered")
-  } catch let problem as APIProblem {
-    #expect(problem.reason == "responder_unavailable")
-  }
-  try await link.send(.answer(requestID: lateID, LinkReply(status: 204, body: Data())))
-  try await eventually { scene.metrics.value(MetricCatalog.linkLateAnswersTotal) == 1 }
-  #expect(scene.metrics.value(MetricCatalog.routedSessionsActive) ?? 0 == 0)
-
-  let resent = Task { try await service.exchangeRouted(finish, from: .direct, over: scene.links) }
-  guard case .frame(let resentID, let again) = try await link.nextPastPings() else {
-    throw SessionSceneError.unexpected("no frame")
-  }
-  #expect(again == finish && resentID > lateID)
-  guard case .opened = try gatewayTable.receive(again, from: .direct) else {
-    throw SessionSceneError.unexpected("the finish did not open")
-  }
-  try await link.send(.answer(requestID: resentID, LinkReply(status: 204, body: Data())))
-  #expect(try await value(of: resent) == nil)
-  #expect(scene.metrics.value(MetricCatalog.routedSessionsActive) == 1)
-  #expect(scene.metrics.value(MetricCatalog.routedFramesTotal, ["result": "forwarded"]) == 2)
-  #expect(scene.metrics.value(MetricCatalog.routedFramesTotal, ["result": "opened"]) == 1)
+/// A link replaced by a newer sign-in ends each routed session with a frame written on it and unanswered, as
+/// `link_closed`, telling neither link, as the gateway ends its own as the link drops (docs/spec/link.md, "Link
+/// drops"); the frame is answered `session_unknown`.
+@Test(.timeLimit(.minutes(1))) func aReplacedLinkEndsTheSessionsWithAFrameUnansweredOnIt() async throws {
+  let routed = try await RoutedOverLink()
+  try await routed.open()
+  let (answer, _) = try await routed.forward(junk(.request, routed.id, counter: 1))
+  let new = try await routed.scene.signedIn()
+  let old = routed.link
+  #expect(try await value(of: Task { try await old.closeCode() }) == 1000)
+  #expect(try await refusal(of: answer) == "session_unknown")
+  #expect(routed.closes == [["link_closed", nil]])
+  #expect(routed.scene.metrics.value(MetricCatalog.routedFramesTotal, ["result": "answer_lost"]) == 1)
+  #expect(try await new.nothingWritten())
 }
 
 /// An `ended` from a held link's gateway is passed on with the gateway's id, matched by the session it names alone.
@@ -716,6 +716,8 @@ private struct RoutedOverLink {
   let gatewayTable: SessionStore
   let session: InitiatorSession
   let finish: Data
+  /// The link request id the hello was forwarded with, which each `ended` of the session carries.
+  let helloID: UInt64
 
   init(
     exchangeSeconds: Int64 = LinkSettings().exchangeSeconds,
@@ -737,12 +739,14 @@ private struct RoutedOverLink {
       try await service.openRouted(
         initiator.hello, as: scene.scene.identity, from: .direct, over: scene.links)
     }
-    guard case .hello(let helloID, .direct, let hello) = try await link.next() else {
+    guard case .hello(let helloID, .direct, let hello) = try await value(of: Task { try await link.next() })
+    else {
       throw SessionSceneError.unexpected("no hello")
     }
     let accept = try gatewayTable.open(hello, as: gatewayIdentity, from: .direct)
     try await link.send(.accept(requestID: helloID, LinkReply(status: 200, body: accept)))
     (session, finish) = try initiator.accept(try await value(of: opening))
+    self.helloID = helloID
     (self.scene, self.link, self.service, self.gatewayTable) = (scene, link, service, gatewayTable)
   }
 
@@ -771,11 +775,17 @@ private struct RoutedOverLink {
       clock: scene.scene.clock)
   }
 
+  /// The next message the link wrote past the pings it asked, waited for no longer than the tests wait.
+  func nextMessage() async throws -> LinkMessage {
+    let link = link
+    return try await value(of: Task { try await link.nextPastPings() })
+  }
+
   /// Forwards `frame` through the service, returning the task its initiator waits in and the frame's link request id.
   func forward(_ frame: Data) async throws -> (answer: Task<Data?, any Error>, requestID: UInt64) {
     let (service, links) = (service, scene.links)
     let answer = Task { try await service.exchangeRouted(frame, from: .direct, over: links) }
-    guard case .frame(let requestID, let forwarded) = try await link.nextPastPings(), forwarded == frame
+    guard case .frame(let requestID, let forwarded) = try await nextMessage(), forwarded == frame
     else {
       throw SessionSceneError.unexpected("no frame")
     }
@@ -829,7 +839,7 @@ private func refusal(of frame: Data, through routed: RoutedOverLink) async throw
   try await routed.link.send(
     .ended(requestID: 1, sessionID: routed.id.bytes, reason: LinkEndReason.idle.rawValue))
   try await routed.link.send(.ping(requestID: 1, .ask))
-  #expect(try await routed.link.next() == .ping(requestID: 1, .echo))
+  #expect(try await routed.nextMessage() == .ping(requestID: 1, .echo))
   #expect(routed.closes == [["responder_ended", "closed"]])
   #expect(routed.scene.metrics.value(MetricCatalog.routedSessionsActive) == 0)
   #expect(try await routed.link.nothingWritten())
@@ -872,7 +882,7 @@ func anAnswerSettledAfterItsSessionsEndedIsPassedBackAndEndsNothingMore(reply ki
   let close = junk(.close, routed.id, counter: 0)
   try await routed.link.send(.answer(requestID: requestID, LinkReply(status: 200, body: close)))
   try await routed.link.send(.ping(requestID: 1, .ask))
-  #expect(try await routed.link.next() == .ping(requestID: 1, .echo))
+  #expect(try await routed.nextMessage() == .ping(requestID: 1, .echo))
   #expect(routed.closes == [["responder_ended", "idle"]])
   #expect(try await routed.link.nothingWritten())
 }
@@ -918,7 +928,8 @@ func aHelloAnsweredWithWhatIsNoAcceptIsUnavailable(answer: String) async throws 
   let opening = Task {
     try await service.openRouted(initiator.hello, as: scene.scene.identity, from: .direct, over: links)
   }
-  guard case .hello(let helloID, .direct, let hello) = try await link.next() else {
+  guard case .hello(let helloID, .direct, let hello) = try await value(of: Task { try await link.next() })
+  else {
     throw SessionSceneError.unexpected("no hello")
   }
   let body = answer == "junk" ? Data("not an accept".utf8) : hello

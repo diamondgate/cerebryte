@@ -212,6 +212,7 @@ private final class FakeGateway: Sendable {
   }
 
   /// Closes the link from the gateway's side with `1000`, as a network drop would leave it, and waits for it to end.
+  /// The answers held back go with it, as answers never written on a link that dropped.
   func drop() async throws {
     let outbound = state.withLock { $0.outbound }
     var data = ByteBuffer()
@@ -219,6 +220,10 @@ private final class FakeGateway: Sendable {
     try await outbound?.write(
       WebSocketFrame(fin: true, opcode: .connectionClose, maskKey: .random(), data: data))
     try await finished()
+    state.withLock { state in
+      state.holding = false
+      state.held = []
+    }
   }
 
   /// Waits for the link to end.
@@ -461,6 +466,41 @@ private let echoRequest = SessionRequest(method: "GET", path: "/models")
   }
   #expect(gatewaySide.hellos == 1)
   #expect(scene.log.closeReasons == ["shutdown"])
+}
+
+/// A request whose answer the gateway still holds as its link drops may have opened there, so its session cannot go on:
+/// the coordinator ends it as `link_closed`, telling the gateway nothing, and answers the request `session_unknown`.
+/// Its initiator opens a new session once the gateway links again, and nothing is left held.
+@Test(.timeLimit(.minutes(1))) func aRequestInFlightAsItsLinkDropsEndsItsSessionAndItsInitiatorReopens()
+  async throws
+{
+  let scene = try await RoutedScene()
+  let gatewaySide = FakeGateway(scene)
+  try await scene.serving { port in
+    try await gatewaySide.link(port)
+    try await client(port) { client in
+      let session = try await client.openSession(try scene.initiator())
+      gatewaySide.hold()
+      let request = try session.seal(echoRequest)
+      let waiting = Task {
+        try await CerebryteCoordinatorTests.client(port) { other in try await other.frame(request) }
+      }
+      try await eventually { gatewaySide.frames == 2 }
+      try await gatewaySide.drop()
+      let answer = try await value(of: waiting)
+      #expect(answer.status == .unauthorized)
+      #expect(answer.problem?.reason == "session_unknown")
+      #expect(scene.metrics.value(MetricCatalog.routedSessionsActive) == 0)
+      try await gatewaySide.link(port)
+      let reopened = try await client.openSession(try scene.initiator())
+      #expect(try await client.send(echoRequest, in: reopened) != nil)
+      #expect(scene.metrics.value(MetricCatalog.routedSessionsActive) == 1)
+    }
+    try await gatewaySide.drop()
+  }
+  #expect(scene.log.closeReasons.first == "link_closed")
+  #expect(scene.frames(.answerLost) == 1)
+  #expect(gatewaySide.ended.isEmpty)
 }
 
 /// The gateway's `ended` ends the session it names at the coordinator, which tells it nothing back; a frame in flight

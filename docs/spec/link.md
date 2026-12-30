@@ -112,6 +112,7 @@ Either side sends an `ended` when it ends a routed session. It carries the reque
 | `roster_changed` | The roster moved under the session, or the dialer lost the right to serve |
 | `evicted` | The listener ended it to make room for a newer hello of its initiator at `sessions_per_identity` ([session.md](session.md#roster-changes)) |
 | `clock_reset` | A reset of the listener's clock, which ends every session it holds ([time.md](time.md#quarantine)) |
+| `answer_lost` | The listener wrote a frame of it on a link that stayed up, and no answer came within the listener's `link_exchange_seconds`: neither side can know whether the frame opened, so the session cannot go on ([Link drops](#link-drops)) |
 
 The first four are the session spec's end names. A receiver takes a reason it does not know as an end with no further meaning, so a later name does not break an older party. The reason is for logs and metrics only, and never changes what either side does.
 
@@ -149,11 +150,25 @@ A receiver checks a message's size, then its header, then its payload, so a mess
 
 ## Limits
 
-- **One link per dialer.** A newer sign-in by the same identity replaces the link held for it. Newer means the sign-in that passes later at the listener, not the one with the later `issued_at`. The listener closes the old link with `1000`, and answers the exchanges in flight on it `responder_unavailable`. The sessions they belong to survive, and their later frames reach them over the new link.
+- **One link per dialer.** A newer sign-in by the same identity replaces the link held for it. Newer means the sign-in that passes later at the listener, not the one with the later `issued_at`. The listener closes the old link with `1000`, and answers the hellos in flight on it `responder_unavailable`. A session with a frame in flight on the old link ends, as [Link drops](#link-drops) says; every other session survives, and its later frames reach it over the new link.
 - **Exchanges in flight.** At most 64 per link, a listener setting from 8 to 1024. A `hello` waiting for its `accept`, or a `frame` for its `answer`, is in flight. A routed hello that finds every one of its link's exchanges in flight is answered 503 `responder_unavailable`.
 - **Bytes queued.** At most 32 MiB queued on a link, a listener setting from 8 MiB to 512 MiB. Past it, the listener refuses new frames itself.
 - **Budgets.** Nothing on a link is charged to a per-identity request budget. Routed sessions count in the listener's session totals.
 - **Roster changes.** Each time the listener adopts a roster, and on each sweep, it ends every routed session whose dialer's roster entry is not the one its hello was checked under, as when a binding is taken away, the dialer is revoked, or it is given a new identity key, as `roster_entry_changed`, or whose dialer may no longer serve, as `responder_not_serving`, whether a link is held for the dialer or not, each told as `roster_changed` on the link held then, if any. It then checks every link it holds again. If the dialer no longer holds `node.model.serve`, is suspended or revoked, or is now named in `vault_nodes`, the listener ends the link's sessions and closes the link with `1008`, as it does once the roster gives the dialer a new identity key, since the link was signed in with the old one. That close ends only the sessions opened under the dialer's old roster entry, never one opened over a link signed in with its new key. A new epoch alone closes nothing. The check is the sign-in's own checks of its signer, run again on the adopted roster at the listener's clock, in whole seconds: in Swift, `GatewaySignInVerifier.recheck`, a pure function of the held sign-in, the roster and the time. It gives the last second the dialer may now serve, which a roster may move earlier or later, or the reason it may not, in this order: `unknown_signer` once the roster no longer lists it, `signer_not_active` once it is suspended or revoked, `signer_expired`, `wrong_identity_kind`, `vault_node_serves`, then `permission_not_granted` or `binding_expired`. It compares no epoch. The same holds once the dialer's binding of `node.model.serve` expires, or the dialer itself does ([The sign-in](#the-sign-in)): the listener ends the link's sessions and closes it with `1008`. A dialer that may no longer serve keeps no sessions it can no longer answer. A replaced link differs: there the same dialer still holds the permission, so its sessions survive.
+
+## Link drops
+
+An exchange written on a link and left unanswered may have been acted on at the other end. A frame may have opened there, which moved the counter of its direction, so neither side can tell which counter the session is at. Such a session cannot go on, and both sides end it. This rule is normative for both roles.
+
+- **Expiry, with the link up.** The listener waits `link_exchange_seconds` for a frame's answer. It then ends the frame's session as `answer_lost`, sends an `ended` with that reason, and answers the frame `session_unknown`. A later frame of the session gets the same answer. The dialer ends its copy on the `ended`. An answer that comes later finds no exchange in flight and is ignored.
+- **A link that drops or is replaced.** Each end ends every routed session that had an exchange written and unanswered on that link. No message is needed or sent, and each logs the end under a reason of its own (the listener's is `link_closed`).
+  - The listener ends each session with a frame it wrote and had no answer to, and answers those frames `session_unknown`. A hello in flight is refused `responder_unavailable`, and its session was never held.
+  - The dialer ends each session whose frame or hello it had read on that link and had not finished writing the answer to.
+  - A session with nothing in flight on the link survives, on both sides, and goes on over the dialer's next link.
+- **Healing.** The two ends can disagree on whether an exchange was unanswered, as when the dialer finished writing an answer that the listener never read. Either way the next frame of the session is answered `session_unknown`, and the disagreement heals itself.
+  - If the dialer ended the session and the listener did not, the listener forwards the frame, and the dialer answers `session_unknown`. The listener then ends its copy ([`ended`](#ended)).
+  - If the listener ended the session and the dialer did not, the listener answers the frame `session_unknown` itself. The dialer's copy ends at its idle limit.
+  - In both cases the initiator opens a new session, and nothing is left stuck.
 
 ## The sign-in
 

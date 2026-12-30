@@ -36,11 +36,13 @@ extension SessionCloseReason {
     case .rosterEntryChanged, .epochChanged, .responderNotServing: .rosterChanged
     case .evicted: .evicted
     case .clockReset: .clockReset
+    case .answerLost: .answerLost
     // The responder's own pending wait ends its side of a pending session; it ended itself a session whose close it
     // acknowledged; and the coordinator closes its links as it stops, which ends nothing at the responder.
     // A responder that ended the session itself knows.
+    // Each end of a link that closed ends the sessions with a frame on it unanswered.
     case .pendingExpired, .peerClosed, .frameRejected, .frameLimit, .sealingFailed, .shutdown,
-      .exchangeAbandoned, .responderEnded:
+      .exchangeAbandoned, .responderEnded, .linkClosed:
       nil
     }
   }
@@ -304,11 +306,12 @@ extension SessionStore {
 
   /// Whether `frame`, which ``admitRouted(_:from:)`` took, is still out: neither settled nor ended with its session.
   package func isOut(_ frame: AdmittedRoutedFrame) -> Bool {
-    state.withLock { state in
-      guard let routed = state.routed[frame.sessionID] else { return false }
-      return frame.type == .close
-        ? routed.closes.contains(frame.ticket) : routed.inFlight?.ticket == frame.ticket
-    }
+    state.withLock { state in state.routed[frame.sessionID].map { Self.holds(frame, out: $0) } ?? false }
+  }
+
+  /// Whether `routed` has `frame` out: in flight, or among its closes.
+  private static func holds(_ frame: AdmittedRoutedFrame, out routed: Routed) -> Bool {
+    frame.type == .close ? routed.closes.contains(frame.ticket) : routed.inFlight?.ticket == frame.ticket
   }
 
   /// Takes `frame`, from `origin`, to forward to its routed session's responder, from its cleartext header alone, in
@@ -545,6 +548,22 @@ extension SessionStore {
       return ended
     }
     guard let ended else { return false }
+    log([ended])
+    return true
+  }
+
+  /// Ends the routed session `frame` is of, as `reason`, when `frame` is still out: its exchange came to nothing after
+  /// it was written, so neither the coordinator nor the responder knows whether it opened, and the session cannot go
+  /// on. A session that ended already is no matter: answers whether one ended.
+  @discardableResult
+  package func answerLost(to frame: AdmittedRoutedFrame, _ reason: SessionCloseReason) -> Bool {
+    let ended = state.withLock { state -> Ended? in
+      guard let routed = state.routed[frame.sessionID], Self.holds(frame, out: routed) else { return nil }
+      state.routed[frame.sessionID] = nil
+      return Ended(frame.sessionID, routed, reason)
+    }
+    guard let ended else { return false }
+    metrics.increment(MetricCatalog.routedFramesTotal, labels: [LabelValue(RoutedFrameResult.answerLost)])
     log([ended])
     return true
   }

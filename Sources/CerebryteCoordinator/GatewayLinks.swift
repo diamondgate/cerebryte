@@ -10,9 +10,10 @@ import Synchronization
 /// (docs/spec/link.md, "Limits").
 ///
 /// - A sign-in that passes later replaces the link held for its gateway, however the two were issued: the old link is
-///   closed with `1000`, and its exchanges in flight come to nothing, so their initiators are answered
-///   `responder_unavailable`. The gateway's routed sessions survive it, as they survive a link that drops; the session
-///   table ends those whose gateway's roster entry changes, a new identity key included, link or none.
+///   closed with `1000`, and its exchanges in flight are abandoned: a hello's initiator is answered
+///   `responder_unavailable`, and a session with a frame in flight ends (docs/spec/link.md, "Link drops"). The
+///   gateway's other routed sessions survive it, as they survive a link that drops; the session table ends those whose
+///   gateway's roster entry changes, a new identity key included, link or none.
 /// - A link is held under the roster adopted last: one adopted while its sign-in was checked is checked against as
 ///   the link is held.
 /// - Each link held is checked again against every roster the coordinator adopts, on each sweep, and once its signer's

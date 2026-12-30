@@ -33,8 +33,8 @@ final class RoutedWaiters: Sendable {
       waiting.withLock { $0[ticket] = continuation }
       guard isOut() else { return answer(ticket, .ended) }
       forward().whenComplete { result in
-        // A link's exchange always succeeds; a failure is its event loop gone, which no answer comes from.
-        self.answer(ticket, .link((try? result.get()) ?? .unavailable))
+        // A link's exchange always succeeds; a failure is its event loop gone, and the link with it.
+        self.answer(ticket, .link((try? result.get()) ?? .abandoned))
       }
     }
   }
@@ -119,7 +119,8 @@ extension SessionService {
   /// ``SessionStore/admitRouted(_:from:)`` says, and `responder_unavailable` as for a hello, or when an answer of 200
   /// holds no frame of the session at the counter it must carry. Every frame taken is settled once, as having opened
   /// only when the answer shows it did; `session_unknown`, at once, when its session ends while it waits, or ended
-  /// before it was settled.
+  /// before it was settled. A frame written whose answer is lost, past `link_exchange_seconds` or as its link closes,
+  /// ends its session (``SessionStore/answerLost(to:_:)``), and is answered `session_unknown`.
   func exchangeRouted(
     _ frame: Data, from origin: RequestOrigin, over links: GatewayLinks
   ) async throws(APIProblem) -> Data? {
@@ -134,10 +135,8 @@ extension SessionService {
       try settle(admitted, opened: false)
       throw .responderUnavailable
     }
-    let written = Mutex(false)
     let outcome = await waiters.forward(admitted.ticket, isOut: { store.isOut(admitted) }) {
       link.exchange(.frame(frame)) { [store] _ in
-        written.withLock { $0 = true }
         store.metrics.increment(
           MetricCatalog.routedFramesTotal, labels: [LabelValue(RoutedFrameResult.forwarded)])
       }
@@ -147,10 +146,18 @@ extension SessionService {
       // Settled with its session as it ended; settling it again finds it out no more.
       try? store.settleRouted(admitted, opened: false)
       throw .sessionUnknown
-    case .link(.unavailable):
-      if !written.withLock({ $0 }) { count(.refusedUnavailable) }
+    case .link(.refused):
+      count(.refusedUnavailable)
       try settle(admitted, opened: false)
       throw .responderUnavailable
+    // Written, and its answer lost: the responder may have opened it, so the session cannot go on at either end
+    // (docs/spec/link.md, "Link drops"). Its initiator opens a new one.
+    case .link(.expired):
+      store.answerLost(to: admitted, .answerLost)
+      throw .sessionUnknown
+    case .link(.abandoned):
+      store.answerLost(to: admitted, .linkClosed)
+      throw .sessionUnknown
     case .link(.answered(let reply)): return try passBack(reply, to: admitted)
     }
   }
@@ -212,9 +219,9 @@ extension SessionService {
     store.metrics.increment(MetricCatalog.routedFramesTotal, labels: [LabelValue(result)])
   }
 
-  /// The outcome `exchange` comes to; unavailable for a failure, which is only its link's event loop gone.
+  /// The outcome `exchange` comes to; abandoned for a failure, which is only its link's event loop gone.
   private func answer(of exchange: EventLoopFuture<LinkExchangeOutcome>) async -> LinkExchangeOutcome {
-    (try? await exchange.get()) ?? .unavailable
+    (try? await exchange.get()) ?? .abandoned
   }
 }
 

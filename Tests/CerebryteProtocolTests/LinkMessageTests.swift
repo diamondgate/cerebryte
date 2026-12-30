@@ -55,7 +55,7 @@ private let sessionID = Data(repeating: 0xA5, count: 16)
   #expect(
     LinkEndReason.allCases.map(\.rawValue) == [
       "peer_closed", "closed", "frame_rejected", "frame_limit", "idle", "aged", "roster_changed", "evicted",
-      "clock_reset",
+      "clock_reset", "answer_lost",
     ])
 }
 

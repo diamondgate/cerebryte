@@ -423,7 +423,7 @@ func aFrameThatBreaksTheFramingClosesTheLink(breaking: String, code: UInt16) asy
   _ = try await link.next()
   try await link.send(.accept(requestID: 1, LinkReply(status: 200, body: Data())))
   #expect(try await link.closeCode() == 1002)
-  #expect(try await exchange.get() == .unavailable)
+  #expect(try await exchange.get() == .abandoned)
   #expect(link.exchanges(.abandoned) == 1)
 }
 
@@ -435,7 +435,7 @@ func aFrameThatBreaksTheFramingClosesTheLink(breaking: String, code: UInt16) asy
   _ = link.handle.exchange(request)
   let called = Mutex(false)
   let refused = link.handle.exchange(request) { _ in called.withLock { $0 = true } }
-  #expect(try await refused.get() == .unavailable)
+  #expect(try await refused.get() == .refused)
   #expect(!called.withLock { $0 })
   #expect(try await link.next().requestID == 1)
   #expect(try await link.next().requestID == 2)
@@ -454,7 +454,7 @@ func aFrameThatBreaksTheFramingClosesTheLink(breaking: String, code: UInt16) asy
   try await link.channel.testingEventLoop.executeInContext { link.held.holding = true }
   _ = link.handle.exchange(request)
   _ = link.handle.exchange(request)
-  #expect(try await link.handle.exchange(request).get() == .unavailable)
+  #expect(try await link.handle.exchange(request).get() == .refused)
   #expect(link.metrics.value(MetricCatalog.linkQueuedBytes) == Double(encoded * 2))
   try await link.channel.testingEventLoop.executeInContext { link.held.release() }
   #expect(link.metrics.value(MetricCatalog.linkQueuedBytes) == 0)
@@ -473,7 +473,7 @@ func aFrameThatBreaksTheFramingClosesTheLink(breaking: String, code: UInt16) asy
   try await link.send(.ping(requestID: 1, .echo))
   #expect(link.exchanges(.timedOut) == nil)
   await link.advance(by: 1)
-  #expect(try await exchange.get() == .unavailable)
+  #expect(try await exchange.get() == .expired)
   #expect(link.exchanges(.timedOut) == 1)
   #expect(link.metrics.value(MetricCatalog.linkExchangesInFlight) == 0)
   try await link.send(.answer(requestID: 1, LinkReply(status: 204, body: Data())))
@@ -486,14 +486,14 @@ func aFrameThatBreaksTheFramingClosesTheLink(breaking: String, code: UInt16) asy
 /// come to nothing.
 @Test(.timeLimit(.minutes(1))) func exchangesNeedAnOpenLink() async throws {
   let link = try await TestLink()
-  #expect(try await link.handle.exchange(request).get() == .unavailable)
+  #expect(try await link.handle.exchange(request).get() == .refused)
   try await link.signIn()
   let inFlight = link.handle.exchange(request)
   _ = try await link.next()
   link.handle.close(.normal, reason: "replaced")
   #expect(try await link.closeCode() == 1000)
-  #expect(try await inFlight.get() == .unavailable)
-  #expect(try await link.handle.exchange(request).get() == .unavailable)
+  #expect(try await inFlight.get() == .abandoned)
+  #expect(try await link.handle.exchange(request).get() == .refused)
   #expect(link.exchanges(.abandoned) == 1)
   #expect(link.exchanges(.refused) == 2)
   #expect(link.handle.isClosed)
