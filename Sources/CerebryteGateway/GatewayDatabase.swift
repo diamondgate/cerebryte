@@ -1,7 +1,7 @@
 import CerebryteStorage
 
 /// The model gateway's database: `gateway.sqlite` in its state directory, with the replay store of the objects it has
-/// accepted, its clock mark, the roster chain it holds and its pinned node id.
+/// accepted, its clock mark, the roster chain it holds, its pinned node id and the model requests it committed.
 public enum GatewayDatabase {
   /// "CBGW" in the file header.
   public static let applicationID: Int32 = 0x4342_4757
@@ -36,6 +36,28 @@ public enum GatewayDatabase {
         CREATE TRIGGER node_no_replace BEFORE INSERT ON node
         WHEN EXISTS (SELECT 1 FROM node)
         BEGIN SELECT RAISE(ABORT, 'the node id is pinned'); END;
-        """)
+        """),
+    // The model requests the gateway committed, each in the transaction that records its object against replay
+    // (ModelRequestRows): its signer and unique id, the content hash a repeat is matched by, its route, whether a
+    // presence signature came with it, its reservation in millionths of a USD, and `running` until it ends, then its
+    // end. No content and no salt. Only adds, so a database of the release before carries on with every row.
+    Migration(
+      component: "gateway", version: 2,
+      sql: """
+        CREATE TABLE model_requests (
+          signer       TEXT    NOT NULL,
+          unique_id    BLOB    NOT NULL CHECK (length(unique_id) = 16),
+          content_hash BLOB    NOT NULL CHECK (length(content_hash) = 32),
+          route        TEXT    NOT NULL,
+          presence     INTEGER NOT NULL CHECK (presence IN (0, 1)),
+          reservation  INTEGER NOT NULL CHECK (reservation >= 0),
+          state        TEXT    NOT NULL,
+          started_at   INTEGER NOT NULL,
+          ended_at     INTEGER CHECK ((state = 'running') = (ended_at IS NULL)),
+          PRIMARY KEY (signer, unique_id)
+        ) STRICT, WITHOUT ROWID;
+
+        CREATE INDEX model_requests_by_ended_at ON model_requests (ended_at);
+        """),
   ]
 }

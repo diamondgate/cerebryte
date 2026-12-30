@@ -208,8 +208,11 @@ private func tamper(_ database: Database, _ update: StaticString) throws {
   #expect(gateway.roster.held.checkpoint?.issuedAt == issuedAt)
 }
 
-/// The work the gateway's roster freshness is bounded for. The model-request operation must decide what it is for
-/// a model call, which is tracked in #336; until then the listing is bounded as any other work.
-@Test(.timeLimit(.minutes(1))) func theRostersBoundIsForOtherWork() {
+/// The work the gateway's roster freshness is bounded for, as #336 decided: a start spends the provider credential, so
+/// it is bounded as secret-bearing work, 900 s; the sessions, the listing, reads and cancels as any other work, 86 400 s.
+@Test(.timeLimit(.minutes(1))) func aStartIsBoundedAsSecretBearingWorkAndTheRestAsOtherWork() {
+  #expect(ModelRequests.startWork == .secretBearing)
+  #expect(RosterStaleness(roster: nil, checkpoint: nil).bound(for: ModelRequests.startWork) == 900)
   #expect(GatewayRoster.boundingWork == .other)
+  #expect(RosterStaleness(roster: nil, checkpoint: nil).bound(for: GatewayRoster.boundingWork) == 86_400)
 }

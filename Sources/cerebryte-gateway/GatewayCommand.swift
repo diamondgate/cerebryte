@@ -445,6 +445,33 @@ struct Run: AsyncParsableCommand {
       """)
   var modelReplyMaxBytes = GatewaySettings().modelReplyMaxBytes
 
+  @Option(
+    help: """
+      Model requests one identity has a reply held for at once, at most; past it a start is refused \
+      over_capacity. From 1 to 16.
+      """)
+  var modelStreamsPerIdentity = GatewaySettings().modelStreamsPerIdentity
+
+  @Option(
+    help: """
+      Model requests the gateway holds a reply for at once, at most; past it a start is refused over_capacity. \
+      From 1 to 64.
+      """)
+  var modelStreamsTotal = GatewaySettings().modelStreamsTotal
+
+  @Option(help: "Seconds a reply is held once a read gave its end. From 120 to 3600.")
+  var modelReplyRetentionSeconds = GatewaySettings().modelReplyRetentionSeconds
+
+  @Option(
+    help: """
+      Seconds a reply no one reads, before its end is read, is held; then its request is abandoned. From 30 to \
+      600.
+      """)
+  var modelReplyAbandonSeconds = GatewaySettings().modelReplyAbandonSeconds
+
+  @Option(help: "Seconds an ended model request's row is kept. From 360 to 34560000 (400 days).")
+  var modelRequestRetentionSeconds = GatewaySettings().modelRequestRetentionSeconds
+
   /// The settings as given.
   var settings: GatewaySettings {
     var settings = GatewaySettings()
@@ -462,6 +489,11 @@ struct Run: AsyncParsableCommand {
     settings.clock = clockGuard.settings
     settings.rosterRefreshSeconds = rosterRefreshSeconds
     settings.modelReplyMaxBytes = modelReplyMaxBytes
+    settings.modelStreamsPerIdentity = modelStreamsPerIdentity
+    settings.modelStreamsTotal = modelStreamsTotal
+    settings.modelReplyRetentionSeconds = modelReplyRetentionSeconds
+    settings.modelReplyAbandonSeconds = modelReplyAbandonSeconds
+    settings.modelRequestRetentionSeconds = modelRequestRetentionSeconds
     return settings
   }
 

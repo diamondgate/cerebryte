@@ -96,23 +96,6 @@ import Testing
   #expect(log.snapshot.upstream == head)
 }
 
-/// Each request has a log of its own, by its peer and id, each held to the setting's most.
-@Test(.timeLimit(.minutes(1))) func eachRequestHasALogOfItsOwn() throws {
-  let logs = ModelReplyLogs(maximumBytes: 4)
-  let phone = ModelReplyLogs.Key(peer: "phone", requestID: "r1")
-  let laptop = ModelReplyLogs.Key(peer: "laptop", requestID: "r1")
-  let first = try #require(logs.open(phone))
-  #expect(logs.open(phone) == nil)
-  let other = try #require(logs.open(laptop))
-  #expect(first.append(Data("abcd".utf8)))
-  #expect(!first.append(Data("e".utf8)))
-  #expect(other.snapshot.bytes.isEmpty)
-  #expect(logs.log(for: phone) === first)
-  logs.remove(phone)
-  #expect(logs.log(for: phone) == nil)
-  #expect(logs.log(for: laptop) === other)
-}
-
 @Test(.timeLimit(.minutes(1))) func theReplySettingIsThirtyTwoMebibytesByDefault() throws {
   #expect(GatewaySettings().modelReplyMaxBytes == 33_554_432)
   var settings = GatewaySettings()

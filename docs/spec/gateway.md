@@ -1,6 +1,6 @@
 # Model gateway
 
-Status: the `model-request` object and the start body that carries it are implemented in `CerebryteProtocol` (`ModelRequestObject`, `ModelStart`, `ModelRequestVerifier`), with test vectors in [`spec/vectors/model-request.json`](../../spec/vectors/model-request.json). The gateway's library, `CerebryteGateway`, and its executable, `cerebryte-gateway` ([operations.md](../operations.md#model-gateway-state)), are built for development fleets only: its identity and enrollment as a node, its roster through its own session with the coordinator, its clock guard, its session table as a routed responder, its routes, the check of a provider request, its client of the provider and its credential, and the route listing, described by a document of their own ([Operations](#operations)). Nothing reaches its sessions yet: its link to the coordinator is still to come, as are the start of a model request, its budgets and its usage journal ([Not yet](#not-yet)).
+Status: the `model-request` object and the start body that carries it are implemented in `CerebryteProtocol` (`ModelRequestObject`, `ModelStart`, `ModelRequestVerifier`), with test vectors in [`spec/vectors/model-request.json`](../../spec/vectors/model-request.json). The gateway's library, `CerebryteGateway`, and its executable, `cerebryte-gateway` ([operations.md](../operations.md#model-gateway-state)), are built for development fleets only: its identity and enrollment as a node, its roster through its own session with the coordinator, its clock guard, its session table as a routed responder, its routes, the check of a provider request, its client of the provider and its credential, and its operations, described by a document of their own ([Operations](#operations)): the route listing, and the start, read and cancel of a model request ([Model requests](#model-requests)). Nothing reaches its sessions yet: its link to the coordinator is still to come, as are its budgets and its usage journal ([Not yet](#not-yet)).
 
 A model gateway is a node of its own that holds a model provider's credential and ends its own sessions. A device reaches a model through it, in a session with it. The gateway holds `node.model.serve`, and a device that may use a route holds `model.invoke` for it ([grants.md](grants.md#catalog)). A model request debits a persisted budget and is journaled, so each one is signed by the device that sends it, as every state-changing or journaled operation is.
 
@@ -110,9 +110,9 @@ Enrollment pins no identity that is not serving under the roster it adopted: it 
 
 ## Roster
 
-The gateway keeps the roster chain from version 1 and the newest checkpoint in its state database, verified again from its trust file at every start, as a worker does. It keeps it current through the signed directory, read inside its own session with the coordinator while its roster is within its bound: the control API's `readDirectory`, sent through the API's generated client, carried by the session client every initiator uses ([session.md](session.md#the-client)), signed with the gateway's key at raw time. Past the bound, the session client first catches up through the directory outside a session, as a worker's does, since it opens no session on a roster past its bound. It reads it once as it starts, before it serves, and then on an interval, `roster_refresh_seconds` (300 s by default); a read that fails keeps the roster it holds, which it serves on while that is within its bound. Each roster and checkpoint is held as soon as it is stored, so the roster the gateway judges by never falls behind the one its database stores: a storage error stops the delivery, logged as `roster_store_unavailable`, and what was stored before it is held, and a roster stored but not held is held, verified again from the database, when the directory delivers it again. Each roster adopted sweeps the session table.
+The gateway keeps the roster chain from version 1 and the newest checkpoint in its state database, verified again from its trust file at every start, as a worker does. It keeps it current through the signed directory, read inside its own session with the coordinator while its roster is within its bound: the control API's `readDirectory`, sent through the API's generated client, carried by the session client every initiator uses ([session.md](session.md#the-client)), signed with the gateway's key at raw time. Past the bound, the session client first catches up through the directory outside a session, as a worker's does, since it opens no session on a roster past its bound. It reads it once as it starts, before it serves, and then on an interval, `roster_refresh_seconds` (300 s by default); a read that fails keeps the roster it holds, which it serves on while that is within its bound. Each roster and checkpoint is held as soon as it is stored, so the roster the gateway judges by never falls behind the one its database stores: a storage error stops the delivery, logged as `roster_store_unavailable`, and what was stored before it is held, and a roster stored but not held is held, verified again from the database, when the directory delivers it again. Each roster adopted sweeps the session table, then ends every running model request whose peer it no longer grants `model.invoke` for the request's route (`grant_ended`).
 
-The roster is fresh while a checkpoint naming it is within the bound workers apply to work without secrets, 86 400 s, the bound clients hold themselves to ([roster.md](roster.md#checkpoints)). Past it, the gateway opens no session with the coordinator, answers no hello (`session_unavailable`) and lists no route (`roster_stale`).
+The roster is fresh while a checkpoint naming it is within the bound workers apply to work without secrets, 86 400 s, the bound clients hold themselves to ([roster.md](roster.md#checkpoints)). Past it, the gateway opens no session with the coordinator, answers no hello (`session_unavailable`), and lists no route, reads no reply and cancels no request (`roster_stale`). A start spends the provider credential and a budget, so it is held to the bound for secret-bearing work, 900 s, as a worker's work with secrets is: past it, a start is `roster_stale`, while the sessions, the listing, reads and cancels go on.
 
 ## Clock
 
@@ -219,7 +219,7 @@ The value is never logged, nor its length or a hash of it, and is in no error, d
 
 The gateway holds each model request's reply in memory only, in a log of its own, by the peer that sent the request and the request's id: the bytes of the provider's reply in the order they arrived, never parsed or changed; the provider's status and four of its headers, `content-type`, `retry-after`, `x-should-retry` and `request-id`, by their lowercase names, once they are known, and no other header; and the request's end, once it ended. The first end stands. A log holds at most `model_reply_max_bytes` of reply, 32 MiB by default ([operations.md](../operations.md#gateway-settings)): a chunk that would take it past them is not kept, the gateway stops reading the provider, and the end is `reply_too_large`.
 
-A read of a log is at most a given number of bytes from an offset into it, with the head once known, and the end only with the last byte held, so a reader that has the end has every byte. An offset past the bytes held is refused. A read is a function of what the log holds; the operation that answers reads is still to come.
+A read of a log is at most a given number of bytes from an offset into it, with the head once known, and the end only with the last byte held, so a reader that has the end has every byte. An offset past the bytes held is refused. A read is a function of what the log holds, answered by `readModelStream` ([Model requests](#model-requests)).
 
 The end is an open set: a reader takes a value it does not know as an end all the same.
 
@@ -227,15 +227,60 @@ The end is an open set: a reader takes a value it does not know as an end all th
 |---|---|
 | `completed` | The provider's reply came to its end, whatever its status |
 | `canceled` | The request was stopped before its reply ended |
-| `abandoned` | No one read the reply for too long, and the gateway stopped it |
+| `abandoned` | No one read the reply for `model_reply_abandon_seconds` before its end was read, and the gateway stopped it |
 | `upstream_unreachable` | No reply came: the provider could not be reached, or the connection failed before a status |
 | `upstream_cut` | The provider's connection failed after its status, partway through the reply |
 | `credential_refused` | The provider refused the gateway's credential ([The provider](#the-provider)). The log holds no status and no byte of the provider's answer |
 | `reply_too_large` | The reply grew past `model_reply_max_bytes`, and the gateway cut it |
-| `grant_ended` | A roster the gateway adopted ended the peer's grant for the route |
-| `shutdown` | The gateway stopped |
+| `grant_ended` | A roster the gateway adopted, or a binding that expired, ended the peer's grant for the route |
+| `shutdown` | The gateway stopped, left serving, or found the request running as it started |
 
-The gateway reaches only `completed`, `canceled`, `upstream_unreachable`, `upstream_cut`, `credential_refused`, `reply_too_large` and `shutdown` so far: the others come with the operations that start, read and cancel a request.
+The gateway reaches every one of them.
+
+## Model requests
+
+A model request is started by `startModelRequest`, its reply read by `readModelStream`, and it is stopped by `cancelModelRequest`. Each travels only inside a session with the gateway, for the session's peer, and each rests on the peer's `model.invoke` grant for the request's route, evaluated at guarded time under the roster the gateway holds then. A request is named by its peer and its object's unique id, which the API carries as `request_id`, a lowercase UUID; another identity's request is no request of the peer's.
+
+### Starting
+
+The body is a start body ([The start body](#the-start-body)) of the media type `application/vnd.cerebryte.model-start`. The query names the provider request's `anthropic-version`, `version`, and each `anthropic-beta`, `beta`, repeated, in order; no header of the client's is read. The gateway checks a start in this order, and stops at the first refusal:
+
+1. Its roster, within the bound for secret-bearing work, 900 s ([Roster](#roster)): `roster_stale`.
+2. The start body and its object ([Verification](#verification), steps 1 to 6).
+3. The peer's `model.invoke` grant, with the object's route as the request's `model_routes` attribute and what the object proves as evidence: a presence signature meets a grant's `device` condition. 403 with the evaluator's reason.
+4. A repeat ([Repeats](#repeats)) is answered here, 202 with the first copy's id, and never started again, whatever the capacity.
+5. Capacity ([Capacity](#capacity)): 503 `over_capacity`.
+6. The provider request on the object's route ([The provider request](#the-provider-request)), with the version and betas named: 400 `invalid_body`, its `detail` the rule. A route the gateway does not serve is `invalid_body` with the detail `unknown_route`.
+7. The reservation against `max_cost` ([The reservation](#the-reservation)): 409 `max_cost_exceeded`, with `reservation`.
+8. The commit: the reservation's check, the replay record and the request's row, in one transaction.
+
+Only then is the provider request sent, and the answer is 202 with the request's id. A refusal at any step records nothing: no replay record, no row, and no place against capacity.
+
+The gateway's reservation is the route's `max_tokens` at the dearest output price, plus the provider request's bytes, halved and rounded up, as input tokens at the dearest input price, in millionths of a USD and rounded up: `ceil((ceil(bytes / 2) × input + max_tokens × output) / 10^6)`. The prices are the route's and, on a route with `fallbacks`, every fallback model's; an input price is the dearest of `input`, `cache_write` and `cache_read`, since a request may write its whole input to the cache.
+
+### Reading
+
+A read names an `offset` into the reply, the bytes the client has, and a `wait` from 0 to 25 seconds, 0 when absent. It answers once there are bytes past the offset, or the end, or after `wait` seconds with none, but never sooner than 250 ms after its last answer for the same request. It gives at most 262 144 bytes (256 KiB) from the offset, as standard base64, with the provider's status and headers once they came (`upstream`), and the request's end (`end`, `{"state"}`) only with the last byte ([The reply](#the-reply)). An offset past the bytes held, or a `wait` out of its range, is 400 `invalid_query`. Once the gateway lets the reply go ([Lifetimes](#lifetimes)), a read gives the request's end alone, with no bytes and no `upstream`, from its row.
+
+### Canceling
+
+A cancel stops the provider request and ends the request `canceled`, unless it had ended. It is answered 204 however often it is sent, also once the request has ended. It is not signed: it only ever lowers what a request costs, as not reading it does.
+
+A read or cancel of an id that is not one of the peer's requests, unknown or another identity's, is 404 `not_found`. Either is 403 with the evaluator's reason once the peer's grant no longer covers the request's route; a request a presence signature started keeps the credit of that signature, which a session cannot carry. Past the roster's bound for other work, 86 400 s, either is 503 `roster_stale`.
+
+### Capacity
+
+The gateway holds the reply of at most `model_streams_per_identity` requests of each identity at once, 2 by default, and of at most `model_streams_total` in all, 8 by default ([operations.md](../operations.md#gateway-settings)). A start past either is 503 `over_capacity`, counted in `model_refusals_total` with no identity, and records nothing, so the same start body is taken once a place is free. While the gateway is not serving, a start is 503 `session_unavailable`.
+
+### Lifetimes
+
+A reply counts against capacity until the gateway lets it go: `model_reply_retention_seconds` after a read first gave its end, 120 s by default and never less, or, when no read began for `model_reply_abandon_seconds` before its end was read, 30 s by default and never less, at once, the request ending `abandoned` if it was running. A client that reads a request at least every 30 seconds keeps it, and has two minutes to read its end again. Each sweep, and each roster the gateway adopts, also ends every running request whose peer's grant no longer covers its route, `grant_ended`, so a binding that expires ends what it allowed at the next sweep.
+
+A roster that ends the gateway's standing ends every running request `shutdown`, logged `model_requests_ended` with the reason `standing_ended`, and no start is taken until the gateway serves again. A gateway that stops ends them `shutdown` too, logged with the reason `stopped`, and one that starts ends every request its last run left running as `shutdown`, logged the same way: a reply is held in memory only, so it went with that run.
+
+### Rows
+
+The gateway keeps a row for each request it committed in its state database ([operations.md](../operations.md#model-gateway-state)): its signer and unique id, its object's content hash, its route, whether a presence signature came with it, its reservation, when it started, and its end once it ended. No row holds a salt or any byte of the provider request or its reply. A repeat is answered from it, and so is a read once the reply was let go. Each commit lets go of up to 256 rows that ended more than `model_request_retention_seconds` before, 86 400 s by default. The setting is never less than 360 s, the longest a request's replay record is held after its commit: the object's lifetime of at most 120 seconds, and the clock tolerance of 120 seconds before its issue and after its expiry. So a row lives as long as a copy of its object could still be a repeat, and a request is never started twice.
 
 ## Operations
 
@@ -244,6 +289,9 @@ The gateway's operations are described by `Sources/CerebryteGatewayAPI/openapi.y
 | Operation | Request | Permission | Answer |
 |---|---|---|---|
 | `listModelRoutes` | `GET /model/routes` | `model.invoke`, scoped by `model_routes` | `{"routes": [{"name", "dialect", "model", "max_tokens", "prices", "versions", "betas", "fallbacks", "fallback_prices"?}]}`: the routes the peer may use, in the routes file's order, each with the members of the routes file ([Routes](#routes)) a client needs to build a request the route takes; `fallback_prices` only when `fallbacks` is true. None of them is a secret: the file holds no credential and no destination |
+| `startModelRequest` | `POST /model/requests?version=<v>&beta=<b>...`, a start body | `model.invoke` for the object's route | 202 `{"request_id"}` ([Starting](#starting)) |
+| `readModelStream` | `GET /model/requests/{request_id}/stream?offset=<n>&wait=<s>` | `model.invoke` for the request's route | `{"offset", "bytes", "upstream"?, "end"?}` ([Reading](#reading)) |
+| `cancelModelRequest` | `POST /model/requests/{request_id}/cancel` | `model.invoke` for the request's route | 204 ([Canceling](#canceling)) |
 
 The gateway first asks whether the peer holds a live `model.invoke` grant whose condition a session meets, whatever its scope (`GrantEvaluator.holds`, with no route and no evidence): when it does not, the listing is 403 with the evaluator's reason, `permission_not_granted` for a peer with no binding to it, `binding_expired` for one whose bindings to it have all expired, and `presence_required` for one whose only grant of it carries `condition: device`, since a session carries no presence. When it does, each route is evaluated with its name as the request's `model_routes` attribute ([grants.md](grants.md#steps)), and the answer is 200 with the routes allowed: an exact entry, a `prefix*` entry, or a grant with no `model_routes`, which covers every route. A peer that covers none of them is answered 200 with an empty list. Past the roster's bound it is 503 `roster_stale`. Each decision that settles the answer is counted in `authz_decisions_total`, with `verifier` `gateway`: the refusal, or each route's.
 
@@ -251,11 +299,11 @@ The routes come from the routes file the gateway is given ([Routes](#routes)). T
 
 ### Refusals
 
-Every refusal is a `Problem` with a stable `reason`, each one the control API already answers, with the status and `Retry-After` the coordinator gives it; a test holds the two mappings equal. Inside a session, once a request's frame opens, the gateway charges it to its peer's request budget and checks it in this order, as the coordinator does: over the budget, 429 `rate_limited`, and the session goes on; while the clock refuses new work, 503 with the clock's reason; while the gateway is not serving, 503 `session_unavailable`, after which every session ends; a request for no operation of the document, 404 `not_found`; and a response too large for a frame, 500 `response_too_large`. A response in a session carries no `Retry-After`. A hello or frame the session table refuses is refused as the coordinator refuses it ([session.md](session.md#over-the-api)), and a frame over the largest a frame may be is 413 `body_too_large`, before anything of it is read. While the gateway answers no session, a hello is 503 `session_unavailable`, with `Retry-After`, as is one the gateway took while a roster that ends its standing was adopted, whose session ends before it opens: that refusal is logged with its peer every time, as one made after its signatures verified, and is counted `unfinished` in `handshakes_total`, as its session ends pending. A finish that arrives once the gateway is not serving is refused and logged the same way, and its session ends as it opens; the table has counted it opened, and it is counted nothing more, so each hello counts once ([operations.md](../operations.md#gateway-metrics)). A request answered while a roster that ends the standing was adopted is answered 503 `session_unavailable` in its place, and every session ends.
+Every refusal is a `Problem` with a stable `reason`, each one the control API already answers, with the status and `Retry-After` the coordinator gives it; a test holds the two mappings equal. The exceptions are the model request's own reasons ([Reasons](#reasons)), and `over_capacity`, which the coordinator answers 409 for a node's heartbeat over its caps, and the gateway 503, since a start refused for it is taken once a request ends ([Capacity](#capacity)). Inside a session, once a request's frame opens, the gateway charges it to its peer's request budget and checks it in this order, as the coordinator does: over the budget, 429 `rate_limited`, and the session goes on; while the clock refuses new work, 503 with the clock's reason; while the gateway is not serving, 503 `session_unavailable`, after which every session ends; a request for no operation of the document, 404 `not_found`; and a response too large for a frame, 500 `response_too_large`. A response in a session carries no `Retry-After`. A hello or frame the session table refuses is refused as the coordinator refuses it ([session.md](session.md#over-the-api)), and a frame over the largest a frame may be is 413 `body_too_large`, before anything of it is read. While the gateway answers no session, a hello is 503 `session_unavailable`, with `Retry-After`, as is one the gateway took while a roster that ends its standing was adopted, whose session ends before it opens: that refusal is logged with its peer every time, as one made after its signatures verified, and is counted `unfinished` in `handshakes_total`, as its session ends pending. A finish that arrives once the gateway is not serving is refused and logged the same way, and its session ends as it opens; the table has counted it opened, and it is counted nothing more, so each hello counts once ([operations.md](../operations.md#gateway-metrics)). A request answered while a roster that ends the standing was adopted is answered 503 `session_unavailable` in its place, and every session ends.
 
 ## Not yet
 
-The start of a model request, which the request object above is for, and its read and cancel, through which a request reaches the provider; the vault's holding of the credential; budgets, reservations and the usage journal, with `model.usage.read`; the gateway's scrape listener; its link to the coordinator, through which sessions reach it; and the delivery of a clock reset to it.
+The vault's holding of the credential; budgets, the debit of a reservation, and the usage journal, with `model.usage.read`; the gateway's scrape listener; its link to the coordinator, through which sessions reach it; and the delivery of a clock reset to it.
 
 ## Test vectors
 

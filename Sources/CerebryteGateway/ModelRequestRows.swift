@@ -1,0 +1,101 @@
+import CerebryteProtocol
+import CerebryteStorage
+import Foundation
+
+/// A model request as the gateway's database holds it (`model_requests`, ``GatewayDatabase``): no content and no salt.
+struct ModelRequestRow: Equatable, Sendable {
+  let route: String
+  /// ``SignedObject/contentHash`` of the object committed, which a repeat must match.
+  let contentHash: Data
+  /// Whether a presence signature by the signer came with it.
+  let presence: Bool
+  /// ``ModelRequestRows/running``, or the request's end.
+  let state: String
+}
+
+/// The rows of the model requests the gateway committed: each written in the transaction that records its object
+/// against replay, ended once, and let go once it has ended for longer than `model_request_retention_seconds`.
+enum ModelRequestRows {
+  /// The state of a request that has not ended.
+  static let running = "running"
+  /// Ended rows let go at each commit, at most, so letting go never makes one start slow.
+  static let pruneBatch: Int64 = 256
+
+  /// In one transaction: `checked`'s reservation against its `max_cost`, its replay record, through `verifier`, which
+  /// checked it, and its row, as `running` from `now`; and up to ``pruneBatch`` rows that ended before `prunedBefore`
+  /// let go. A refusal records nothing, and so does a storage error, refused `replay_store_unavailable`.
+  static func commit(
+    _ checked: CheckedModelRequest, reservation: UInt64, by verifier: ModelRequestVerifier, signer: String,
+    in database: Database, at now: Int64, prunedBefore: Int64
+  ) throws(ModelRequestRejection) -> VerifiedModelRequest {
+    do {
+      return try database.withConnection { connection in
+        try connection.transaction {
+          try connection.run(
+            """
+            DELETE FROM model_requests WHERE (signer, unique_id) IN (
+              SELECT signer, unique_id FROM model_requests WHERE ended_at < ?1 LIMIT ?2)
+            """, .integer(prunedBefore), .integer(pruneBatch))
+          let verified = try verifier.commit(checked, reservation: reservation) { key, retainUntil, at in
+            try SQLiteReplayStore.insert(key, retainUntil: retainUntil, at: at, in: connection)
+          }
+          try connection.run(
+            """
+            INSERT INTO model_requests
+              (signer, unique_id, content_hash, route, presence, reservation, state, started_at, ended_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL)
+            """, .text(signer), .blob(bytes(of: verified.object.header.uniqueID)),
+            .blob(verified.object.contentHash), .text(verified.route),
+            .integer(verified.object.header.presenceSigner == nil ? 0 : 1), .integer(Int64(reservation)),
+            .text(running), .integer(now))
+          return verified
+        }
+      }
+    } catch let rejection as ModelRequestRejection {
+      throw rejection
+    } catch {
+      throw .object(.replayStoreUnavailable)
+    }
+  }
+
+  /// The row of `signer`'s request `uniqueID`; nil when there is none.
+  static func row(signer: String, uniqueID: UUID, in database: Database) throws -> ModelRequestRow? {
+    try database.withConnection { connection in
+      try connection.row(
+        "SELECT route, content_hash, presence, state FROM model_requests WHERE signer = ?1 AND unique_id = ?2",
+        [.text(signer), .blob(bytes(of: uniqueID))]
+      ) { row in
+        ModelRequestRow(
+          route: try row.text(0), contentHash: try row.blob(1), presence: try row.integer(2) == 1,
+          state: try row.text(3))
+      }
+    }
+  }
+
+  /// Records `end` for `signer`'s request `uniqueID` at `now`; false when it had ended already, or has no row.
+  static func end(
+    signer: String, uniqueID: UUID, as end: ModelRequestEnd, at now: Int64, in database: Database
+  ) throws -> Bool {
+    try database.withConnection { connection in
+      try connection.run(
+        """
+        UPDATE model_requests SET state = ?3, ended_at = ?4
+        WHERE signer = ?1 AND unique_id = ?2 AND state = ?5
+        """, .text(signer), .blob(bytes(of: uniqueID)), .text(end.rawValue), .integer(now), .text(running))
+      return connection.changes == 1
+    }
+  }
+
+  /// Ends every request still running as `end` at `now`, as a start finds those its last run left: how many.
+  static func endRunning(as end: ModelRequestEnd, at now: Int64, in database: Database) throws -> Int {
+    try database.withConnection { connection in
+      try connection.run(
+        "UPDATE model_requests SET state = ?1, ended_at = ?2 WHERE state = ?3", .text(end.rawValue),
+        .integer(now), .text(running))
+      return connection.changes
+    }
+  }
+
+  /// The 16 bytes of `id` in RFC 9562 order, as the replay store keeps them.
+  static func bytes(of id: UUID) -> Data { withUnsafeBytes(of: id.uuid) { Data($0) } }
+}

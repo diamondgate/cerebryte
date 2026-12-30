@@ -15,7 +15,8 @@ import Synchronization
 /// its session, and `session_unavailable` while the gateway is not serving, after which every session ends. The
 /// standing is judged again at each hello, before and after the table holds it, at each finish, request and sweep:
 /// while it is not serving no session is held, and once it leaves serving `gateway_standing_changed` is logged and
-/// `gateway_not_serving` raised, once each time.
+/// `gateway_not_serving` raised, once each time, and every model request ends `shutdown`; none starts until it serves
+/// again.
 final class GatewaySessions: Sendable {
   /// Points where a test runs something of its own, to fix the order of what would otherwise race; nothing outside the
   /// tests sets one.
@@ -35,12 +36,13 @@ final class GatewaySessions: Sendable {
   private let metrics: MetricRegistry
   private let logger: Logger
   private let standing: Mutex<GatewayStanding>
+  private let requests: ModelRequests
   private let interleaving: Interleaving
 
   init(
     identity: SessionIdentity, roster: GatewayRoster, clock: GatewayClock, database: Database,
-    settings: GatewaySettings, handlers: GatewayHandlers, metrics: MetricRegistry, alerts: AlertSink,
-    logger: Logger, standing: GatewayStanding, interleaving: Interleaving = Interleaving()
+    settings: GatewaySettings, handlers: GatewayHandlers, requests: ModelRequests, metrics: MetricRegistry,
+    alerts: AlertSink, logger: Logger, standing: GatewayStanding, interleaving: Interleaving = Interleaving()
   ) {
     let clockGuard = clock.clockGuard
     let elapsed = { @Sendable in clockGuard.elapsed }
@@ -61,6 +63,7 @@ final class GatewaySessions: Sendable {
     self.metrics = metrics
     self.logger = logger
     self.standing = Mutex(standing)
+    self.requests = requests
     self.interleaving = interleaving
   }
 
@@ -194,7 +197,8 @@ final class GatewaySessions: Sendable {
 
   /// The gateway's standing under the roster held now. The roster is read, the standing judged and stored, and a
   /// change logged under one lock, so concurrent judges take the rosters in the order they were adopted and a change
-  /// is logged once, never undone by a judge of an older roster. Leaving serving raises `gateway_not_serving`.
+  /// is logged once, never undone by a judge of an older roster. Leaving serving raises `gateway_not_serving` and
+  /// ends every model request, `standing_ended`; coming back to it lets them start again.
   private func judge() -> GatewayStanding {
     let key = identity.key.publicKey.rawRepresentation
     return standing.withLock { standing in
@@ -216,6 +220,9 @@ final class GatewaySessions: Sendable {
       if before == .serving {
         alerts.raise(
           .gatewayNotServing, ["standing": "\(now.rawValue)", "roster_version": "\(held.rosterVersion)"])
+        requests.endAll(because: .standingEnded)
+      } else if now == .serving {
+        requests.resume()
       }
       return now
     }

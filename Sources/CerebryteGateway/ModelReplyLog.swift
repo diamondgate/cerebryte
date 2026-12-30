@@ -12,6 +12,8 @@ public struct ModelRequestEnd: RawRepresentable, Hashable, Sendable {
   public static let completed = ModelRequestEnd(rawValue: "completed")
   /// The request was stopped before its reply ended.
   public static let canceled = ModelRequestEnd(rawValue: "canceled")
+  /// No one read the reply for too long, and the gateway stopped it.
+  public static let abandoned = ModelRequestEnd(rawValue: "abandoned")
   /// No reply came: the provider could not be reached, or its connection failed before a status.
   public static let upstreamUnreachable = ModelRequestEnd(rawValue: "upstream_unreachable")
   /// The provider's connection failed after its status, partway through the reply.
@@ -20,6 +22,8 @@ public struct ModelRequestEnd: RawRepresentable, Hashable, Sendable {
   public static let credentialRefused = ModelRequestEnd(rawValue: "credential_refused")
   /// The reply grew past the most the gateway keeps, and the gateway cut it.
   public static let replyTooLarge = ModelRequestEnd(rawValue: "reply_too_large")
+  /// A roster the gateway adopted ended the peer's grant for the route.
+  public static let grantEnded = ModelRequestEnd(rawValue: "grant_ended")
   /// The gateway stopped.
   public static let shutdown = ModelRequestEnd(rawValue: "shutdown")
 }
@@ -116,40 +120,4 @@ public final class ModelReplyLog: Sendable {
       if reply.end == nil { reply.end = end }
     }
   }
-}
-
-/// The replies the gateway holds, one log for each model request, by the peer that sent it and the request's id, each
-/// holding at most ``maximumBytes``. How many logs it holds at once is bounded by the operation that starts a
-/// request, which opens them, and not here.
-public final class ModelReplyLogs: Sendable {
-  public struct Key: Hashable, Sendable {
-    public let peer: String
-    public let requestID: String
-
-    public init(peer: String, requestID: String) {
-      self.peer = peer
-      self.requestID = requestID
-    }
-  }
-
-  public let maximumBytes: Int
-  private let logs = Mutex<[Key: ModelReplyLog]>([:])
-
-  /// Logs that each hold at most `maximumBytes`: the setting `model_reply_max_bytes`.
-  public init(maximumBytes: Int) { self.maximumBytes = maximumBytes }
-
-  /// A new, empty log for `key`; nil when there is one for it already, which is left as it is.
-  func open(_ key: Key) -> ModelReplyLog? {
-    logs.withLock { logs in
-      guard logs[key] == nil else { return nil }
-      let log = ModelReplyLog(maximumBytes: maximumBytes)
-      logs[key] = log
-      return log
-    }
-  }
-
-  func log(for key: Key) -> ModelReplyLog? { logs.withLock { $0[key] } }
-
-  /// Lets the log for `key` go: what it held is gone.
-  func remove(_ key: Key) { logs.withLock { _ = $0.removeValue(forKey: key) } }
 }

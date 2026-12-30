@@ -4,7 +4,8 @@ import Logging
 
 /// The gateway's settings (docs/operations.md, "Gateway settings"): the coordinator's session, rate-limit and clock
 /// guard settings, by the same names and in the same ranges, which the gateway applies again to the sessions it
-/// answers, how often it reads the directory, and the most of a provider's reply it holds.
+/// answers, how often it reads the directory, and the bounds of its model requests: the most of a provider's reply it
+/// holds, how many replies it holds at once, how long it keeps them, and how long it keeps their rows.
 public struct GatewaySettings: Equatable, Sendable {
   public var sessions = SessionSettings()
   public var rateLimits = RateLimitSettings()
@@ -21,6 +22,39 @@ public struct GatewaySettings: Equatable, Sendable {
 
   public static let modelReplyMaxName = "model_reply_max_bytes"
   public static let modelReplyMaxRange: ClosedRange<Int64> = (1 << 20)...(128 << 20)
+
+  /// Model requests one identity holds a reply log for at once, at most; past it a start is refused
+  /// `over_capacity` (docs/spec/gateway.md, "Capacity").
+  public var modelStreamsPerIdentity: Int64 = 2
+
+  public static let modelStreamsPerIdentityName = "model_streams_per_identity"
+  public static let modelStreamsPerIdentityRange: ClosedRange<Int64> = 1...16
+
+  /// Model requests the gateway holds a reply log for at once, at most, whoever sent them.
+  public var modelStreamsTotal: Int64 = 8
+
+  public static let modelStreamsTotalName = "model_streams_total"
+  public static let modelStreamsTotalRange: ClosedRange<Int64> = 1...64
+
+  /// Seconds a reply's log is kept once a read has given its end. The least is what the docs promise a client.
+  public var modelReplyRetentionSeconds: Int64 = 120
+
+  public static let modelReplyRetentionName = "model_reply_retention_seconds"
+  public static let modelReplyRetentionRange: ClosedRange<Int64> = 120...3_600
+
+  /// Seconds a reply no one reads, before its end is read, is kept; then the request is abandoned and its log let
+  /// go. The least is what the docs promise a client that reads at least that often.
+  public var modelReplyAbandonSeconds: Int64 = 30
+
+  public static let modelReplyAbandonName = "model_reply_abandon_seconds"
+  public static let modelReplyAbandonRange: ClosedRange<Int64> = 30...600
+
+  /// Seconds an ended model request's row is kept. The least is the longest its object's replay record is held
+  /// after the request was committed, so no row is let go while a copy of its object could still be a repeat.
+  public var modelRequestRetentionSeconds: Int64 = 86_400
+
+  public static let modelRequestRetentionName = "model_request_retention_seconds"
+  public static let modelRequestRetentionRange: ClosedRange<Int64> = ModelRequests.replayWindow...34_560_000
 
   public init() {}
 
@@ -45,19 +79,43 @@ public struct GatewaySettings: Equatable, Sendable {
       throw GatewaySettingOutOfRange(
         name: Self.rosterRefreshName, value: rosterRefreshSeconds, range: Self.rosterRefreshRange)
     }
-    guard Self.modelReplyMaxRange.contains(modelReplyMaxBytes) else {
-      throw GatewaySettingOutOfRange(
-        name: Self.modelReplyMaxName, value: modelReplyMaxBytes, range: Self.modelReplyMaxRange)
+    for setting in models where !setting.range.contains(setting.value) {
+      throw GatewaySettingOutOfRange(name: setting.name, value: setting.value, range: setting.range)
     }
+  }
+
+  /// The model request settings, each with its value, range and default.
+  private var models: [(name: String, value: Int64, range: ClosedRange<Int64>, standard: Int64)] {
+    let standard = GatewaySettings()
+    return [
+      (Self.modelReplyMaxName, modelReplyMaxBytes, Self.modelReplyMaxRange, standard.modelReplyMaxBytes),
+      (
+        Self.modelStreamsPerIdentityName, modelStreamsPerIdentity, Self.modelStreamsPerIdentityRange,
+        standard.modelStreamsPerIdentity
+      ),
+      (
+        Self.modelStreamsTotalName, modelStreamsTotal, Self.modelStreamsTotalRange, standard.modelStreamsTotal
+      ),
+      (
+        Self.modelReplyRetentionName, modelReplyRetentionSeconds, Self.modelReplyRetentionRange,
+        standard.modelReplyRetentionSeconds
+      ),
+      (
+        Self.modelReplyAbandonName, modelReplyAbandonSeconds, Self.modelReplyAbandonRange,
+        standard.modelReplyAbandonSeconds
+      ),
+      (
+        Self.modelRequestRetentionName, modelRequestRetentionSeconds, Self.modelRequestRetentionRange,
+        standard.modelRequestRetentionSeconds
+      ),
+    ]
   }
 
   /// Each setting with its value and default.
   var values: [(name: String, value: Int64, standard: Int64)] {
     sessions.values + rateLimits.values + clock.values
-      + [
-        (Self.rosterRefreshName, rosterRefreshSeconds, GatewaySettings().rosterRefreshSeconds),
-        (Self.modelReplyMaxName, modelReplyMaxBytes, GatewaySettings().modelReplyMaxBytes),
-      ]
+      + [(Self.rosterRefreshName, rosterRefreshSeconds, GatewaySettings().rosterRefreshSeconds)]
+      + models.map { ($0.name, $0.value, $0.standard) }
   }
 
   /// Warns of each setting not at its default, so a change to one is seen in the log.
