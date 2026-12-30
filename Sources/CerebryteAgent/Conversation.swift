@@ -530,7 +530,25 @@ public actor Conversation {
     case .badRequest: "the model provider rejected the request."
     case .noCredential: "there is no credential for the model provider."
     case .streamEnded: "the stream ended early."
+    case .budgetExhausted(let budget, let resetsAt):
+      "\(budgetName(budget)) has no room for the request until \(localTime(resetsAt))."
+    case .outcomeUnknown: "the model gateway may have started the request, so it was not sent again."
     case nil: "the model request failed."
+    }
+  }
+
+  /// When a budget resets, in the Mac's own time zone and words.
+  private static func localTime(_ date: Date) -> String {
+    date.formatted(date: .abbreviated, time: .shortened)
+  }
+
+  /// The budget a fleet's model gateway names, in words; one it names that the client does not know is not repeated.
+  private static func budgetName(_ budget: String) -> String {
+    switch budget {
+    case "device_day": "this device's daily model budget"
+    case "device_month": "this device's monthly model budget"
+    case "fleet_month": "the fleet's monthly model budget"
+    default: "a model budget of the fleet"
     }
   }
 }

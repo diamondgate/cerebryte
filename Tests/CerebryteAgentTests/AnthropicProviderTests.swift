@@ -48,6 +48,27 @@ import Testing
   #expect(transport.sent.map { $0.headers["authorization"] } == ["Bearer \(rejected)", "Bearer \(fresh)"])
 }
 
+@Test(.timeLimit(.minutes(1))) func providerWithNoCredentialSendsNone() async throws {
+  let transport = RecordingTransport(.answer(status: 200, text: textStream))
+
+  let result = await read(AnthropicProvider(transport: transport).stream(quickRequest))
+
+  #expect(result.error == nil)
+  #expect(result.events.last == .stop(.endTurn))
+  #expect(
+    transport.sent.map { $0.headers.keys.sorted() } == [["accept", "anthropic-version", "content-type"]])
+}
+
+/// With no credential of its own there is none to replace, so a refusal ends the request.
+@Test(.timeLimit(.minutes(1))) func providerWithNoCredentialEndsARefusal() async throws {
+  let transport = RecordingTransport(.answer(status: 401, text: ""), .answer(status: 200, text: textStream))
+
+  let result = await read(AnthropicProvider(transport: transport).stream(quickRequest))
+
+  #expect(result.error as? ProviderError == .unauthorized)
+  #expect(transport.sent.count == 1)
+}
+
 /// The rejected value is not sent again, whether its own source gives it back or another one does.
 @Test(.timeLimit(.minutes(1)), arguments: [false, true])
 func refreshReturningSameValueIsNotResent(fromAnotherSource: Bool) async throws {
@@ -278,6 +299,19 @@ func retryNeverSendsAValueRefusedMeanwhile(onResend: Bool) async throws {
   #expect(
     try transport.sent.map { try body(of: $0)["model"] }
       == [.string("claude-opus-5-6"), .string("claude-haiku-5-5")])
+}
+
+/// A transport's request that may have started reaches the router as such: it is sent on no other route.
+@Test(.timeLimit(.minutes(1))) func aRequestThatMayHaveStartedReachesTheRouterAsSuch() async throws {
+  let transport = RecordingTransport(
+    .thrown(FinalProviderError(.outcomeUnknown)), .answer(status: 200, text: textStream))
+  let anthropic = provider(transport, sources: [ScriptedSource(name: "store", value: fakeValue())])
+  let router = try Router(config: .defaults, providers: ["anthropic": anthropic])
+
+  let routed = await read(router.stream(quickRequest, use: "conversation"))
+
+  #expect(routed.error as? ProviderError == .outcomeUnknown)
+  #expect(try transport.sent.map { try body(of: $0)["model"] } == [.string("claude-opus-5-6")])
 }
 
 @Test(.timeLimit(.minutes(1))) func requestBodiesNeverContainCredential() async throws {

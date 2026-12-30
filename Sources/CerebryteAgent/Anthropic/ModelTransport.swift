@@ -19,7 +19,8 @@ public struct HTTPStreamResponse: Sendable {
 ///
 /// A transport throws ``ProviderError/unreachable`` when no response arrived, which is tried again, and
 /// `CancellationError` when its task was canceled. Anything else it throws is final, ``FinalProviderError``
-/// among them. Its errors never hold the request's headers.
+/// among them, and ``ProviderError/outcomeUnknown`` for a request that may have started, which no route sends
+/// again. Its errors never hold the request's headers.
 ///
 /// A provider asks for another credential only after an HTTP 401: a response with that status, or a
 /// ``FinalProviderError`` whose `status` is 401, such as a refused 401 challenge. No other failure, a 403 or a
@@ -229,7 +230,7 @@ extension HTTPStreamResponse {
 /// Splits a stream's bytes into lines as `ServerSentEventParser.feed` takes them. A carriage return, a line
 /// feed, or the two in that order end a line; one byte order mark is stripped from the start. The bytes are
 /// from the network, so a line is bounded while it is read, and must be UTF-8.
-struct LineSplitter {
+package struct LineSplitter {
   private static let byteOrderMark: [UInt8] = [0xEF, 0xBB, 0xBF]
   private static let lineFeed = UInt8(ascii: "\n")
   private static let carriageReturn = UInt8(ascii: "\r")
@@ -239,12 +240,12 @@ struct LineSplitter {
   private var isFirstLine = true
   private var followsCarriageReturn = false
 
-  init(maxLineBytes: Int = ServerSentEventParser.maxBytes) {
+  package init(maxLineBytes: Int = ServerSentEventParser.maxBytes) {
     self.maxLineBytes = maxLineBytes
   }
 
   /// Takes the next byte, and returns the line it ends.
-  mutating func take(_ byte: UInt8) throws(ProviderError) -> String? {
+  package mutating func take(_ byte: UInt8) throws(ProviderError) -> String? {
     let isSecondHalfOfPair = followsCarriageReturn && byte == Self.lineFeed
     followsCarriageReturn = byte == Self.carriageReturn
     switch byte {
@@ -262,7 +263,7 @@ struct LineSplitter {
   }
 
   /// The last line, when the stream ended without a terminator after it.
-  mutating func finish() throws(ProviderError) -> String? {
+  package mutating func finish() throws(ProviderError) -> String? {
     line.isEmpty ? nil : try endLine()
   }
 

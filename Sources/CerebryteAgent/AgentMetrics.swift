@@ -156,6 +156,8 @@ extension ProviderErrorLabel {
       case .badRequest: .badRequest
       case .noCredential: .noCredential
       case .streamEnded: .streamEnded
+      case .budgetExhausted: .budgetExhausted
+      case .outcomeUnknown: .outcomeUnknown
       case nil: .other
       }
   }

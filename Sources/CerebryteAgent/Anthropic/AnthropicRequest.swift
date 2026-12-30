@@ -62,9 +62,10 @@ public enum AnthropicRequest {
   ]
 
   /// The streaming request for `request`. The credential's value goes in the `authorization` header and nowhere
-  /// else. Throws ``AnthropicRequestError``, or an `EncodingError` for a number JSON cannot hold.
+  /// else; with no credential, for a transport that holds its own, there is no `authorization` header. Throws
+  /// ``AnthropicRequestError``, or an `EncodingError` for a number JSON cannot hold.
   public static func make(
-    _ request: ModelRequest, credential: Credential, maxTokens: Int = 64_000
+    _ request: ModelRequest, credential: Credential?, maxTokens: Int = 64_000
   ) throws -> HTTPRequestParts {
     let fallback = serverSideFallbackModels.contains(request.route.model)
     // Checked on what is sent, since an operator message with no parts adds nothing after the model's.
@@ -89,9 +90,9 @@ public enum AnthropicRequest {
       "anthropic-version": "2026-10-21",
       "content-type": "application/json",
       "accept": "text/event-stream",
-      // Both kinds go here: the API takes a developer key as a bearer token, and `x-api-key` is its legacy header.
-      "authorization": "Bearer \(credential.kind.value)",
     ]
+    // Both kinds go here: the API takes a developer key as a bearer token, and `x-api-key` is its legacy header.
+    if let credential { headers["authorization"] = "Bearer \(credential.kind.value)" }
     // A request with no tools, such as the one for a conversation's title, sends neither key.
     if !request.tools.isEmpty {
       body["tools"] = .array(try request.tools.map(tool))
