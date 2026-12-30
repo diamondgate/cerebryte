@@ -71,11 +71,18 @@ public enum LinkEndReason: String, CaseIterable, Sendable {
   case idle
   case aged
   case rosterChanged = "roster_changed"
+  /// Ended to make room for another session of its initiator, at the limit of sessions per identity.
+  case evicted
+  /// Ended as the listener's clock was reset: every session ends in the reset's quarantine.
+  case clockReset = "clock_reset"
 }
 
 /// `u16 status || body`: a sign-in's answer, an accept, or an answer. The status and body are those of the HTTP
 /// operation the exchange stands for.
 public struct LinkReply: Equatable, Sendable {
+  /// The statuses a reply may carry: no HTTP status below 200 is a final answer, and none is above 599.
+  public static let statusRange: ClosedRange<UInt16> = 200...599
+
   public var status: UInt16
   public var body: Data
 
@@ -141,6 +148,7 @@ public enum LinkMessage: Equatable, Sendable {
   /// The message's bytes. Refuses a message its decoder would refuse.
   public func encoded() throws(LinkMessageError) -> Data {
     if kind != .signIn, requestID == 0 { throw .zeroRequestID }
+    if let reply, !LinkReply.statusRange.contains(reply.status) { throw .statusOutOfRange }
     if case .signInAnswer(let reply) = self, !Self.isAnswerLayout(reply) { throw .passedSignInWithBody }
     var writer = ByteWriter()
     writer.append(kind.rawValue)
@@ -216,12 +224,21 @@ public enum LinkMessage: Equatable, Sendable {
     }
   }
 
+  /// The reply a sign-in's answer, an accept or an answer carries.
+  private var reply: LinkReply? {
+    switch self {
+    case .signInAnswer(let reply), .accept(_, let reply), .answer(_, let reply): reply
+    case .signIn, .hello, .frame, .ended, .ping: nil
+    }
+  }
+
   /// A sign-in that passes is answered 200 with no body.
   private static func isAnswerLayout(_ reply: LinkReply) -> Bool { reply.status != 200 || reply.body.isEmpty }
 
   private static func reply(_ payload: Data) throws(LinkMessageError) -> LinkReply {
     var reader = ByteReader(payload)
     guard let status = reader.read(UInt16.self) else { throw .payloadLength }
+    guard LinkReply.statusRange.contains(status) else { throw .statusOutOfRange }
     return LinkReply(status: status, body: Data(payload.dropFirst(2)))
   }
 }
@@ -252,6 +269,8 @@ public enum LinkMessageError: Error, Equatable, Sendable {
   case trailingBytes
   /// A sign-in's answer of 200 with a body: a sign-in that passes is answered with none.
   case passedSignInWithBody
+  /// A sign-in's answer, an accept or an answer whose status is outside ``LinkReply/statusRange``.
+  case statusOutOfRange
   /// A hello whose origin byte is neither 1 nor 2. It is refused in its accept with 400 and a Problem whose reason
   /// is `invalid_body`, and the link stays open.
   case unknownOrigin(requestID: UInt64)
@@ -263,7 +282,7 @@ public enum LinkMessageError: Error, Equatable, Sendable {
     case .unknownOrigin(let requestID):
       .refusedInAccept(requestID: requestID, status: 400, reason: "invalid_body")
     case .shortHeader, .unknownKind, .signInRequestID, .zeroRequestID, .payloadLength, .unknownPingFlag,
-      .truncatedReason, .invalidReason, .trailingBytes, .passedSignInWithBody:
+      .truncatedReason, .invalidReason, .trailingBytes, .passedSignInWithBody, .statusOutOfRange:
       .close(.protocolError)
     }
   }

@@ -161,6 +161,20 @@ struct MetricLabelTieTests {
   @Test(.timeLimit(.minutes(1))) func alertsAreTheDocumentedAlerts() throws {
     #expect(raw(AlertLabel.self) == (try documentedAlerts()))
   }
+
+  @Test(.timeLimit(.minutes(1))) func linkClosesAreLabeledByTheirCodes() {
+    #expect(raw(LinkCloseLabel.self) == Set(LinkCloseCode.allCases.map { String($0.rawValue) }))
+  }
+
+  /// The results of a routed frame are the names decided on #50, and a responder with no link to take a routed hello
+  /// or frame is a reason of its own.
+  @Test(.timeLimit(.minutes(1))) func routedFrameResultsAreTheDecidedNames() {
+    #expect(Reason(token: "responder_unavailable") == .responderUnavailable)
+    #expect(
+      raw(RoutedFrameResult.self) == [
+        "forwarded", "opened", "refused_rate", "refused_counter", "refused_unavailable", "refused_in_flight",
+      ])
+  }
 }
 
 /// The alert tokens of `docs/operations.md`: the first column of each table whose header is `Alert`, and the rows

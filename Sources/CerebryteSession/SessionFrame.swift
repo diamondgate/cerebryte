@@ -41,7 +41,8 @@ public enum FrameRejection: String, Error, Equatable, Sendable, CaseIterable {
   public var answered: String { followsOpening ? rawValue : Self.refusedBeforeOpening }
 }
 
-enum FrameType: UInt8, Sendable {
+/// A frame's type, the byte after its version.
+public enum FrameType: UInt8, Sendable {
   case finish = 1
   case request = 2
   case response = 3
@@ -115,6 +116,16 @@ public struct Frame: Sendable {
       reader.read(UInt8.self).flatMap(FrameType.init(rawValue:)) != nil
     else { return nil }
     return reader.read(count: SessionID.count).flatMap(SessionID.init(bytes:))
+  }
+
+  /// The cleartext header a frame starts with, read without opening the frame: its type, the session it names and its
+  /// counter; nil when the frame is not laid out as one, as it is refused `malformed_frame` on arrival, so that a
+  /// frame no session could open goes no further. A party that carries frames it cannot open, as the coordinator does
+  /// a routed session's, reads by it where each frame belongs and where it comes in its direction. Nothing in it is
+  /// authenticated until the frame opens under the header.
+  public static func header(of data: Data) -> (type: FrameType, sessionID: SessionID, counter: UInt32)? {
+    guard let header = (try? Frame(parsing: data))?.header else { return nil }
+    return (header.type, header.sessionID, header.counter)
   }
 
   /// A padded plaintext of at least one bucket and at most the maximum, and the tag.

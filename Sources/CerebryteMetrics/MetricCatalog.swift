@@ -463,6 +463,27 @@ public enum MetricCatalog {
     "Runs of the ant helper the client warns of, every one, by event; each event's log line is written once a run.",
     labels: [.enumeration("event", AntEventLabel.self)])
 
+  // MARK: Gateway link
+
+  public static let routedFramesTotal = MetricFamily(
+    "routed_frames_total", .counter, "Frames of routed sessions, by what became of each at the coordinator.",
+    labels: [.enumeration("result", RoutedFrameResult.self)])
+  public static let gatewayLinks = MetricFamily(
+    "gateway_links", .gauge, "Links the model gateways hold to the coordinator.")
+  public static let gatewayLinkSignInsTotal = MetricFamily(
+    "gateway_link_sign_ins_total", .counter,
+    "Sign-ins that opened a gateway link, by whether each was accepted.",
+    labels: [.enumeration("result", HandlingResult.self)])
+  public static let gatewayLinkClosesTotal = MetricFamily(
+    "gateway_link_closes_total", .counter, "Gateway links closed, by the WebSocket close code.",
+    labels: [.enumeration("code", LinkCloseLabel.self)])
+  public static let routedSessionsActive = MetricFamily(
+    "routed_sessions_active", .gauge, "Open routed sessions, which sessions_active counts too.")
+  public static let linkExchangesInFlight = MetricFamily(
+    "link_exchanges_in_flight", .gauge, "Hellos and frames sent on the gateway links and not yet answered.")
+  public static let linkQueuedBytes = MetricFamily(
+    "link_queued_bytes", .gauge, unit: .bytes, "Bytes queued on the gateway links and not yet written.")
+
   /// Every family, in the order above.
   public static let all: [MetricFamily] = [
     startTimeSeconds, buildInfo, metricsSeries, metricsSeriesDroppedTotal, metricsReadsTotal,
@@ -506,6 +527,8 @@ public enum MetricCatalog {
     tuiModelRequestsTotal, tuiModelRequestSeconds, tuiToolCallSeconds, tuiTokensTotal, tuiToolCallsTotal,
     tuiApprovalsTotal, tuiTurnsTotal, tuiProviderErrorsTotal,
     tuiAuditWriteFailuresTotal, tuiAntEventsTotal,
+    routedFramesTotal, gatewayLinks, gatewayLinkSignInsTotal, gatewayLinkClosesTotal, routedSessionsActive,
+    linkExchangesInFlight, linkQueuedBytes,
   ]
 
   /// The families a worker reports to the coordinator: the worker section.

@@ -32,7 +32,7 @@ import Testing
 @Test(.timeLimit(.minutes(1))) func linkFrameVectorsCoverEveryCheckAndValue() throws {
   let generated = LinkFrameVectorGenerator.cases()
   let errors = generated.compactMap(\.error)
-  #expect(Set(errors.map(ordinal)) == Set(0...11), "a decoder check has no vector")
+  #expect(Set(errors.map(ordinal)) == Set(0...12), "a decoder check has no vector")
   let names = Set(generated.map(\.vector.name))
   for kind in LinkMessageKind.allCases where kind != .signIn {
     #expect(names.contains("\(name(of: kind))-zero-id"), "no vector gives a \(kind) request id 0")
@@ -54,6 +54,23 @@ import Testing
     #expect(
       decoded.contains { if case .ended(_, _, reason.rawValue) = $0 { true } else { false } }, "\(reason)")
   }
+  // Each kind that carries a reply, at both ends of the statuses it may carry and just past each.
+  let replies = decoded.compactMap { message -> (LinkMessageKind, UInt16)? in
+    switch message {
+    case .signInAnswer(let reply), .accept(_, let reply), .answer(_, let reply): (message.kind, reply.status)
+    default: nil
+    }
+  }
+  let refusedStatuses = generated.filter { $0.error == .statusOutOfRange }.map(\.vector.name)
+  for kind in [LinkMessageKind.signIn, .accept, .answer] {
+    for status in [LinkReply.statusRange.lowerBound, LinkReply.statusRange.upperBound] {
+      #expect(replies.contains { $0 == (kind, status) }, "no \(kind) of status \(status) decodes")
+    }
+    for status in [0, 199, 600] {
+      #expect(
+        refusedStatuses.contains("\(replyName(of: kind))-status-\(status)"), "\(kind) of status \(status)")
+    }
+  }
 }
 
 /// An exhaustive switch: a case added to ``LinkMessageError`` stops the build until it has an ordinal. Give it the
@@ -72,6 +89,7 @@ private func ordinal(_ error: LinkMessageError) -> Int {
   case .trailingBytes: 9
   case .unknownOrigin: 10
   case .passedSignInWithBody: 11
+  case .statusOutOfRange: 12
   }
 }
 
@@ -347,6 +365,12 @@ private func name(of kind: LinkMessageKind) -> String {
   }
 }
 
+/// The name of a kind that carries a reply, as sent by the side that sends it: kind 0 from the listener is the sign-in's
+/// answer.
+private func replyName(of kind: LinkMessageKind) -> String {
+  kind == .signIn ? "sign-in-answer" : name(of: kind)
+}
+
 private func name(of origin: LinkOrigin) -> String {
   switch origin {
   case .direct: "direct"
@@ -485,6 +509,17 @@ enum LinkFrameVectorGenerator {
     decoded(
       "answer-no-content", "An answer to a finish or a close: 204 with no body.", .dialer,
       .answer(requestID: 5, LinkReply(status: 204, body: Data())))
+    let highest = LinkReply.statusRange.upperBound
+    decoded(
+      "sign-in-answer-status-599",
+      "A sign-in's answer of 599, the highest status a reply carries, and a Problem.",
+      .listener, .signInAnswer(LinkReply(status: highest, body: problem)))
+    decoded(
+      "accept-status-599", "An accept of 599, the highest status a reply carries, and a Problem.", .dialer,
+      .accept(requestID: 1, LinkReply(status: highest, body: problem)))
+    decoded(
+      "answer-status-599", "An answer of 599, the highest status a reply carries, and a Problem.", .dialer,
+      .answer(requestID: 4, LinkReply(status: highest, body: problem)))
     for (index, reason) in LinkEndReason.allCases.enumerated() {
       decoded(
         "ended-\(reason.rawValue.replacingOccurrences(of: "_", with: "-"))",
@@ -554,6 +589,19 @@ enum LinkFrameVectorGenerator {
     refused(
       "answer-short", "An answer with one byte of its status.", .dialer, header(4, 1) + Data([0]),
       .payloadLength)
+    // A reply's status, outside 200 to 599: no HTTP status below 200 is a final answer.
+    let replies: [(LinkMessageKind, String, LinkRole, UInt64)] = [
+      (.signIn, "A sign-in's answer", .listener, 0), (.accept, "An accept", .dialer, 1),
+      (.answer, "An answer", .dialer, 4),
+    ]
+    for (kind, prose, sender, id) in replies {
+      for status: UInt16 in [0, 199, 600] {
+        refused(
+          "\(replyName(of: kind))-status-\(status)", "\(prose) of status \(status), outside 200 to 599.",
+          sender, header(kind.rawValue, id) + Data([UInt8(status >> 8), UInt8(status & 0xFF)]) + problem,
+          .statusOutOfRange)
+      }
+    }
     refused("ended-empty", "An ended with no payload.", .dialer, header(5, 1), .payloadLength)
     refused(
       "ended-short-session-id", "An ended with 15 bytes of a session id.", .dialer,

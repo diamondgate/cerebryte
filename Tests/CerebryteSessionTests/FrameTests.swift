@@ -66,6 +66,45 @@ private func sealRaw(
   #expect(Frame.sessionID(of: Data()) == nil)
 }
 
+/// A frame's type, session and counter are read from its cleartext header, before it opens, each direction counting
+/// its own frames; nothing is read from a header that does not parse.
+@Test(.timeLimit(.minutes(1))) func aFramesHeaderIsReadInTheClear() throws {
+  let fleet = try SessionFleet()
+  let handshake = try fleet.initiator()
+  let pending = try fleet.responder().accept(handshake.hello)
+  let (initiator, finish) = try handshake.accept(pending.accept)
+  let responder = try pending.finish(finish)
+  let id = initiator.sessionID
+  let finishHeader = try #require(Frame.header(of: finish))
+  #expect(finishHeader.type == .finish && finishHeader.sessionID == id && finishHeader.counter == 0)
+  let first = try initiator.seal(request)
+  #expect(try responder.open(first) == .request(request))
+  let answer = try responder.seal(response)
+  #expect(try initiator.open(answer) == .response(response))
+  let second = try initiator.seal(request)
+  let close = try #require(initiator.close())
+  let read = [first, answer, second, close].compactMap(Frame.header(of:))
+  #expect(read.map(\.type) == [.request, .response, .request, .close])
+  #expect(read.map(\.counter) == [1, 0, 2, 3])
+  #expect(read.allSatisfy { $0.sessionID == id })
+  // A frame no session could open is no frame: one cut short, one with a byte more, and one whose ciphertext is no
+  // whole bucket.
+  #expect(Frame.header(of: Data(first.prefix(FrameHeader.count))) == nil)
+  #expect(Frame.header(of: Data(first.dropLast())) == nil)
+  #expect(Frame.header(of: first + Data([0])) == nil)
+  #expect(Frame.header(of: Data(finish.prefix(FrameHeader.count + 4 + SealedBox.encapsulationCount))) == nil)
+  var shortCiphertext = Data(first.prefix(FrameHeader.count))
+  withUnsafeBytes(of: UInt32(SealedBox.bucketCount).bigEndian) { shortCiphertext.append(contentsOf: $0) }
+  #expect(Frame.header(of: shortCiphertext + Data(count: SealedBox.bucketCount)) == nil)
+  var otherVersion = first
+  otherVersion[1] = 2
+  #expect(Frame.header(of: otherVersion) == nil)
+  var unknownType = first
+  unknownType[2] = 9
+  #expect(Frame.header(of: unknownType) == nil)
+  #expect(Frame.header(of: Data()) == nil)
+}
+
 /// One whole exchange more: what shows a session goes on as if a refused frame had not come.
 private func exchangeOnce(_ initiator: InitiatorSession, _ responder: ResponderSession) throws {
   #expect(try responder.open(try initiator.seal(request)) == .request(request))
