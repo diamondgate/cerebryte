@@ -10,31 +10,42 @@ enum ModelUsageRows {
   /// Rows let go at each sweep, at most, so letting go never makes one sweep slow.
   static let pruneBatch: Int64 = 256
 
+  /// What `signer` (?1) was charged on the day ?2 and in the month whose first and last days are ?3 and ?4, running
+  /// requests at their reservation; read from `model_usage_by_signer_day` alone.
+  static let deviceSpent: StaticString = """
+    SELECT coalesce(sum(CASE WHEN day = ?2 THEN amount END), 0), coalesce(sum(amount), 0) FROM (
+      SELECT day, CASE settlement WHEN 'reserved' THEN reservation ELSE charged END AS amount
+      FROM model_usage WHERE signer = ?1 AND day BETWEEN ?3 AND ?4)
+    """
+
+  /// What every device was charged in the month ?1, running requests at their reservation; read from
+  /// `model_usage_by_month` alone.
+  static let fleetSpent: StaticString = """
+    SELECT coalesce(sum(CASE settlement WHEN 'reserved' THEN reservation ELSE charged END), 0)
+    FROM model_usage WHERE month = ?1
+    """
+
   /// The budget a start of `reservation` by `signer` in `period` does not fit under `limits`, on `connection`, in the
   /// transaction that would commit it, so starts committed together are each counted; nil when it fits every
   /// budget. Every request of the period counts, running ones at their reservation. Of several it does not fit, the
   /// one that resets last, the device's month before the gateway's. A day's prefix is its month, so the signer's
-  /// month is read as a range of its days, by the index of the signer's days.
+  /// month is read as a range of its days; each sum reads its index alone, which holds every column it reads, and a
+  /// sum no budget limits is not read.
   static func overBudget(
     _ limits: BudgetLimits, reservation: UInt64, signer: String, period: UsagePeriod,
     on connection: Connection
   ) throws -> Budget? {
-    let device = try connection.row(
-      """
-      SELECT coalesce(sum(CASE WHEN day = ?2 THEN amount END), 0), coalesce(sum(amount), 0) FROM (
-        SELECT day, CASE settlement WHEN 'reserved' THEN reservation ELSE charged END AS amount
-        FROM model_usage WHERE signer = ?1 AND day BETWEEN ?3 AND ?4)
-      """, [.text(signer), .text(period.day), .text(period.month + "-01"), .text(period.month + "-31")]
-    ) { (try $0.integer(0), try $0.integer(1)) }
-    let fleet = try connection.row(
-      """
-      SELECT coalesce(sum(CASE settlement WHEN 'reserved' THEN reservation ELSE charged END), 0)
-      FROM model_usage WHERE month = ?1
-      """, [.text(period.month)]
-    ) { try $0.integer(0) }
-    let spent: [Budget: Int64] = [
-      .deviceDay: device?.0 ?? 0, .deviceMonth: device?.1 ?? 0, .fleetMonth: fleet ?? 0,
-    ]
+    var spent: [Budget: Int64] = [:]
+    if limits.deviceDay != nil || limits.deviceMonth != nil {
+      let device = try connection.row(
+        deviceSpent,
+        [.text(signer), .text(period.day), .text(period.month + "-01"), .text(period.month + "-31")]
+      ) { (try $0.integer(0), try $0.integer(1)) }
+      (spent[.deviceDay], spent[.deviceMonth]) = (device?.0, device?.1)
+    }
+    if limits.fleetMonth != nil {
+      spent[.fleetMonth] = try connection.row(fleetSpent, [.text(period.month)]) { try $0.integer(0) }
+    }
     return [Budget.deviceMonth, .fleetMonth, .deviceDay].first { budget in
       guard let limit = limits.limit(of: budget) else { return false }
       return UInt64(max(0, spent[budget] ?? 0)) + reservation > limit

@@ -71,8 +71,9 @@ public enum GatewayDatabase {
     // and what it is charged, both in millionths of a USD, `reserved` until it is settled, then how: by the provider's
     // `usage`, the whole `reservation`, or `none`; once settled by a usage the provider reported, the model that
     // answered and the tokens of every attempt; and when it was settled. Kept for `model_usage_retention_months`, never
-    // a reserved row let go. Only adds, so a database of the build before carries on with every row; the requests
-    // committed before it are in no journal.
+    // a reserved row let go. The budgets' sums read only the indexes of the signer's days and of the months, which
+    // hold every column they read, so none reads a row's object, kept last. Only adds, so a database of the build
+    // before carries on with every row; the requests committed before it are in no journal.
     Migration(
       component: "gateway", version: 3,
       sql: """
@@ -80,7 +81,6 @@ public enum GatewayDatabase {
           signer             TEXT    NOT NULL,
           unique_id          BLOB    NOT NULL CHECK (length(unique_id) = 16),
           route              TEXT    NOT NULL,
-          object             BLOB    NOT NULL,
           started_at         INTEGER NOT NULL,
           day                TEXT    NOT NULL CHECK (length(day) = 10 AND substr(day, 1, 7) = month),
           month              TEXT    NOT NULL CHECK (length(month) = 7),
@@ -94,13 +94,14 @@ public enum GatewayDatabase {
           cache_write_tokens INTEGER CHECK (cache_write_tokens >= 0),
           cache_read_tokens  INTEGER CHECK (cache_read_tokens >= 0),
           ended_at           INTEGER CHECK ((settlement = 'reserved') = (ended_at IS NULL)),
+          object             BLOB    NOT NULL,
           CHECK ((model IS NULL) = (input_tokens IS NULL) AND (model IS NULL) = (output_tokens IS NULL)
             AND (model IS NULL) = (cache_write_tokens IS NULL) AND (model IS NULL) = (cache_read_tokens IS NULL)),
           PRIMARY KEY (signer, unique_id)
         ) STRICT, WITHOUT ROWID;
 
-        CREATE INDEX model_usage_by_signer_day ON model_usage (signer, day);
-        CREATE INDEX model_usage_by_month ON model_usage (month);
+        CREATE INDEX model_usage_by_signer_day ON model_usage (signer, day, settlement, reservation, charged);
+        CREATE INDEX model_usage_by_month ON model_usage (month, settlement, reservation, charged);
         CREATE INDEX model_usage_by_started_at ON model_usage (started_at);
         """),
   ]

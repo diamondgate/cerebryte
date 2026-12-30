@@ -54,7 +54,7 @@ import Testing
 private let pinnedGatewayChecksums = [
   "2273974f43f87863d4f0da7a04d281d90ed3e3b50ec2823eee46fe9bb004acd5",
   "60d209235286b0167bba51fc4c13fed810caab88572793547d0499a4a6bee30b",
-  "e0b08ef66fadf715f6d93b7332b318973e94096ac384978f541e10186fe07835",
+  "a4b3801a2a4b66a37a3fc7af31e1b14b93f364d6704a88d4800dc5d07b1fd81d",
 ]
 
 /// A database opened again applies nothing, and a database of another kind under the gateway's name is not opened.
