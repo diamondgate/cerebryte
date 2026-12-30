@@ -35,6 +35,9 @@ public enum GatewayStartupError: Error, Equatable, Sendable, CustomStringConvert
   case coreDumps(errno: Int32)
   /// `CFNETWORK_DIAGNOSTICS` is set, so CFNetwork could log the credential's header.
   case networkDiagnostics
+  /// `SWIFT_DETERMINISTIC_HASHING` is set, so hashes are the same in every run and a client could choose member
+  /// names that collide.
+  case deterministicHashing
 
   public var reason: String {
     switch self {
@@ -55,6 +58,7 @@ public enum GatewayStartupError: Error, Equatable, Sendable, CustomStringConvert
     case .credential(let error): error.reason
     case .coreDumps: "core_dumps_on"
     case .networkDiagnostics: "network_diagnostics_on"
+    case .deterministicHashing: "deterministic_hashing_on"
     }
   }
 
@@ -78,6 +82,8 @@ public enum GatewayStartupError: Error, Equatable, Sendable, CustomStringConvert
     case .coreDumps(let code): "\(reason): setrlimit(RLIMIT_CORE) failed with errno \(code)"
     case .networkDiagnostics:
       "\(reason): \(GatewayStartup.networkDiagnostics) is set, and CFNetwork could log the credential: unset it"
+    case .deterministicHashing:
+      "\(reason): \(GatewayStartup.deterministicHashing) is set, so a request's member names could be chosen to collide: unset it"
     }
   }
 
@@ -97,17 +103,21 @@ public enum GatewayStartupError: Error, Equatable, Sendable, CustomStringConvert
 /// enrolled, the pinned identity, the roster chain re-verified from version 1, which must have been accepted under the
 /// development key, and the gateway's standing in it, which must be serving.
 package enum GatewayStartup {
-  /// What a start does before it reads the credential: core dumps off, and no CFNetwork diagnostics, which can log
-  /// the headers a request carries, the credential's among them.
+  /// What a start does before it reads the credential: core dumps off, no CFNetwork diagnostics, which can log
+  /// the headers a request carries, the credential's among them, and no fixed hash seed, under which a client could
+  /// choose member names whose hashes collide and make checking a request slow.
   static func harden(environment: [String: String] = ProcessInfo.processInfo.environment)
     throws(GatewayStartupError)
   {
     try disableCoreDumps()
     guard environment[networkDiagnostics] == nil else { throw .networkDiagnostics }
+    guard environment[deterministicHashing] == nil else { throw .deterministicHashing }
   }
 
   /// The variable that turns CFNetwork's diagnostic logging on.
   static let networkDiagnostics = "CFNETWORK_DIAGNOSTICS"
+  /// The variable that gives Swift's hashing the same seed in every run.
+  static let deterministicHashing = "SWIFT_DETERMINISTIC_HASHING"
 
   /// Turns core dumps off for the process, so no dump of it holds the credential: its soft and hard limits both 0,
   /// set through `setting`, `setrlimit` but in tests.

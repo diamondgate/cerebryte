@@ -248,6 +248,17 @@ func aGatewayWithoutACredentialDoesNotStart(error: CredentialReadError) async th
   #expect(GatewayStartupError.networkDiagnostics.reason == "network_diagnostics_on")
 }
 
+/// A fixed hash seed would let a client choose member names whose hashes collide, so a gateway whose environment
+/// sets one, to any value, is refused.
+@Test(.timeLimit(.minutes(1))) func aGatewayWithDeterministicHashingDoesNotStart() throws {
+  for value in ["1", "0", ""] {
+    #expect(throws: GatewayStartupError.deterministicHashing) {
+      try GatewayStartup.harden(environment: ["SWIFT_DETERMINISTIC_HASHING": value])
+    }
+  }
+  #expect(GatewayStartupError.deterministicHashing.reason == "deterministic_hashing_on")
+}
+
 /// The gateway hardens itself first, before anything is read: by the time it reads the credential, core dumps are
 /// off and the environment is checked.
 @Test(.timeLimit(.minutes(1))) func theGatewayHardensItselfBeforeItReadsTheCredential() async throws {

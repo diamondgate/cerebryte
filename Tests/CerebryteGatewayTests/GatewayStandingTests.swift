@@ -162,12 +162,13 @@ import Testing
       .identity(.storage("")), .adoption(""), .roster(RosterLoadError(version: nil, reason: .unreadable)),
       .setting(GatewaySettingOutOfRange(name: "", value: 0, range: 0...0)), .handlers(""),
       .credential(.missing), .credential(.unreadable(detail: "")), .coreDumps(errno: 0), .networkDiagnostics,
+      .deterministicHashing,
     ] + GatewayStanding.allCases.filter { $0 != .serving }.map { .standing($0) }
   // A case added to the error is a compile error here until it is listed above.
   for error in errors {
     switch error {
     case .productionTrust, .trust, .storage, .clock, .enrollment, .identity, .adoption, .stopped, .roster,
-      .standing, .setting, .handlers, .credential, .coreDumps, .networkDiagnostics:
+      .standing, .setting, .handlers, .credential, .coreDumps, .networkDiagnostics, .deterministicHashing:
       break
     }
   }
