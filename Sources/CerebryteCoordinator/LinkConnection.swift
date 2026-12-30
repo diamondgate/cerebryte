@@ -146,7 +146,8 @@ final class LinkHandle: Sendable {
     eventLoop.execute { [connection] in connection.value?.close(code, reason: reason) }
   }
 
-  /// Checks the link again once `seconds` have passed, nil for never: when its signer may no longer serve.
+  /// Checks the link again once `seconds` have passed, nil for never: when its signer may no longer serve. One given
+  /// before the sign-in's answer is sent counts once it is, when it is earlier than the sign-in's own.
   func serve(lapsingIn seconds: Int64?) {
     eventLoop.execute { [connection] in connection.value?.serve(lapsingIn: seconds) }
   }
@@ -206,6 +207,9 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
   private var signInDeadline: Scheduled<Void>?
   private var silence: Scheduled<Void>?
   private var lapse: Scheduled<Void>?
+  /// The earliest lapse a check of the link gave while its sign-in was still being answered, `distantFuture` for
+  /// none: the link is held from before its answer is sent, so it can be checked again in between.
+  private var checkedLapse: NIODeadline?
   /// When the last message from the gateway arrived, and when the last ping asked of it went out.
   private var lastHeard = NIODeadline.uptimeNanoseconds(0)
   private var lastAsk: NIODeadline?
@@ -368,7 +372,9 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
       send(.signInAnswer(LinkReply(status: 200, body: Data())))
       lastHeard = context?.eventLoop.now ?? lastHeard
       lookForSilence()
-      serve(lapsingIn: lapsesIn)
+      let given = Self.deadline(lapsingIn: lapsesIn, from: context?.eventLoop.now ?? lastHeard)
+      serve(until: min(given, checkedLapse ?? given))
+      checkedLapse = nil
     }
   }
 
@@ -449,14 +455,30 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
   }
 
   fileprivate func serve(lapsingIn seconds: Int64?) {
+    guard let context else { return }
+    let until = Self.deadline(lapsingIn: seconds, from: context.eventLoop.now)
+    switch phase {
+    // Kept until the answer is sent, as the sign-in's own lapse may be an older roster's.
+    case .checkingSignIn: checkedLapse = min(checkedLapse ?? until, until)
+    case .open: serve(until: until)
+    case .awaitingSignIn, .closing: break
+    }
+  }
+
+  /// Checks the link again at `deadline`, never for `distantFuture`, in place of any check due before.
+  private func serve(until deadline: NIODeadline) {
     lapse?.cancel()
     lapse = nil
-    guard let context, let seconds, case .open = phase else { return }
+    guard let context, deadline != .distantFuture else { return }
     let lapsed = environment.servingLapsed
-    lapse = context.eventLoop.assumeIsolated().scheduleTask(in: .seconds(max(seconds, 0))) {
+    lapse = context.eventLoop.assumeIsolated().scheduleTask(deadline: deadline) {
       self.lapse = nil
       lapsed()
     }
+  }
+
+  private static func deadline(lapsingIn seconds: Int64?, from now: NIODeadline) -> NIODeadline {
+    seconds.map { now + .seconds(max($0, 0)) } ?? .distantFuture
   }
 
   // MARK: Writing

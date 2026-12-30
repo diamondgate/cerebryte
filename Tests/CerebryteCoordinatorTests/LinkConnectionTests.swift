@@ -179,6 +179,27 @@ func aMessageOutOfTurnAroundTheSignInBreaksTheLink(turn: String) async throws {
   try await eventually { link.reports.lapsed == 2 }
 }
 
+/// A check of the held link that comes while its sign-in is still being answered is kept: the earlier of its lapse
+/// and the sign-in's counts once the answer is sent, whichever came first.
+@Test(.timeLimit(.minutes(1)), arguments: [(10, 60), (60, 10), (nil, 10)] as [(Int64?, Int64)])
+func aCheckBeforeTheSignInsAnswerKeepsTheEarlierLapse(checked: Int64?, signedIn: Int64) async throws {
+  let gate = SignInGate()
+  let link = try await TestLink { _, _ in
+    await gate.wait()
+    return .held(signer: Fleet.linux, lapsesIn: signedIn)
+  }
+  try await link.send(.signIn(Data("sign-in".utf8)))
+  link.handle.serve(lapsingIn: checked)
+  await link.advance(by: 0)
+  gate.open()
+  #expect(try await link.next() == .signInAnswer(LinkReply(status: 200, body: Data())))
+  let earlier = min(checked ?? signedIn, signedIn)
+  await link.advance(by: earlier - 1)
+  #expect(link.reports.lapsed == 0)
+  await link.advance(by: 1)
+  try await eventually { link.reports.lapsed == 1 }
+}
+
 // MARK: Keeping alive
 
 /// A link with no message from the gateway for 20 s is pinged, and again each 20 s after; 60 s with none closes it
