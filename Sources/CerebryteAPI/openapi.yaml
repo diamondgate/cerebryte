@@ -1199,6 +1199,21 @@ paths:
         allows: the hello is refused unchecked and unrecorded, so the same
         bytes may be sent again. 503 `session_unavailable` as for
         `getSessionResponder`.
+
+        A routed hello, whose audience is a responder's roster id other than
+        `coordinator`, is checked as above, then forwarded unchanged over the
+        responder's link, and the responder's accept is the answer
+        (docs/spec/session.md, "Routed sessions"). 403 `wrong_audience` for
+        one addressed to the coordinator's own roster id; 403
+        `responder_not_serving` when the responder is not an active node
+        holding the service's serving permission. 503
+        `responder_unavailable`, with `Retry-After`, when the responder holds
+        no link, or its link did not answer in time or answered with neither
+        an accept nor a Problem. A Problem the responder answers with is
+        passed back with its status, and only its `reason` and `detail`.
+        The coordinator records a routed hello against replay before it
+        forwards it, so after any later refusal, the responder's included,
+        send a newly signed hello.
       x-cerebryte-authz:
         permission: handshake-signers
         scopes: []
@@ -1248,6 +1263,29 @@ paths:
         (docs/spec/session.md, "Opening a frame"). A refused finish is
         answered with the reason it was refused for and ends its pending
         session. 503 `session_unavailable` as for `getSessionResponder`.
+
+        A frame of a routed session is forwarded unchanged over its
+        responder's link, and the responder's answer is passed back: its
+        frame, its 204, or its Problem with its status and only its `reason`
+        and `detail` (docs/spec/session.md, "Routed sessions"). The
+        coordinator takes one frame of the session at a time, a `close`
+        excepted, and at most `routed_frames_per_second` a second; a frame
+        past either, or whose counter has passed, is answered 400
+        `frame_refused` without being forwarded. A frame refused because one
+        was in flight, or over the rate, never reached the responder, so the
+        same bytes may be sent again. 503 `responder_unavailable`, with
+        `Retry-After`, when the responder holds no link or its link did not
+        take the frame. 401 `session_unknown` when the session ended while
+        the frame waited, and when the frame was written but its answer was
+        lost: none came within `link_exchange_seconds`, the link dropped or
+        was replaced first, or what came was no answer the coordinator
+        could pass on, such as a frame that is not the session's next.
+        The responder may have opened such a frame, so the session ends
+        (docs/spec/link.md, "Link drops"): open a new one. 429
+        `rate_limited`, with `Retry-After`, for a routed finish over its
+        initiator's handshake budget: it is not forwarded and its pending
+        session is let go. The responder's close, and its
+        `session_unknown`, end the session at the coordinator too.
       x-cerebryte-authz:
         permission: session-peer
         scopes: []
@@ -1267,7 +1305,7 @@ paths:
               contentEncoding: binary
       responses:
         "200":
-          description: The coordinator's frame.
+          description: The coordinator's or, for a routed session, the responder's frame.
           content:
             application/vnd.cerebryte.session-frame:
               schema:

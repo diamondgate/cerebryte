@@ -192,6 +192,7 @@ struct MetricLabelTieTests {
     #expect(
       raw(RoutedFrameResult.self) == [
         "forwarded", "opened", "refused_rate", "refused_counter", "refused_unavailable", "refused_in_flight",
+        "answer_lost",
       ])
   }
 }

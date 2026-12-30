@@ -31,7 +31,7 @@ struct SweepService<Sleeper: Clock<Duration>>: Service {
           logger.error("queue sweep failed", metadata: ["reason": "\(error.reason)"])
         }
         sessions?.sweep()
-        links?.recheck { gateway, reason in sessions?.endRouted(to: gateway, reason) }
+        links?.recheck { sessions?.sweepRouted(to: $0) }
         clock.checkpoint()
       }
     }

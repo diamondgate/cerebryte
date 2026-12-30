@@ -13,7 +13,7 @@ import Testing
 /// Every refusal of a session table, a handshake's for each of its reasons and a frame's for each of its.
 private let refusals: [SessionRefusal] =
   [
-    .rosterUnavailable, .capacity, .unknown, .verificationBusy, .relayNotAllowed,
+    .rosterUnavailable, .capacity, .unknown, .verificationBusy, .relayNotAllowed, .responderUnavailable,
     .rateLimited(retryAfterSeconds: 7),
   ]
   + SignedObjectRejection.allCases.map { .handshake(.object($0)) }

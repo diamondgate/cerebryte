@@ -27,6 +27,13 @@ package enum SessionCloseReason: String, Sendable, CaseIterable {
   /// A routed session's responder may no longer serve though its roster entry is unchanged, as a binding or the
   /// responder itself expired.
   case responderNotServing = "responder_not_serving"
+  /// A routed session's responder told the coordinator, in an `ended`, that it ended the session.
+  case responderEnded = "responder_ended"
+  /// For a routed session: no answer the coordinator could pass on came, within `link_exchange_seconds`, to a frame of
+  /// it written on a link that stayed up.
+  case answerLost = "answer_lost"
+  /// For a routed session: the link a frame of it was written on closed, or was replaced, before its answer came.
+  case linkClosed = "link_closed"
 
   init(_ end: SessionEnd) {
     switch end {
@@ -56,6 +63,8 @@ package enum SessionRefusal: Error, Equatable {
   case verificationBusy
   /// The hello came through a relay from an identity whose roster entry has no `client` mark.
   case relayNotAllowed
+  /// A routed hello's responder holds the permission to serve but no link to the coordinator.
+  case responderUnavailable
 }
 
 /// What a frame came to.
@@ -146,7 +155,9 @@ package final class SessionStore: Sendable {
   let verifications: VerificationSlots?
   private let interleaving: Interleaving
   /// Where the ends of routed sessions go, each to be told its link.
-  private let routedEnded: @Sendable ([RoutedEnd]) -> Void
+  let routedEnded: @Sendable ([RoutedEnd]) -> Void
+  /// Whether a routed responder holds a link to the coordinator now.
+  let holdsLink: @Sendable (_ responder: String) -> Bool
 
   /// Points where a test runs something of its own, to fix the order of what would otherwise race. Each runs outside
   /// the store's lock; nothing outside the tests sets one.
@@ -168,6 +179,7 @@ package final class SessionStore: Sendable {
   ///     routed service's, whose audience is the roster id of the identity each hello is answered as.
   ///   - linkSettings: the limits on the routed sessions the store carries.
   ///   - routedEnded: called, outside the store's lock, with every routed session that ended, to tell its link.
+  ///   - holdsLink: whether a routed responder holds a link now; read outside the store's lock.
   package init(
     settings: SessionSettings, clock: any VerifyingClock, signingClock: any SigningClock,
     roster: @escaping @Sendable () -> RosterHolder.Trust?,
@@ -175,8 +187,10 @@ package final class SessionStore: Sendable {
     service: ResponderService = .coordinator, linkSettings: LinkSettings = LinkSettings(),
     rateLimits: RateLimits? = nil, verifications: VerificationSlots? = nil,
     elapsed: (@Sendable () -> Duration)? = nil, interleaving: Interleaving = Interleaving(),
-    routedEnded: @escaping @Sendable ([RoutedEnd]) -> Void = { _ in }
+    routedEnded: @escaping @Sendable ([RoutedEnd]) -> Void = { _ in },
+    holdsLink: @escaping @Sendable (_ responder: String) -> Bool = { _ in true }
   ) {
+    self.holdsLink = holdsLink
     self.service = service
     self.settings = settings
     self.linkSettings = linkSettings
@@ -303,6 +317,8 @@ package final class SessionStore: Sendable {
     let wasPending: Bool
     /// What its link is to be told: for a routed session alone.
     let routedEnd: RoutedEnd?
+    /// The reason a routed session's responder gave in the `ended` that ended it, as it gave it.
+    var responderReason: String?
 
     init(_ id: SessionID, _ pending: Pending, _ reason: SessionCloseReason) {
       self.id = id
@@ -341,6 +357,16 @@ package final class SessionStore: Sendable {
         sessionID: id, responder: routed.responder, requestID: routed.requestID,
         reason: routed.requestID.flatMap { _ in reason.routedEnd },
         tickets: (routed.inFlight.map { [$0.ticket] } ?? []) + routed.closes.sorted())
+    }
+
+    /// Its `session_closed` line's metadata, its age as of `now`.
+    func metadata(at now: Int64) -> Logger.Metadata {
+      var metadata: Logger.Metadata = [
+        "session_id": "\(id)", "peer": "\(peer)", "reason": "\(reason.rawValue)", "frames_in": "\(framesIn)",
+        "frames_out": "\(framesOut)", "age_seconds": "\(now - since)",
+      ]
+      if let responderReason { metadata["responder_reason"] = "\(responderReason)" }
+      return metadata
     }
   }
 
@@ -426,6 +452,10 @@ package final class SessionStore: Sendable {
     case relayNotAllowed
     /// A routed hello whose responder does not hold a routed service's serving permission.
     case responderNotServing
+    /// A routed hello whose responder holds the permission but no link.
+    case responderUnavailable
+    /// A routed hello that the roster held as it was to be held would end at once, for this reason.
+    case stale(SessionCloseReason)
   }
 
   /// The limit a hello would take the store past, with `evicting` ended to make room for it; nil when it is within
@@ -467,6 +497,34 @@ package final class SessionStore: Sendable {
       refused(rejection.reason, peer: peer, afterSignature: true)
       counted(rejection)
       return .handshake(rejection)
+    case .responderUnavailable:
+      refused(Reason.responderUnavailable.rawValue, peer: peer, afterSignature: true)
+      counted(Reason.responderUnavailable.rawValue)
+      return .responderUnavailable
+    case .stale(let reason):
+      let refusal = Self.refusal(ofStale: reason)
+      switch refusal {
+      case .handshake(let rejection):
+        refused(rejection.reason, peer: peer, afterSignature: true)
+        counted(rejection)
+      default:
+        refused(Reason.responderUnavailable.rawValue, peer: peer, afterSignature: true)
+        counted(Reason.responderUnavailable.rawValue)
+      }
+      return refusal
+    }
+  }
+
+  /// How a routed hello is refused that the roster held as it was to be held would end at once for `reason`: one
+  /// signed under an epoch the roster has left is `stale_epoch`, as checked again it would be, so its initiator
+  /// catches up and signs another; one whose responder may no longer serve is `responder_not_serving`; and one whose
+  /// initiator's or responder's roster entry changed meanwhile is `responder_unavailable`, to be sent again as a new
+  /// hello, which is checked under the new roster.
+  private static func refusal(ofStale reason: SessionCloseReason) -> SessionRefusal {
+    switch reason {
+    case .epochChanged: .handshake(.object(.staleEpoch))
+    case .responderNotServing: .handshake(.responderNotServing)
+    default: .responderUnavailable
     }
   }
 
@@ -540,11 +598,13 @@ package final class SessionStore: Sendable {
     }
   }
 
-  /// Refuses a frame from `origin`, from its header alone, unless it names a session held for that origin: what a
-  /// transport asks before reading the rest, so a frame of no session costs only its header.
+  /// Refuses a frame from `origin`, from its header alone, unless it names a session held for that origin, routed ones
+  /// included: what a transport asks before reading the rest, so a frame of no session costs only its header.
   package func screen(_ header: Data, from origin: RequestOrigin) throws(SessionRefusal) {
     let id = try sessionID(of: header)
-    guard state.withLock({ ($0.pending[id]?.origin ?? $0.open[id]?.origin) == origin }) else {
+    guard
+      state.withLock({ ($0.pending[id]?.origin ?? $0.open[id]?.origin ?? $0.routed[id]?.origin) == origin })
+    else {
       countUnknown()
       throw .unknown
     }
@@ -760,7 +820,10 @@ package final class SessionStore: Sendable {
         state.pending.map { Ended($0.key, $0.value, reason) }
         + state.open.map { Ended($0.key, $0.value, reason) }
         + state.routed.map { Ended($0.key, $0.value, reason) }
+      // Tickets keep counting up, so a waiter on a frame taken before never shares one with a frame taken after.
+      let tickets = state.routedTickets
       state = State()
+      state.routedTickets = tickets
       return ended
     }
     log(ended)
@@ -990,13 +1053,7 @@ package final class SessionStore: Sendable {
     let now = self.now
     for session in ended {
       if session.wasPending { countHandshake(.unfinished) }
-      logger.info(
-        "session_closed",
-        metadata: [
-          "session_id": "\(session.id)", "peer": "\(session.peer)", "reason": "\(session.reason.rawValue)",
-          "frames_in": "\(session.framesIn)", "frames_out": "\(session.framesOut)",
-          "age_seconds": "\(now - session.since)",
-        ])
+      logger.info("session_closed", metadata: session.metadata(at: now))
     }
     let routed = ended.compactMap(\.routedEnd)
     if !routed.isEmpty { routedEnded(routed) }

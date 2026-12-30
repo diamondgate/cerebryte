@@ -55,8 +55,25 @@ private let sessionID = Data(repeating: 0xA5, count: 16)
   #expect(
     LinkEndReason.allCases.map(\.rawValue) == [
       "peer_closed", "closed", "frame_rejected", "frame_limit", "idle", "aged", "roster_changed", "evicted",
-      "clock_reset",
+      "clock_reset", "answer_lost",
     ])
+}
+
+/// The session spec's end names are the dialer's; evicting, a clock reset and a lost answer the listener's; the rest
+/// either side's, as is a reason no party knows yet.
+@Test(.timeLimit(.minutes(1))) func linkEndReasonsAreSentByTheDecidedSides() {
+  #expect(
+    LinkEndReason.allCases.filter { $0.sender == .dialer } == [
+      .peerClosed, .closed, .frameRejected, .frameLimit,
+    ])
+  #expect(LinkEndReason.allCases.filter { $0.sender == .listener } == [.evicted, .clockReset, .answerLost])
+  #expect(LinkEndReason.allCases.filter { $0.sender == nil } == [.idle, .aged, .rosterChanged])
+  for reason in LinkEndReason.allCases {
+    #expect(LinkEndReason.mayBeSent(reason.rawValue, by: .dialer) == (reason.sender != .listener))
+    #expect(LinkEndReason.mayBeSent(reason.rawValue, by: .listener) == (reason.sender != .dialer))
+  }
+  #expect(LinkEndReason.mayBeSent("a_later_reason", by: .dialer))
+  #expect(LinkEndReason.mayBeSent("a_later_reason", by: .listener))
 }
 
 @Test(.timeLimit(.minutes(1))) func linkMessageSizeIsTheHeaderAFrameAndItsMargin() throws {

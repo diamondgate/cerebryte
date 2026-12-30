@@ -20,13 +20,13 @@ import Testing
 // upgrade, the bounds before it, the sign-in, and a roster published through the API closing a link.
 
 /// What dialing the link came to: the link, with the subprotocol its `101` named, or the status it was answered.
-private enum Dialed: Sendable {
+enum Dialed: Sendable {
   case link(NIOAsyncChannel<WebSocketFrame, WebSocketFrame>, subprotocol: String?)
   case notUpgraded
 }
 
 /// Dials the gateway link on `port` as a gateway does, offering the link's subprotocol.
-private func dial(_ port: Int) async throws -> Dialed {
+func dial(_ port: Int) async throws -> Dialed {
   let upgrade = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton).connect(
     host: "127.0.0.1", port: port
   ) { channel in
@@ -56,7 +56,7 @@ private func dial(_ port: Int) async throws -> Dialed {
 }
 
 /// The gateway's side of a dialed link.
-private struct GatewaySide {
+struct GatewaySide {
   var inbound: NIOAsyncChannelInboundStream<WebSocketFrame>.AsyncIterator
   let outbound: NIOAsyncChannelOutboundWriter<WebSocketFrame>
 
@@ -217,9 +217,8 @@ private final class Signal: Sendable {
   }
 }
 
-/// A link that has not signed in within `link_sign_in_seconds` is closed with `1008`; one that sends a message over
-/// the largest is closed with `1009`, refused by its length.
-@Test(.timeLimit(.minutes(1))) func aLinkIsClosedForItsSignInDeadlineAndForAnOversizedMessage() async throws {
+/// A link that has not signed in within `link_sign_in_seconds` is closed with `1008`.
+@Test(.timeLimit(.minutes(1))) func aLinkIsClosedForItsSignInDeadline() async throws {
   let scene = try await LinkListenerScene()
   var link = LinkSettings()
   link.signInSeconds = 1
@@ -227,15 +226,26 @@ private final class Signal: Sendable {
     let started = ContinuousClock.now
     try await onLink(port) { side throws in #expect(try await side.closeCode() == 1008) }
     #expect(ContinuousClock.now - started >= .seconds(1))
+    #expect(
+      scene.coordinator.queue.metrics.value(MetricCatalog.gatewayLinkClosesTotal, ["code": "1008"]) == 1)
+  }
+}
+
+/// A signed-in link that sends a message over the largest is closed with `1009`, refused by its length. The sign-in
+/// is signed before the link is dialed and checked under the default deadline, so a slow machine cannot lapse it.
+@Test(.timeLimit(.minutes(1))) func aLinkIsClosedForAnOversizedMessage() async throws {
+  let scene = try await LinkListenerScene()
+  let signIn = try scene.signIn()
+  try await scene.serving { port in
     try await onLink(port) { side in
-      try await side.send(.signIn(try scene.signIn()))
+      try await side.send(.signIn(signIn))
       #expect(try await side.next() == passed)
       try await side.send(Data(count: LinkMessage.maximumCount + 1))
       #expect(try await side.closeCode() == 1009)
     }
     let metrics = scene.coordinator.queue.metrics
-    #expect(metrics.value(MetricCatalog.gatewayLinkClosesTotal, ["code": "1008"]) == 1)
     #expect(metrics.value(MetricCatalog.gatewayLinkClosesTotal, ["code": "1009"]) == 1)
+    #expect(metrics.value(MetricCatalog.gatewayLinkClosesTotal, ["code": "1008"]) == nil)
   }
 }
 
