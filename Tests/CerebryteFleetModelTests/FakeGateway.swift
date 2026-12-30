@@ -74,6 +74,7 @@ final class FakeGateway: GatewaySessionOpener {
     var calls: [GatewayCall] = []
     var opens = 0
     var failingOpens: Set<Int> = []
+    var heldOpens: [Int: (gate: Gate?, clock: RecordingClock?, by: Duration)] = [:]
     var failed: Set<Int> = []
     var busy: Set<Int> = []
     var overlapped = false
@@ -93,6 +94,15 @@ final class FakeGateway: GatewaySessionOpener {
   /// The opens, counted from 1, that fail.
   func failOpens(_ opens: Set<Int>) { state.withLock { $0.failingOpens = opens } }
 
+  /// The open, counted from 1, that waits until `gate` is opened, then moves `clock` on by `duration`, as an open
+  /// that took that long.
+  func holdOpen(
+    _ open: Int, until gate: Gate? = nil, advancing clock: RecordingClock? = nil,
+    by duration: Duration = .zero
+  ) {
+    state.withLock { $0.heldOpens[open] = (gate, clock, duration) }
+  }
+
   var calls: [GatewayCall] { state.withLock { $0.calls } }
   var opens: Int { state.withLock { $0.opens } }
   /// Whether a session was ever handed a call while it carried another.
@@ -101,9 +111,13 @@ final class FakeGateway: GatewaySessionOpener {
   func calls(_ operation: String) -> [GatewayCall] { calls.filter { $0.operation == operation } }
 
   func open() async throws -> any ClientTransport {
-    let (number, fails) = state.withLock { state in
+    let (number, fails, held) = state.withLock { state in
       state.opens += 1
-      return (state.opens, state.failingOpens.contains(state.opens))
+      return (state.opens, state.failingOpens.contains(state.opens), state.heldOpens[state.opens])
+    }
+    if let held {
+      await held.gate?.wait()
+      held.clock?.advance(by: held.by)
     }
     if fails { throw SessionFailed() }
     return FakeSession(number: number, gateway: self)

@@ -484,6 +484,9 @@ actor GatewaySession {
       client = Client(serverURL: Self.serverURL, transport: transport)
       self.client = client
       opened += 1
+      // An open can take long: a cancel, or a condition that stopped holding, meanwhile still keeps it unsent.
+      guard !Task.isCancelled else { return .failure(.canceled) }
+      guard mayStillSend() else { return .failure(.withheld) }
     }
     do {
       return .success(Answered(output: try await body(client), session: opened))

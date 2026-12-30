@@ -887,6 +887,62 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
   #expect(gateway.calls("cancelModelRequest").isEmpty)
 }
 
+/// A send canceled while its turn's session is being opened sends nothing once the open is done.
+@Test(.timeLimit(.minutes(1))) func aSendCanceledWhileItsSessionOpensSendsNothing() async throws {
+  let (first, opening) = (Gate(), Gate())
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .gated(first, .fail), .started("rA"))
+  gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
+  gateway.holdOpen(2, until: opening)
+  let signer = FakeSigner()
+  let fleet = transport(gateway, signer)
+  _ = try? await fleet.send(noRouteRequest)
+  let sendingA = Task { try await fleet.send(providerRequest()) }
+  try await waitFor { gateway.calls("startModelRequest").count == 1 }
+  let sendingB = Task { try await fleet.send(providerRequest()) }
+  try await waitFor { signer.signed.count == 2 }
+  try await Task.sleep(for: .milliseconds(50))
+  // A's session fails, and B's turn opens the next, which waits.
+  first.open()
+  try await waitFor { gateway.opens == 2 }
+
+  sendingB.cancel()
+  try await Task.sleep(for: .milliseconds(50))
+  opening.open()
+
+  await #expect(throws: CancellationError.self) { try await sendingB.value }
+  let read = await collect(try await sendingA.value)
+  #expect(read.lines == replyLines)
+  let starts = gateway.calls("startModelRequest")
+  #expect(starts.count == 2)
+  #expect(Set(starts.map(\.body)).count == 1)
+  #expect(gateway.calls("cancelModelRequest").isEmpty)
+}
+
+/// A start whose session took so long to open that its object is nearly expired is not sent.
+@Test(.timeLimit(.minutes(1))) func aStartNearItsExpiryOnceItsSessionOpenedIsNotSent() async throws {
+  let (first, clock) = (Gate(), RecordingClock())
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .gated(first, .fail))
+  gateway.holdOpen(2, advancing: clock, by: .seconds(116))
+  let signer = FakeSigner()
+  let fleet = transport(gateway, signer, clock)
+  _ = try? await fleet.send(noRouteRequest)
+  let sendingA = Task { try await fleet.send(providerRequest()) }
+  try await waitFor { gateway.calls("startModelRequest").count == 1 }
+  let sendingB = Task { try await fleet.send(providerRequest()) }
+  try await waitFor { signer.signed.count == 2 }
+  try await Task.sleep(for: .milliseconds(50))
+
+  first.open()
+
+  // Nothing of B was sent, so it may be signed again.
+  await #expect(throws: ProviderError.unreachable) { try await sendingB.value }
+  _ = await sendingA.result
+  #expect(gateway.opens == 2)
+  #expect(gateway.calls("startModelRequest").count == 1)
+}
+
 /// A late cancel still has resends of its own to learn the id, however many the send used.
 @Test(.timeLimit(.minutes(1))) func aLateCancelHasResendsOfItsOwn() async throws {
   let gate = Gate()
