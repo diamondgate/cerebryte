@@ -124,18 +124,35 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
 }
 
 /// The floor of the rows' retention is the replay window: a request's signed lifetime, at most, and the clock
-/// tolerance either side. An ended row is let go only after the retention, at a later commit, and a repeat inside
-/// it is answered from the row, never started again.
+/// tolerance either side, from the constants the request's verifier holds it to, so a longer lifetime raises it. A
+/// retention below it is refused at load. An ended row is let go only after the retention, at a later commit, and a
+/// repeat inside it is answered from the row, never started again.
 @Test(.timeLimit(.minutes(1))) func anEndedRowIsKeptForTheReplayWindowAtLeast() async throws {
+  let (lifetime, tolerance) = (ModelRequestObject.maximumLifetime, SignedObjectVerifier.clockTolerance)
+  #expect(ModelRequests.replayWindow == lifetime + 2 * tolerance)
   #expect(ModelRequests.replayWindow == 360)
   #expect(GatewaySettings.modelRequestRetentionRange.lowerBound == ModelRequests.replayWindow)
+  var below = GatewaySettings()
+  below.modelRequestRetentionSeconds = ModelRequests.replayWindow - 1
+  #expect(
+    throws: GatewaySettingOutOfRange(
+      name: GatewaySettings.modelRequestRetentionName, value: ModelRequests.replayWindow - 1,
+      range: GatewaySettings.modelRequestRetentionRange)
+  ) { try below.validate() }
   let scene = try GatewayScene()
   var settings = GatewaySettings()
   settings.modelRequestRetentionSeconds = ModelRequests.replayWindow
   let transport = FakeTransport([completedReply, completedReply, completedReply])
   let gateway = try scene.gateway(on: try scene.enrolled(), settings: settings, transport: transport)
+  // The verifier holds a request to those same bounds: no longer a lifetime, and issued no further ahead.
+  #expect(
+    gateway.start(try scene.start(lifetime: lifetime + 1))
+      == .failure(.modelRequest(.object(.lifetimeTooLong))))
+  #expect(
+    gateway.start(try scene.start(issuedAt: scene.clock.unixSeconds + tolerance + 1))
+      == .failure(.modelRequest(.object(.notYetValid))))
   // Issued as late as the tolerance allows, so its copies verify for the longest.
-  let start = try scene.start(issuedAt: scene.clock.unixSeconds + 120, lifetime: 120)
+  let start = try scene.start(issuedAt: scene.clock.unixSeconds + tolerance, lifetime: lifetime)
   let id = try gateway.start(start).get()
   #expect(try await gateway.readToEnd(id).end == .completed)
   #expect(try await gateway.ended(id) == "completed")
