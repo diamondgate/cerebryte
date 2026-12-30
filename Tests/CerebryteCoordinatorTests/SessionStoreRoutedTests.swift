@@ -328,6 +328,7 @@ func aRelayedRoutedHelloNeedsBothRelayMarks(serveMark: Bool) throws {
     .evicted: .evicted, .clockReset: .clockReset, .pendingExpired: nil, .peerClosed: nil, .frameRejected: nil,
     .frameLimit: nil, .sealingFailed: nil, .shutdown: nil, .exchangeAbandoned: nil,
     .responderNotServing: .rosterChanged, .responderEnded: nil, .answerLost: .answerLost, .linkClosed: nil,
+    .listenerEnded: nil,
   ]
   #expect(Set(expected.keys) == Set(SessionCloseReason.allCases))
   for (reason, end) in expected { #expect(reason.routedEnd == end, "\(reason)") }

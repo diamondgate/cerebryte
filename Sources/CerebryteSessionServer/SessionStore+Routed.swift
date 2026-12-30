@@ -41,8 +41,9 @@ extension SessionCloseReason {
     // acknowledged; and the coordinator closes its links as it stops, which ends nothing at the responder.
     // A responder that ended the session itself knows.
     // Each end of a link that closed ends the sessions with a frame on it unanswered.
+    // Only a session the store answers over a link, never a routed one, is ended by its link's listener.
     case .pendingExpired, .peerClosed, .frameRejected, .frameLimit, .sealingFailed, .shutdown,
-      .exchangeAbandoned, .responderEnded, .linkClosed:
+      .exchangeAbandoned, .responderEnded, .linkClosed, .listenerEnded:
       nil
     }
   }
