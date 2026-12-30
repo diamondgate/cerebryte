@@ -208,6 +208,10 @@ public enum Reason: String, MetricLabelEnum {
   case alreadyApplied = "already_applied"
   /// A routed hello's or frame's responder holds the permission but no link to the coordinator, or one with no room.
   case responderUnavailable = "responder_unavailable"
+  // The coordinator's clock refuses new work (CerebryteStorage's `ClockState`), as it refuses a gateway's sign-in.
+  case clockBehind = "clock_behind"
+  case clockUnconfirmed = "clock_unconfirmed"
+  case clockQuarantined = "clock_quarantined"
 }
 
 extension Reason {
@@ -699,4 +703,17 @@ public enum RoutedFrameResult: String, MetricLabelEnum {
   case refusedUnavailable = "refused_unavailable"
   /// Refused as the session has an exchange in flight already.
   case refusedInFlight = "refused_in_flight"
+}
+
+/// What became of a hello or a frame the coordinator sent its gateway as an exchange on a link (docs/spec/link.md,
+/// "Limits").
+public enum LinkExchangeResult: String, MetricLabelEnum {
+  /// The gateway's accept or answer came.
+  case answered
+  /// Refused before it was sent: the link was full, or not open.
+  case refused
+  /// No answer came within `link_exchange_seconds`.
+  case timedOut = "timed_out"
+  /// In flight as its link closed or was replaced.
+  case abandoned
 }

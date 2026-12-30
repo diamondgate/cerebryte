@@ -484,6 +484,15 @@ public enum MetricCatalog {
     "link_exchanges_in_flight", .gauge, "Hellos and frames sent on the gateway links and not yet answered.")
   public static let linkQueuedBytes = MetricFamily(
     "link_queued_bytes", .gauge, unit: .bytes, "Bytes queued on the gateway links and not yet written.")
+  public static let gatewayLinkSignInRefusalsTotal = MetricFamily(
+    "gateway_link_sign_in_refusals_total", .counter, "Sign-ins on gateway links refused, by reason.",
+    labels: [.enumeration("reason", Reason.self)])
+  public static let linkExchangesTotal = MetricFamily(
+    "link_exchanges_total", .counter, "Hellos and frames sent on the gateway links, by what each came to.",
+    labels: [.enumeration("result", LinkExchangeResult.self)])
+  public static let linkLateAnswersTotal = MetricFamily(
+    "link_late_answers_total", .counter,
+    "Accepts and answers on the gateway links for no exchange in flight, as ones too late, ignored.")
 
   /// Every family, in the order above.
   public static let all: [MetricFamily] = [
@@ -529,7 +538,8 @@ public enum MetricCatalog {
     tuiApprovalsTotal, tuiTurnsTotal, tuiProviderErrorsTotal,
     tuiAuditWriteFailuresTotal, tuiAntEventsTotal,
     routedFramesTotal, gatewayLinks, gatewayLinkSignInsTotal, gatewayLinkClosesTotal, routedSessionsActive,
-    linkExchangesInFlight, linkQueuedBytes,
+    linkExchangesInFlight, linkQueuedBytes, gatewayLinkSignInRefusalsTotal, linkExchangesTotal,
+    linkLateAnswersTotal,
   ]
 
   /// The families a worker reports to the coordinator: the worker section.

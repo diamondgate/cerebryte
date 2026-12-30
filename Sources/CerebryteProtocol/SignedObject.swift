@@ -468,8 +468,11 @@ extension SignerReference {
 /// differently-encoded strings look alike. Checked on raw bytes, before any string decoding, which could
 /// otherwise drop a byte-order mark.
 public enum Token {
+  /// Bytes of a token at most, as its `short` length allows.
+  static let maximumCount = 255
+
   static func isValid(_ bytes: Data) -> Bool {
-    (1...255).contains(bytes.count) && bytes.allSatisfy { (0x21...0x7E).contains($0) }
+    (1...maximumCount).contains(bytes.count) && bytes.allSatisfy { (0x21...0x7E).contains($0) }
   }
 
   public static func isValid(_ value: String) -> Bool { isValid(Data(value.utf8)) }

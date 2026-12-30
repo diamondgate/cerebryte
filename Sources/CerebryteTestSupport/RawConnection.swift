@@ -76,8 +76,10 @@ public final class RawConnection: Sendable {
   }
 
   /// Sends all of `text` as the socket takes it; false once the listener has closed the connection.
-  public func write(_ text: String) async throws -> Bool {
-    let bytes = Array(text.utf8)
+  public func write(_ text: String) async throws -> Bool { try await write(Array(text.utf8)) }
+
+  /// Sends all of `bytes` as the socket takes it; false once the listener has closed the connection.
+  public func write(_ bytes: [UInt8]) async throws -> Bool {
     var sent = 0
     let started = ContinuousClock.now
     while sent < bytes.count {
@@ -96,7 +98,12 @@ public final class RawConnection: Sendable {
   /// Sends of `text` what the socket takes, until it is all sent or the socket has taken nothing for `stall`, as
   /// once the listener has stopped reading it. The bytes sent.
   public func sendWhileTaken(_ text: String, untilStalledFor stall: Duration) async throws -> Int {
-    let bytes = Array(text.utf8)
+    try await sendWhileTaken(Array(text.utf8), untilStalledFor: stall)
+  }
+
+  /// Sends of `bytes` what the socket takes, until they are all sent or the socket has taken nothing for `stall`. The
+  /// bytes sent.
+  public func sendWhileTaken(_ bytes: [UInt8], untilStalledFor stall: Duration) async throws -> Int {
     var sent = 0
     var lastTaken = ContinuousClock.now
     while sent < bytes.count {

@@ -384,11 +384,56 @@ struct Serve: AsyncParsableCommand {
 
   @Option(
     help: """
-      Checks of signatures nothing has authenticated yet run at once at most: a hello's, an enrollment operation's \
-      the authority signs, and outside a session a directory read's or a roster's, roster checkpoint's or clock \
-      reset's; past it, each is refused verification_busy. Twice the active cores by default. From 1 to 256.
+      Checks of signatures nothing has authenticated yet run at once at most: a hello's, a gateway link's \
+      sign-in's, an enrollment operation's the authority signs, and outside a session a directory read's or a \
+      roster's, roster checkpoint's or clock reset's; past it, each is refused verification_busy. Twice the active \
+      cores by default. From 1 to 256.
       """)
   var verificationsMax = RateLimitSettings().verificationsMaximum
+
+  @Option(
+    help: """
+      Hellos and frames in flight on one gateway link at most, each waiting for its answer; past it, a routed hello \
+      or frame is answered responder_unavailable. From 8 to 1024.
+      """)
+  var linkExchangesInFlight = LinkSettings().exchangesInFlight
+
+  @Option(
+    help: """
+      Bytes written on one gateway link and not yet sent, at most; past it, a routed hello or frame is answered \
+      responder_unavailable. From 8388608 to 536870912.
+      """)
+  var linkQueuedBytes = LinkSettings().queuedBytes
+
+  @Option(
+    help: """
+      Frames of one routed session the coordinator forwards a second at most, closes included. From 4 to 256.
+      """)
+  var routedFramesPerSecond = LinkSettings().routedFramesPerSecond
+
+  @Option(
+    help: """
+      Raise routed_frames_refused once more frames of one routed session than this are refused within the window. \
+      From 10 to 10000.
+      """)
+  var routedFramesRefusedAlertThreshold = LinkSettings().routedFramesRefusedAlertThreshold
+
+  @Option(help: "The window of routed_frames_refused_alert_threshold, in seconds. From 60 to 3600.")
+  var routedFramesRefusedAlertWindowSeconds = LinkSettings().routedFramesRefusedAlertWindowSeconds
+
+  @Option(
+    help: """
+      Seconds a hello or a frame sent on a gateway link waits for its answer; past them, it is answered \
+      responder_unavailable. From 30 to 300.
+      """)
+  var linkExchangeSeconds = LinkSettings().exchangeSeconds
+
+  @Option(
+    help: """
+      Seconds a gateway link has from its upgrade to send its sign-in; past them, it is closed with 1008. From 1 \
+      to 60.
+      """)
+  var linkSignInSeconds = LinkSettings().signInSeconds
 
   /// The scrape listener's address, parsed as the option is read: one it cannot take refuses the command.
   @Option(
@@ -517,6 +562,19 @@ struct Serve: AsyncParsableCommand {
     return settings
   }
 
+  /// The gateway link settings as given.
+  var linkSettings: LinkSettings {
+    var settings = LinkSettings()
+    settings.exchangesInFlight = linkExchangesInFlight
+    settings.queuedBytes = linkQueuedBytes
+    settings.routedFramesPerSecond = routedFramesPerSecond
+    settings.routedFramesRefusedAlertThreshold = routedFramesRefusedAlertThreshold
+    settings.routedFramesRefusedAlertWindowSeconds = routedFramesRefusedAlertWindowSeconds
+    settings.exchangeSeconds = linkExchangeSeconds
+    settings.signInSeconds = linkSignInSeconds
+    return settings
+  }
+
   func validate() throws {
     guard removedRequireSessions == nil else {
       throw ValidationError(
@@ -566,6 +624,7 @@ struct Serve: AsyncParsableCommand {
       try sessionSettings.validate()
       try connectionSettings.validate()
       try rateLimitSettings.validate()
+      try linkSettings.validate()
       try scrapeSettings.validate()
     } catch let error as CustomStringConvertible & Error {
       throw ValidationError(error.description)
@@ -636,7 +695,7 @@ struct Serve: AsyncParsableCommand {
       queue: queue, clockGuard: opened.clockGuard, alerts: alerts,
       configuration: .init(host: host, port: port),
       sessionSettings: sessionSettings, connectionSettings: connectionSettings,
-      rateLimitSettings: rateLimitSettings,
+      rateLimitSettings: rateLimitSettings, linkSettings: linkSettings,
       responderKey: { _ in try NodeKey.load(in: stateDirectory) },
       scrape: scrape,
       clockResetRefusalLogWindow: clockResetRefusalLogWindowSeconds,

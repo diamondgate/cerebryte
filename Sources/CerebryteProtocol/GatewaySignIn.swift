@@ -12,6 +12,24 @@ public enum GatewaySignIn {
   public static let maximumBodySize = 1 << 10
   /// The one service a gateway signs in for, whose permission is `node.model.serve`.
   public static let modelService = "model"
+  /// Bytes of a signed sign-in at most, by the signed-object layout (docs/spec/signed-object.md, "Layout"): a header
+  /// naming the longest signer ids, the largest body, and as many signatures as an object carries, its identity one
+  /// and a presence one, which its checks refuse as `signers_not_authorized`. A link holds the message before its
+  /// sign-in to this, so every sign-in is answered by its checks.
+  public static let maximumCount: Int = {
+    let long = 4
+    let signatures = SignedObject.maximumSignatureCount
+    // A roster key's kind, its id as a `short` token, and the signature's role.
+    let label = 1 + (1 + Token.maximumCount) + 1
+    // The protocol version and the suite; the object type; the fleet and unique ids; issued-at, expiry, epoch and
+    // roster version; the signer list; the audience.
+    let header =
+      3 * 2 + (1 + ObjectType.gatewaySignIn.name.utf8.count) + 2 * 16 + 4 * 8 + (1 + signatures * label)
+      + (1 + audience.utf8.count)
+    let body = SignedObject.saltCount + maximumBodySize
+    let signature = label + long + MLDSA65ECDSAP256SHA512.maximumSignatureCount
+    return long + header + SignedObject.digestCount + long + body + 1 + signatures * signature
+  }()
 
   /// The body: strict I-JSON with exactly this member.
   public struct Body: Codable, Equatable, Sendable {

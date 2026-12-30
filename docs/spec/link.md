@@ -1,6 +1,6 @@
 # Links
 
-Status: the `gateway-sign-in` object is implemented in `CerebryteProtocol` (`GatewaySignIn`, `GatewaySignInVerifier`), with test vectors in [`spec/vectors/gateway-sign-in.json`](../../spec/vectors/gateway-sign-in.json). So is the link's message codec (`LinkMessage`, with the constants in `Link` and `LinkCloseCode`), with test vectors in [`spec/vectors/link-frames.json`](../../spec/vectors/link-frames.json). No link is built yet: no WebSocket upgrade, listener side or dialer side. The link's design is decided ([the gateway decisions](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8109206578), [the link's wire details](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8128195818), [the details they left open](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8129023817), [the questions after those](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8129900740) as [accepted](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8188185110)).
+Status: the `gateway-sign-in` object is implemented in `CerebryteProtocol` (`GatewaySignIn`, `GatewaySignInVerifier`), with test vectors in [`spec/vectors/gateway-sign-in.json`](../../spec/vectors/gateway-sign-in.json). So is the link's message codec (`LinkMessage`, with the constants in `Link` and `LinkCloseCode`), with test vectors in [`spec/vectors/link-frames.json`](../../spec/vectors/link-frames.json). The coordinator's side of the gateway link, the listener's, is built in `CerebryteCoordinator`: the upgrade, the sign-in, one link for each gateway, keeping it alive, its limits, and the checks of a held link again ([operations.md](../operations.md#gateway-links)). It forwards no routed session over a link yet, and the gateway's side, the dialer's, is not built. The link's design is decided ([the gateway decisions](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8109206578), [the link's wire details](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8128195818), [the details they left open](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8129023817), [the questions after those](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8129900740) as [accepted](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8188185110)).
 
 A link is one long-lived connection that carries many routed sessions at once ([session.md](session.md)). It has two roles:
 
@@ -36,9 +36,11 @@ A link closes with one of these WebSocket close codes:
 | `1008` | A refused sign-in, or a permission the dialer has lost |
 | `1009` | A message over the size limit |
 
+A side answers the other's close with the same code, as WebSocket asks, or with `1002` when that close carries a code no endpoint may send ([RFC 6455 §7.4](https://www.rfc-editor.org/rfc/rfc6455#section-7.4)): one outside `1000`–`1003`, `1007`–`1014` (the RFC's and those since registered with [IANA](https://www.iana.org/assignments/websocket/websocket.xhtml#close-code-number)) and `3000`–`4999`, or a one-byte payload.
+
 ## Messages
 
-The dialer's first message is its sign-in ([The sign-in](#the-sign-in)). The listener sends nothing until the sign-in passes. Every message, the sign-in included, is:
+The dialer's first message is its sign-in ([The sign-in](#the-sign-in)). The listener sends nothing until the sign-in passes, not even a WebSocket pong, so the dialer must not ping, by WebSocket or with the link's `ping`, before its sign-in passes: a WebSocket ping goes unanswered, and any other message closes the link with `1002`. Every message, the sign-in included, is:
 
 ```
 Message =
@@ -113,11 +115,11 @@ The first four are the session spec's end names. A receiver takes a reason it do
 
 ### `ping`
 
-A ping asks (0) or echoes (1). The side asked echoes with the asking ping's request id. Each side gives its asks ids from a counter of its own, never 0. Pings are not exchanges, and since the flag tells an ask from an echo, the two sides' ids are never confused.
+A ping asks (0) or echoes (1). The side asked echoes with the asking ping's request id. Each side gives its asks ids from a counter of its own, never 0. Pings are not exchanges, and since the flag tells an ask from an echo, the two sides' ids are never confused. While a side cannot write, as when the other does not read, it echoes only the latest ask, as it answers only the latest WebSocket ping ([RFC 6455 §5.5.3](https://www.rfc-editor.org/rfc/rfc6455#section-5.5.3)), once it can write again. The listener also reads no more of the connection meanwhile, so a dialer cannot make it queue without bound. The dialer keeps reading while it cannot write, and may coalesce what it would send meanwhile, as those echoes: were both sides to stop reading, two large writes in opposite directions would each wait on the other for good.
 
 ### Size
 
-A message is at most 4 259 849 bytes: the 9-byte header, one session frame's 4 MiB, and 64 KiB for a hello, an accept or a Problem. The largest session frame, 4 195 471 bytes ([session.md](session.md#frames)), fits. A larger message closes the link with `1009`, and is refused by its size before any of it is read.
+A message is at most 4 259 849 bytes: the 9-byte header, one session frame's 4 MiB, and 64 KiB for a hello, an accept or a Problem. The largest session frame, 4 195 471 bytes ([session.md](session.md#frames)), fits. A larger message closes the link with `1009`, and is refused by its size before any of it is read. Until its sign-in passes, the listener takes no message longer than the largest sign-in, 9 007 bytes: the header and the largest `gateway-sign-in` its layout allows ([signed-object.md](signed-object.md#layout)), with 255-byte signer ids, a 1 KiB body and two signatures, its identity one and a presence one, which its checks refuse as `signers_not_authorized` (`GatewaySignIn.maximumCount` in Swift); a longer one closes the link with `1009`.
 
 ### Refusals
 
@@ -139,11 +141,11 @@ A receiver checks a message's size, then its header, then its payload, so a mess
 - **Exchanges in flight.** At most 64 per link, a listener setting from 8 to 1024. A `hello` waiting for its `accept`, or a `frame` for its `answer`, is in flight. A routed hello that finds every one of its link's exchanges in flight is answered 503 `responder_unavailable`.
 - **Bytes queued.** At most 32 MiB queued on a link, a listener setting from 8 MiB to 512 MiB. Past it, the listener refuses new frames itself.
 - **Budgets.** Nothing on a link is charged to a per-identity request budget. Routed sessions count in the listener's session totals.
-- **Roster changes.** Each time the listener adopts a roster, it checks every link it holds again. If the dialer no longer holds `node.model.serve`, is suspended or revoked, or is now named in `vault_nodes`, the listener ends the link's sessions and closes the link with `1008`. A new epoch alone closes nothing. The check is the sign-in's own checks of its signer, run again on the adopted roster at the listener's clock, in whole seconds: in Swift, `GatewaySignInVerifier.recheck`, a pure function of the held sign-in, the roster and the time. It gives the last second the dialer may now serve, which a roster may move earlier or later, or the reason it may not, in this order: `unknown_signer` once the roster no longer lists it, `signer_not_active` once it is suspended or revoked, `signer_expired`, `wrong_identity_kind`, `vault_node_serves`, then `permission_not_granted` or `binding_expired`. It compares no epoch. The same holds once the dialer's binding of `node.model.serve` expires, or the dialer itself does ([The sign-in](#the-sign-in)): the listener ends the link's sessions and closes it with `1008`. A dialer that may no longer serve keeps no sessions it can no longer answer. A replaced link differs: there the same dialer still holds the permission, so its sessions survive.
+- **Roster changes.** Each time the listener adopts a roster, and on each sweep, it ends every routed session whose dialer's roster entry is not the one its hello was checked under, as when a binding is taken away, the dialer is revoked, or it is given a new identity key, as `roster_entry_changed`, or whose dialer may no longer serve, as `responder_not_serving`, whether a link is held for the dialer or not, each told as `roster_changed` on the link held then, if any. It then checks every link it holds again. If the dialer no longer holds `node.model.serve`, is suspended or revoked, or is now named in `vault_nodes`, the listener ends the link's sessions and closes the link with `1008`, as it does once the roster gives the dialer a new identity key, since the link was signed in with the old one. A new epoch alone closes nothing. The check is the sign-in's own checks of its signer, run again on the adopted roster at the listener's clock, in whole seconds: in Swift, `GatewaySignInVerifier.recheck`, a pure function of the held sign-in, the roster and the time. It gives the last second the dialer may now serve, which a roster may move earlier or later, or the reason it may not, in this order: `unknown_signer` once the roster no longer lists it, `signer_not_active` once it is suspended or revoked, `signer_expired`, `wrong_identity_kind`, `vault_node_serves`, then `permission_not_granted` or `binding_expired`. It compares no epoch. The same holds once the dialer's binding of `node.model.serve` expires, or the dialer itself does ([The sign-in](#the-sign-in)): the listener ends the link's sessions and closes it with `1008`. A dialer that may no longer serve keeps no sessions it can no longer answer. A replaced link differs: there the same dialer still holds the permission, so its sessions survive.
 
 ## The sign-in
 
-The gateway opens the link with a signed `gateway-sign-in`, in the manner of the relay's `relay-sign-in`, and holds no token state.
+The gateway opens the link with a signed `gateway-sign-in`, in the manner of the relay's `relay-sign-in`, and holds no token state. It must arrive within `link_sign_in_seconds` of the upgrade, 10 by default, and be decided within as long again of its arrival; otherwise the listener closes the link with `1008`.
 
 | Field | Value |
 |---|---|
@@ -182,6 +184,28 @@ The reasons after the signed-object reasons:
 | `permission_not_granted`, `binding_expired` | The signer does not hold `node.model.serve` now |
 
 `responder_not_serving` stays the coordinator's answer to a routed hello for a responder that is not serving.
+
+The listener answers a refusal with the status and Problem its API would answer, then closes the link with `1008`. Before any of the checks above, it refuses a sign-in for its own state, and after them it checks the sign-in again against a roster adopted meanwhile. These are all the refusals a dialer can get:
+
+| Reason | Status | Refused when |
+|---|---|---|
+| `clock_behind`, `clock_unconfirmed`, `clock_quarantined` | 503 | The listener's clock refuses new work ([time.md](time.md#in-the-coordinator-and-the-worker)) |
+| `roster_unavailable` | 503 | The listener holds no roster |
+| `verification_busy` | 503 | Every one of the listener's checks of unauthenticated signatures is taken |
+| `malformed`, `unsupported_protocol_version`, `protocol_version_below_floor`, `signer_list_mismatch`, `unknown_suite`, `suite_below_floor`, `unexpected_object_type`, `body_digest_mismatch`, `lifetime_too_long`, `not_yet_valid`, `expired` | 400 | A signed-object check of its structure or lifetime fails |
+| `invalid_signature`, `unknown_signer`, `unsupported_signer_reference`, `development_signer_not_accepted`, `presence_signer_mismatch` | 401 | Its signer or signature does not verify; `invalid_signature` too when a roster adopted while it was checked gives its signer a new identity key |
+| `wrong_fleet`, `wrong_audience`, `stale_epoch`, `signer_not_active`, `signer_expired` | 403 | It is for another fleet, audience or epoch, or its signer's standing does not let it serve |
+| `replayed` | 409 | It was taken before |
+| `roster_stale`, `replay_store_unavailable` | 503 | It names a roster newer than the listener's, or the replay store failed |
+| `signers_not_authorized`, `wrong_identity_kind`, `vault_node_serves`, `permission_not_granted`, `binding_expired` | 403 | As the table above says |
+| `body_too_large` | 413 | The body is over 1 KiB |
+| `malformed_body`, `duplicate_member_name`, `non_ascii_member_name`, `non_integer_number`, `unknown_field`, `invalid_body` | 400 | As the table above says |
+
+A refusal carries no `Retry-After`: the sign-in's answer is a status and a body. A dialer refused with a 503 waits before it dials again, as it chooses.
+
+A sign-in checked under one roster while the listener adopts another is checked again against it as the link is held, as [Limits](#limits) says a held link is, and refused for what that check refuses. Once the listener adopts a roster that gives a dialer a new identity key, every routed session the dialer held under the old key is ended, whether its old link is still held, was dropped, or was replaced by a sign-in with the new key, each told as `roster_changed` on the link held then, if any: the sessions' accepts were signed with the key the roster no longer gives it ([Limits](#limits)).
+
+A clock quarantine of the listener ([time.md](time.md#quarantine)) ends every routed session, each told as `clock_reset`, and keeps the links it holds: they are still checked again as [Limits](#limits) says, and a sign-in is refused for the clock's reason while its clock refuses new work.
 
 ## Test vectors
 
