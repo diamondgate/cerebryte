@@ -1,6 +1,7 @@
 import CerebryteProtocol
 import CerebryteSession
 import CerebryteSessionServer
+import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
 import Synchronization
@@ -106,15 +107,16 @@ private func problem(_ reply: LinkReply) throws -> RoutedProblem { try #require(
   #expect(try await link.frame(try session.seal(LinkScene.request)).status == 200)
 }
 
+/// Every Problem the gateway can answer on the link: each refusal of its session table, each it makes itself as a hello
+/// opens or a frame is taken, and those of the link's own, an exchange with no place free and an unknown origin.
+private let problemsOnTheLink: [GatewayProblem] =
+  everySessionRefusal.map { .session($0) }
+  + [.sessionUnavailable, .bodyTooLarge, RoutedExchanges.full, .invalidBody(detail: "unknown_origin")]
+  + ClockState.allCases.compactMap(\.refusalReason).map { .clockRefused(reason: $0) }
+
 /// Every Problem the gateway can answer on the link is one the coordinator passes back: a status from 400 to 599 and a
-/// token reason, among them the answer to an exchange with no place free.
-@Test(
-  .timeLimit(.minutes(1)),
-  arguments: [
-    RoutedExchanges.full, .session(.unknown), .session(.capacity), .session(.verificationBusy),
-    .sessionUnavailable, .bodyTooLarge, .invalidBody(detail: "unknown_origin"), .responseTooLarge,
-    .clockRefused(reason: "clock_behind"),
-  ])
+/// token reason.
+@Test(.timeLimit(.minutes(1)), arguments: problemsOnTheLink)
 func everyProblemOnTheLinkIsOneTheCoordinatorPassesBack(refusal: GatewayProblem) throws {
   let response = refusal.sessionResponse
   let passed = try problem(LinkReply(status: UInt16(response.status), body: response.body))
@@ -195,6 +197,101 @@ private func fillPlaces(_ link: LinkScene) async throws {
   #expect(link.link.frame(requestID: link.nextRequestID(), Data([0, 1])) == .taken)
 }
 
+/// An answer given at once is still written in turn: while as many as the limit of them are unwritten, the next
+/// hello or frame is not taken, and nothing is written for it, and the link is to be closed, `1008`. The exchanges
+/// in flight are bounded on their own: with every answer given at once unwritten, a frame still takes a free place.
+@Test(.timeLimit(.minutes(1))) func answersGivenAtOnceAndUnwrittenAreBounded() async throws {
+  let link = try LinkScene(try GatewayScene(), settings: fewestPlaces)
+  let limit = Int(GatewaySettings.linkExchangesInFlightRange.lowerBound)
+  link.harness.hold()
+  for _ in 0..<limit {
+    let id = link.nextRequestID()
+    #expect(link.link.helloOfUnknownOrigin(requestID: id) == .refusedOrigin)
+  }
+  let written = link.harness.messages.count
+  #expect(link.link.helloOfUnknownOrigin(requestID: link.nextRequestID()) == .close(.answersUnwritten))
+  #expect(link.harness.messages.count == written)
+  try await fillPlaces(link)
+  #expect(link.link.frame(requestID: link.nextRequestID(), Data([0, 1])) == .close(.answersUnwritten))
+  let initiator = try link.initiator()
+  #expect(
+    link.link.hello(requestID: link.nextRequestID(), origin: .direct, sessionHello: initiator.hello)
+      == .close(.answersUnwritten))
+  #expect(link.harness.messages.count == written + limit)
+  #expect(!link.store.holds(initiator.sessionID))
+  // Once the answers are written, the places are free again.
+  link.harness.release()
+  #expect(link.link.helloOfUnknownOrigin(requestID: link.nextRequestID()) == .refusedOrigin)
+  #expect(link.link.frame(requestID: link.nextRequestID(), Data([0, 1])) == .taken)
+}
+
+/// The link is closed `1008` when answers go unwritten, and `1002` for a message that breaks its rules.
+@Test(.timeLimit(.minutes(1))) func eachCloseHasItsCode() {
+  #expect(RoutedClose.answersUnwritten.code.rawValue == 1008)
+  #expect(RoutedClose.protocolError.code.rawValue == 1002)
+}
+
+/// A frame answered at once still names its session: a link that ends before that answer is written whole ends the
+/// session, `link_closed`, as any exchange owed an answer does.
+@Test(.timeLimit(.minutes(1))) func aSessionOwedAnAnswerGivenAtOnceEndsAsItsLinkEnds() async throws {
+  let link = try LinkScene(try GatewayScene(), settings: fewestPlaces)
+  let (session, _) = try await link.opened()
+  link.harness.hold()
+  try await fillPlaces(link)
+  #expect(
+    link.link.frame(requestID: link.nextRequestID(), try session.seal(LinkScene.request)) == .refusedFull)
+  #expect(link.link.end() == 1)
+  #expect(!link.store.holds(session.sessionID))
+  #expect(
+    link.scene.log.entries("session_closed").map { $0.metadata["reason"]?.description } == ["link_closed"])
+}
+
+/// An answer handed to the link before the coordinator ended its session is written, and holds its place until it is.
+@Test(.timeLimit(.minutes(1))) func anAnswerHandedOverHoldsItsPlaceAfterTheCoordinatorsEnded() async throws {
+  let link = try LinkScene(try GatewayScene(), settings: fewestPlaces)
+  let (session, _) = try await link.opened()
+  link.harness.hold()
+  let id = link.nextRequestID()
+  #expect(link.link.frame(requestID: id, try session.seal(LinkScene.request)) == .taken)
+  #expect(try await link.harness.reply(to: id).status == 200)
+  #expect(link.link.ended(sessionID: session.sessionID.bytes, reason: "answer_lost") == .ended)
+  for _ in 1..<GatewaySettings.linkExchangesInFlightRange.lowerBound {
+    let filler = link.nextRequestID()
+    #expect(link.link.frame(requestID: filler, Data([0, 1])) == .taken)
+    _ = try await link.harness.reply(to: filler)
+  }
+  #expect(link.link.frame(requestID: link.nextRequestID(), Data([0, 1])) == .refusedFull)
+}
+
+// MARK: Order
+
+/// The frames of one session are opened in the order they were read, each taken before the one before it is answered:
+/// a finish, a request and a close sent back to back, the close always taken, after the request, whose answer is its
+/// response or, once the close ended the session, `session_unknown`. Each session's end is told after both answers.
+@Test(.timeLimit(.minutes(1))) func theFramesOfASessionAreOpenedInTheOrderTheyWereRead() async throws {
+  var settings = GatewaySettings()
+  settings.rateLimits.handshakesPerMinute = 120
+  let link = try LinkScene(try GatewayScene(), settings: settings)
+  let peers = [Fleet.phone, Fleet.laptop]
+  let trials = 150
+  for trial in 0..<trials {
+    let initiator = try link.initiator(as: peers[trial % peers.count])
+    let (_, accept) = try await link.hello(initiator)
+    #expect(accept.status == 200)
+    let (session, finish) = try initiator.accept(accept.body)
+    let frames = [finish, try session.seal(LinkScene.request), try #require(session.close())]
+    let ids = frames.map { _ in link.nextRequestID() }
+    for (id, frame) in zip(ids, frames) { #expect(link.link.frame(requestID: id, frame) == .taken) }
+    #expect(try await link.harness.reply(to: ids[0]) == LinkReply(status: 204, body: Data()))
+    #expect(
+      try await link.harness.reply(to: ids[2]) == LinkReply(status: 204, body: Data()), "trial \(trial)")
+    let answer = try await link.harness.reply(to: ids[1])
+    if answer.status != 200 { #expect(try problem(answer).reason == "session_unknown") }
+  }
+  try await eventually { link.harness.ends.count == trials }
+  for case .ended(_, _, let reason) in link.harness.ends { #expect(reason == "peer_closed") }
+}
+
 // MARK: Request ids
 
 /// Request ids increase strictly across a link's hellos and frames: one reused or lower breaks the link's rules,
@@ -246,6 +343,26 @@ private func fillPlaces(_ link: LinkScene) async throws {
     #expect(try await next.reply(to: id).status == 200)
   }
   #expect(next.ends.isEmpty)
+}
+
+/// A new link replaces the one held, which ends as if it dropped: a session it owed an answer ends, `link_closed`,
+/// and the old link takes nothing more.
+@Test(.timeLimit(.minutes(1))) func aNewLinkEndsTheSessionsTheOneItReplacesOwedAnAnswer() async throws {
+  let link = try LinkScene(try GatewayScene())
+  let owed = try await link.opened().session
+  let idle = try await link.opened(as: Fleet.laptop).session
+  link.harness.hold()
+  _ = try await link.frame(try owed.seal(LinkScene.request))
+  let next = LinkHarness()
+  let replacing = link.exchanges.open(next)
+  #expect(!link.store.holds(owed.sessionID))
+  #expect(link.store.holds(idle.sessionID))
+  #expect(
+    link.scene.log.entries("session_closed").map { $0.metadata["reason"]?.description } == ["link_closed"])
+  #expect(link.link.frame(requestID: link.nextRequestID(), Data([0, 1])) == .linkEnded)
+  let id = link.nextRequestID()
+  #expect(replacing.frame(requestID: id, try idle.seal(LinkScene.request)) == .taken)
+  #expect(try await next.reply(to: id).status == 200)
 }
 
 /// A hello whose session the table holds as its link ends is owed its accept, which is never written: its session

@@ -157,6 +157,23 @@ final class GatewaySessions: Sendable {
   /// through ``SessionStore/screen(_:from:)`` before it reads the body, as the coordinator's API does: by then the
   /// whole frame is in memory.
   func exchange(_ frame: Data, from origin: RequestOrigin) async throws(GatewayProblem) -> Data? {
+    switch try receive(frame, from: origin) {
+    case .answered(let answer): answer
+    case .request(let request, let exchange): try await answer(request, in: exchange)
+    }
+  }
+
+  /// A frame the table took: answered already, or a request its handler is still to answer.
+  enum ReceivedFrame: Sendable {
+    /// The frame to send back; nil for none.
+    case answered(Data?)
+    /// A request, to answer through ``answer(_:in:)``.
+    case request(SessionRequest, SessionExchange)
+  }
+
+  /// The first step of ``exchange(_:from:)``, which waits for nothing: the frame opened in the table, as the frames
+  /// of one session must be, in the order they came.
+  func receive(_ frame: Data, from origin: RequestOrigin) throws(GatewayProblem) -> ReceivedFrame {
     guard frame.count <= Frame.maximumCount else { throw .bodyTooLarge }
     let outcome: FrameOutcome
     do {
@@ -172,44 +189,49 @@ final class GatewaySessions: Sendable {
         store.refused(GatewayProblem.sessionUnavailable.reason, afterSignature: true)
         throw .sessionUnavailable
       }
-      return nil
+      return .answered(nil)
     case .closed:
-      return nil
+      return .answered(nil)
     case .ending(let close):
-      return close
+      return .answered(close)
     case .request(let request, let exchange):
-      // The coordinator's SessionService.exchange, less the withdrawal of a claim; a seam both could share is #332.
-      let response: SessionResponse
-      var ending = false
-      if let wait = store.rateLimits?.charge(.request, to: exchange.peer) {
-        response = GatewayProblem.session(.rateLimited(retryAfterSeconds: wait)).sessionResponse
-      } else if let reason = clock.refusalReason {
-        response = GatewayProblem.clockRefused(reason: reason).sessionResponse
-      } else if judge() != .serving {
-        // Answered in the session, which then ends with every other.
+      return .request(request, exchange)
+    }
+  }
+
+  /// The rest of ``exchange(_:from:)``: `request` answered in its session, and the frame to send back.
+  func answer(_ request: SessionRequest, in exchange: SessionExchange) async throws(GatewayProblem) -> Data? {
+    // The coordinator's SessionService.exchange, less the withdrawal of a claim; a seam both could share is #332.
+    let response: SessionResponse
+    var ending = false
+    if let wait = store.rateLimits?.charge(.request, to: exchange.peer) {
+      response = GatewayProblem.session(.rateLimited(retryAfterSeconds: wait)).sessionResponse
+    } else if let reason = clock.refusalReason {
+      response = GatewayProblem.clockRefused(reason: reason).sessionResponse
+    } else if judge() != .serving {
+      // Answered in the session, which then ends with every other.
+      response = GatewayProblem.sessionUnavailable.sessionResponse
+      ending = true
+    } else {
+      interleaving.afterRequestJudged()
+      let answered = await dispatcher.answer(request, in: exchange)
+      // A roster adopted while the handler ran may have ended the standing: its answer is not sent.
+      if judge() == .serving {
+        response = answered
+      } else {
         response = GatewayProblem.sessionUnavailable.sessionResponse
         ending = true
-      } else {
-        interleaving.afterRequestJudged()
-        let answered = await dispatcher.answer(request, in: exchange)
-        // A roster adopted while the handler ran may have ended the standing: its answer is not sent.
-        if judge() == .serving {
-          response = answered
-        } else {
-          response = GatewayProblem.sessionUnavailable.sessionResponse
-          ending = true
-        }
       }
-      let answer: Data?
-      do {
-        answer = try store.respond(
-          response, to: exchange, fallback: GatewayProblem.responseTooLarge.sessionResponse)
-      } catch {
-        throw .session(error)
-      }
-      if ending { closingUnlessServing() }
-      return answer
     }
+    let answer: Data?
+    do {
+      answer = try store.respond(
+        response, to: exchange, fallback: GatewayProblem.responseTooLarge.sessionResponse)
+    } catch {
+      throw .session(error)
+    }
+    if ending { closingUnlessServing() }
+    return answer
   }
 
   /// Judges the standing again, then ends every session that has to end now: all of them while the gateway is not

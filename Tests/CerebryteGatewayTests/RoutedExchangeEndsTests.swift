@@ -56,6 +56,33 @@ private var shortIdle: GatewaySettings {
   #expect(link.harness.messages.suffix(2) == [.answer(requestID: id, answer), ended])
 }
 
+/// A session that ends while its accept is written and not yet sent is told after its accept, which is in flight
+/// under it.
+@Test(.timeLimit(.minutes(1))) func anEndedFollowsTheAcceptOfItsSession() async throws {
+  let link = try LinkScene(try GatewayScene())
+  let initiator = try link.initiator()
+  link.harness.hold()
+  let (helloID, accept) = try await link.hello(initiator)
+  #expect(accept.status == 200)
+  #expect(link.store.end(initiator.sessionID, .rosterEntryChanged))
+  #expect(link.harness.ends.isEmpty)
+  link.harness.release()
+  try await eventually { !link.harness.ends.isEmpty }
+  #expect(
+    link.harness.messages.last
+      == .ended(requestID: helloID, sessionID: initiator.sessionID.bytes, reason: "roster_changed"))
+}
+
+/// A link that ends with an accept written and not yet sent owed it: the session the accept was for ends.
+@Test(.timeLimit(.minutes(1))) func aLinkThatEndsBeforeAnAcceptIsSentEndsItsSession() async throws {
+  let link = try LinkScene(try GatewayScene())
+  let initiator = try link.initiator()
+  link.harness.hold()
+  #expect(try await link.hello(initiator).reply.status == 200)
+  #expect(link.link.end() == 1)
+  #expect(!link.store.holds(initiator.sessionID))
+}
+
 /// With a request and a close of one session in flight, its `ended` follows both answers.
 @Test(.timeLimit(.minutes(1))) func theEndedFollowsEveryAnswerOfItsSessionInFlight() async throws {
   let link = try LinkScene(try GatewayScene())

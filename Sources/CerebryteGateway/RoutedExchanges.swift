@@ -30,10 +30,26 @@ enum RoutedRead: Equatable, Sendable {
   case ended
   /// An `ended` for a session the gateway does not hold: to count, and nothing else.
   case unknownSession
-  /// The message breaks the link's rules: the link is to be closed with this code.
-  case close(LinkCloseCode)
+  /// The link is to be closed, for this reason; nothing of the message was taken.
+  case close(RoutedClose)
   /// The link had ended: nothing of it was read.
   case linkEnded
+}
+
+/// Why the gateway closes its link, each with the code it closes with: the one place that code is held.
+enum RoutedClose: Equatable, Sendable {
+  /// A message that breaks the link's rules: `1002`.
+  case protocolError
+  /// The coordinator goes on sending while the answers the gateway gave at once go unwritten, as when it does not
+  /// read them: `1008`.
+  case answersUnwritten
+
+  var code: LinkCloseCode {
+    switch self {
+    case .protocolError: .protocolError
+    case .answersUnwritten: .refused
+    }
+  }
 }
 
 /// The routed sessions the gateway answers over its link, from one link to the next: each accepted session's hello
@@ -47,14 +63,21 @@ enum RoutedRead: Equatable, Sendable {
 /// - **In flight.** An exchange is in flight from when it is read until its answer is written whole: the link's count
 ///   starts after the coordinator's and stops before it. One that finds every place under `link_exchanges_in_flight`
 ///   taken is answered at once with 503 `responder_unavailable` and nothing done, as the coordinator passes it back:
-///   a hello so answered was never held, and a frame never opened. Neither side closes the link for it.
+///   a hello so answered was never held, and a frame never opened. Neither side closes the link for it. An answer
+///   given at once is still written in turn: while as many as `link_exchanges_in_flight` of them are unwritten, on
+///   top of the exchanges in flight, the next hello or frame is not taken and the link is to be closed,
+///   ``RoutedClose/answersUnwritten``, so neither grows on its own.
+/// - **Order.** The frames of one session are opened in the order they were read, each once the one before it is
+///   opened, not answered; the frames of other sessions do not wait for them.
 /// - **Ends.** Each end of a session the table makes is told in an `ended`, under its hello's request id, after the
 ///   answer to every exchange of the session in flight is written, unless it is one the gateway does not tell:
 ///   ``endReason(for:)``. One of a session the link never accepted, or no longer holds, is told nothing. An `ended`
-///   from the coordinator ends the gateway's copy, frees the places of its exchanges in flight, whose answers are
-///   then not written, and is told nothing back; one of a reason only the gateway sends is a protocol error.
+///   from the coordinator ends the gateway's copy and is told nothing back. It frees the places of the session's
+///   exchanges whose answers are not yet handed to the link, which are then not written; an answer handed over is
+///   written, and holds its place until it is. One of a reason only the gateway sends is a protocol error.
 /// - **Drops.** As a link ends, every session with an exchange read on it whose answer was not written whole ends,
-///   `link_closed`, and nothing is sent; every other session goes on over the next link.
+///   `link_closed`, and nothing is sent; every other session goes on over the next link. A frame answered at once
+///   still names its session, so one whose answer is not written whole as its link ends ends its session too.
 final class RoutedExchanges: Sendable {
   /// Points where a test runs something of its own, to fix the order of what would otherwise race; nothing outside the
   /// tests sets one.
@@ -110,6 +133,15 @@ final class RoutedExchanges: Sendable {
     var session: SessionID?
     /// Whether it takes a place under `link_exchanges_in_flight`: not one answered at once.
     let counted: Bool
+    /// Whether its answer was handed to the link to write: from then on it is written, whatever ends its session.
+    var handedOver: Bool
+  }
+
+  /// A frame taken whose session has not opened it yet.
+  private struct Unopened {
+    let frame: Data
+    let requestID: UInt64
+    let generation: UInt64
   }
 
   private struct HeldLink {
@@ -118,6 +150,8 @@ final class RoutedExchanges: Sendable {
     var lastRequestID: UInt64 = 0
     var exchanges: [UInt64: Exchange] = [:]
     var inFlight = 0
+    /// The answers given at once not yet written whole.
+    var atOnce = 0
     /// The `ended` of each session that waits for the answers of its exchanges in flight.
     var heldEnds: [SessionID: LinkMessage] = [:]
 
@@ -128,6 +162,9 @@ final class RoutedExchanges: Sendable {
     var accepted: [SessionID: Accepted] = [:]
     var link: HeldLink?
     var generations: UInt64 = 0
+    /// Each session's frames taken and not yet opened, in the order they were read: held while one of them is
+    /// being opened.
+    var unopened: [SessionID: [Unopened]] = [:]
   }
 
   /// The answer to an exchange that finds every place taken. One place to change it.
@@ -148,13 +185,14 @@ final class RoutedExchanges: Sendable {
   /// Carries the exchanges on a new link that writes through `writer`, from now on. A link held before is ended
   /// first, as ``Link/end()`` ends it.
   func open(_ writer: any RoutedLinkWriter) -> Link {
-    let previous = state.withLock { $0.link?.generation }
-    if let previous { _ = end(previous) }
-    return state.withLock { state in
+    let (link, owed) = state.withLock { state in
+      let owed = state.link.map(Self.owed) ?? []
       state.generations += 1
       state.link = HeldLink(generation: state.generations, writer: writer)
-      return Link(state.generations, of: self)
+      return (Link(state.generations, of: self), owed)
     }
+    endOwed(owed)
+    return link
   }
 
   /// Whether a session the link accepted is held here: while it is, its `ended` is told and its frames find their
@@ -197,10 +235,12 @@ final class RoutedExchanges: Sendable {
     state.withLock { state in
       guard var link = state.link, link.generation == generation else { return .refused(.linkEnded) }
       guard requestID > link.lastRequestID else { return .refused(.close(.protocolError)) }
-      link.lastRequestID = requestID
       let placed = counted && link.inFlight < exchangesInFlight
-      link.exchanges[requestID] = Exchange(session: session, counted: placed)
-      if placed { link.inFlight += 1 }
+      guard placed || link.atOnce < exchangesInFlight else { return .refused(.close(.answersUnwritten)) }
+      link.lastRequestID = requestID
+      // One answered at once is handed over as it is taken.
+      link.exchanges[requestID] = Exchange(session: session, counted: placed, handedOver: !placed)
+      if placed { link.inFlight += 1 } else { link.atOnce += 1 }
       state.link = link
       return placed ? .taken(link.writer) : .answerAtOnce(link.writer)
     }
@@ -255,6 +295,7 @@ final class RoutedExchanges: Sendable {
         link.exchanges[requestID]?.session = opened
         state.accepted[opened] = Accepted(helloRequestID: requestID, origin: origin)
       }
+      link.exchanges[requestID]?.handedOver = true
       state.link = link
       return link.writer
     }
@@ -275,34 +316,81 @@ final class RoutedExchanges: Sendable {
       write(.answer(requestID: requestID, Self.reply(Self.full)), for: requestID, on: generation, to: writer)
       return .refusedFull
     case .taken:
-      Task { await self.serveFrame(frame, of: session, as: requestID, on: generation) }
+      let taken = Unopened(frame: frame, requestID: requestID, generation: generation)
+      // A frame whose header names no session opens none, so it waits for no other.
+      guard let session else {
+        Task { self.openFrame(taken, of: nil) }
+        return .taken
+      }
+      let first = state.withLock { state in
+        let first = state.unopened[session] == nil
+        state.unopened[session, default: []].append(taken)
+        return first
+      }
+      if first { Task { self.openInOrder(of: session) } }
       return .taken
     }
   }
 
-  /// Answers a frame taken through its session's origin, and writes the answer while the frame is still owed one.
-  private func serveFrame(
-    _ frame: Data, of session: SessionID?, as requestID: UInt64, on generation: UInt64
-  ) async {
-    let origin = state.withLock { state in session.flatMap { state.accepted[$0]?.origin } } ?? .direct
-    let reply: LinkReply
-    do {
-      reply =
-        if let answer = try await sessions.exchange(frame, from: origin) {
-          LinkReply(status: 200, body: answer)
-        } else {
-          LinkReply(status: 204, body: Data())
-        }
-    } catch {
-      reply = Self.reply(error)
-    }
-    let writer = state.withLock { state -> (any RoutedLinkWriter)? in
-      guard let link = state.link, link.generation == generation, link.exchanges[requestID] != nil else {
+  /// Opens the frames of `session` taken, one at a time in the order they were read, until none waits.
+  private func openInOrder(of session: SessionID) {
+    while let next = nextUnopened(of: session) { openFrame(next, of: session) }
+  }
+
+  /// The next frame of `session` to open; nil once none waits, and the session's frames are opened as they come.
+  private func nextUnopened(of session: SessionID) -> Unopened? {
+    state.withLock { state in
+      guard let next = state.unopened[session]?.first else {
+        state.unopened[session] = nil
         return nil
       }
+      state.unopened[session]?.removeFirst()
+      return next
+    }
+  }
+
+  /// Opens a frame taken through its session's origin while it is still owed an answer, and answers it: at once, or
+  /// once its handler answers its request, which the session's next frame does not wait for.
+  private func openFrame(_ taken: Unopened, of session: SessionID?) {
+    let origin = state.withLock { state -> RequestOrigin? in
+      guard let link = state.link, link.generation == taken.generation, link.exchanges[taken.requestID] != nil
+      else { return nil }
+      return session.flatMap { state.accepted[$0]?.origin } ?? .direct
+    }
+    guard let origin else { return }
+    let received: GatewaySessions.ReceivedFrame
+    do {
+      received = try sessions.receive(taken.frame, from: origin)
+    } catch {
+      return answer(taken, with: Self.reply(error))
+    }
+    switch received {
+    case .answered(let frame):
+      answer(taken, with: Self.reply(answering: frame))
+    case .request(let request, let exchange):
+      Task {
+        let reply: LinkReply
+        do throws(GatewayProblem) {
+          reply = Self.reply(answering: try await self.sessions.answer(request, in: exchange))
+        } catch {
+          reply = Self.reply(error)
+        }
+        self.answer(taken, with: reply)
+      }
+    }
+  }
+
+  /// Writes `reply` to a frame taken, while it is still owed one.
+  private func answer(_ taken: Unopened, with reply: LinkReply) {
+    let writer = state.withLock { state -> (any RoutedLinkWriter)? in
+      guard var link = state.link, link.generation == taken.generation, link.exchanges[taken.requestID] != nil
+      else { return nil }
+      link.exchanges[taken.requestID]?.handedOver = true
+      state.link = link
       return link.writer
     }
-    if let writer { write(.answer(requestID: requestID, reply), for: requestID, on: generation, to: writer) }
+    guard let writer else { return }
+    write(.answer(requestID: taken.requestID, reply), for: taken.requestID, on: taken.generation, to: writer)
   }
 
   /// Writes the answer to exchange `requestID`, which is in flight until it is written whole.
@@ -323,7 +411,7 @@ final class RoutedExchanges: Sendable {
       guard var link = state.link, link.generation == generation,
         let exchange = link.exchanges.removeValue(forKey: requestID)
       else { return nil }
-      if exchange.counted { link.inFlight -= 1 }
+      if exchange.counted { link.inFlight -= 1 } else { link.atOnce -= 1 }
       var release: (LinkMessage, any RoutedLinkWriter)?
       if let session = exchange.session, !link.hasExchange(of: session),
         let ended = link.heldEnds.removeValue(forKey: session)
@@ -365,8 +453,8 @@ final class RoutedExchanges: Sendable {
   private func forget(_ id: SessionID) { state.withLock { _ = $0.accepted.removeValue(forKey: id) } }
 
   /// The coordinator ended session `sessionID`, for `reason`: the gateway's copy ends, nothing is told back, and its
-  /// exchanges in flight free their places, their answers not written. An `ended` of a reason only the gateway sends
-  /// breaks the link's rules.
+  /// exchanges whose answers are not handed over free their places, their answers not written. An `ended` of a reason
+  /// only the gateway sends breaks the link's rules.
   private func ended(sessionID: Data, reason: String, on generation: UInt64) -> RoutedRead {
     let current = state.withLock { $0.link?.generation == generation }
     guard current else { return .linkEnded }
@@ -377,9 +465,10 @@ final class RoutedExchanges: Sendable {
     guard sessions.store.end(id, .listenerEnded, listenerReason: reason) else { return .unknownSession }
     state.withLock { state in
       guard var link = state.link, link.generation == generation else { return }
-      for (requestID, exchange) in link.exchanges where exchange.session == id {
+      // One not handed over took a place, as every one answered at once is handed over as it is taken.
+      for (requestID, exchange) in link.exchanges where exchange.session == id && !exchange.handedOver {
         link.exchanges[requestID] = nil
-        if exchange.counted { link.inFlight -= 1 }
+        link.inFlight -= 1
       }
       link.heldEnds[id] = nil
       state.link = link
@@ -393,9 +482,23 @@ final class RoutedExchanges: Sendable {
     let owed = state.withLock { state -> Set<SessionID> in
       guard let link = state.link, link.generation == generation else { return [] }
       state.link = nil
-      return Set(link.exchanges.values.compactMap(\.session))
+      return Self.owed(by: link)
     }
-    return owed.count { sessions.store.end($0, .linkClosed) }
+    return endOwed(owed)
+  }
+
+  /// The sessions `link` owes an answer: each with an exchange read on it whose answer was not written whole.
+  private static func owed(by link: HeldLink) -> Set<SessionID> {
+    Set(link.exchanges.values.compactMap(\.session))
+  }
+
+  /// Ends each of `owed`, `link_closed`, outside the lock, and answers how many ended.
+  @discardableResult
+  private func endOwed(_ owed: Set<SessionID>) -> Int { owed.count { sessions.store.end($0, .linkClosed) } }
+
+  /// A frame given to send back as the gateway answers it on the link: 200 and the frame, or 204 and no body.
+  private static func reply(answering frame: Data?) -> LinkReply {
+    frame.map { LinkReply(status: 200, body: $0) } ?? LinkReply(status: 204, body: Data())
   }
 
   /// `problem` as the gateway answers it on the link: its status and its Problem.
