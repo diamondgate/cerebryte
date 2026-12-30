@@ -26,6 +26,8 @@ struct GatewayCall: Sendable {
 enum GatewayAnswer: Sendable {
   case routes([Components.Schemas.ModelRoute])
   case started(String)
+  /// A 202 whose body holds no request id that decodes.
+  case startedWithoutAnID
   case stream(Components.Schemas.ModelStream)
   case canceled
   case problem(Int, Components.Schemas.Problem)
@@ -146,6 +148,7 @@ final class FakeGateway: GatewaySessionOpener {
     switch await resolved(answer ?? unscripted(operation)) {
     case .routes(let routes): return try json(200, Components.Schemas.ModelRoutes(routes: routes))
     case .started(let id): return try json(202, Components.Schemas.ModelRequestStarted(request_id: id))
+    case .startedWithoutAnID: return try json(202, ["request_id": 7])
     case .stream(let stream): return try json(200, stream)
     case .canceled: return (HTTPResponse(status: .noContent), nil)
     case .problem(let status, let problem): return try json(status, problem)

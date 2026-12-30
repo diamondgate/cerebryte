@@ -173,7 +173,7 @@ public final class FleetModelTransport: ModelTransport {
         withdrawn.withdraw()
       }
       if Task.isCancelled {
-        if case .success(.accepted(let accepted)) = answer, let id = try? accepted.body.json.request_id {
+        if case .success(.accepted(let id)) = answer {
           cancel(id)
           throw CancellationError()
         }
@@ -181,9 +181,9 @@ public final class FleetModelTransport: ModelTransport {
         throw canceled(start)
       }
       switch answer {
-      case .success(.accepted(let accepted)):
-        return .started(try accepted.body.json.request_id)
-      case .success(.default(let status, let problem)):
+      case .success(.accepted(let id)):
+        return .started(id)
+      case .success(.refused(let status, let problem)):
         let refusal = try Refusal(status: status, problem)
         if start.mayHaveCommitted, !refusal.settles {
           guard refusal.mayPass else { throw ProviderError.outcomeUnknown }
@@ -253,10 +253,10 @@ public final class FleetModelTransport: ModelTransport {
       try? await clock.sleep(for: wait)
       start.resends += 1
       switch await exchange(start, unless: Withdrawal()) {
-      case .success(.accepted(let accepted)):
-        if let id = try? accepted.body.json.request_id { cancel(id) }
+      case .success(.accepted(let id)):
+        cancel(id)
         return
-      case .success(.default(let status, let problem)):
+      case .success(.refused(let status, let problem)):
         if (try? Refusal(status: status, problem))?.settles ?? false { return }
       case .failure:
         continue
@@ -269,17 +269,33 @@ public final class FleetModelTransport: ModelTransport {
   /// too little of its lifetime left.
   private func exchange(
     _ start: SignedStart, unless withdrawn: Withdrawal
-  ) async -> Result<Operations.startModelRequest.Output, GatewaySession.Failure> {
+  ) async -> Result<StartAnswer, GatewaySession.Failure> {
     let control = control
-    return await Task {
+    let answer = await Task {
       await control.attempt(
         sendingIf: { !withdrawn.isWithdrawn && start.timeLeft >= FleetModelTransport.sendMargin }
       ) { client in
         try await client.startModelRequest(
           query: start.query,
           body: .application_vnd_period_cerebryte_period_model_hyphen_start(HTTPBody(start.body)))
-      }.map(\.output)
+      }
     }.value
+    return answer.flatMap { answered in
+      switch answered.output {
+      case .accepted(let accepted):
+        // A 202 says that the start was carried out: without its id, what it started is unknown.
+        guard let id = try? accepted.body.json.request_id else { return .failure(.outcomeUnknown) }
+        return .success(.accepted(id))
+      case .default(let status, let problem):
+        return .success(.refused(status: status, problem))
+      }
+    }
+  }
+
+  /// A start's answer: the id of the request it started, or a refusal.
+  private enum StartAnswer {
+    case accepted(String)
+    case refused(status: Int, Components.Responses.Problem)
   }
 
   /// Best effort: a cancel that fails leaves the request to end on its own.

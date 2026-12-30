@@ -591,6 +591,42 @@ func aRefusedStartEndsTheRequest(status: Int, problem: Components.Schemas.Proble
   #expect(gateway.calls("readModelStream").isEmpty)
 }
 
+/// A 202 says that the start was carried out, so one whose id does not decode leaves its outcome unknown: the same
+/// bytes go again, to be answered with the id.
+@Test(.timeLimit(.minutes(1))) func aStartAnsweredWithoutAnIDIsSentAgain() async throws {
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .startedWithoutAnID, .started("r1"))
+  gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
+  let (signer, clock) = (FakeSigner(), RecordingClock())
+
+  let read = await collect(try await transport(gateway, signer, clock).send(providerRequest()))
+
+  #expect(read.lines == replyLines)
+  let starts = gateway.calls("startModelRequest")
+  #expect(starts.count == 2)
+  #expect(Set(starts.map(\.body)).count == 1)
+  #expect(signer.signed.count == 1)
+  #expect(clock.slept == [.seconds(1)])
+}
+
+/// One given up leaves its outcome unknown, and is not started on another route.
+@Test(.timeLimit(.minutes(1))) func aStartNeverAnsweredWithAnIDEndsWithItsOutcomeUnknown() async throws {
+  let gateway = FakeGateway()
+  gateway.script(
+    "startModelRequest", .startedWithoutAnID, .startedWithoutAnID, .startedWithoutAnID, .startedWithoutAnID,
+    .started("r1"))
+  let signer = FakeSigner()
+
+  await #expect(throws: ProviderError.outcomeUnknown) {
+    try await transport(gateway, signer).send(providerRequest())
+  }
+  try await waitFor { !gateway.calls("cancelModelRequest").isEmpty }
+
+  #expect(signer.signed.count == 1)
+  #expect(gateway.calls("startModelRequest").count == 5)
+  #expect(gateway.calls("cancelModelRequest").map(\.path) == ["/model/requests/r1/cancel"])
+}
+
 /// A refusal made before the gateway looks for a repeat says nothing of an earlier copy, so it ends the request.
 @Test(.timeLimit(.minutes(1))) func aRefusalAfterALostAnswerIsFinal() async throws {
   let gateway = FakeGateway()
