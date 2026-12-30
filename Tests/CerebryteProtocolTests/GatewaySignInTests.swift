@@ -120,19 +120,24 @@ private struct SignIns {
 @Suite(.timeLimit(.minutes(1)))
 struct GatewaySignInTests {
   /// No sign-in is larger than ``GatewaySignIn/maximumCount``: one naming the longest signer id, with the largest
-  /// body, comes within the few bytes by which its signature's DER encoding of ECDSA may be shorter.
+  /// body and a presence signature beside its identity one, which its checks then refuse as `signers_not_authorized`,
+  /// comes within the few bytes by which each signature's DER encoding of ECDSA may be shorter.
   @Test(.timeLimit(.minutes(1))) func theLargestSignInIsTheMaximumCount() throws {
     let signer = SignerReference.rosterKey(String(repeating: "g", count: 255))
     let header = SignedObjectHeader(
       protocolVersion: .current, suite: .compositeMLDSA65ECDSAP256, objectType: .gatewaySignIn,
       fleetID: Fixture.fleet, uniqueID: UUID(), issuedAt: Fixture.now, expiresAt: Fixture.now + 120,
-      epoch: .max, rosterVersion: .max, signer: signer, audience: GatewaySignIn.audience)
+      epoch: .max, rosterVersion: .max, signer: signer, presenceSigner: signer,
+      audience: GatewaySignIn.audience)
     let object = try SignedObject.sign(
       header: header, body: Data(repeating: 0x20, count: GatewaySignIn.maximumBodySize),
-      signers: [.identity(signer, try SoftwareCompositeSigningKey())])
+      signers: [
+        .identity(signer, try SoftwareCompositeSigningKey()),
+        .presence(signer, try SoftwareCompositeSigningKey()),
+      ])
     let count = object.encoded.count
     #expect(count <= GatewaySignIn.maximumCount)
-    #expect(GatewaySignIn.maximumCount - count <= 8)
+    #expect(GatewaySignIn.maximumCount - count <= 16)
   }
 
   @Test(.timeLimit(.minutes(1))) func aServingNodesSignInNamesItsSignerEpochAndUniqueID() throws {

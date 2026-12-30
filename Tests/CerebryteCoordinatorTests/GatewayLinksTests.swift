@@ -16,6 +16,13 @@ import Testing
 // A gateway's sign-in on its link, the one link held for each gateway, and the checks of a held link again against
 // each roster adopted and its signer's last second of serving (docs/spec/link.md, "The sign-in" and "Limits").
 
+/// The ends of a gateway's routed sessions the sign-ins asked for.
+private final class Endings: Sendable {
+  private let ends = Mutex<[String]>([])
+  var reasons: [String] { ends.withLock { $0 } }
+  func record(_ reason: SessionCloseReason) { ends.withLock { $0.append(reason.rawValue) } }
+}
+
 /// A coordinator whose roster binds ``Fleet/linux``, the gateway, to `model-gateway`, with its links, sign-ins and
 /// session table.
 private struct LinkScene {
@@ -27,6 +34,7 @@ private struct LinkScene {
   let store: SessionStore
   /// The links' instruments, shared as the coordinator's links share theirs.
   let instruments: LinkInstruments
+  let endings = Endings()
 
   /// - Parameters:
   ///   - servingUntil: when the gateway's binding expires; never when nil.
@@ -81,7 +89,11 @@ private struct LinkScene {
         return trust
       },
       replayStore: coordinator.queue.replayStore, verifications: verifications, metrics: metrics,
-      logger: logger, endRouted: { store.endRouted(to: $0, $1) })
+      logger: logger,
+      endRouted: { [endings] in
+        endings.record($1)
+        store.endRouted(to: $0, $1)
+      })
     instruments = LinkInstruments(metrics: metrics, clock: clockGuard.rawClock, logger: logger)
   }
 
@@ -427,6 +439,39 @@ func aRotatedKeyEndsTheSessionsToTheOldOneInEitherOrder(order: String) async thr
   #expect(try await new.nothingWritten())
   #expect(scene.links.link(for: Fleet.linux) === new.handle)
   #expect(scene.log.closeReasons == ["roster_entry_changed"])
+}
+
+/// The identity key a gateway signed in with is kept once its link is let go, so a sign-in with another ends its
+/// sessions to the old one; it is dropped once a roster adopted no longer lets the gateway serve, after which the
+/// gateway is as one that never signed in.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func aGatewaysKeyIsForgottenOnceARosterNoLongerLetsItServe(stopsServing: Bool) async throws {
+  let scene = try LinkScene()
+  let old = try await scene.signedIn()
+  try await old.send(frame(.connectionClose, [0x03, 0xE8]))
+  #expect(try await old.closeCode() == 1000)
+  try await eventually { scene.links.link(for: Fleet.linux) == nil }
+  let serving = [RoleBinding(role: "model-gateway", scope: nil, expires: nil)]
+  if stopsServing {
+    try scene.scene.adopt { document in
+      for index in document.identities.indices where document.identities[index].id == Fleet.linux {
+        document.identities[index].bindings = []
+      }
+    }
+    scene.recheck()
+  }
+  let rotated = try SoftwareCompositeSigningKey()
+  try scene.scene.adopt { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.linux {
+      document.identities[index].bindings = serving
+      document.identities[index].identityKey.publicKey = rotated.publicKey.rawRepresentation
+    }
+  }
+  scene.recheck()
+  let new = try await scene.link()
+  try await new.send(.signIn(try scene.signIn(key: rotated)))
+  #expect(try await new.next() == .signInAnswer(LinkReply(status: 200, body: Data())))
+  #expect(scene.endings.reasons == (stopsServing ? [] : ["roster_entry_changed"]))
 }
 
 /// A clock quarantine ends every routed session, each told to its gateway as `clock_reset`, and keeps the links: they

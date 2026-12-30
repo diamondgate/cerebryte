@@ -119,7 +119,7 @@ A ping asks (0) or echoes (1). The side asked echoes with the asking ping's requ
 
 ### Size
 
-A message is at most 4 259 849 bytes: the 9-byte header, one session frame's 4 MiB, and 64 KiB for a hello, an accept or a Problem. The largest session frame, 4 195 471 bytes ([session.md](session.md#frames)), fits. A larger message closes the link with `1009`, and is refused by its size before any of it is read. Until its sign-in passes, the listener takes no message longer than the largest sign-in, 5 106 bytes: the header and the largest `gateway-sign-in` its layout allows ([signed-object.md](signed-object.md#layout)), with a 255-byte signer id, a 1 KiB body and its one signature (`GatewaySignIn.maximumCount` in Swift); a longer one closes the link with `1009`.
+A message is at most 4 259 849 bytes: the 9-byte header, one session frame's 4 MiB, and 64 KiB for a hello, an accept or a Problem. The largest session frame, 4 195 471 bytes ([session.md](session.md#frames)), fits. A larger message closes the link with `1009`, and is refused by its size before any of it is read. Until its sign-in passes, the listener takes no message longer than the largest sign-in, 9 007 bytes: the header and the largest `gateway-sign-in` its layout allows ([signed-object.md](signed-object.md#layout)), with 255-byte signer ids, a 1 KiB body and two signatures, its identity one and a presence one, which its checks refuse as `signers_not_authorized` (`GatewaySignIn.maximumCount` in Swift); a longer one closes the link with `1009`.
 
 ### Refusals
 

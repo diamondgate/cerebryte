@@ -30,7 +30,8 @@ final class GatewayLinks: Sendable {
 
   private struct State {
     var links: [String: Held] = [:]
-    /// The identity key each gateway last signed in with, kept once its link is let go, as its routed sessions are.
+    /// The identity key each gateway last signed in with, kept once its link is let go, as its routed sessions are,
+    /// until a roster no longer lets it serve.
     var keys: [String: RosterPublicKey] = [:]
   }
 
@@ -115,6 +116,15 @@ final class GatewayLinks: Sendable {
     }
   }
 
+  /// Whether `roster` lists `gateway` as a node holding `node.model.serve` at `now`.
+  private static func mayServe(_ gateway: String, in roster: VerifiedRoster, at now: Int64) -> Bool {
+    guard roster.document.identities.contains(where: { $0.id == gateway && $0.kind == .node }) else {
+      return false
+    }
+    let evaluator = GrantEvaluator(roster: roster)
+    return evaluator.holds(.nodeModelServe, by: gateway, evidence: .none, at: now) == .allowed
+  }
+
   /// Tells each gateway, on the link held for it, of the routed sessions of `ends` that were forwarded to it and end
   /// with a reason the link names.
   func tell(_ ends: [RoutedEnd]) {
@@ -130,10 +140,14 @@ final class GatewayLinks: Sendable {
   /// sign-in's is (``GatewaySignInVerifier/recheck(_:against:at:)``), and its identity key must be the one it signed in
   /// with. A link that passes may serve until the second the roster now gives, and is checked again once that has
   /// passed. For one that fails, `ending` is given its gateway and why its routed sessions end, while its link is still
-  /// held, so each `ended` goes out on it; then the link is closed with `1008`.
+  /// held, so each `ended` goes out on it; then the link is closed with `1008`. The identity key of a gateway the
+  /// roster no longer lets serve is forgotten.
   func recheck(ending: (_ gateway: String, _ reason: SessionCloseReason) -> Void) {
     guard let trust = roster() else { return }
     let now = wholeSeconds(clock.now())
+    held.withLock { state in
+      state.keys = state.keys.filter { gateway, _ in Self.mayServe(gateway, in: trust.roster, at: now) }
+    }
     for (gateway, link) in held.withLock({ $0.links.map { ($0.key, $0.value) } }) {
       let lost: (reason: String, sessions: SessionCloseReason)
       do {
