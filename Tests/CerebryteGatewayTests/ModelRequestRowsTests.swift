@@ -75,7 +75,7 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
     let (checked, verifier) = try scene.checked(try scene.start(), on: database)
     #expect(throws: ModelRequestRejection.object(.replayStoreUnavailable)) {
       try ModelRequestRows.commit(
-        checked, reservation: 1, by: verifier, signer: Fleet.laptop, in: database,
+        checked, presenceKey: nil, reservation: 1, by: verifier, signer: Fleet.laptop, in: database,
         at: scene.clock.unixSeconds,
         prunedBefore: 0)
     }
@@ -86,7 +86,8 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
     #expect(try recorded(in: restarted, past: baseline) == [0, 0])
     let (next, verifier) = try scene.checked(try scene.start(), on: restarted)
     _ = try ModelRequestRows.commit(
-      next, reservation: 1, by: verifier, signer: Fleet.laptop, in: restarted, at: scene.clock.unixSeconds,
+      next, presenceKey: nil, reservation: 1, by: verifier, signer: Fleet.laptop, in: restarted,
+      at: scene.clock.unixSeconds,
       prunedBefore: 0)
   }
   let again = try StateDatabase.open(GatewayDatabase.kind, in: path, at: scene.clock.unixSeconds)
@@ -102,11 +103,13 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
   let (first, verifier) = try scene.checked(start, on: database)
   let (second, _) = try scene.checked(start, on: database)
   _ = try ModelRequestRows.commit(
-    first, reservation: 1, by: verifier, signer: Fleet.laptop, in: database, at: scene.clock.unixSeconds,
+    first, presenceKey: nil, reservation: 1, by: verifier, signer: Fleet.laptop, in: database,
+    at: scene.clock.unixSeconds,
     prunedBefore: 0)
   #expect(throws: ModelRequestRejection.object(.checkedByAnotherVerifier)) {
     try ModelRequestRows.commit(
-      second, reservation: 1, by: verifier, signer: Fleet.laptop, in: database, at: scene.clock.unixSeconds,
+      second, presenceKey: nil, reservation: 1, by: verifier, signer: Fleet.laptop, in: database,
+      at: scene.clock.unixSeconds,
       prunedBefore: 0)
   }
   let lateID = SignedObjectHeader.newUniqueID()
@@ -117,7 +120,8 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
     at: scene.clock.now())
   #expect(throws: ModelRequestRejection.object(.replayed)) {
     try ModelRequestRows.commit(
-      late, reservation: 1, by: lateVerifier, signer: Fleet.laptop, in: database, at: scene.clock.unixSeconds,
+      late, presenceKey: nil, reservation: 1, by: lateVerifier, signer: Fleet.laptop, in: database,
+      at: scene.clock.unixSeconds,
       prunedBefore: 0)
   }
   #expect(try recorded(in: database, past: baseline) == [1, 2])

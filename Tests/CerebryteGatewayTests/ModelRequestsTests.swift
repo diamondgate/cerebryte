@@ -24,12 +24,12 @@ let allowedVersion = "2023-06-01"
 
 extension GatewayScene {
   /// A start body by `signer`: its `model-request` object, signed under `roster`, by default the scene's, with a fresh
-  /// salt, bound to `provider`.
+  /// salt, bound to `provider`; with `presence`, also by `presenceKey`, by default the laptop's.
   func start(
     by signer: String = Fleet.laptop, key: SoftwareCompositeSigningKey? = nil, route: String = "claude-opus",
     provider: Data = opusRequest, maxCost: Int64 = 10_000_000, issuedAt: Int64? = nil, lifetime: Int64 = 120,
-    presence: Bool = false, uniqueID: UUID = SignedObjectHeader.newUniqueID(), audience: String? = nil,
-    roster: VerifiedRoster? = nil
+    presence: Bool = false, presenceKey: SoftwareCompositeSigningKey? = nil,
+    uniqueID: UUID = SignedObjectHeader.newUniqueID(), audience: String? = nil, roster: VerifiedRoster? = nil
   ) throws -> Data {
     let roster = roster ?? self.roster
     let salt = Data((0..<32).map { _ in UInt8.random(in: .min ... .max) })
@@ -42,7 +42,7 @@ extension GatewayScene {
       .modelRequest, body: body, by: signer, issuedAt: issuedAt, lifetime: lifetime,
       audience: audience ?? gatewayID,
       uniqueID: uniqueID, epoch: roster.document.epoch, rosterVersion: roster.rosterVersion,
-      signingKey: key, presenceKey: presence ? fleet.laptopPresenceKey : nil)
+      signingKey: key, presenceKey: presence ? presenceKey ?? fleet.laptopPresenceKey : nil)
     return withUnsafeBytes(of: UInt32(object.count).bigEndian) { Data($0) } + object + salt + provider
   }
 }
@@ -665,7 +665,7 @@ private func holding(_ gate: Gate = Gate()) -> FakeTransport { FakeTransport([],
   // A repeat proves what the first copy proved.
   #expect(gateway.start(start) == .success(id))
   gateway.requests.sweep()
-  #expect(try gateway.row(id)?.presence == true)
+  #expect(try gateway.row(id)?.presenceKey?.count == 32)
   #expect(throws: Never.self) {
     try gateway.requests.cancel(ModelRequests.text(of: id), by: Fleet.laptop).get()
   }
@@ -698,33 +698,66 @@ private func laptopGranted(_ conditions: [GrantCondition], in scene: GatewayScen
   }
 }
 
-/// The successor of `roster` with the laptop's presence key removed, or made software only.
-private func changingPresenceKey(
-  of roster: VerifiedRoster, in scene: GatewayScene, removing: Bool
-) throws -> VerifiedRoster {
-  try scene.fleet.successor(of: roster) { document in
-    for index in document.identities.indices where document.identities[index].id == Fleet.laptop {
-      document.identities[index].presenceKey =
-        removing
-        ? nil
-        : document.identities[index].presenceKey.map {
-          RosterPublicKey(
-            publicKey: $0.publicKey, protection: KeyProtection(mldsa: .software, ecdsa: .software))
-        }
+/// What a roster does to the laptop's presence key.
+enum PresenceKeyChange: Sendable {
+  /// Lists the same key, as it was.
+  case kept
+  /// Lists the same key, held in software only.
+  case madeSoftwareOnly
+  /// Lists none.
+  case removed
+  /// Lists another key, held in hardware: a rotation.
+  case rotated
+
+  /// What a read of a request the laptop's old key started is refused under such a roster; nil when it is allowed.
+  var denial: AuthorizationDenial? {
+    switch self {
+    case .kept: nil
+    case .madeSoftwareOnly: .presenceKeyNotHardware
+    case .removed, .rotated: .presenceRequired
     }
   }
 }
 
+/// The successor of `roster` with the laptop's presence key changed so, and the key it lists for a rotation.
+private func changingPresenceKey(
+  of roster: VerifiedRoster, in scene: GatewayScene, _ change: PresenceKeyChange
+) throws -> (VerifiedRoster, SoftwareCompositeSigningKey?) {
+  let rotated = change == .rotated ? try SoftwareCompositeSigningKey() : nil
+  let changed = try scene.fleet.successor(of: roster) { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.laptop {
+      let key = document.identities[index].presenceKey
+      switch change {
+      case .kept: break
+      case .madeSoftwareOnly:
+        document.identities[index].presenceKey = key.map {
+          RosterPublicKey(
+            publicKey: $0.publicKey, protection: KeyProtection(mldsa: .software, ecdsa: .software))
+        }
+      case .removed: document.identities[index].presenceKey = nil
+      case .rotated:
+        document.identities[index].presenceKey = rotated.map {
+          RosterPublicKey(
+            publicKey: $0.publicKey.rawRepresentation,
+            protection: KeyProtection(mldsa: .hardware, ecdsa: .hardware))
+        }
+      }
+    }
+  }
+  return (changed, rotated)
+}
+
 /// A request a presence signature started is evaluated again with that signature under each roster, which checks the
-/// laptop's presence key afresh: one that makes the key software only ends it `grant_ended`, and refuses its read and
-/// cancel `presence_key_not_hardware`, as it refuses a new start; one that removes the key refuses them
-/// `presence_required`. Its row, once the run that held its log is gone, is evaluated the same way.
+/// laptop's presence key afresh, and the signature counts only for the key that made it: one that makes the key
+/// software only ends it `grant_ended`, and refuses its read and cancel `presence_key_not_hardware`, as it refuses a
+/// new start; one that removes the key, or rotates it to another hardware key, refuses them `presence_required`, while
+/// a new start signed with the rotated key is allowed. Its row, once the run that held its log is gone, is evaluated
+/// the same way.
 @Test(
   .timeLimit(.minutes(1)),
-  arguments: [(false, AuthorizationDenial.presenceKeyNotHardware), (true, .presenceRequired)])
-func aPresenceCreditIsCheckedAgainstThePresenceKeyHeldNow(removing: Bool, denial: AuthorizationDenial)
-  async throws
-{
+  arguments: [PresenceKeyChange.madeSoftwareOnly, .removed, .rotated])
+func aPresenceCreditIsCheckedAgainstThePresenceKeyHeldNow(change: PresenceKeyChange) async throws {
+  let denial = try #require(change.denial)
   let scene = try GatewayScene()
   let present = try laptopGranted([.device], in: scene)
   let database = try scene.enrolled(chain: [scene.fleet.roster, scene.roster, present])
@@ -732,11 +765,19 @@ func aPresenceCreditIsCheckedAgainstThePresenceKeyHeldNow(removing: Bool, denial
   defer { gateway.requests.endAll(because: .stopped) }
   let id = try gateway.start(try scene.start(presence: true, roster: present)).get()
   let text = ModelRequests.text(of: id)
-  let changed = try changingPresenceKey(of: present, in: scene, removing: removing)
+  let (changed, rotated) = try changingPresenceKey(of: present, in: scene, change)
   try adopt(changed, on: gateway, scene: scene)
   #expect(try await gateway.ended(id) == "grant_ended")
-  if denial == .presenceKeyNotHardware {
+  switch change {
+  case .madeSoftwareOnly:
     #expect(gateway.start(try scene.start(presence: true, roster: changed)) == .failure(.denied(denial)))
+  case .rotated:
+    let next = try gateway.start(try scene.start(presence: true, presenceKey: rotated, roster: changed)).get()
+    gateway.requests.sweep()
+    #expect(try gateway.row(next)?.state == "running")
+    #expect(try gateway.row(next)?.presenceKey?.count == 32)
+    #expect(try gateway.row(next)?.presenceKey != gateway.row(id)?.presenceKey)
+  case .kept, .removed: break
   }
   #expect(
     await gateway.requests.read(text, from: 0, waiting: 0, by: Fleet.laptop) == .failure(.denied(denial)))
@@ -744,6 +785,30 @@ func aPresenceCreditIsCheckedAgainstThePresenceKeyHeldNow(removing: Bool, denial
   let restarted = try scene.gateway(on: database, transport: holding())
   #expect(
     await restarted.requests.read(text, from: 0, waiting: 0, by: Fleet.laptop) == .failure(.denied(denial)))
+}
+
+/// A request a presence signature started keeps that credit under a later roster that lists the same presence key,
+/// held in hardware still: each sweep and that roster's adoption end nothing, and its read and cancel are allowed. Its
+/// row, once the run that held its log is gone, is allowed the same way.
+@Test(.timeLimit(.minutes(1))) func aPresenceCreditOutlivesARosterThatKeepsItsKey() async throws {
+  let scene = try GatewayScene()
+  let present = try laptopGranted([.device], in: scene)
+  let (kept, _) = try changingPresenceKey(of: present, in: scene, .kept)
+  let database = try scene.enrolled(chain: [scene.fleet.roster, scene.roster, present])
+  let gateway = try scene.gateway(on: database, transport: holding())
+  defer { gateway.requests.endAll(because: .stopped) }
+  let id = try gateway.start(try scene.start(presence: true, roster: present)).get()
+  let text = ModelRequests.text(of: id)
+  try adopt(kept, on: gateway, scene: scene)
+  gateway.requests.sweep()
+  #expect(try gateway.row(id)?.state == "running")
+  _ = try await gateway.requests.read(text, from: 0, waiting: 0, by: Fleet.laptop).get()
+  #expect(throws: Never.self) { try gateway.requests.cancel(text, by: Fleet.laptop).get() }
+  #expect(try await gateway.ended(id) == "canceled")
+  let restarted = try scene.gateway(on: database, transport: holding())
+  #expect(
+    try await restarted.requests.read(text, from: 0, waiting: 0, by: Fleet.laptop).get()
+      == ModelReplyRead(offset: 0, bytes: Data(), upstream: nil, end: .canceled))
 }
 
 /// A presence-signed request is allowed by any grant that covers its route and whose condition it meets, whatever the

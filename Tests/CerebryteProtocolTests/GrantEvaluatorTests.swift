@@ -1,10 +1,12 @@
+import Crypto
 import Foundation
 import Testing
 
 @testable import CerebryteProtocol
 
-// Grant evaluation (docs/spec/grants.md). Evaluation reads grants, bindings and key protection records, never
-// key bytes, so these rosters carry placeholder keys and the tests do no cryptography.
+// Grant evaluation (docs/spec/grants.md). Evaluation reads grants, bindings and key protection records, and key
+// bytes only to compare a recorded presence key's digest, never to verify, so these rosters carry placeholder keys
+// and the tests verify no signature.
 
 // MARK: - Patterns
 
@@ -387,6 +389,43 @@ func aDimensionTheRequestDoesNotSupplyNeverMatches(scope: GrantScope) {
     ])
   #expect(roster.read("vault-first") == .denied(.vaultApprovalRequired))
   #expect(roster.read("touch-first") == .denied(.presenceRequired))
+}
+
+/// A presence signature recorded for later rosters names the SHA-256 digest of the presence key that made it, and
+/// counts only while the roster evaluated holds that key for the signer, protected so it proves a touch: another
+/// key, however protected, or none, is `presence_required`, and the same key made software only
+/// `presence_key_not_hardware`. Evidence with no presence by the subject, or checked under another roster, records
+/// none.
+@Test(.timeLimit(.minutes(1))) func aRecordedPresenceCountsOnlyForTheKeyThatMadeIt() {
+  let reader = role("reader", read(condition: .device))
+  let roster = GrantRoster(
+    roles: [reader], identities: [identity("alice", roles: ["reader"]), identity("keyless", presence: nil)])
+  let recorded = roster.evaluator.recording(touched, by: "alice")
+  #expect(recorded.presenceKey == Data(SHA256.hash(data: Data("presence-alice".utf8))))
+  #expect(roster.read("alice", evidence: recorded) == .allowed)
+  func rotated(to key: RosterPublicKey?) -> GrantRoster {
+    var alice = identity("alice", roles: ["reader"])
+    alice.presenceKey = key
+    return GrantRoster(roles: [reader], identities: [alice])
+  }
+  let same = RosterPublicKey(publicKey: Data("presence-alice".utf8), protection: hardwareKeys)
+  let other = RosterPublicKey(publicKey: Data("presence-alice-2".utf8), protection: hardwareKeys)
+  let softwareOnly = RosterPublicKey(
+    publicKey: same.publicKey, protection: KeyProtection(mldsa: .software, ecdsa: .software))
+  #expect(rotated(to: same).read("alice", evidence: recorded) == .allowed)
+  #expect(rotated(to: other).read("alice", evidence: recorded) == .denied(.presenceRequired))
+  #expect(rotated(to: other).read("alice", evidence: touched) == .allowed)
+  #expect(rotated(to: nil).read("alice", evidence: recorded) == .denied(.presenceRequired))
+  #expect(rotated(to: softwareOnly).read("alice", evidence: recorded) == .denied(.presenceKeyNotHardware))
+  let stale = AuthorizationEvidence(presence: true, rosterContentHash: Data(repeating: 0x22, count: 32))
+  for none in [
+    roster.evaluator.recording(.none, by: "alice"), roster.evaluator.recording(stale, by: "alice"),
+    roster.evaluator.recording(touched, by: "keyless"), roster.evaluator.recording(touched, by: "mallory"),
+    AuthorizationEvidence(recordedPresenceKey: nil),
+  ] {
+    #expect(none.presenceKey == nil)
+    #expect(roster.read("alice", evidence: none) == .denied(.presenceRequired))
+  }
 }
 
 // MARK: - Tiers

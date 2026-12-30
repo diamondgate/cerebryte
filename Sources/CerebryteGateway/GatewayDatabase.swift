@@ -38,9 +38,10 @@ public enum GatewayDatabase {
         BEGIN SELECT RAISE(ABORT, 'the node id is pinned'); END;
         """),
     // The model requests the gateway committed, each in the transaction that records its object against replay
-    // (ModelRequestRows): its signer and unique id, the content hash a repeat is matched by, its route, whether a
-    // presence signature came with it, its reservation in millionths of a USD, and `running` until it ends, then its
-    // end. No content and no salt. Only adds, so a database of the release before carries on with every row.
+    // (ModelRequestRows): its signer and unique id, the content hash a repeat is matched by, its route, the SHA-256
+    // digest of the presence key whose signature came with it, null when none came, its reservation in millionths of
+    // a USD, and `running` until it ends, then its end. No content and no salt. Only adds, so a database of the
+    // release before carries on with every row.
     Migration(
       component: "gateway", version: 2,
       sql: """
@@ -49,7 +50,7 @@ public enum GatewayDatabase {
           unique_id    BLOB    NOT NULL CHECK (length(unique_id) = 16),
           content_hash BLOB    NOT NULL CHECK (length(content_hash) = 32),
           route        TEXT    NOT NULL,
-          presence     INTEGER NOT NULL CHECK (presence IN (0, 1)),
+          presence_key BLOB    CHECK (length(presence_key) = 32),
           reservation  INTEGER NOT NULL CHECK (reservation >= 0),
           state        TEXT    NOT NULL,
           started_at   INTEGER NOT NULL,

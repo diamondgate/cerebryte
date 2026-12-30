@@ -37,7 +37,8 @@ final class ModelRequests: Sendable {
   /// A request whose reply the gateway holds.
   private struct Held {
     let route: String
-    /// What its start was verified with, recorded: each later check of its grant evaluates the roster then with it.
+    /// What its start was verified with, recorded with the presence key that signed it, if one did: each later check
+    /// of its grant evaluates the roster then with it.
     let evidence: AuthorizationEvidence
     let log: ModelReplyLog
     let task: Task<Void, Never>
@@ -137,7 +138,8 @@ final class ModelRequests: Sendable {
         at: now)
       if let refusal = settled(decision) { return .failure(refusal) }
       if let refusal = claim(for: peer) { return .failure(refusal) }
-      let started = begin(checked, by: peer, version: version, betas: betas)
+      let evidence = grants.recording(checked.evidence, by: peer)
+      let started = begin(checked, evidence: evidence, by: peer, version: version, betas: betas)
       if case .failure = started { release(peer) }
       return started
     }
@@ -179,9 +181,11 @@ final class ModelRequests: Sendable {
     }
   }
 
-  /// The provider request on its route, the reservation, the commit, then the request sent: its id.
+  /// The provider request on its route, the reservation, the commit with `evidence`, what its start was verified with
+  /// recorded, then the request sent: its id.
   private func begin(
-    _ checked: CheckedModelRequest, by peer: String, version: String, betas: [String]
+    _ checked: CheckedModelRequest, evidence: AuthorizationEvidence, by peer: String, version: String,
+    betas: [String]
   ) -> Result<UUID, GatewayProblem> {
     guard let route = routes.routes.first(where: { $0.name == checked.route }) else {
       return .failure(.invalidBody(detail: "unknown_route"))
@@ -197,8 +201,8 @@ final class ModelRequests: Sendable {
     let verified: VerifiedModelRequest
     do {
       verified = try ModelRequestRows.commit(
-        checked, reservation: reservation, by: verifier, signer: peer, in: database, at: committedAt,
-        prunedBefore: committedAt - settings.modelRequestRetentionSeconds)
+        checked, presenceKey: evidence.presenceKey, reservation: reservation, by: verifier, signer: peer,
+        in: database, at: committedAt, prunedBefore: committedAt - settings.modelRequestRetentionSeconds)
     } catch {
       return .failure(.modelRequest(error))
     }
@@ -209,7 +213,7 @@ final class ModelRequests: Sendable {
         "peer": "\(peer)", "request_id": "\(Self.text(of: key.requestID))", "route": "\(route.name)",
         "reservation": "\(reservation)", "development": "\(verified.acceptedUnderDevelopmentKey)",
       ])
-    send(request, as: key, evidence: AuthorizationEvidence(recordedPresence: checked.evidence.presence))
+    send(request, as: key, evidence: evidence)
     return .success(key.requestID)
   }
 
@@ -317,7 +321,7 @@ final class ModelRequests: Sendable {
       }
       guard let row else { return .failure(.notFound) }
       (found, route, evidence) = (
-        .recorded(row), row.route, AuthorizationEvidence(recordedPresence: row.presence)
+        .recorded(row), row.route, AuthorizationEvidence(recordedPresenceKey: row.presenceKey)
       )
     }
     if let refusal = settled(granted(peer, route: route, evidence: evidence, under: held.head, at: now)) {
@@ -476,8 +480,8 @@ final class ModelRequests: Sendable {
   // MARK: Grants
 
   /// Whether `roster` gives `peer` `model.invoke` for `route` now, evaluated with `evidence`, what the request's
-  /// start was verified with: a presence signature it carried still counts, but only for the presence key `roster`
-  /// holds for the peer now, and only while that key proves a touch.
+  /// start was verified with: a presence signature it carried still counts, but only while `roster` holds the same
+  /// presence key for the peer, and only while that key proves a touch.
   private func granted(
     _ peer: String, route: String, evidence: AuthorizationEvidence, under roster: VerifiedRoster,
     at now: Int64

@@ -7,8 +7,9 @@ struct ModelRequestRow: Equatable, Sendable {
   let route: String
   /// ``SignedObject/contentHash`` of the object committed, which a repeat must match.
   let contentHash: Data
-  /// Whether a presence signature by the signer came with it.
-  let presence: Bool
+  /// The digest of the presence key whose signature by the signer came with it, as the start's evidence recorded it
+  /// (``AuthorizationEvidence/presenceKey``); nil when none came.
+  let presenceKey: Data?
   /// ``ModelRequestRows/running``, or the request's end.
   let state: String
 }
@@ -22,11 +23,13 @@ enum ModelRequestRows {
   static let pruneBatch: Int64 = 256
 
   /// In one transaction: `checked`'s reservation against its `max_cost`, its replay record, through `verifier`, which
-  /// checked it, and its row, as `running` from `now`; and up to ``pruneBatch`` rows that ended before `prunedBefore`
-  /// let go. A refusal records nothing, and so does a storage error, refused `replay_store_unavailable`.
+  /// checked it, and its row, as `running` from `now` with `presenceKey`; and up to ``pruneBatch`` rows that ended
+  /// before `prunedBefore` let go. A refusal records nothing, and so does a storage error, refused
+  /// `replay_store_unavailable`.
   static func commit(
-    _ checked: CheckedModelRequest, reservation: UInt64, by verifier: ModelRequestVerifier, signer: String,
-    in database: Database, at now: Int64, prunedBefore: Int64
+    _ checked: CheckedModelRequest, presenceKey: Data?, reservation: UInt64,
+    by verifier: ModelRequestVerifier, signer: String, in database: Database, at now: Int64,
+    prunedBefore: Int64
   ) throws(ModelRequestRejection) -> VerifiedModelRequest {
     do {
       return try database.withConnection { connection in
@@ -42,11 +45,11 @@ enum ModelRequestRows {
           try connection.run(
             """
             INSERT INTO model_requests
-              (signer, unique_id, content_hash, route, presence, reservation, state, started_at, ended_at)
+              (signer, unique_id, content_hash, route, presence_key, reservation, state, started_at, ended_at)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL)
             """, .text(signer), .blob(bytes(of: verified.object.header.uniqueID)),
             .blob(verified.object.contentHash), .text(verified.route),
-            .integer(checked.evidence.presence ? 1 : 0), .integer(Int64(reservation)),
+            presenceKey.map { .blob($0) } ?? .null, .integer(Int64(reservation)),
             .text(running), .integer(now))
           return verified
         }
@@ -62,11 +65,11 @@ enum ModelRequestRows {
   static func row(signer: String, uniqueID: UUID, in database: Database) throws -> ModelRequestRow? {
     try database.withConnection { connection in
       try connection.row(
-        "SELECT route, content_hash, presence, state FROM model_requests WHERE signer = ?1 AND unique_id = ?2",
+        "SELECT route, content_hash, presence_key, state FROM model_requests WHERE signer = ?1 AND unique_id = ?2",
         [.text(signer), .blob(bytes(of: uniqueID))]
       ) { row in
         ModelRequestRow(
-          route: try row.text(0), contentHash: try row.blob(1), presence: try row.integer(2) == 1,
+          route: try row.text(0), contentHash: try row.blob(1), presenceKey: try row.optionalBlob(2),
           state: try row.text(3))
       }
     }
