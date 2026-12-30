@@ -24,16 +24,16 @@ The link is a WebSocket ([RFC 6455](https://www.rfc-editor.org/rfc/rfc6455)); th
 
 - **The upgrade.** The gateway link's path is `/gateway/link`. The subprotocol `cerebryte-link.v1` is required.
 - **Messages.** Every WebSocket message is binary, and carries exactly one link message. A WebSocket message may be fragmented, but once reassembled it is still held to the [size limit](#size).
-- **Keeping alive.** Each side sends a `ping` once 20 s pass with no message from the other side, and closes the link with `1000` after 60 s with none. Silence is not a protocol error, and either side may simply connect again; a silent peer seldom reads the close, so its code is for logs. 20 s is well inside nginx's 60 s default.
+- **Keeping alive.** Each side sends a `ping` once 20 s pass with no message from the other side, and closes the link with `1000` after 60 s with none. Neither applies before the sign-in passes: the dialer sends no `ping` until then ([Messages](#messages)), and the listener may take up to twice `link_sign_in_seconds` to answer the sign-in ([The sign-in](#the-sign-in)), so the dialer waits up to 75 s for that answer before it closes the link. Silence is not a protocol error, and either side may simply connect again; a silent peer seldom reads the close, so its code is for logs. 20 s is well inside nginx's 60 s default.
 
 A link closes with one of these WebSocket close codes:
 
 | Code | When |
 |---|---|
-| `1000` | A normal close: the link a newer sign-in replaces ([Limits](#limits)), or a link silent for 60 s |
+| `1000` | A normal close: the link a newer sign-in replaces, closed with the reason text `replaced` so a dialer can tell two processes signing in as one identity ([Limits](#limits)); a link silent for 60 s; or a side that stops |
 | `1002` | A protocol error: a message that breaks the framing ([Refusals](#refusals)) |
 | `1003` | A text WebSocket message |
-| `1008` | A refused sign-in, or a permission the dialer has lost |
+| `1008` | A refused sign-in, or a permission the dialer has lost; or, sent by the dialer, a listener that puts more exchanges in flight than the dialer's limit ([Limits](#limits)) |
 | `1009` | A message over the size limit |
 
 A side answers the other's close with the same code, as WebSocket asks, or with `1002` when that close carries a code no endpoint may send ([RFC 6455 §7.4](https://www.rfc-editor.org/rfc/rfc6455#section-7.4)): one outside `1000`–`1003`, `1007`–`1014` (the RFC's and those since registered with [IANA](https://www.iana.org/assignments/websocket/websocket.xhtml#close-code-number)) and `3000`–`4999`, or a one-byte payload.
@@ -85,7 +85,7 @@ A sign-in, a session-hello, a frame and a body are carried as they are. The link
 
 ### Request ids
 
-The listener assigns the request id of every exchange: one per hello and one per frame. Ids start at 1 and increase strictly, and an id is never used twice on a link. The dialer's `accept` or `answer` carries the id of the message it answers. A frame names its session in the session frame it carries, so a frame's request id says nothing about which session it belongs to.
+The listener assigns the request id of every exchange: one per hello and one per frame. Ids start at 1 and increase strictly, and an id is never used twice on a link. A hello or frame whose id does not increase on its link is a protocol error, and the dialer closes the link with `1002`. The dialer's `accept` or `answer` carries the id of the message it answers. A frame names its session in the session frame it carries, so a frame's request id says nothing about which session it belongs to.
 
 ### Replies
 
@@ -118,9 +118,9 @@ The first four are the session spec's end names, and only the dialer sends them,
 
 The listener matches a dialer's `ended` by the session id alone, among the routed sessions it holds for that dialer. It ends the session, logged as `responder_ended` with the dialer's reason, answers `session_unknown` at once to a frame of it still waiting for its answer, and sends no `ended` back. It ignores an `ended` for a session it does not hold, or holds for another dialer, as for one that ended already, and closes nothing. A dialer that gets an `ended` for a session it does not hold ignores it too, closes nothing, and counts it. Neither side answers either case, since an `ended` and the end it crosses can be in flight at once.
 
-A dialer that ends a session as a frame of it arrives sends that frame's `answer` before its `ended`. The listener does not wait for the `ended` to end its own copy of the session. These answers end it at once:
+A dialer that ends a session as a frame of it arrives sends that frame's `answer` before its `ended`. The listener does not wait for the `ended` to end its own copy of the session. A `close` answered 204 settles as any close that opened, and ends the listener's copy with it. These answers end it at once as well:
 
-- a 200 that answers a `close`;
+- a 200 that answers a `close`, for a session the dialer ended as the close arrived;
 - a 200 that holds the dialer's own close;
 - a `session_unknown` Problem.
 
@@ -151,7 +151,7 @@ A receiver checks a message's size, then its header, then its payload, so a mess
 ## Limits
 
 - **One link per dialer.** A newer sign-in by the same identity replaces the link held for it. Newer means the sign-in that passes later at the listener, not the one with the later `issued_at`. The listener closes the old link with `1000`, and answers the hellos in flight on it `responder_unavailable`. A session with a frame in flight on the old link ends, as [Link drops](#link-drops) says; every other session survives, and its later frames reach it over the new link.
-- **Exchanges in flight.** At most 64 per link, a listener setting from 8 to 1024. A `hello` waiting for its `accept`, or a `frame` for its `answer`, is in flight. A routed hello that finds every one of its link's exchanges in flight is answered 503 `responder_unavailable`.
+- **Exchanges in flight.** At most 64 per link, a listener setting from 8 to 1024. A `hello` waiting for its `accept`, or a `frame` for its `answer`, is in flight. A routed hello that finds every one of its link's exchanges in flight is answered 503 `responder_unavailable`. The dialer cannot learn the listener's setting, so it holds one of its own of the same name and range, which must be at least the listener's: an exchange past it is a breach, and the dialer closes the link with `1008`.
 - **Bytes queued.** At most 32 MiB queued on a link, a listener setting from 8 MiB to 512 MiB. Past it, the listener refuses new frames itself.
 - **Budgets.** Nothing on a link is charged to a per-identity request budget. Routed sessions count in the listener's session totals.
 - **Roster changes.** Each time the listener adopts a roster, and on each sweep, it ends every routed session whose dialer's roster entry is not the one its hello was checked under, as when a binding is taken away, the dialer is revoked, or it is given a new identity key, as `roster_entry_changed`, or whose dialer may no longer serve, as `responder_not_serving`, whether a link is held for the dialer or not, each told as `roster_changed` on the link held then, if any. It then checks every link it holds again. If the dialer no longer holds `node.model.serve`, is suspended or revoked, or is now named in `vault_nodes`, the listener ends the link's sessions and closes the link with `1008`, as it does once the roster gives the dialer a new identity key, since the link was signed in with the old one. That close ends only the sessions opened under the dialer's old roster entry, never one opened over a link signed in with its new key. A new epoch alone closes nothing. The check is the sign-in's own checks of its signer, run again on the adopted roster at the listener's clock, in whole seconds: in Swift, `GatewaySignInVerifier.recheck`, a pure function of the held sign-in, the roster and the time. It gives the last second the dialer may now serve, which a roster may move earlier or later, or the reason it may not, in this order: `unknown_signer` once the roster no longer lists it, `signer_not_active` once it is suspended or revoked, `signer_expired`, `wrong_identity_kind`, `vault_node_serves`, then `permission_not_granted` or `binding_expired`. It compares no epoch. The same holds once the dialer's binding of `node.model.serve` expires, or the dialer itself does ([The sign-in](#the-sign-in)): the listener ends the link's sessions and closes it with `1008`. A dialer that may no longer serve keeps no sessions it can no longer answer. A replaced link differs: there the same dialer still holds the permission, so its sessions survive.
@@ -169,6 +169,7 @@ An exchange written on a link and left unanswered may have been acted on at the 
   - If the dialer ended the session and the listener did not, the listener forwards the frame, and the dialer answers `session_unknown`. The listener then ends its copy ([`ended`](#ended)).
   - If the listener ended the session and the dialer did not, the listener answers the frame `session_unknown` itself. The dialer's copy ends at its idle limit.
   - In both cases the initiator opens a new session. In the second, the dialer's copy may hold a place among the initiator's sessions there until its idle limit or an eviction ends it.
+- **Ends the dialer does not tell.** The dialer sends no `ended` for a session its own `sessions_per_identity` ends to make room, since `evicted` is the listener's, nor for any it ends as it stops, when it closes the link with `1000`. The next frame of such a session is answered `session_unknown`, and the listener ends its copy, as above. Neither side sends an `ended` for a pending session that reaches its wait limit.
 
 ## The sign-in
 
