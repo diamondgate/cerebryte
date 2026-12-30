@@ -1007,10 +1007,10 @@ extension SessionRefusal {
   #expect(!sessions.isOut(admitted))
 }
 
-/// A routed finish is charged one unit of its initiator's handshake budget before it counts toward the session's rate,
-/// as its hello was. Over the budget it is refused with the budget's wait and never forwarded: its pending session is
-/// let go with no `session_closed` and no `ended`, its hello counted refused, and a close it had out is answered at
-/// once.
+/// A routed finish is charged one unit of its initiator's handshake budget once it is to be forwarded, as its hello
+/// was. Over the budget it is refused with the budget's wait and never forwarded: its pending session is let go with
+/// no `session_closed` and no `ended`, its hello counted refused and no envelope rejected, and a close it had out is
+/// answered at once.
 @Test(.timeLimit(.minutes(1))) func aRoutedFinishOverItsInitiatorsBudgetLetsItsPendingSessionGo() throws {
   let scene = try routedScene()
   let log = CapturedLog()
@@ -1029,6 +1029,7 @@ extension SessionRefusal {
     guard case .overBudget(let seconds) = error as? RoutedFrameRefusal else { return false }
     return seconds > 0
   }
+  #expect(sessions.metrics.series(MetricCatalog.envelopeRejectsTotal).isEmpty)
   #expect(
     ends.all == [
       RoutedEnd(sessionID: pending, responder: gateway, requestID: 2, reason: nil, tickets: [close.ticket])
@@ -1036,12 +1037,34 @@ extension SessionRefusal {
   #expect(throws: RoutedFrameRefusal.unknown) {
     try sessions.admitRouted(frame(.finish, pending, counter: 0), from: .direct)
   }
+  #expect(
+    sessions.metrics.series(MetricCatalog.envelopeRejectsTotal) == [["reason": "session_unknown"]: 1])
   #expect(log.closeReasons.isEmpty)
   #expect(sessions.metrics.value(MetricCatalog.handshakesTotal, ["result": "refused"]) == 1)
   #expect(sessions.metrics.value(MetricCatalog.rateLimitRefusalsTotal, ["scope": "handshake"]) == 1)
   #expect(log.lines("rate_limited").first?["peer"]?.description == Fleet.laptop)
   // Only the first session's finish: the refused one counted toward no result.
   #expect(sessions.metrics.series(MetricCatalog.routedFramesTotal) == [["result": "opened"]: 1])
+}
+
+/// A routed finish refused over the rate is not charged, so sent again in a later second it is charged once: a budget
+/// with room for its hello and one finish still forwards it.
+@Test(.timeLimit(.minutes(1))) func aRoutedFinishRefusedOverTheRateIsNotCharged() throws {
+  let scene = try routedScene()
+  let elapsed = Elapsed()
+  var link = LinkSettings()
+  link.routedFramesPerSecond = 1
+  var budget = RateLimitSettings()
+  budget.handshakesPerMinute = 2
+  let sessions = store(scene, link: link, log: CapturedLog(), elapsed: elapsed, rateLimits: budget)
+  let pending = try forwarded(sessions, scene).sessionID
+  #expect(sessions.routedAccepted(pending))
+  _ = try sessions.admitRouted(frame(.close, pending, counter: 0), from: .direct)
+  let finish = frame(.finish, pending, counter: 0)
+  #expect(throws: RoutedFrameRefusal.rate) { try sessions.admitRouted(finish, from: .direct) }
+  elapsed.advance(by: .seconds(1))
+  #expect(try sessions.admitRouted(finish, from: .direct).type == .finish)
+  #expect(sessions.metrics.value(MetricCatalog.rateLimitRefusalsTotal, ["scope": "handshake"]) == nil)
 }
 
 /// Every session ending at once leaves the tickets counting on, so a frame taken after never shares a ticket, and so a

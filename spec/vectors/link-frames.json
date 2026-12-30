@@ -324,19 +324,6 @@
     {
       "decoded" : {
         "kind" : "ended",
-        "reason" : "answer_lost",
-        "request_id" : "10",
-        "session_id" : "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
-      },
-      "description" : "An ended for the session hello 10 opened, with the reason answer_lost.",
-      "expect" : "decoded",
-      "message" : "05000000000000000aa0a1a2a3a4a5a6a7a8a9aaabacadaeaf0b616e737765725f6c6f7374",
-      "name" : "ended-answer-lost",
-      "sent_by" : "listener"
-    },
-    {
-      "decoded" : {
-        "kind" : "ended",
         "reason" : "a_later_reason",
         "request_id" : "1",
         "session_id" : "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
@@ -786,6 +773,19 @@
       "request_id" : "8",
       "sent_by" : "listener",
       "status" : 400
+    },
+    {
+      "decoded" : {
+        "kind" : "ended",
+        "reason" : "answer_lost",
+        "request_id" : "10",
+        "session_id" : "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+      },
+      "description" : "An ended for the session hello 10 opened, with the reason answer_lost.",
+      "expect" : "decoded",
+      "message" : "05000000000000000aa0a1a2a3a4a5a6a7a8a9aaabacadaeaf0b616e737765725f6c6f7374",
+      "name" : "ended-answer-lost",
+      "sent_by" : "listener"
     }
   ],
   "constants" : {

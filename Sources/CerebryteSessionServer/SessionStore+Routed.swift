@@ -321,14 +321,14 @@ extension SessionStore {
   ///    `origin` that need not end as the frame arrives (``RoutedFrameRefusal/unknown``): one that must is ended
   ///    first;
   /// 2. its counter is the one the initiator's direction has reached, or, for a `close` sent while a frame is in
-  ///    flight, the one after (``RoutedFrameRefusal/counter``); then the finish of a pending session with no frame in
-  ///    flight is charged one unit of its initiator's handshake budget, and over it the session is let go, its
-  ///    responder told nothing (``RoutedFrameRefusal/overBudget(retryAfterSeconds:)``);
+  ///    flight, the one after (``RoutedFrameRefusal/counter``);
   /// 3. fewer than `routed_frames_per_second` of the session's frames were forwarded in this second of the monotonic
   ///    clock (``RoutedFrameRefusal/rate``);
   /// 4. the session has no exchange in flight: its hello's, as no frame of it can be sealed before its accept, or a
   ///    frame other than a `close`, as a `close` is forwarded even then; and, for a `close`, fewer than two closes
-  ///    are out (``RoutedFrameRefusal/inFlight``).
+  ///    are out (``RoutedFrameRefusal/inFlight``);
+  /// 5. the finish of a pending session is charged one unit of its initiator's handshake budget, and over it the
+  ///    session is let go, its responder told nothing (``RoutedFrameRefusal/overBudget(retryAfterSeconds:)``).
   ///
   /// A frame refused at 2 to 4 is counted under its result in `routed_frames_total`, and toward the session's
   /// `routed_frames_refused`. One taken counts toward the rate, a `close` too, whether or not it then opens, and is
@@ -362,20 +362,22 @@ extension SessionStore {
         state.routed[id] = nil
         return (.failure(.unknown), [Ended(id, routed, reason)], nil, nil)
       }
-      // Charged before it counts toward the rate (docs/spec/session.md, "Routed sessions"), as its hello was.
-      if header.type == .finish, routed.phase == .pending, routed.inFlight == nil,
-        header.counter == routed.toResponder, let refusal = rateLimits?.spend(.handshake, by: routed.peer.id)
-      {
-        state.routed[id] = nil
-        let tickets = Ended(id, routed, .pendingExpired).routedEnd
-        return (
-          .failure(.overBudget(retryAfterSeconds: refusal.wait)), [], nil, OverBudgetFinish(refusal, tickets)
-        )
-      }
+      let before = routed
       state.routedTickets += 1
       let outcome = Self.admission(
         of: header, ticket: state.routedTickets, to: &routed, at: second,
         perSecond: linkSettings.routedFramesPerSecond)
+      // Charged once it is to be forwarded, as its hello was (docs/spec/session.md, "Routed sessions"): a finish
+      // refused over the rate or while an exchange is in flight is not, so sent again it is charged once.
+      if case .success = outcome, header.type == .finish, before.phase == .pending,
+        let refusal = rateLimits?.spend(.handshake, by: before.peer.id)
+      {
+        state.routed[id] = nil
+        let tickets = Ended(id, before, .pendingExpired).routedEnd
+        return (
+          .failure(.overBudget(retryAfterSeconds: refusal.wait)), [], nil, OverBudgetFinish(refusal, tickets)
+        )
+      }
       let raises =
         if case .failure = outcome {
           routed.refused(
@@ -395,9 +397,10 @@ extension SessionStore {
     switch outcome {
     case .success(let admitted): return admitted
     case .failure(let refusal):
+      // A finish over its budget was counted as its hello's refusal, above.
       if let result = refusal.result {
         metrics.increment(MetricCatalog.routedFramesTotal, labels: [LabelValue(result)])
-      } else {
+      } else if case .unknown = refusal {
         countUnknown()
       }
       if let peer = alerting {

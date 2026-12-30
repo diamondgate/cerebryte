@@ -168,7 +168,7 @@ An exchange written on a link and left unanswered may have been acted on at the 
 - **Healing.** The two ends can disagree on whether an exchange was unanswered, as when the dialer finished writing an answer that the listener never read. Either way the next frame of the session is answered `session_unknown`, and the disagreement heals itself.
   - If the dialer ended the session and the listener did not, the listener forwards the frame, and the dialer answers `session_unknown`. The listener then ends its copy ([`ended`](#ended)).
   - If the listener ended the session and the dialer did not, the listener answers the frame `session_unknown` itself. The dialer's copy ends at its idle limit.
-  - In both cases the initiator opens a new session, and nothing is left stuck.
+  - In both cases the initiator opens a new session. In the second, the dialer's copy may hold a place among the initiator's sessions there until its idle limit or an eviction ends it.
 
 ## The sign-in
 

@@ -1279,8 +1279,9 @@ paths:
         the frame waited, and when the frame was written but its answer was
         lost: none came within `link_exchange_seconds`, the link dropped or
         was replaced first, or what came was no answer the coordinator
-        could pass on, such as a frame that is not the session's next. The responder may have opened such a frame, so the session
-        ends (docs/spec/link.md, "Link drops"): open a new one. 429
+        could pass on, such as a frame that is not the session's next.
+        The responder may have opened such a frame, so the session ends
+        (docs/spec/link.md, "Link drops"): open a new one. 429
         `rate_limited`, with `Retry-After`, for a routed finish over its
         initiator's handshake budget: it is not forwarded and its pending
         session is let go. The responder's close, and its

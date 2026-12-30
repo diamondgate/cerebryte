@@ -913,9 +913,9 @@ func anAnswerSettledAfterItsSessionsEndedIsPassedBackAndEndsNothingMore(reply ki
 }
 
 /// A 200 answering a routed hello passes back only what is laid out as a `session-accept` within the largest an accept
-/// may be: anything else, junk or another signed object such as the hello itself, is `responder_unavailable`, and the
-/// hello holds nothing.
-@Test(.timeLimit(.minutes(1)), arguments: ["junk", "the hello"])
+/// may be: anything else, junk, another signed object such as the hello itself, or a well-formed accept past that size,
+/// is `responder_unavailable`, and the hello holds nothing.
+@Test(.timeLimit(.minutes(1)), arguments: ["junk", "the hello", "an oversized accept"])
 func aHelloAnsweredWithWhatIsNoAcceptIsUnavailable(answer: String) async throws {
   let scene = try LinkScene()
   let link = try await scene.signedIn()
@@ -929,7 +929,19 @@ func aHelloAnsweredWithWhatIsNoAcceptIsUnavailable(answer: String) async throws 
   else {
     throw SessionSceneError.unexpected("no hello")
   }
-  let body = answer == "junk" ? Data("not an accept".utf8) : hello
+  let body =
+    switch answer {
+    case "junk": Data("not an accept".utf8)
+    case "the hello": hello
+    default:
+      try scene.scene.fleet.sign(
+        .sessionAccept, body: Data(count: SessionService.acceptLimit), by: Fleet.linux, audience: Fleet.laptop
+      )
+    }
+  if answer == "an oversized accept" {
+    #expect(try SignedObject(parsing: body).header.objectType == .sessionAccept)
+    #expect(body.count > SessionService.acceptLimit)
+  }
   try await link.send(.accept(requestID: helloID, LinkReply(status: 200, body: body)))
   #expect(try await refusal(of: Task { try await value(of: opening) }) == "responder_unavailable")
   let sessionID = Transcript.sessionID(of: try SignedObject(parsing: hello))

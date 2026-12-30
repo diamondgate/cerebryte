@@ -520,13 +520,17 @@ enum LinkFrameVectorGenerator {
     decoded(
       "answer-status-599", "An answer of 599, the highest status a reply carries, and a Problem.", .dialer,
       .answer(requestID: 4, LinkReply(status: highest, body: problem)))
-    for (index, reason) in LinkEndReason.allCases.enumerated() {
+    func endedCase(_ index: Int, _ reason: LinkEndReason) {
       decoded(
         "ended-\(reason.rawValue.replacingOccurrences(of: "_", with: "-"))",
         "An ended for the session hello \(index + 1) opened, with the reason \(reason.rawValue).",
         reason.sender ?? (index.isMultiple(of: 2) ? .listener : .dialer),
         .ended(requestID: UInt64(index + 1), sessionID: sessionID, reason: reason.rawValue))
     }
+    // The reasons the first file held keep their places; each later one is added at the file's end, so no case moves.
+    let reasons = Array(LinkEndReason.allCases.enumerated())
+    let firstLater = reasons.firstIndex { $0.element == .answerLost } ?? reasons.endIndex
+    for (index, reason) in reasons[..<firstLater] { endedCase(index, reason) }
     decoded(
       "ended-unknown-reason", "An ended with a reason this party does not know: kept, never refused.",
       .dialer,
@@ -645,6 +649,7 @@ enum LinkFrameVectorGenerator {
     refused(
       "hello-origin-3-only", "A hello holding origin 3 and nothing more: refused in its accept.", .listener,
       header(1, 8) + Data([3]), .unknownOrigin(requestID: 8))
+    for (index, reason) in reasons[firstLater...] { endedCase(index, reason) }
     return cases
   }
 
