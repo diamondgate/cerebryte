@@ -392,8 +392,9 @@ private func charge(_ text: String, chunkedBy size: Int? = nil) -> UsageCharge {
   private let usage = ReportedUsage(model: "model-large", tokens: TokenCounts(input: 1, output: 2))
 
   /// A reply that came to its end with a 2xx status is charged its usage priced, or its reservation when the usage
-  /// is unknown or unpriced; one with an error status, a refused credential, and a request never handed to the
-  /// transport are charged nothing; every other end of a request handed over is charged the reservation.
+  /// is unknown or unpriced; a reply whose head had an error status, whatever its end, a refused credential, and a
+  /// request never handed to the transport are charged nothing; every other end of a request handed over is charged
+  /// the reservation.
   @Test(.timeLimit(.minutes(1))) func theChargeTable() {
     let priced = UsageCharge.priced(amount: 7, usage: usage)
     func basis(
@@ -406,14 +407,21 @@ private func charge(_ text: String, chunkedBy size: Int? = nil) -> UsageCharge {
     #expect(basis(.completed, status: 299, charge: priced) == .usage)
     #expect(basis(.completed, charge: .unknown) == .reservation)
     #expect(basis(.completed, charge: nil) == .reservation)
-    for status in [199, 300, 400, 429, 500, 529] {
-      #expect(basis(.completed, status: status, charge: nil) == Settlement.Basis.none, "\(status)")
+    let ends: [ModelRequestEnd] = [
+      .completed, .canceled, .abandoned, .upstreamCut, .replyTooLarge, .grantEnded, .shutdown,
+      .credentialRefused,
+    ]
+    for status in [199, 300, 400, 401, 429, 500, 529] {
+      for end in ends {
+        #expect(basis(end, status: status, charge: priced) == Settlement.Basis.none, "\(status) \(end)")
+      }
     }
     #expect(basis(.credentialRefused, status: nil) == Settlement.Basis.none)
     for end: ModelRequestEnd in [
       .canceled, .abandoned, .upstreamUnreachable, .upstreamCut, .replyTooLarge, .grantEnded, .shutdown,
     ] {
       #expect(basis(end, charge: priced) == .reservation, "\(end)")
+      #expect(basis(end, status: nil, charge: priced) == .reservation, "\(end)")
       #expect(basis(end, dispatched: false) == Settlement.Basis.none, "\(end)")
     }
     let unpriced = Settlement(

@@ -89,7 +89,7 @@ struct Settlement: Equatable, Sendable {
     case usage
     /// The whole reservation: the gateway cannot know what the provider generated.
     case reservation
-    /// Nothing: the provider answered with an error status, or the request was never sent.
+    /// Nothing: the provider's reply's head had an error status, whatever its end, or the request was never sent.
     case none
   }
 
@@ -101,19 +101,17 @@ struct Settlement: Equatable, Sendable {
   /// A model an attempt ran on that the route gives no price, when one did.
   let unpriced: String?
 
-  /// The settlement of a request that ended `end`: a reply that came to its end with a 2xx status is charged its
-  /// usage priced, or the reservation when that is unknown or unpriced; one with another status is charged nothing,
-  /// as is `credential_refused`. Any other end is charged the reservation once the request was handed to the
-  /// transport, `dispatched`, and nothing when it never was.
+  /// The settlement of a request that ended `end`: one whose reply's head, `status`, was not 2xx is charged nothing
+  /// whatever its end, since the provider generated nothing billable, and so are `credential_refused` and a request
+  /// never handed to the transport, `dispatched`. A reply that came to its end with a 2xx status is charged its
+  /// usage priced, or the reservation when that is unknown or unpriced. Any other end is charged the reservation.
   init(end: ModelRequestEnd, status: Int?, dispatched: Bool, charge: UsageCharge?) {
     let errorStatus = status.map { !(200..<300).contains($0) } ?? false
     var (basis, amount, usage, unpriced) = (Basis.reservation, UInt64(0), ReportedUsage?.none, String?.none)
-    if end == .completed, errorStatus {
+    if errorStatus || end == .credentialRefused || !dispatched {
       basis = .none
     } else if end == .completed, case .priced(let priced, let reported)? = charge {
       (basis, amount, usage) = (.usage, priced, reported)
-    } else if end == .credentialRefused || !dispatched {
-      basis = .none
     } else if end == .completed, case .unpriced(let model, let reported)? = charge {
       (usage, unpriced) = (reported, model)
     }

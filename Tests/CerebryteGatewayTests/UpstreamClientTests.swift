@@ -73,6 +73,9 @@ final class FakeTransport: UpstreamTransport {
     case notSent
     /// A head, then chunks for as long as the reader reads.
     case endless(status: Int)
+    /// No head until the request is stopped, and then no byte of it sent, as a transport stopped while it connects
+    /// may report.
+    case notSentOnceStopped
   }
 
   private let scripts: Mutex<[Script]>
@@ -106,6 +109,9 @@ final class FakeTransport: UpstreamTransport {
     case .unreachable:
       throw URLError(.cannotConnectToHost)
     case .notSent:
+      throw UpstreamTransportError.notSent
+    case .notSentOnceStopped:
+      while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(1)) }
       throw UpstreamTransportError.notSent
     case .reply(let status, let headers, let chunks, let error):
       let body = AsyncThrowingStream<Data, any Error> { continuation in

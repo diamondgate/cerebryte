@@ -729,8 +729,8 @@ func aCopyCommittedBeforeTheLimitsLeavesTheOtherARepeat(pastTheRate: Bool) throw
 // MARK: Settlement through the gateway
 
 /// Each request is settled as its end is recorded, and logged: a reply that came to its end charged its usage, or
-/// its reservation when that is unknown or on a model with no price, or cut; one with an error status, and one never
-/// sent, charged nothing; one that may have reached the provider, its reservation.
+/// its reservation when that is unknown or on a model with no price, or cut; one whose head had an error status,
+/// whatever its end, and one never sent, charged nothing; one that may have reached the provider, its reservation.
 @Test(.timeLimit(.minutes(1))) func eachEndIsSettledByTheChargeTable() async throws {
   let scene = try GatewayScene()
   let usage = Data(stream().utf8)
@@ -754,6 +754,11 @@ func aCopyCommittedBeforeTheLimitsLeavesTheOtherARepeat(pastTheRate: Bool) throw
     (
       .reply(status: 200, headers: [:], chunks: [usage.prefix(40)], error: URLError(.networkConnectionLost)),
       .upstreamCut, "reservation", tenth
+    ),
+    (
+      .reply(
+        status: 529, headers: [:], chunks: [Data(#"{"type":"#.utf8)], error: URLError(.networkConnectionLost)),
+      .upstreamCut, "none", 0
     ),
   ]
   let gateway = try scene.gateway(
@@ -809,6 +814,60 @@ func aCopyCommittedBeforeTheLimitsLeavesTheOtherARepeat(pastTheRate: Bool) throw
 }
 
 /// A restart settles what its last run left running at the reservation, and the end that run records after it
+/// A reply whose head had an error status is charged nothing whatever its end: canceled or abandoned once its head
+/// came, as a 2xx one is charged its reservation.
+@Test(.timeLimit(.minutes(1))) func anErrorReplyIsChargedNothingWhateverItsEnd() async throws {
+  let scene = try GatewayScene()
+  let scripts: [FakeTransport.Script] = [.endless(status: 500), .endless(status: 200), .endless(status: 503)]
+  let gateway = try scene.gateway(
+    on: try scene.enrolled(), settings: budgeted(), transport: FakeTransport(scripts), routes: try tenthRoutes
+  )
+  defer { gateway.requests.endAll(because: .stopped) }
+  func headCame(_ id: UUID) async throws {
+    for _ in 0..<500 {
+      let read = try await gateway.requests.read(
+        ModelRequests.text(of: id), from: 0, waiting: 0, by: Fleet.laptop
+      )
+      .get()
+      if read.upstream != nil { return }
+      try await Task.sleep(for: .milliseconds(2))
+    }
+    Issue.record("no head")
+  }
+  var ids: [UUID] = []
+  for _ in 0..<2 {
+    let id = try gateway.start(try scene.start()).get()
+    try await headCame(id)
+    _ = try gateway.requests.cancel(ModelRequests.text(of: id), by: Fleet.laptop).get()
+    #expect(try await gateway.ended(id) == "canceled")
+    ids.append(id)
+  }
+  let abandoned = try gateway.start(try scene.start()).get()
+  try await headCame(abandoned)
+  scene.clock.advance(by: TimeInterval(GatewaySettings().modelReplyAbandonSeconds + 1))
+  gateway.requests.sweep()
+  #expect(try await gateway.ended(abandoned) == "abandoned")
+  ids.append(abandoned)
+  #expect(try ids.map { try gateway.database.journal($0)?.settlement } == ["none", "reservation", "none"])
+  #expect(try ids.map { try gateway.database.journal($0)?.charged } == [0, tenth, 0])
+}
+
+/// A cancel once the request was handed to the transport charges the reservation, even when the transport, stopped
+/// while it connects, then reports no byte of it sent: the cancel ended it first, while it might have been sent.
+@Test(.timeLimit(.minutes(1))) func aCancelWhileConnectingChargesTheReservation() async throws {
+  let scene = try GatewayScene()
+  let transport = FakeTransport([.notSentOnceStopped])
+  let gateway = try scene.gateway(
+    on: try scene.enrolled(), settings: budgeted(), transport: transport, routes: try tenthRoutes)
+  defer { gateway.requests.endAll(because: .stopped) }
+  let id = try gateway.start(try scene.start()).get()
+  while transport.requests.count < 1 { try await Task.sleep(for: .milliseconds(1)) }
+  _ = try gateway.requests.cancel(ModelRequests.text(of: id), by: Fleet.laptop).get()
+  #expect(try await gateway.ended(id) == "canceled")
+  #expect(try gateway.database.journal(id)?.settlement == "reservation")
+  #expect(try gateway.database.journal(id)?.charged == tenth)
+}
+
 /// changes nothing: the first settlement stands, with its end.
 @Test(.timeLimit(.minutes(1))) func aRestartsSettlementStandsAgainstTheEndTheRunBeforeRecords() async throws {
   let scene = try GatewayScene()
