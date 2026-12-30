@@ -434,6 +434,16 @@ enum LinkFrameVectorGenerator {
     return data
   }
 
+  /// The side that sends an `ended` of `reason`. The listener never seals or opens a routed frame, so the session
+  /// spec's end names come from the dialer; the listener alone evicts, resets its clock and loses an answer; either
+  /// side may end a session as idle, aged or by its roster, and the vectors give these to both.
+  static func sender(of reason: LinkEndReason) -> LinkRole {
+    switch reason {
+    case .peerClosed, .closed, .frameRejected, .frameLimit, .aged: .dialer
+    case .idle, .rosterChanged, .evicted, .clockReset, .answerLost: .listener
+    }
+  }
+
   static func cases() -> [GeneratedLinkFrameCase] {
     var cases: [GeneratedLinkFrameCase] = []
     func decoded(
@@ -524,7 +534,7 @@ enum LinkFrameVectorGenerator {
       decoded(
         "ended-\(reason.rawValue.replacingOccurrences(of: "_", with: "-"))",
         "An ended for the session hello \(index + 1) opened, with the reason \(reason.rawValue).",
-        index.isMultiple(of: 2) ? .listener : .dialer,
+        sender(of: reason),
         .ended(requestID: UInt64(index + 1), sessionID: sessionID, reason: reason.rawValue))
     }
     decoded(

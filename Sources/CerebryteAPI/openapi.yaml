@@ -1274,14 +1274,12 @@ paths:
         `frame_refused` without being forwarded. A frame refused because one
         was in flight, or over the rate, never reached the responder, so the
         same bytes may be sent again. 503 `responder_unavailable`, with
-        `Retry-After`, when the responder holds no link, its link did not
-        take the frame, or it answered with a frame that is not the
-        session's next. Such a frame may have reached the responder, so the
-        same bytes are not promised to open: open a new session. 401
-        `session_unknown` when the session ended while the frame waited,
-        and when the frame was written but its answer was lost: none came
-        within `link_exchange_seconds`, or the link dropped or was replaced
-        first. The responder may have opened such a frame, so the session
+        `Retry-After`, when the responder holds no link or its link did not
+        take the frame. 401 `session_unknown` when the session ended while
+        the frame waited, and when the frame was written but its answer was
+        lost: none came within `link_exchange_seconds`, the link dropped or
+        was replaced first, or what came was no answer the coordinator
+        could pass on, such as a frame that is not the session's next. The responder may have opened such a frame, so the session
         ends (docs/spec/link.md, "Link drops"): open a new one. 429
         `rate_limited`, with `Retry-After`, for a routed finish over its
         initiator's handshake budget: it is not forwarded and its pending

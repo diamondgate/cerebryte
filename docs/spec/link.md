@@ -112,7 +112,7 @@ Either side sends an `ended` when it ends a routed session. It carries the reque
 | `roster_changed` | The roster moved under the session, or the dialer lost the right to serve |
 | `evicted` | The listener ended it to make room for a newer hello of its initiator at `sessions_per_identity` ([session.md](session.md#roster-changes)) |
 | `clock_reset` | A reset of the listener's clock, which ends every session it holds ([time.md](time.md#quarantine)) |
-| `answer_lost` | The listener wrote a frame of it on a link that stayed up, and no answer came within the listener's `link_exchange_seconds`: neither side can know whether the frame opened, so the session cannot go on ([Link drops](#link-drops)) |
+| `answer_lost` | The listener wrote a frame of it on a link that stayed up, and no answer it could pass on came within the listener's `link_exchange_seconds`: neither side can know whether the frame opened, so the session cannot go on. Only the listener sends it ([Link drops](#link-drops)) |
 
 The first four are the session spec's end names. A receiver takes a reason it does not know as an end with no further meaning, so a later name does not break an older party. The reason is for logs and metrics only, and never changes what either side does.
 
@@ -160,7 +160,7 @@ A receiver checks a message's size, then its header, then its payload, so a mess
 
 An exchange written on a link and left unanswered may have been acted on at the other end. A frame may have opened there, which moved the counter of its direction, so neither side can tell which counter the session is at. Such a session cannot go on, and both sides end it. This rule is normative for both roles.
 
-- **Expiry, with the link up.** The listener waits `link_exchange_seconds` for a frame's answer. It then ends the frame's session as `answer_lost`, sends an `ended` with that reason, and answers the frame `session_unknown`. A later frame of the session gets the same answer. The dialer ends its copy on the `ended`. An answer that comes later finds no exchange in flight and is ignored.
+- **Expiry, with the link up.** The listener waits `link_exchange_seconds` for a frame's answer. It then ends the frame's session as `answer_lost`, sends an `ended` with that reason, and answers the frame `session_unknown`. An answer it cannot pass on, being neither the session's next frame, nor the acknowledgment of a finish or a close, nor a well-formed Problem, leaves the frame's outcome unknown in the same way and ends the session the same way. Only the listener sends `answer_lost`. A later frame of the session gets the same answer. The dialer ends its copy on the `ended`. An answer that comes later finds no exchange in flight and is ignored.
 - **A link that drops or is replaced.** Each end ends every routed session that had an exchange written and unanswered on that link. No message is needed or sent, and each logs the end under a reason of its own (the listener's is `link_closed`).
   - The listener ends each session with a frame it wrote and had no answer to, and answers those frames `session_unknown`. A hello in flight is refused `responder_unavailable`, and its session was never held.
   - The dialer ends each session whose frame or hello it had read on that link and had not finished writing the answer to.

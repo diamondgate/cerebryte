@@ -660,7 +660,7 @@ func aGatewayWithNoLinkHasItsRoutedSessionsEndedOnceItMayNoLongerServe(lapses: B
   await routed.link.advance(by: 30)
   #expect(try await refusal(of: answer) == "session_unknown")
   #expect(
-    try await routed.nextMessage()
+    try await routed.link.nextPastPings()
       == .ended(
         requestID: routed.helloID, sessionID: routed.id.bytes, reason: LinkEndReason.answerLost.rawValue))
   #expect(routed.closes == [["answer_lost", nil]])
@@ -682,8 +682,7 @@ func aGatewayWithNoLinkHasItsRoutedSessionsEndedOnceItMayNoLongerServe(lapses: B
   try await routed.open()
   let (answer, _) = try await routed.forward(junk(.request, routed.id, counter: 1))
   let new = try await routed.scene.signedIn()
-  let old = routed.link
-  #expect(try await value(of: Task { try await old.closeCode() }) == 1000)
+  #expect(try await routed.link.closeCode() == 1000)
   #expect(try await refusal(of: answer) == "session_unknown")
   #expect(routed.closes == [["link_closed", nil]])
   #expect(routed.scene.metrics.value(MetricCatalog.routedFramesTotal, ["result": "answer_lost"]) == 1)
@@ -739,7 +738,7 @@ private struct RoutedOverLink {
       try await service.openRouted(
         initiator.hello, as: scene.scene.identity, from: .direct, over: scene.links)
     }
-    guard case .hello(let helloID, .direct, let hello) = try await value(of: Task { try await link.next() })
+    guard case .hello(let helloID, .direct, let hello) = try await link.next()
     else {
       throw SessionSceneError.unexpected("no hello")
     }
@@ -775,17 +774,11 @@ private struct RoutedOverLink {
       clock: scene.scene.clock)
   }
 
-  /// The next message the link wrote past the pings it asked, waited for no longer than the tests wait.
-  func nextMessage() async throws -> LinkMessage {
-    let link = link
-    return try await value(of: Task { try await link.nextPastPings() })
-  }
-
   /// Forwards `frame` through the service, returning the task its initiator waits in and the frame's link request id.
   func forward(_ frame: Data) async throws -> (answer: Task<Data?, any Error>, requestID: UInt64) {
     let (service, links) = (service, scene.links)
     let answer = Task { try await service.exchangeRouted(frame, from: .direct, over: links) }
-    guard case .frame(let requestID, let forwarded) = try await nextMessage(), forwarded == frame
+    guard case .frame(let requestID, let forwarded) = try await link.nextPastPings(), forwarded == frame
     else {
       throw SessionSceneError.unexpected("no frame")
     }
@@ -839,7 +832,7 @@ private func refusal(of frame: Data, through routed: RoutedOverLink) async throw
   try await routed.link.send(
     .ended(requestID: 1, sessionID: routed.id.bytes, reason: LinkEndReason.idle.rawValue))
   try await routed.link.send(.ping(requestID: 1, .ask))
-  #expect(try await routed.nextMessage() == .ping(requestID: 1, .echo))
+  #expect(try await routed.link.next() == .ping(requestID: 1, .echo))
   #expect(routed.closes == [["responder_ended", "closed"]])
   #expect(routed.scene.metrics.value(MetricCatalog.routedSessionsActive) == 0)
   #expect(try await routed.link.nothingWritten())
@@ -882,7 +875,7 @@ func anAnswerSettledAfterItsSessionsEndedIsPassedBackAndEndsNothingMore(reply ki
   let close = junk(.close, routed.id, counter: 0)
   try await routed.link.send(.answer(requestID: requestID, LinkReply(status: 200, body: close)))
   try await routed.link.send(.ping(requestID: 1, .ask))
-  #expect(try await routed.nextMessage() == .ping(requestID: 1, .echo))
+  #expect(try await routed.link.next() == .ping(requestID: 1, .echo))
   #expect(routed.closes == [["responder_ended", "idle"]])
   #expect(try await routed.link.nothingWritten())
 }
@@ -928,7 +921,7 @@ func aHelloAnsweredWithWhatIsNoAcceptIsUnavailable(answer: String) async throws 
   let opening = Task {
     try await service.openRouted(initiator.hello, as: scene.scene.identity, from: .direct, over: links)
   }
-  guard case .hello(let helloID, .direct, let hello) = try await value(of: Task { try await link.next() })
+  guard case .hello(let helloID, .direct, let hello) = try await link.next()
   else {
     throw SessionSceneError.unexpected("no hello")
   }

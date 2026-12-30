@@ -693,9 +693,9 @@ private let echoRequest = SessionRequest(method: "GET", path: "/models")
 // MARK: Adversarial
 
 /// Frames that are not the initiator's, or come too late, reach no gateway or move nothing: one over the largest a
-/// frame may be is refused by its size, one not laid out as a frame is refused before it is forwarded, a forged answer
-/// of 200 whose frame is not the session's moves no counter and is answered `responder_unavailable`, and a frame after
-/// the session's close finds no session.
+/// frame may be is refused by its size, one not laid out as a frame is refused before it is forwarded, a gateway's
+/// Problem is passed back with only its reason and moves no counter, and a frame after the session's close finds no
+/// session.
 @Test(.timeLimit(.minutes(1))) func forgedOversizedAndLateFramesMoveNothing() async throws {
   let scene = try await RoutedScene()
   let gatewaySide = FakeGateway(scene)
@@ -713,17 +713,6 @@ private let echoRequest = SessionRequest(method: "GET", path: "/models")
       #expect(gatewaySide.frames == 1)
 
       let genuine = try session.seal(echoRequest)
-      let elsewhere = try #require(SessionID(bytes: Data(repeating: 3, count: SessionID.count)))
-      for forged in [
-        junk(.response, id, counter: 7), junk(.response, elsewhere, counter: 0), Data("no frame".utf8),
-      ] {
-        gatewaySide.forgeNextAnswer(LinkReply(status: 200, body: forged))
-        let unavailable = try await client.frame(genuine)
-        #expect(unavailable.status == .serviceUnavailable)
-        #expect(unavailable.problem?.reason == "responder_unavailable")
-      }
-      gatewaySide.forgeNextAnswer(LinkReply(status: 418, body: Data("not a problem".utf8)))
-      #expect(try await client.frame(genuine).problem?.reason == "responder_unavailable")
       gatewaySide.forgeNextAnswer(
         LinkReply(status: 503, body: Data(#"{"reason":"verification_busy","rosters":["AA=="]}"#.utf8)))
       let passed = try await client.frame(genuine)
@@ -732,7 +721,7 @@ private let echoRequest = SessionRequest(method: "GET", path: "/models")
       let members = try JSONSerialization.jsonObject(with: passed.bytes) as? [String: Any]
       #expect(members?.keys.sorted() == ["reason"])
       #expect(passed.problem?.reason == "verification_busy")
-      // No forged answer moved the counter: the same bytes open.
+      // The Problem moved no counter: the same bytes open.
       let answered = try await client.frame(genuine)
       #expect(answered.status == .ok)
       #expect(scene.frames(.opened) == 2)
@@ -741,10 +730,48 @@ private let echoRequest = SessionRequest(method: "GET", path: "/models")
       #expect(try await client.frame(close).status == .noContent)
       let late = try await client.frame(junk(.request, id, counter: 2))
       #expect(late.problem?.reason == "session_unknown")
-      #expect(gatewaySide.frames == 8)
+      #expect(gatewaySide.frames == 4)
     }
     try await gatewaySide.drop()
   }
+}
+
+/// An answer to a written frame that the coordinator cannot pass on, such as one whose frame is not the session's next
+/// or names another session, or that is neither a frame nor a Problem, leaves unknown whether the frame opened: the
+/// session ends as `answer_lost`, told to the gateway, and the frame, and the session's next one, unforwarded, are
+/// answered `session_unknown`.
+@Test(.timeLimit(.minutes(1)), arguments: ["another counter", "another session", "no frame", "no problem"])
+func aMalformedAnswerEndsItsSessionAsAnswerLost(answer kind: String) async throws {
+  let scene = try await RoutedScene()
+  let gatewaySide = FakeGateway(scene)
+  try await scene.serving { port in
+    try await gatewaySide.link(port)
+    try await client(port) { client in
+      let session = try await client.openSession(try scene.initiator())
+      let id = session.sessionID
+      let elsewhere = try #require(SessionID(bytes: Data(repeating: 3, count: SessionID.count)))
+      let forged =
+        switch kind {
+        case "another counter": LinkReply(status: 200, body: junk(.response, id, counter: 7))
+        case "another session": LinkReply(status: 200, body: junk(.response, elsewhere, counter: 0))
+        case "no frame": LinkReply(status: 200, body: Data("no frame".utf8))
+        default: LinkReply(status: 418, body: Data("not a problem".utf8))
+        }
+      gatewaySide.forgeNextAnswer(forged)
+      let lost = try await client.frame(try session.seal(echoRequest))
+      #expect(lost.status == .unauthorized)
+      #expect(lost.problem?.reason == "session_unknown")
+      try await eventually { !gatewaySide.ended.isEmpty }
+      #expect(gatewaySide.ended.map(\.endedReason) == [LinkEndReason.answerLost.rawValue])
+      #expect(gatewaySide.ended.first.map(\.endedSession) == id.bytes)
+      #expect(scene.metrics.value(MetricCatalog.routedSessionsActive) == 0)
+      #expect(scene.frames(.answerLost) == 1)
+      #expect(try await client.frame(junk(.request, id, counter: 2)).problem?.reason == "session_unknown")
+      #expect(gatewaySide.frames == 2)
+    }
+    try await gatewaySide.drop()
+  }
+  #expect(scene.log.closeReasons == ["answer_lost"])
 }
 
 extension LinkMessage {

@@ -215,7 +215,7 @@
       "expect" : "decoded",
       "message" : "050000000000000001a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0b706565725f636c6f736564",
       "name" : "ended-peer-closed",
-      "sent_by" : "listener"
+      "sent_by" : "dialer"
     },
     {
       "decoded" : {
@@ -241,7 +241,7 @@
       "expect" : "decoded",
       "message" : "050000000000000003a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0e6672616d655f72656a6563746564",
       "name" : "ended-frame-rejected",
-      "sent_by" : "listener"
+      "sent_by" : "dialer"
     },
     {
       "decoded" : {
@@ -306,7 +306,7 @@
       "expect" : "decoded",
       "message" : "050000000000000008a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0765766963746564",
       "name" : "ended-evicted",
-      "sent_by" : "dialer"
+      "sent_by" : "listener"
     },
     {
       "decoded" : {
@@ -332,7 +332,7 @@
       "expect" : "decoded",
       "message" : "05000000000000000aa0a1a2a3a4a5a6a7a8a9aaabacadaeaf0b616e737765725f6c6f7374",
       "name" : "ended-answer-lost",
-      "sent_by" : "dialer"
+      "sent_by" : "listener"
     },
     {
       "decoded" : {

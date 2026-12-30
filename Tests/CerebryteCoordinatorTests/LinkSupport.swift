@@ -136,9 +136,11 @@ struct TestLink {
     #expect(try await next() == .signInAnswer(LinkReply(status: 200, body: Data())))
   }
 
-  /// The next frame the link wrote.
+  /// The next frame the link wrote, waited for no longer than ``testWaitLimit``, so a link that writes nothing fails
+  /// the test instead of stalling the run.
   func nextFrame() async throws -> WebSocketFrame {
-    try await channel.waitForOutboundWrite(as: WebSocketFrame.self)
+    let channel = channel
+    return try await value(of: Task { try await channel.waitForOutboundWrite(as: WebSocketFrame.self) })
   }
 
   /// The next link message the link wrote.

@@ -29,8 +29,8 @@ package enum SessionCloseReason: String, Sendable, CaseIterable {
   case responderNotServing = "responder_not_serving"
   /// A routed session's responder told the coordinator, in an `ended`, that it ended the session.
   case responderEnded = "responder_ended"
-  /// For a routed session: no answer came, within `link_exchange_seconds`, to a frame of it written on a link that
-  /// stayed up.
+  /// For a routed session: no answer the coordinator could pass on came, within `link_exchange_seconds`, to a frame of
+  /// it written on a link that stayed up.
   case answerLost = "answer_lost"
   /// For a routed session: the link a frame of it was written on closed, or was replaced, before its answer came.
   case linkClosed = "link_closed"

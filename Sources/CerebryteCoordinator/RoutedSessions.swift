@@ -116,11 +116,12 @@ extension SessionService {
   /// Takes `frame` of a routed session, from `origin`, and forwards it unchanged on its responder's link, answering
   /// what the responder answered: its frame, none for an acknowledged finish or close, or its refusal when that is a
   /// well-formed Problem. The session table keeps none of its bytes. Refused `frame_refused` before it is forwarded as
-  /// ``SessionStore/admitRouted(_:from:)`` says, and `responder_unavailable` as for a hello, or when an answer of 200
-  /// holds no frame of the session at the counter it must carry. Every frame taken is settled once, as having opened
+  /// ``SessionStore/admitRouted(_:from:)`` says, and `responder_unavailable` when the responder holds no link or its
+  /// link does not take the frame. Every frame taken is settled once, as having opened
   /// only when the answer shows it did; `session_unknown`, at once, when its session ends while it waits, or ended
-  /// before it was settled. A frame written whose answer is lost, past `link_exchange_seconds` or as its link closes,
-  /// ends its session (``SessionStore/answerLost(to:_:)``), and is answered `session_unknown`.
+  /// before it was settled. A frame written whose answer is lost, past `link_exchange_seconds`, as its link closes, or
+  /// as no answer the coordinator can pass on, ends its session (``SessionStore/answerLost(to:_:)``), and is answered
+  /// `session_unknown`.
   func exchangeRouted(
     _ frame: Data, from origin: RequestOrigin, over links: GatewayLinks
   ) async throws(APIProblem) -> Data? {
@@ -165,9 +166,15 @@ extension SessionService {
   /// Settles `frame` by its responder's `reply` and answers what its initiator is sent. A reply showing the responder
   /// holds the session no more, its close or its `session_unknown`, ends the coordinator's copy at once, freeing its
   /// initiator's place, and is passed back all the same. The responder's `ended` may have ended the copy already, or
-  /// may follow: either way it ends once.
+  /// may follow: either way it ends once. A reply that is no answer the coordinator can pass on leaves the frame's
+  /// outcome unknown, as a lost answer does: the session ends as `answer_lost`, and the frame is answered
+  /// `session_unknown`.
   func passBack(_ reply: LinkReply, to frame: AdmittedRoutedFrame) throws(APIProblem) -> Data? {
     let answer = Self.answer(reply, to: frame)
+    if case .failure(.responderUnavailable) = answer.result {
+      store.answerLost(to: frame, .answerLost)
+      throw .sessionUnknown
+    }
     guard let ended = answer.ended else {
       try settle(frame, opened: answer.opened)
       return try answer.result.get()
@@ -182,7 +189,8 @@ extension SessionService {
   /// the responder's frame: its response, which shows the request opened, or its close, for a session it ended as the
   /// request arrived, which does not; a close's answer of 200 holds the responder's close. Either must name the
   /// frame's session and carry the counter the responder's direction has reached, or the answer is
-  /// `responder_unavailable`. So is any answer that is not a well-formed Problem. `ended` is the reason the responder
+  /// `responder_unavailable`, which ``passBack(_:to:)`` takes as the answer lost. So is any answer that is not a
+  /// well-formed Problem. `ended` is the reason the responder
   /// no longer holds the session, which ends the coordinator's copy: `closed` for its close, `session_unknown` for a
   /// Problem of that reason.
   static func answer(
