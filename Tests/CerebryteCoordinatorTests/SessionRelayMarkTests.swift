@@ -1,3 +1,4 @@
+import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteSession
@@ -34,7 +35,7 @@ private func store(
   return SessionStore(
     settings: settings, clock: scene.clock, signingClock: scene.clock, roster: { roster.current },
     replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
-    logger: logger,
+    logger: logger, frameFreshness: JobObjects.heartbeatFreshness,
     rateLimits: limits, interleaving: interleaving)
 }
 

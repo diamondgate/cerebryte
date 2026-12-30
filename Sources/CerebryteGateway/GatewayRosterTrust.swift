@@ -1,4 +1,4 @@
-import CerebryteQueue
+import CerebryteSession
 import CerebryteStorage
 
 // The one use the gateway makes of the queue's module: the session table takes the roster it checks hellos under as

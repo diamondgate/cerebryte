@@ -1,4 +1,5 @@
 import CerebryteCore
+import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
@@ -142,7 +143,8 @@ public enum CoordinatorServer {
     let store = SessionStore(
       settings: sessionSettings, clock: clock, signingClock: clockGuard.rawClock,
       roster: { queue.heldRoster }, replayStore: queue.replayStore,
-      metrics: queue.metrics, alerts: alerts, logger: logger, linkSettings: linkSettings,
+      metrics: queue.metrics, alerts: alerts, logger: logger, frameFreshness: JobObjects.heartbeatFreshness,
+      linkSettings: linkSettings,
       rateLimits: limits.rateLimits, verifications: limits.verifications, elapsed: { clockGuard.elapsed },
       routedEnded: { ends in
         links.tell(ends)

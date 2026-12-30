@@ -2,6 +2,7 @@ import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
 import CerebryteScrape
+import CerebryteSession
 import CerebryteStorage
 import CerebryteTestSupport
 import Foundation

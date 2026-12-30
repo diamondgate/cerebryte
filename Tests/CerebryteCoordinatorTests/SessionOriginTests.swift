@@ -1,3 +1,4 @@
+import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteSession
@@ -37,7 +38,8 @@ struct ServedFromBothOrigins {
     store = SessionStore(
       settings: settings, clock: clockGuard.clock, signingClock: clockGuard.rawClock,
       roster: { queue.heldRoster }, replayStore: queue.replayStore, metrics: queue.metrics,
-      alerts: alertSink(logger, metrics: queue.metrics), logger: logger, elapsed: { clockGuard.elapsed })
+      alerts: alertSink(logger, metrics: queue.metrics), logger: logger,
+      frameFreshness: JobObjects.heartbeatFreshness, elapsed: { clockGuard.elapsed })
     let handlers = RecordedHandlers()
     sessions = SessionService(
       store: store,

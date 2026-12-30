@@ -1,3 +1,4 @@
+import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteQueue
@@ -26,7 +27,8 @@ private func store(
   return SessionStore(
     settings: settings, clock: scene.clock, signingClock: scene.clock, roster: { roster.current },
     replayStore: replayStore,
-    metrics: instruments.metrics, alerts: instruments.alerts, logger: logger, elapsed: elapsed,
+    metrics: instruments.metrics, alerts: instruments.alerts, logger: logger,
+    frameFreshness: JobObjects.heartbeatFreshness, elapsed: elapsed,
     interleaving: interleaving)
 }
 
@@ -117,7 +119,8 @@ private func exchange(_ store: SessionStore, _ session: InitiatorSession) throws
   let sessions = SessionStore(
     settings: SessionSettings(), clock: scene.clock, signingClock: scene.clock, roster: { nil },
     replayStore: InMemoryReplayStore(),
-    metrics: instruments.metrics, alerts: instruments.alerts, logger: logger)
+    metrics: instruments.metrics, alerts: instruments.alerts, logger: logger,
+    frameFreshness: JobObjects.heartbeatFreshness)
   #expect(throws: SessionRefusal.rosterUnavailable) {
     try sessions.open(try scene.initiator().hello, as: scene.identity, from: .direct)
   }
@@ -721,7 +724,7 @@ private func requestTakenAsTheOneBeforeIsAnswered(
   let monotonic = Mutex(Duration.zero)
   let (_, _, next) = try requestTakenAsTheOneBeforeIsAnswered(
     scene, SessionSettings(), log: log, races: 2,
-    beforeTaking: { monotonic.withLock { $0 += JobQueue.heartbeatFreshness } },
+    beforeTaking: { monotonic.withLock { $0 += JobObjects.heartbeatFreshness } },
     elapsed: { monotonic.withLock { $0 } })
   #expect(next.recent)
 }
@@ -841,12 +844,12 @@ private func requestTakenAsTheOneBeforeIsAnswered(
       return SessionStore(
         settings: SessionSettings(), clock: clock, signingClock: clock, roster: { roster.current },
         replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
-        logger: logger)
+        logger: logger, frameFreshness: JobObjects.heartbeatFreshness)
     }
     return SessionStore(
       settings: SessionSettings(), clock: clock, signingClock: clock, roster: { roster.current },
       replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
-      logger: logger, service: service)
+      logger: logger, frameFreshness: JobObjects.heartbeatFreshness, service: service)
   }
 
   let model = store(.model)
@@ -888,11 +891,13 @@ private func requestTakenAsTheOneBeforeIsAnswered(
     case nil:
       store = SessionStore(
         settings: SessionSettings(), clock: clock, signingClock: clock, roster: { trust },
-        replayStore: replayStore, metrics: instruments.metrics, alerts: instruments.alerts, logger: logger)
+        replayStore: replayStore, metrics: instruments.metrics, alerts: instruments.alerts, logger: logger,
+        frameFreshness: JobObjects.heartbeatFreshness)
     case let named?:
       store = SessionStore(
         settings: SessionSettings(), clock: clock, signingClock: clock, roster: { trust },
         replayStore: replayStore, metrics: instruments.metrics, alerts: instruments.alerts, logger: logger,
+        frameFreshness: JobObjects.heartbeatFreshness,
         service: try #require(ResponderService(rawValue: named)))
     }
     checked[vectorCase.service ?? "default", default: 0] += 1
@@ -1664,7 +1669,7 @@ func aFrameFromAnotherOriginFindsNoSessionAndMovesNothing(opened origin: Request
   // Past the freshness of the session's previous frame, the peer's next request, from elsewhere.
   let request = SessionRequest(method: "GET", path: "/jobs")
   let frame = try session.seal(request)
-  elapsed.advance(by: JobQueue.heartbeatFreshness + .seconds(1))
+  elapsed.advance(by: JobObjects.heartbeatFreshness + .seconds(1))
   #expect(throws: SessionRefusal.unknown) { try sessions.screen(ofNoSession(frame), from: elsewhere) }
   #expect(throws: SessionRefusal.unknown) { try sessions.receive(ofNoSession(frame), from: elsewhere) }
   #expect(throws: SessionRefusal.unknown) { try sessions.screen(frame, from: elsewhere) }
@@ -1748,7 +1753,7 @@ func aFrameFromAnotherOriginFindsNoSessionAndMovesNothing(opened origin: Request
       SessionResponse(status: 200), to: exchange, fallback: SessionResponse(status: 500))
     return (exchange.recent, exchange.livenessEvidence)
   }
-  let fresh = JobQueue.heartbeatFreshness
+  let fresh = JobObjects.heartbeatFreshness
   #expect(try evidence(from: .direct, after: fresh) == (true, Fleet.laptop))
   #expect(try evidence(from: .direct, after: fresh + .seconds(1)) == (false, nil))
   #expect(try evidence(from: .relay, after: fresh) == (true, nil))

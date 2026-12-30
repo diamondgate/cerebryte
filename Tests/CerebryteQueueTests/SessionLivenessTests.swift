@@ -2,6 +2,7 @@ import CerebryteCore
 import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
+import CerebryteSession
 import CerebryteStorage
 import CerebryteTestSupport
 import Foundation
@@ -141,7 +142,7 @@ private struct OffClockScene {
 }
 
 @Test(.timeLimit(.minutes(1))) func aSessionFrameIsRecentForAsLongAsAHeartbeatStaysFresh() {
-  #expect(JobQueue.heartbeatFreshness == .seconds(240))
+  #expect(JobObjects.heartbeatFreshness == .seconds(240))
 }
 
 /// Off its clock past the lost window, the Mac's heartbeats are each refused for their time but credited, as a recent

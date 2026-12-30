@@ -1,4 +1,5 @@
 import CerebryteAPI
+import CerebryteJobs
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteSession
@@ -199,7 +200,7 @@ private func call(
   let sessions = SessionStore(
     settings: SessionSettings(), clock: scene.clock, signingClock: scene.clock, roster: { roster.current },
     replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
-    logger: Logger(label: "test"))
+    logger: Logger(label: "test"), frameFreshness: JobObjects.heartbeatFreshness)
   let handshake = try scene.initiator()
   let (session, finish) = try handshake.accept(
     try sessions.open(handshake.hello, as: scene.identity, from: .direct))
@@ -252,7 +253,7 @@ private func dispatcher(
   let sessions = SessionStore(
     settings: SessionSettings(), clock: scene.clock, signingClock: scene.clock, roster: { roster.current },
     replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
-    logger: Logger(label: "test"))
+    logger: Logger(label: "test"), frameFreshness: JobObjects.heartbeatFreshness)
   let dispatching = dispatcher(handlers, metrics: instruments.metrics)
   for origin in [RequestOrigin.relay, .direct] {
     let handshake = try scene.initiator()
@@ -309,7 +310,7 @@ private func dispatcher(
   let sessions = SessionStore(
     settings: SessionSettings(), clock: scene.clock, signingClock: scene.clock, roster: { roster.current },
     replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
-    logger: Logger(label: "test"), elapsed: { .zero })
+    logger: Logger(label: "test"), frameFreshness: JobObjects.heartbeatFreshness, elapsed: { .zero })
   let dispatching = dispatcher(handlers, metrics: instruments.metrics)
   for origin in [RequestOrigin.relay, .direct] {
     let handshake = try scene.initiator()

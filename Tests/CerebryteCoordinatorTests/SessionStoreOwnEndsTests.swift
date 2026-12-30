@@ -1,3 +1,4 @@
+import CerebryteJobs
 import CerebryteProtocol
 import CerebryteQueue
 import CerebryteTestSupport
@@ -28,7 +29,7 @@ private func store(
   return SessionStore(
     settings: SessionSettings(), clock: scene.clock, signingClock: scene.clock, roster: { roster.current },
     replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
-    logger: logger,
+    logger: logger, frameFreshness: JobObjects.heartbeatFreshness,
     routedEnded: routed.record, ownEnded: ends.record)
 }
 

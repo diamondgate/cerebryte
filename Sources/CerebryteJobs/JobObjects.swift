@@ -23,6 +23,12 @@ public enum JobObjects {
   /// liveness ranges are set from it.
   public static let heartbeatInterval: Int64 = 15
 
+  /// The longest a heartbeat stays fresh after it is signed: its longest lifetime, then the clock tolerance past its
+  /// expiry. A frame of a session that opened no later than this after its session's previous frame was sealed no
+  /// earlier than this ago, so it is as recent evidence of its peer as any heartbeat the coordinator takes.
+  public static let heartbeatFreshness = Duration.seconds(
+    (JobObjects.maximumLifetimes[.heartbeat] ?? 0) + SignedObjectVerifier.clockTolerance)
+
   /// Audience each object type must carry: job specs and cancels address the workers that act on them;
   /// the rest address the coordinator.
   public static func audience(for type: ObjectType) -> String {

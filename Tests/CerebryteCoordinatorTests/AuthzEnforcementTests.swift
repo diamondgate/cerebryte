@@ -2,6 +2,7 @@ import CerebryteAPI
 import CerebryteJobs
 import CerebryteProtocol
 import CerebryteQueue
+import CerebryteSession
 import CerebryteTestSupport
 import Foundation
 import HummingbirdTesting

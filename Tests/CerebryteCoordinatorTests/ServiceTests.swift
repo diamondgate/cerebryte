@@ -1,5 +1,6 @@
 import CerebryteProtocol
 import CerebryteQueue
+import CerebryteSession
 import CerebryteTestSupport
 import Foundation
 import Logging
