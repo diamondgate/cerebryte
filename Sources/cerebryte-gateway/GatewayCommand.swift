@@ -189,7 +189,9 @@ struct SetCredential: ParsableCommand {
   @OptionGroup var state: StateDirectoryOption
 
   func run() throws {
-    try run(reading: { Self.readLine(from: STDIN_FILENO, promptingOn: STDERR_FILENO) })
+    try run(reading: { () throws(ValidationError) in
+      try Self.readLine(from: STDIN_FILENO, promptingOn: STDERR_FILENO)
+    })
   }
 
   /// Turns core dumps off, so no dump of this process holds the value, and checks the key the value is sealed to,
@@ -199,11 +201,11 @@ struct SetCredential: ParsableCommand {
     hardening: () throws(GatewayStartupError) -> Void = { () throws(GatewayStartupError) in
       try GatewayStartup.disableCoreDumps()
     },
-    reading: () -> ModelCredential?
+    reading: () throws(ValidationError) -> ModelCredential?
   ) throws {
     try hardening()
     _ = try CredentialFiles.recipient(in: state.stateDir)
-    guard let credential = reading() else {
+    guard let credential = try reading() else {
       throw ValidationError(
         "no credential is set: give one line of 1 to 4096 bytes of printable ASCII, with no space.")
     }
@@ -219,9 +221,11 @@ struct SetCredential: ParsableCommand {
   /// character, back to its first byte, and the kill key the line, and the interrupt, quit, suspend and end-of-file
   /// keys are read as bytes that end the read with nothing. On a terminal, a read that gives anything but one byte,
   /// at its end, on an error, or interrupted, ends the read with nothing too, so a line cut short is never sealed:
-  /// but for one a signal stopped the command during, read again once it is back in the foreground.
+  /// but for one a signal stopped the command during, read again once it is back in the foreground. Input that is
+  /// no terminal is read to its first line feed or its end, so a last line with no line feed is taken as it is; a
+  /// line that ends with a carriage return throws, saying so.
   static func readLine(from input: Int32, promptingOn output: Int32, prompt: String = "Credential: ")
-    -> ModelCredential?
+    throws(ValidationError) -> ModelCredential?
   {
     var buffer = [UInt8](repeating: 0, count: ModelCredential.maximumCount)
     var byte: UInt8 = 0
@@ -276,6 +280,13 @@ struct SetCredential: ParsableCommand {
       }
     }
     guard !overflowed else { return nil }
+    // A line from a file written with CRLF ends with a carriage return, which is no part of a credential: it is
+    // refused by name, never taken off.
+    guard count == 0 || buffer[count - 1] != UInt8(ascii: "\r") else {
+      throw ValidationError(
+        "no credential is set: the line ends with a carriage return; give one line of 1 to 4096 bytes of "
+          + "printable ASCII, with no space, ended by a line feed alone.")
+    }
     return buffer.withUnsafeBytes { ModelCredential(UnsafeRawBufferPointer(rebasing: $0[..<count])) }
   }
 }

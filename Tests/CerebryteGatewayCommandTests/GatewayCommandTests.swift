@@ -713,10 +713,39 @@ func aSignalIgnoredAtTheStartStaysIgnored(signal: Int32) throws {
     let bytes = Array(line.utf8)
     _ = bytes.withUnsafeBytes { write(ends[1], $0.baseAddress, $0.count) }
     close(ends[1])
-    let read = SetCredential.readLine(from: ends[0], promptingOn: output.fileHandleForWriting.fileDescriptor)
+    let read = try SetCredential.readLine(
+      from: ends[0], promptingOn: output.fileHandleForWriting.fileDescriptor)
     close(ends[0])
     try output.fileHandleForWriting.close()
     #expect(read?.headerValue == expected)
     #expect(try output.fileHandleForReading.readToEnd() == nil)
   }
+}
+
+/// A piped line that ends with a carriage return, as one written with CRLF does, is refused with an error that
+/// names it; the carriage return is never taken off. One elsewhere in the line is refused as any byte that is not
+/// printable is.
+@Test(.timeLimit(.minutes(1))) func aPipedLineEndingInACarriageReturnIsRefusedByName() throws {
+  let named =
+    "no credential is set: the line ends with a carriage return; give one line of 1 to 4096 bytes of printable "
+    + "ASCII, with no space, ended by a line feed alone."
+  for line in ["test-credential-not-real\r\n", "test-credential-not-real\r", "\r\n"] {
+    var ends: [Int32] = [-1, -1]
+    #expect(pipe(&ends) == 0)
+    let bytes = Array(line.utf8)
+    _ = bytes.withUnsafeBytes { write(ends[1], $0.baseAddress, $0.count) }
+    close(ends[1])
+    defer { close(ends[0]) }
+    #expect("\(Array(line.utf8))") {
+      try SetCredential.readLine(from: ends[0], promptingOn: STDERR_FILENO)
+    } throws: { error in
+      (error as? ValidationError)?.message == named
+    }
+  }
+  var ends: [Int32] = [-1, -1]
+  #expect(pipe(&ends) == 0)
+  _ = Array("test-\rcredential\n".utf8).withUnsafeBytes { write(ends[1], $0.baseAddress, $0.count) }
+  close(ends[1])
+  defer { close(ends[0]) }
+  #expect(try SetCredential.readLine(from: ends[0], promptingOn: STDERR_FILENO) == nil)
 }
