@@ -219,10 +219,14 @@ private func fillPlaces(_ link: LinkScene) async throws {
       == .close(.answersUnwritten))
   #expect(link.harness.messages.count == written + Int(GatewaySettings.linkExchangesInFlightRange.lowerBound))
   #expect(!link.store.holds(initiator.sessionID))
-  // Once the answers are written, the places are free again.
+  // Once the answers are written, both are free again, and every place taken leaves the answers given at once theirs.
   link.harness.release()
-  #expect(link.link.helloOfUnknownOrigin(requestID: link.nextRequestID()) == .refusedOrigin)
-  #expect(link.link.frame(requestID: link.nextRequestID(), Data([0, 1])) == .taken)
+  link.harness.hold()
+  try await fillPlaces(link)
+  for _ in 0..<RoutedExchanges.answersAtOnceUnwritten {
+    #expect(link.link.helloOfUnknownOrigin(requestID: link.nextRequestID()) == .refusedOrigin)
+  }
+  #expect(link.link.helloOfUnknownOrigin(requestID: link.nextRequestID()) == .close(.answersUnwritten))
 }
 
 /// However few places the gateway has, a burst the coordinator may send while the gateway's answers wait to be written
