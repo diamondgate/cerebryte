@@ -360,11 +360,15 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
     }
   }
   // The declaration, and the one call.
-  #expect(callers.sorted() == ["GrantEvaluator.swift", "ModelRequestRows.swift"])
-  #expect(
-    members == [
-      "ModelRequestRows.swift: presence: try row.optionalBlob(2).flatMap(RecordedPresence.rehydrating(fromRow:)),"
-    ])
+  let allowed =
+    "ModelRequestRows.swift: presence: try row.optionalBlob(2)"
+    + ".flatMap(RecordedPresence.rehydrating(fromRow:)),"
+  let why =
+    "Only GrantEvaluator.swift may name RecordedPresence's members, and outside it only the one allowed line may: "
+    + "\(allowed) A new caller makes credit for a presence from bytes; it must read them from the gateway's own row, "
+    + "and this test and the line above must be changed with it."
+  #expect(callers.sorted() == ["GrantEvaluator.swift", "ModelRequestRows.swift"], Comment(rawValue: why))
+  #expect(members == [allowed], Comment(rawValue: why))
 }
 
 private func tables(in database: Database) throws -> [String] {
