@@ -327,7 +327,8 @@ components:
           description: The `anthropic-beta` values a request may name; may be empty.
           items:
             type: string
-            pattern: "^[!-+--~]+$"
+            # A token without a comma, written by code point: in a regular expression `--` is set difference.
+            pattern: '^[\x21-\x2B\x2D-\x7E]+$'
             maxLength: 255
         efforts:
           type: array

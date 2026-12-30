@@ -198,20 +198,81 @@ private func file(_ routes: String...) -> Data {
   #expect(try !matches(dialect, "two words"))
 }
 
+/// The document bounds each of a route's lists, and each string in them, as the routes file does: no more entries
+/// than a route may list, and the pattern and longest length of each string taking what the file takes, and no more.
+@Test(.timeLimit(.minutes(1))) func theAPIDocumentBoundsARoutesListsAsTheRoutesFileDoes() throws {
+  let text = try String(
+    contentsOf: repositoryFile("Sources/CerebryteGatewayAPI/openapi.yaml"), encoding: .utf8)
+  let cap = "\(ModelRoute.maximumListCount)"
+  for list in ["versions", "betas", "efforts"] {
+    #expect(property(list, in: text)["maxItems"] == cap, "\(list)")
+  }
+  #expect(property("fallback_prices", in: text)["maxProperties"] == cap)
+  func matches(_ schema: [String: String], _ value: String) throws -> Bool {
+    let pattern = try NSRegularExpression(pattern: try #require(schema["pattern"]))
+    let length = try #require(schema["maxLength"].flatMap { Int($0) })
+    let range = NSRange(value.startIndex..., in: value)
+    return value.count <= length && pattern.firstMatch(in: value, range: range)?.range == range
+  }
+  func quoted(_ value: String) -> String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .withoutEscapingSlashes
+    return (try? encoder.encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? "null"
+  }
+  func accepted(versions: String = #"["v"]"#, betas: String = "[]", model: String = "m", more: String = "")
+    -> Bool
+  {
+    let route = GatewayScene.route("a", model: "MODEL", versions: versions, betas: betas, more: more)
+      .replacing(#""MODEL""#, with: quoted(model))
+    return (try? ModelRoutes(parsing: Data(#"{"routes":[\#(route)]}"#.utf8))) != nil
+  }
+  let priced = #"{"input":1,"output":2,"cache_write":3,"cache_read":4}"#
+  let cases: [(String, String?, (String) -> Bool)] = [
+    ("model", nil, { accepted(model: $0) }),
+    ("versions", "items", { accepted(versions: "[\(quoted($0))]") }),
+    ("betas", "items", { accepted(betas: "[\(quoted($0))]") }),
+    ("efforts", "items", { accepted(more: #","efforts":[\#(quoted($0))]"#) }),
+    (
+      "fallback_prices", "propertyNames",
+      { $0 == "m" || accepted(more: #","fallbacks":true,"fallback_prices":{\#(quoted($0)):\#(priced)}"#) }
+    ),
+  ]
+  let values =
+    (UInt8(0x20)...UInt8(0x7F)).map { String(UnicodeScalar($0)) }
+    + [
+      "é", "", "a,b", "context-1m-2025-08-07", String(repeating: "a", count: 255),
+      String(repeating: "a", count: 256),
+    ]
+  for (name, nested, accepts) in cases {
+    let schema = property(name, in: text, nested)
+    #expect(schema["pattern"] != nil, "\(name)")
+    for value in values {
+      #expect(try matches(schema, value) == accepts(value), "\(name): \(value.unicodeScalars.map(\.value))")
+    }
+  }
+}
+
 /// The `key: value` lines directly under the schema property `name` of the gateway's document.
-private func property(_ name: String, in text: String) -> [String: String] {
+private func property(_ name: String, in text: String, _ nested: String? = nil) -> [String: String] {
   let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-  guard let start = lines.firstIndex(where: { $0 == "        \(name):" }) else { return [:] }
+  guard var start = lines.firstIndex(where: { $0 == "        \(name):" }) else { return [:] }
+  var indent = 10
+  if let nested {
+    let within = lines[(start + 1)...].prefix { $0.hasPrefix("          ") || $0.isEmpty }
+    guard let child = within.firstIndex(where: { $0 == "          \(nested):" }) else { return [:] }
+    (start, indent) = (child, 12)
+  }
+  let prefix = String(repeating: " ", count: indent)
   var values: [String: String] = [:]
   for line in lines[(start + 1)...] {
-    guard line.hasPrefix("          "), !line.hasPrefix("           ") else {
-      if line.hasPrefix("           ") { continue }
+    guard line.hasPrefix(prefix), !line.hasPrefix(prefix + " ") else {
+      if line.hasPrefix(prefix + " ") { continue }
       break
     }
-    let pair = line.dropFirst(10).split(separator: ":", maxSplits: 1)
+    let pair = line.dropFirst(indent).split(separator: ":", maxSplits: 1)
     guard pair.count == 2 else { continue }
     var value = pair[1].trimmingCharacters(in: .whitespaces)
-    if value.hasPrefix("\""), value.hasSuffix("\""), value.count >= 2 {
+    for quote in ["\"", "'"] where value.hasPrefix(quote) && value.hasSuffix(quote) && value.count >= 2 {
       value = String(value.dropFirst().dropLast())
     }
     values[String(pair[0])] = value
