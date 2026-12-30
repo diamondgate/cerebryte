@@ -1273,7 +1273,9 @@ paths:
         responder holds no link, or its link did not answer in time or
         answered with a frame that is not the session's next: the frame
         moved no counter, so the same bytes may be sent again. 401
-        `session_unknown` when the session ended while the frame waited.
+        `session_unknown` when the session ended while the frame waited. The
+        responder's close, and its `session_unknown`, end the session at the
+        coordinator too.
       x-cerebryte-authz:
         permission: session-peer
         scopes: []

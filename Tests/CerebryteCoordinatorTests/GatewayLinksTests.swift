@@ -39,6 +39,8 @@ private struct LinkScene {
   let links: GatewayLinks
   let signIns: GatewaySignIns
   let store: SessionStore
+  /// The initiators waiting on routed frames, answered at once as the store ends their sessions.
+  let waiters = RoutedWaiters()
   /// The links' instruments, shared as the coordinator's links share theirs.
   let instruments: LinkInstruments
   /// A change to the roster adopted once the links next read the roster, as a roster adopted while they are checked.
@@ -88,7 +90,11 @@ private struct LinkScene {
     let store = SessionStore(
       settings: sessions, clock: clockGuard.clock, signingClock: clockGuard.rawClock,
       roster: { roster.current }, replayStore: InMemoryReplayStore(), metrics: metrics,
-      alerts: alertSink(logger, metrics: metrics), logger: logger, routedEnded: links.tell)
+      alerts: alertSink(logger, metrics: metrics), logger: logger,
+      routedEnded: { [waiters] ends in
+        links.tell(ends)
+        waiters.ended(ends)
+      })
     self.store = store
     let adopting = Mutex(adoptingDuringSignIn)
     signIns = GatewaySignIns(
@@ -127,7 +133,8 @@ private struct LinkScene {
         defer { after() }
         return signIns.signIn(object, on: handle)
       },
-      closed: links.release, servingLapsed: { links.recheck { store.sweepRouted(to: $0) } })
+      closed: links.release, servingLapsed: { links.recheck { store.sweepRouted(to: $0) } },
+      ended: { gateway, id, reason in store.responderEnded(id, by: gateway, reason: reason) })
   }
 
   /// A gateway sign-in by `signer`, signed with its own key or `key`.
@@ -648,38 +655,9 @@ func aGatewayWithNoLinkHasItsRoutedSessionsEndedOnceItMayNoLongerServe(lapses: B
 @Test(.timeLimit(.minutes(1))) func aFrameAnsweredTooLateIsUnavailableAndItsBytesOpenWhenSentAgain()
   async throws
 {
-  let scene = try LinkScene()
-  let link = try await scene.signedIn(exchangeSeconds: 30)
-  let coordinator = scene.coordinator
-  let key = coordinator.fleet.key(SessionScene.coordinatorID)
-  let logger = Logger(label: "test") { [log = scene.log] _ in log }
-  let service = SessionService(
-    store: scene.store,
-    responder: ResponderIdentity(
-      queue: coordinator.queue, loadKey: { _ in key }, clock: coordinator.clockGuard.clock, logger: logger,
-      failureLogWindow: SessionSettings().refusalAlertWindowSeconds),
-    handlers: RecordedHandlers(), links: scene.links, logger: logger)
-  let roster = scene.scene.roster
-  let gatewayTable = SessionStore(
-    settings: SessionSettings(), clock: scene.scene.clock, signingClock: scene.scene.clock,
-    roster: { roster.current }, replayStore: InMemoryReplayStore(), metrics: .forTests(),
-    alerts: alertSink(logger), logger: logger, service: .model)
-  let gatewayIdentity = SessionIdentity(id: Fleet.linux, key: scene.scene.fleet.key(Fleet.linux))
-  let trust = try scene.scene.current
-  let initiator = try SessionInitiator(
-    identity: SessionIdentity(id: Fleet.laptop, key: scene.scene.fleet.key(Fleet.laptop)),
-    responder: Fleet.linux,
-    service: .model, roster: trust.roster, highestEpochSeen: trust.highestEpochSeen, clock: scene.scene.clock)
-
-  let opening = Task {
-    try await service.openRouted(initiator.hello, as: scene.scene.identity, from: .direct, over: scene.links)
-  }
-  guard case .hello(let helloID, .direct, let hello) = try await link.next() else {
-    throw SessionSceneError.unexpected("no hello")
-  }
-  let accept = try gatewayTable.open(hello, as: gatewayIdentity, from: .direct)
-  try await link.send(.accept(requestID: helloID, LinkReply(status: 200, body: accept)))
-  let (_, finish) = try initiator.accept(try await value(of: opening))
+  let routed = try await RoutedOverLink(exchangeSeconds: 30)
+  let (scene, link, service, gatewayTable, finish) =
+    (routed.scene, routed.link, routed.service, routed.gatewayTable, routed.finish)
 
   let unanswered = Task { try await service.exchangeRouted(finish, from: .direct, over: scene.links) }
   guard case .frame(let lateID, let forwarded) = try await link.next() else {
@@ -727,4 +705,192 @@ func aGatewayWithNoLinkHasItsRoutedSessionsEndedOnceItMayNoLongerServe(lapses: B
   #expect(passed.map(\.0) == [Fleet.linux])
   #expect(passed.map(\.1) == [SessionID(bytes: id)])
   #expect(passed.map(\.2) == ["frame_limit"])
+}
+
+/// A routed session of the laptop's to the gateway, its hello forwarded over a signed-in link through a service wired
+/// as the coordinator's and accepted by a model session table of the gateway's own; its finish is not yet sent.
+private struct RoutedOverLink {
+  let scene: LinkScene
+  let link: TestLink
+  let service: SessionService
+  let gatewayTable: SessionStore
+  let session: InitiatorSession
+  let finish: Data
+
+  init(
+    exchangeSeconds: Int64 = LinkSettings().exchangeSeconds,
+    gatewaySessions: SessionSettings = SessionSettings()
+  )
+    async throws
+  {
+    let scene = try LinkScene()
+    let link = try await scene.signedIn(exchangeSeconds: exchangeSeconds)
+    let coordinator = scene.coordinator
+    let key = coordinator.fleet.key(SessionScene.coordinatorID)
+    let logger = Logger(label: "test") { [log = scene.log] _ in log }
+    let service = SessionService(
+      store: scene.store,
+      responder: ResponderIdentity(
+        queue: coordinator.queue, loadKey: { _ in key }, clock: coordinator.clockGuard.clock, logger: logger,
+        failureLogWindow: SessionSettings().refusalAlertWindowSeconds),
+      handlers: RecordedHandlers(), links: scene.links, waiters: scene.waiters, logger: logger)
+    let roster = scene.scene.roster
+    let gatewayTable = SessionStore(
+      settings: gatewaySessions, clock: scene.scene.clock, signingClock: scene.scene.clock,
+      roster: { roster.current }, replayStore: InMemoryReplayStore(), metrics: .forTests(),
+      alerts: alertSink(Logger(label: "gateway")), logger: Logger(label: "gateway"), service: .model)
+    let gatewayIdentity = SessionIdentity(id: Fleet.linux, key: scene.scene.fleet.key(Fleet.linux))
+    let trust = try scene.scene.current
+    let initiator = try SessionInitiator(
+      identity: SessionIdentity(id: Fleet.laptop, key: scene.scene.fleet.key(Fleet.laptop)),
+      responder: Fleet.linux,
+      service: .model, roster: trust.roster, highestEpochSeen: trust.highestEpochSeen,
+      clock: scene.scene.clock)
+    let opening = Task {
+      try await service.openRouted(
+        initiator.hello, as: scene.scene.identity, from: .direct, over: scene.links)
+    }
+    guard case .hello(let helloID, .direct, let hello) = try await link.next() else {
+      throw SessionSceneError.unexpected("no hello")
+    }
+    let accept = try gatewayTable.open(hello, as: gatewayIdentity, from: .direct)
+    try await link.send(.accept(requestID: helloID, LinkReply(status: 200, body: accept)))
+    (session, finish) = try initiator.accept(try await value(of: opening))
+    (self.scene, self.link, self.service, self.gatewayTable) = (scene, link, service, gatewayTable)
+  }
+
+  var id: SessionID { session.sessionID }
+
+  /// Forwards `frame` through the service, returning the task its initiator waits in and the frame's link request id.
+  func forward(_ frame: Data) async throws -> (answer: Task<Data?, any Error>, requestID: UInt64) {
+    let (service, links) = (service, scene.links)
+    let answer = Task { try await service.exchangeRouted(frame, from: .direct, over: links) }
+    guard case .frame(let requestID, let forwarded) = try await link.nextPastPings(), forwarded == frame
+    else {
+      throw SessionSceneError.unexpected("no frame")
+    }
+    return (answer, requestID)
+  }
+
+  /// Sends the finish, which the gateway's table opens and acknowledges.
+  func open() async throws {
+    let (answer, requestID) = try await forward(finish)
+    guard case .opened = try gatewayTable.receive(finish, from: .direct) else {
+      throw SessionSceneError.unexpected("the finish did not open")
+    }
+    try await link.send(.answer(requestID: requestID, LinkReply(status: 204, body: Data())))
+    _ = try await value(of: answer)
+  }
+
+  /// The `session_closed` lines logged, as (reason, responder_reason).
+  var closes: [[String?]] {
+    scene.log.lines("session_closed").map {
+      [$0["reason"]?.description, $0["responder_reason"]?.description]
+    }
+  }
+}
+
+/// The reason of the Problem `answer` was answered with, or nil for a frame or none.
+private func refusal(of answer: Task<Data?, any Error>) async throws -> String? {
+  do {
+    _ = try await value(of: answer)
+    return nil
+  } catch let problem as APIProblem {
+    return problem.reason
+  }
+}
+
+/// The reason of the Problem `frame`, forwarded through `routed`'s service, is answered with.
+private func refusal(of frame: Data, through routed: RoutedOverLink) async throws -> String? {
+  let (service, links) = (routed.service, routed.scene.links)
+  return try await refusal(of: Task { try await service.exchangeRouted(frame, from: .direct, over: links) })
+}
+
+/// The gateway's close answering a request ends the coordinator's copy of the session at once, as `responder_ended`
+/// with `closed`, and is passed back; the gateway's `ended` after it finds the session ended and changes nothing. The
+/// gateway is told nothing back.
+@Test(.timeLimit(.minutes(1))) func aGatewaysCloseEndsTheCoordinatorsCopyBeforeItsEnded() async throws {
+  let routed = try await RoutedOverLink()
+  try await routed.open()
+  let (answer, requestID) = try await routed.forward(junk(.request, routed.id, counter: 1))
+  let close = junk(.close, routed.id, counter: 0)
+  try await routed.link.send(.answer(requestID: requestID, LinkReply(status: 200, body: close)))
+  #expect(try await value(of: answer) == close)
+  try await routed.link.send(
+    .ended(requestID: 1, sessionID: routed.id.bytes, reason: LinkEndReason.idle.rawValue))
+  try await routed.link.send(.ping(requestID: 1, .ask))
+  #expect(try await routed.link.next() == .ping(requestID: 1, .echo))
+  #expect(routed.closes == [["responder_ended", "closed"]])
+  #expect(routed.scene.metrics.value(MetricCatalog.routedSessionsActive) == 0)
+  #expect(try await routed.link.nothingWritten())
+  #expect(try await refusal(of: junk(.request, routed.id, counter: 2), through: routed) == "session_unknown")
+}
+
+/// An answer whose waiter went on before the gateway's `ended` was read, but which the `ended` settled first, is
+/// still passed back: the gateway's close, or its `session_unknown`, ends the session once, as the `ended` did.
+@Test(.timeLimit(.minutes(1)), arguments: ["close", "session_unknown"])
+func anAnswerSettledAfterItsSessionsEndedIsPassedBackAndEndsNothingMore(reply kind: String) async throws {
+  let routed = try await RoutedOverLink()
+  try await routed.open()
+  let store = routed.scene.store
+  let admitted = try store.admitRouted(junk(.request, routed.id, counter: 1), from: .direct)
+  #expect(store.responderEnded(routed.id, by: Fleet.linux, reason: LinkEndReason.idle.rawValue))
+  let close = junk(.close, routed.id, counter: 0)
+  let reply =
+    kind == "close"
+    ? LinkReply(status: 200, body: close)
+    : LinkReply(status: 401, body: Data(#"{"reason":"session_unknown"}"#.utf8))
+  do {
+    #expect(try routed.service.passBack(reply, to: admitted) == close)
+    #expect(kind == "close")
+  } catch {
+    #expect(kind == "session_unknown" && error.reason == "session_unknown")
+  }
+  #expect(routed.closes == [["responder_ended", "idle"]])
+  #expect(!store.isOut(admitted))
+}
+
+/// The gateway's `ended` that comes before its close answers the request ends the session as it tells: the initiator
+/// is answered `session_unknown` at once, and the close that follows is ignored.
+@Test(.timeLimit(.minutes(1))) func aGatewaysEndedBeforeItsCloseAnswersSessionUnknownAtOnce() async throws {
+  let routed = try await RoutedOverLink()
+  try await routed.open()
+  let (answer, requestID) = try await routed.forward(junk(.request, routed.id, counter: 1))
+  try await routed.link.send(
+    .ended(requestID: 1, sessionID: routed.id.bytes, reason: LinkEndReason.idle.rawValue))
+  #expect(try await refusal(of: answer) == "session_unknown")
+  let close = junk(.close, routed.id, counter: 0)
+  try await routed.link.send(.answer(requestID: requestID, LinkReply(status: 200, body: close)))
+  try await routed.link.send(.ping(requestID: 1, .ask))
+  #expect(try await routed.link.next() == .ping(requestID: 1, .echo))
+  #expect(routed.closes == [["responder_ended", "idle"]])
+  #expect(try await routed.link.nothingWritten())
+}
+
+/// The gateway's `session_unknown` for a frame, as from a gateway that restarted, ends the coordinator's copy of the
+/// session at once, freeing its initiator's place, and is passed back; the gateway is told nothing, and the session's
+/// next frame is not forwarded.
+@Test(.timeLimit(.minutes(1))) func aGatewaysSessionUnknownEndsTheCoordinatorsCopy() async throws {
+  let routed = try await RoutedOverLink()
+  try await routed.open()
+  let (answer, requestID) = try await routed.forward(junk(.request, routed.id, counter: 1))
+  let unknown = LinkReply(status: 401, body: Data(#"{"reason":"session_unknown"}"#.utf8))
+  try await routed.link.send(.answer(requestID: requestID, unknown))
+  #expect(try await refusal(of: answer) == "session_unknown")
+  #expect(routed.closes == [["responder_ended", "session_unknown"]])
+  #expect(routed.scene.metrics.value(MetricCatalog.routedSessionsActive) == 0)
+  #expect(try await refusal(of: junk(.request, routed.id, counter: 1), through: routed) == "session_unknown")
+  #expect(try await routed.link.nothingWritten())
+}
+
+/// A gateway's Problem of any other reason ends nothing at the coordinator.
+@Test(.timeLimit(.minutes(1))) func aGatewaysOtherProblemEndsNothing() async throws {
+  let routed = try await RoutedOverLink()
+  try await routed.open()
+  let (answer, requestID) = try await routed.forward(junk(.request, routed.id, counter: 1))
+  let busy = LinkReply(status: 503, body: Data(#"{"reason":"verification_busy"}"#.utf8))
+  try await routed.link.send(.answer(requestID: requestID, busy))
+  #expect(try await refusal(of: answer) == "verification_busy")
+  #expect(routed.closes.isEmpty)
+  #expect(routed.scene.metrics.value(MetricCatalog.routedSessionsActive) == 1)
 }

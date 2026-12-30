@@ -137,11 +137,23 @@ extension SessionService {
       if !written.withLock({ $0 }) { count(.refusedUnavailable) }
       try settle(admitted, opened: false)
       throw .responderUnavailable
-    case .link(.answered(let reply)):
-      let answer = Self.answer(reply, to: admitted)
-      try settle(admitted, opened: answer.opened)
+    case .link(.answered(let reply)): return try passBack(reply, to: admitted)
+    }
+  }
+
+  /// Settles `frame` by its responder's `reply` and answers what its initiator is sent. A reply showing the responder
+  /// holds the session no more, its close or its `session_unknown`, ends the coordinator's copy at once, freeing its
+  /// initiator's place, and is passed back all the same. The responder's `ended` may have ended the copy already, or
+  /// may follow: either way it ends once.
+  func passBack(_ reply: LinkReply, to frame: AdmittedRoutedFrame) throws(APIProblem) -> Data? {
+    let answer = Self.answer(reply, to: frame)
+    guard let ended = answer.ended else {
+      try settle(frame, opened: answer.opened)
       return try answer.result.get()
     }
+    try? store.settleRouted(frame, opened: false)
+    store.responderEnded(frame.sessionID, by: frame.responder, reason: ended)
+    return try answer.result.get()
   }
 
   /// What the responder's `reply` to `frame` shows: whether the frame opened, and what its initiator is answered.
@@ -149,22 +161,26 @@ extension SessionService {
   /// the responder's frame: its response, which shows the request opened, or its close, for a session it ended as the
   /// request arrived, which does not; a close's answer of 200 holds the responder's close. Either must name the
   /// frame's session and carry the counter the responder's direction has reached, or the answer is
-  /// `responder_unavailable`. So is any answer that is not a well-formed Problem.
+  /// `responder_unavailable`. So is any answer that is not a well-formed Problem. `ended` is the reason the responder
+  /// no longer holds the session, which ends the coordinator's copy: `closed` for its close, `session_unknown` for a
+  /// Problem of that reason.
   static func answer(
     _ reply: LinkReply, to frame: AdmittedRoutedFrame
-  ) -> (opened: Bool, result: Result<Data?, APIProblem>) {
+  ) -> (opened: Bool, result: Result<Data?, APIProblem>, ended: String?) {
     switch reply.status {
     case 204 where (frame.type == .finish || frame.type == .close) && reply.body.isEmpty:
-      return (true, .success(nil))
+      return (true, .success(nil), nil)
     case 200 where frame.type == .request || frame.type == .close:
       guard let header = Frame.header(of: reply.body), header.sessionID == frame.sessionID,
         header.counter == frame.responseCounter,
         header.type == .close || (header.type == .response && frame.type == .request)
-      else { return (false, .failure(.responderUnavailable)) }
-      return (header.type == .response, .success(reply.body))
+      else { return (false, .failure(.responderUnavailable), nil) }
+      return header.type == .response
+        ? (true, .success(reply.body), nil) : (false, .success(reply.body), LinkEndReason.closed.rawValue)
     default:
-      guard let problem = RoutedProblem(reply) else { return (false, .failure(.responderUnavailable)) }
-      return (false, .failure(.routed(problem)))
+      guard let problem = RoutedProblem(reply) else { return (false, .failure(.responderUnavailable), nil) }
+      let unknown = Reason.sessionUnknown.rawValue
+      return (false, .failure(.routed(problem)), problem.reason == unknown ? unknown : nil)
     }
   }
 

@@ -91,6 +91,8 @@ The listener assigns the request id of every exchange: one per hello and one per
 
 An `accept` or an `answer` holds the status and body the HTTP operation would answer, `POST /sessions` for a hello and `POST /sessions/frames` for a frame: on success the accept or the response frame, 204 with no body for a `finish` or a `close`, and the Problem otherwise. The sign-in's answer is 200 with no body when the sign-in passes. On a refusal it holds the Problem, and the listener then closes the link with `1008`. A reply's status is a final HTTP status, 200 to 599; any other is a protocol error ([Refusals](#refusals)).
 
+A reply carries no header, so a dialer's `Retry-After` is not carried. The listener passes a dialer's Problem back to the initiator with the listener's own `Retry-After` for its status: 5 seconds for a 503, and none for any other status ([session.md](session.md#routed-sessions)).
+
 ### Origin
 
 The origin byte says which of the listener's origins the session opened on, `direct` (1) or `relay` (2) ([session.md](session.md#origin)). It is unsigned: the dialer uses it only to keep the session on its origin and for metrics, never for authority. A hello with any other origin is refused in its `accept` with 400 and the reason `invalid_body`: its framing is sound, but its origin is not an allowed value. The link stays open.
@@ -114,6 +116,14 @@ Either side sends an `ended` when it ends a routed session. It carries the reque
 The first four are the session spec's end names. A receiver takes a reason it does not know as an end with no further meaning, so a later name does not break an older party. The reason is for logs and metrics only, and never changes what either side does.
 
 The listener matches a dialer's `ended` by the session id alone, among the routed sessions it holds for that dialer. It ends the session, logged as `responder_ended` with the dialer's reason, answers `session_unknown` at once to a frame of it still waiting for its answer, and sends no `ended` back. It ignores an `ended` for a session it does not hold, or holds for another dialer, as for one that ended already, and closes nothing. A dialer that gets an `ended` for a session it does not hold ignores it too, closes nothing, and counts it. Neither side answers either case, since an `ended` and the end it crosses can be in flight at once.
+
+A dialer that ends a session as a frame of it arrives sends that frame's `answer` before its `ended`. The listener does not wait for the `ended` to end its own copy of the session. These answers end it at once:
+
+- a 200 that answers a `close`;
+- a 200 that holds the dialer's own close;
+- a `session_unknown` Problem.
+
+The copy is logged as `responder_ended`, with `closed` or `session_unknown` as the dialer's reason, and the answer still reaches the initiator. An `ended` that follows finds the session ended and changes nothing. An `ended` read before the answer is settled ends the session first, and the answer then ends nothing more. Either way the session ends once.
 
 ### `ping`
 

@@ -156,7 +156,7 @@ private final class FakeGateway: Sendable {
   private let state = Mutex(State())
   private let running = Mutex<Task<Void, any Error>?>(nil)
 
-  init(_ scene: RoutedScene, as id: String = gateway) {
+  init(_ scene: RoutedScene, as id: String = gateway, sessions: SessionSettings = SessionSettings()) {
     self.id = id
     self.scene = scene
     let fleet = scene.fleet
@@ -165,7 +165,7 @@ private final class FakeGateway: Sendable {
     let logger = Logger(label: "gateway")
     let instruments = sessionInstruments(logger)
     table = SessionStore(
-      settings: SessionSettings(), clock: fleet.clock, signingClock: fleet.clock,
+      settings: sessions, clock: fleet.clock, signingClock: fleet.clock,
       roster: { queue.heldRoster },
       replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
       logger: logger,
@@ -324,7 +324,7 @@ private final class FakeGateway: Sendable {
 }
 
 /// A frame of `type` and `counter` for session `id`, laid out as a session's, whose ciphertext no context opens.
-private func junk(_ type: FrameType, _ id: SessionID, counter: UInt32, buckets: Int = 1) -> Data {
+func junk(_ type: FrameType, _ id: SessionID, counter: UInt32, buckets: Int = 1) -> Data {
   var bytes = Data([0, 1, type.rawValue]) + id.bytes
   withUnsafeBytes(of: counter.bigEndian) { bytes.append(contentsOf: $0) }
   let ciphertext = Data(repeating: 0xA5, count: buckets * SealedBox.bucketCount + SealedBox.tagCount)
@@ -579,6 +579,75 @@ private let echoRequest = SessionRequest(method: "GET", path: "/models")
   #expect(gatewaySide.closeCodes == [1000])
   #expect(gatewaySide.ended.isEmpty)
   #expect(scene.log.closeReasons == ["shutdown"])
+}
+
+/// A gateway that restarted holds none of the sessions it answered before: its `session_unknown` for one ends the
+/// coordinator's copy at once, so its initiator's place is free for a new session without ending another, and the
+/// gateway is told nothing back.
+@Test(.timeLimit(.minutes(1))) func aRestartedGatewaysSessionUnknownFreesItsInitiatorsPlace() async throws {
+  let scene = try await RoutedScene()
+  var sessions = SessionSettings()
+  sessions.perIdentity = 2
+  let before = FakeGateway(scene)
+  let after = FakeGateway(scene)
+  try await scene.serving(sessions: sessions) { port in
+    try await before.link(port)
+    try await client(port) { client in
+      let first = try await client.openSession(try scene.initiator())
+      _ = try await client.openSession(try scene.initiator())
+      try await before.drop()
+      try await after.link(port)
+      let unknown = try await client.frame(try first.seal(echoRequest))
+      #expect(unknown.status == .unauthorized)
+      #expect(unknown.problem?.reason == "session_unknown")
+      #expect(scene.metrics.value(MetricCatalog.routedSessionsActive) == 1)
+      let third = try await client.openSession(try scene.initiator())
+      #expect(try await client.send(echoRequest, in: third) != nil)
+      #expect(
+        try await client.frame(junk(.request, first.sessionID, counter: 2)).problem?.reason
+          == "session_unknown")
+      #expect(after.frames == 3)
+    }
+    try await after.drop()
+  }
+  let closed = scene.log.lines("session_closed").first
+  #expect(closed?["reason"]?.description == "responder_ended")
+  #expect(closed?["responder_reason"]?.description == "session_unknown")
+  #expect(!scene.log.closeReasons.contains("evicted"))
+  #expect(after.ended.isEmpty)
+}
+
+/// A gateway that ends a session as a request arrives answers with its close, which ends the coordinator's copy at
+/// once and reaches the initiator; the gateway's `ended` after it finds the session ended, and the gateway is told
+/// nothing back.
+@Test(.timeLimit(.minutes(1))) func aGatewaysCloseEndsTheSessionAtTheCoordinatorAndReachesItsInitiator()
+  async throws
+{
+  let scene = try await RoutedScene()
+  var shorter = SessionSettings()
+  shorter.idleSeconds = 60
+  let gatewaySide = FakeGateway(scene, sessions: shorter)
+  try await scene.serving { port in
+    try await gatewaySide.link(port)
+    try await client(port) { client in
+      let session = try await client.openSession(try scene.initiator())
+      scene.fleet.clock.advance(by: 61)
+      #expect(try await client.send(echoRequest, in: session) == nil)
+      #expect(scene.metrics.value(MetricCatalog.routedSessionsActive) == 0)
+      try await gatewaySide.send(
+        .ended(requestID: 1, sessionID: session.sessionID.bytes, reason: LinkEndReason.idle.rawValue))
+      try await gatewaySide.roundTrip()
+      #expect(
+        try await client.frame(junk(.request, session.sessionID, counter: 2)).problem?.reason
+          == "session_unknown")
+    }
+    try await gatewaySide.drop()
+  }
+  let closed = scene.log.lines("session_closed")
+  #expect(closed.map { $0["reason"]?.description } == ["responder_ended"])
+  #expect(closed.first?["responder_reason"]?.description == "closed")
+  #expect(gatewaySide.ended.isEmpty)
+  #expect(gatewaySide.frames == 2)
 }
 
 // MARK: Adversarial
