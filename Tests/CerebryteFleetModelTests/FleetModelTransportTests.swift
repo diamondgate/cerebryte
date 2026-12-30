@@ -788,6 +788,28 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
   #expect(gateway.calls("readModelStream").isEmpty)
 }
 
+/// A late cancel still has resends of its own to learn the id, however many the send used.
+@Test(.timeLimit(.minutes(1))) func aLateCancelHasResendsOfItsOwn() async throws {
+  let gate = Gate()
+  let gateway = FakeGateway()
+  gateway.script(
+    "startModelRequest", .fail, .fail, .gated(gate, .fail), .fail, .fail, .started("r1"))
+  let signer = FakeSigner()
+  let fleet = transport(gateway, signer)
+  let sending = Task { try await fleet.send(providerRequest()) }
+  try await waitFor { gateway.calls("startModelRequest").count == 3 }
+
+  sending.cancel()
+  gate.open()
+
+  await #expect(throws: CancellationError.self) { try await sending.value }
+  try await waitFor { !gateway.calls("cancelModelRequest").isEmpty }
+  #expect(gateway.calls("startModelRequest").count == 6)
+  #expect(Set(gateway.calls("startModelRequest").map(\.body)).count == 1)
+  #expect(signer.signed.count == 1)
+  #expect(gateway.calls("cancelModelRequest").map(\.path) == ["/model/requests/r1/cancel"])
+}
+
 /// A send canceled while it waits to send a refused start again ends at once: nothing of it was carried out.
 @Test(.timeLimit(.minutes(1))) func aSendCanceledInItsWaitEndsAtOnce() async throws {
   let gateway = FakeGateway()

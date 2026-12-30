@@ -209,9 +209,10 @@ public final class FleetModelTransport: ModelTransport {
     return CancellationError()
   }
 
-  /// Best effort, within the start's resends and lifetime.
+  /// Best effort, with resends of its own, however many the send used, within the start's lifetime.
   private func learnAndCancel(_ start: SignedStart) async {
     var start = start
+    start.resends = 0
     while let wait = start.nextWait {
       try? await clock.sleep(for: wait)
       start.resends += 1
