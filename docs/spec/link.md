@@ -1,6 +1,6 @@
 # Links
 
-Status: the `gateway-sign-in` object is implemented in `CerebryteProtocol` (`GatewaySignIn`, `GatewaySignInVerifier`), with test vectors in [`spec/vectors/gateway-sign-in.json`](../../spec/vectors/gateway-sign-in.json). So is the link's message codec (`LinkMessage`, with the constants in `Link` and `LinkCloseCode`), with test vectors in [`spec/vectors/link-frames.json`](../../spec/vectors/link-frames.json). The coordinator's side of the gateway link, the listener's, is built in `CerebryteCoordinator`: the upgrade, the sign-in, one link for each gateway, keeping it alive, its limits, and the checks of a held link again ([operations.md](../operations.md#gateway-links)). It forwards no routed session over a link yet, and the gateway's side, the dialer's, is not built. The link's design is decided ([the gateway decisions](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8109206578), [the link's wire details](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8128195818), [the details they left open](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8129023817), [the questions after those](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8129900740) as [accepted](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8188185110)).
+Status: the `gateway-sign-in` object is implemented in `CerebryteProtocol` (`GatewaySignIn`, `GatewaySignInVerifier`), with test vectors in [`spec/vectors/gateway-sign-in.json`](../../spec/vectors/gateway-sign-in.json). So is the link's message codec (`LinkMessage`, with the constants in `Link` and `LinkCloseCode`), with test vectors in [`spec/vectors/link-frames.json`](../../spec/vectors/link-frames.json). The coordinator's side of the gateway link, the listener's, is built in `CerebryteCoordinator`: the upgrade, the sign-in, one link for each gateway, keeping it alive, its limits, the checks of a held link again, and forwarding routed sessions over it ([operations.md](../operations.md#gateway-links)). The gateway's side, the dialer's, is not built. The link's design is decided ([the gateway decisions](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8109206578), [the link's wire details](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8128195818), [the details they left open](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8129023817), [the questions after those](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8129900740) as [accepted](https://github.com/diamondgate/cerebryte/issues/50#issuecomment-8188185110)).
 
 A link is one long-lived connection that carries many routed sessions at once ([session.md](session.md)). It has two roles:
 
@@ -91,6 +91,8 @@ The listener assigns the request id of every exchange: one per hello and one per
 
 An `accept` or an `answer` holds the status and body the HTTP operation would answer, `POST /sessions` for a hello and `POST /sessions/frames` for a frame: on success the accept or the response frame, 204 with no body for a `finish` or a `close`, and the Problem otherwise. The sign-in's answer is 200 with no body when the sign-in passes. On a refusal it holds the Problem, and the listener then closes the link with `1008`. A reply's status is a final HTTP status, 200 to 599; any other is a protocol error ([Refusals](#refusals)).
 
+A reply carries no header, so a dialer's `Retry-After` is not carried. The listener passes a dialer's Problem back to the initiator with the listener's own `Retry-After` for its status: 5 seconds for a 503, and none for any other status ([session.md](session.md#routed-sessions)).
+
 ### Origin
 
 The origin byte says which of the listener's origins the session opened on, `direct` (1) or `relay` (2) ([session.md](session.md#origin)). It is unsigned: the dialer uses it only to keep the session on its origin and for metrics, never for authority. A hello with any other origin is refused in its `accept` with 400 and the reason `invalid_body`: its framing is sound, but its origin is not an allowed value. The link stays open.
@@ -99,19 +101,30 @@ The origin byte says which of the listener's origins the session opened on, `dir
 
 Either side sends an `ended` when it ends a routed session. It carries the request id of the hello that opened the session, and neither side answers it. Its reason is a token ([signed-object.md](signed-object.md#conventions)), one of these:
 
-| Reason | The session ended because |
-|---|---|
-| `peer_closed` | A `close` frame opened ([session.md](session.md#ending)) |
-| `closed` | This side sealed a close, or its cryptographic library failed while sealing |
-| `frame_rejected` | A frame opened and broke the rules of its padding or its message |
-| `frame_limit` | 2^32 frames were sealed or opened in one direction |
-| `idle` | It reached the idle limit |
-| `aged` | It reached the session's age limit |
-| `roster_changed` | The roster moved under the session, or the dialer lost the right to serve |
-| `evicted` | The listener ended it to make room for a newer hello of its initiator at `sessions_per_identity` ([session.md](session.md#roster-changes)) |
-| `clock_reset` | A reset of the listener's clock, which ends every session it holds ([time.md](time.md#quarantine)) |
+| Reason | Sent by | The session ended because |
+|---|---|---|
+| `peer_closed` | dialer | A `close` frame opened ([session.md](session.md#ending)) |
+| `closed` | dialer | This side sealed a close, or its cryptographic library failed while sealing |
+| `frame_rejected` | dialer | A frame opened and broke the rules of its padding or its message |
+| `frame_limit` | dialer | 2^32 frames were sealed or opened in one direction |
+| `idle` | either | It reached the idle limit |
+| `aged` | either | It reached the session's age limit |
+| `roster_changed` | either | The roster moved under the session, or the dialer lost the right to serve |
+| `evicted` | listener | The listener ended it to make room for a newer hello of its initiator at `sessions_per_identity` ([session.md](session.md#roster-changes)) |
+| `clock_reset` | listener | A reset of the listener's clock, which ends every session it holds ([time.md](time.md#quarantine)) |
+| `answer_lost` | listener | The listener wrote a frame of it on a link that stayed up, and no answer it could pass on came within the listener's `link_exchange_seconds`: neither side can know whether the frame opened, so the session cannot go on ([Link drops](#link-drops)) |
 
-The first four are the session spec's end names. A receiver takes a reason it does not know as an end with no further meaning, so a later name does not break an older party. The reason is for logs and metrics only, and never changes what either side does.
+The first four are the session spec's end names, and only the dialer sends them, since the listener never seals or opens a routed frame. An `ended` whose reason its sender's side does not send is a protocol error, as a kind from the wrong side is: the listener closes the link with `1002` for a dialer's `ended` of `evicted`, `clock_reset` or `answer_lost`, and the dialer does the same for a listener's `ended` of `peer_closed`, `closed`, `frame_rejected` or `frame_limit`. A receiver takes a reason it does not know as an end with no further meaning, from either side, so a later name does not break an older party. Beyond which side may send it, the reason is for logs and metrics only, and never changes what either side does.
+
+The listener matches a dialer's `ended` by the session id alone, among the routed sessions it holds for that dialer. It ends the session, logged as `responder_ended` with the dialer's reason, answers `session_unknown` at once to a frame of it still waiting for its answer, and sends no `ended` back. It ignores an `ended` for a session it does not hold, or holds for another dialer, as for one that ended already, and closes nothing. A dialer that gets an `ended` for a session it does not hold ignores it too, closes nothing, and counts it. Neither side answers either case, since an `ended` and the end it crosses can be in flight at once.
+
+A dialer that ends a session as a frame of it arrives sends that frame's `answer` before its `ended`. The listener does not wait for the `ended` to end its own copy of the session. These answers end it at once:
+
+- a 200 that answers a `close`;
+- a 200 that holds the dialer's own close;
+- a `session_unknown` Problem.
+
+The copy is logged as `responder_ended`, with `closed` or `session_unknown` as the dialer's reason, and the answer still reaches the initiator. An `ended` that follows finds the session ended and changes nothing. An `ended` read before the answer is settled ends the session first, and the answer then ends nothing more. Either way the session ends once.
 
 ### `ping`
 
@@ -133,15 +146,29 @@ A receiver checks a message's size, then its header, then its payload, so a mess
 - a sign-in's answer of 200 with a body;
 - an `ended` whose reason runs past the payload, is not a token, or is followed by more bytes;
 - a ping whose flag is neither 0 nor 1;
-- a kind from the side that does not send it, which the link refuses.
+- a kind, or an `ended` of a reason, from the side that does not send it, which the link refuses ([`ended`](#ended)).
 
 ## Limits
 
-- **One link per dialer.** A newer sign-in by the same identity replaces the link held for it. Newer means the sign-in that passes later at the listener, not the one with the later `issued_at`. The listener closes the old link with `1000`, and answers the exchanges in flight on it `responder_unavailable`. The sessions they belong to survive, and their later frames reach them over the new link.
+- **One link per dialer.** A newer sign-in by the same identity replaces the link held for it. Newer means the sign-in that passes later at the listener, not the one with the later `issued_at`. The listener closes the old link with `1000`, and answers the hellos in flight on it `responder_unavailable`. A session with a frame in flight on the old link ends, as [Link drops](#link-drops) says; every other session survives, and its later frames reach it over the new link.
 - **Exchanges in flight.** At most 64 per link, a listener setting from 8 to 1024. A `hello` waiting for its `accept`, or a `frame` for its `answer`, is in flight. A routed hello that finds every one of its link's exchanges in flight is answered 503 `responder_unavailable`.
 - **Bytes queued.** At most 32 MiB queued on a link, a listener setting from 8 MiB to 512 MiB. Past it, the listener refuses new frames itself.
 - **Budgets.** Nothing on a link is charged to a per-identity request budget. Routed sessions count in the listener's session totals.
-- **Roster changes.** Each time the listener adopts a roster, and on each sweep, it ends every routed session whose dialer's roster entry is not the one its hello was checked under, as when a binding is taken away, the dialer is revoked, or it is given a new identity key, as `roster_entry_changed`, or whose dialer may no longer serve, as `responder_not_serving`, whether a link is held for the dialer or not, each told as `roster_changed` on the link held then, if any. It then checks every link it holds again. If the dialer no longer holds `node.model.serve`, is suspended or revoked, or is now named in `vault_nodes`, the listener ends the link's sessions and closes the link with `1008`, as it does once the roster gives the dialer a new identity key, since the link was signed in with the old one. A new epoch alone closes nothing. The check is the sign-in's own checks of its signer, run again on the adopted roster at the listener's clock, in whole seconds: in Swift, `GatewaySignInVerifier.recheck`, a pure function of the held sign-in, the roster and the time. It gives the last second the dialer may now serve, which a roster may move earlier or later, or the reason it may not, in this order: `unknown_signer` once the roster no longer lists it, `signer_not_active` once it is suspended or revoked, `signer_expired`, `wrong_identity_kind`, `vault_node_serves`, then `permission_not_granted` or `binding_expired`. It compares no epoch. The same holds once the dialer's binding of `node.model.serve` expires, or the dialer itself does ([The sign-in](#the-sign-in)): the listener ends the link's sessions and closes it with `1008`. A dialer that may no longer serve keeps no sessions it can no longer answer. A replaced link differs: there the same dialer still holds the permission, so its sessions survive.
+- **Roster changes.** Each time the listener adopts a roster, and on each sweep, it ends every routed session whose dialer's roster entry is not the one its hello was checked under, as when a binding is taken away, the dialer is revoked, or it is given a new identity key, as `roster_entry_changed`, or whose dialer may no longer serve, as `responder_not_serving`, whether a link is held for the dialer or not, each told as `roster_changed` on the link held then, if any. It then checks every link it holds again. If the dialer no longer holds `node.model.serve`, is suspended or revoked, or is now named in `vault_nodes`, the listener ends the link's sessions and closes the link with `1008`, as it does once the roster gives the dialer a new identity key, since the link was signed in with the old one. That close ends only the sessions opened under the dialer's old roster entry, never one opened over a link signed in with its new key. A new epoch alone closes nothing. The check is the sign-in's own checks of its signer, run again on the adopted roster at the listener's clock, in whole seconds: in Swift, `GatewaySignInVerifier.recheck`, a pure function of the held sign-in, the roster and the time. It gives the last second the dialer may now serve, which a roster may move earlier or later, or the reason it may not, in this order: `unknown_signer` once the roster no longer lists it, `signer_not_active` once it is suspended or revoked, `signer_expired`, `wrong_identity_kind`, `vault_node_serves`, then `permission_not_granted` or `binding_expired`. It compares no epoch. The same holds once the dialer's binding of `node.model.serve` expires, or the dialer itself does ([The sign-in](#the-sign-in)): the listener ends the link's sessions and closes it with `1008`. A dialer that may no longer serve keeps no sessions it can no longer answer. A replaced link differs: there the same dialer still holds the permission, so its sessions survive.
+
+## Link drops
+
+An exchange written on a link and left unanswered may have been acted on at the other end. A frame may have opened there, which moved the counter of its direction, so neither side can tell which counter the session is at. Such a session cannot go on, and both sides end it. This rule is normative for both roles.
+
+- **Expiry, with the link up.** The listener waits `link_exchange_seconds` for a frame's answer. It then ends the frame's session as `answer_lost`, sends an `ended` with that reason, and answers the frame `session_unknown`. An answer it cannot pass on, being neither the session's next frame, nor the acknowledgment of a finish or a close, nor a well-formed Problem, leaves the frame's outcome unknown in the same way and ends the session the same way. Only the listener sends `answer_lost`. A later frame of the session gets the same answer. The dialer ends its copy on the `ended`. An answer that comes later finds no exchange in flight and is ignored.
+- **A link that drops or is replaced.** Each end ends every routed session that had an exchange written and unanswered on that link. No message is needed or sent, and each logs the end under a reason of its own (the listener's is `link_closed`).
+  - The listener ends each session with a frame it wrote and had no answer to, and answers those frames `session_unknown`. A hello in flight is refused `responder_unavailable`, and its session was never held.
+  - The dialer ends each session whose frame or hello it had read on that link and had not finished writing the answer to.
+  - A session with nothing in flight on the link survives, on both sides, and goes on over the dialer's next link.
+- **Healing.** The two ends can disagree on whether an exchange was unanswered, as when the dialer finished writing an answer that the listener never read. Either way the next frame of the session is answered `session_unknown`, and the disagreement heals itself.
+  - If the dialer ended the session and the listener did not, the listener forwards the frame, and the dialer answers `session_unknown`. The listener then ends its copy ([`ended`](#ended)).
+  - If the listener ended the session and the dialer did not, the listener answers the frame `session_unknown` itself. The dialer's copy ends at its idle limit.
+  - In both cases the initiator opens a new session. In the second, the dialer's copy may hold a place among the initiator's sessions there until its idle limit or an eviction ends it.
 
 ## The sign-in
 
@@ -219,4 +246,4 @@ The cases cover an accepted sign-in, a copy and a mirrored copy refused as `repl
 - `closed`: the receiver closes the link with `close_code`.
 - `refused`: the receiver answers the hello with an `accept` of `status`, holding a Problem whose reason is `reason`, `invalid_body` in every such case, with request id `request_id`, and the link stays open.
 
-The cases cover each kind and both kind 0 messages, each origin, ping flag and end reason, a reason no party knows yet and the longest reason, empty payloads the link carries as they are, the lowest and highest status of each `Reply` and a status just outside each end and 0, the largest request id, the largest message and one a byte over it, and each refusal. Each refusal is made with a message that is wrong in one respect only. A message over the size limit is refused by its size even when its kind is unknown. Which side sends a kind is the link's rule, not the codec's, so the vectors hold no case of a kind from the wrong side. The file holds no keys, so it is generated deterministically: regenerate it with `CEREBRYTE_WRITE_VECTORS=1 swift test --filter write`, and the tests fail until the file is what the generator writes.
+The cases cover each kind and both kind 0 messages, each origin, ping flag and end reason, a reason no party knows yet and the longest reason, empty payloads the link carries as they are, the lowest and highest status of each `Reply` and a status just outside each end and 0, the largest request id, the largest message and one a byte over it, and each refusal. Each refusal is made with a message that is wrong in one respect only. A message over the size limit is refused by its size even when its kind is unknown. Which side sends a kind, or an `ended` of a reason, is the link's rule, not the codec's, so the vectors hold no case of either from the wrong side, and each end reason's case is sent by a side that sends it. The file holds no keys, so it is generated deterministically: regenerate it with `CEREBRYTE_WRITE_VECTORS=1 swift test --filter write`, and the tests fail until the file is what the generator writes.

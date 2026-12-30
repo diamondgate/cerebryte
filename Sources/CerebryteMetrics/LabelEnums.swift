@@ -710,6 +710,9 @@ public enum RoutedFrameResult: String, MetricLabelEnum {
   case refusedUnavailable = "refused_unavailable"
   /// Refused as the session has an exchange in flight already.
   case refusedInFlight = "refused_in_flight"
+  /// Forwarded, and no answer came that the coordinator could pass on: none within `link_exchange_seconds`, its link
+  /// closed first, or what came was no answer. Its session ended.
+  case answerLost = "answer_lost"
 }
 
 /// What became of a hello or a frame the coordinator sent its gateway as an exchange on a link (docs/spec/link.md,

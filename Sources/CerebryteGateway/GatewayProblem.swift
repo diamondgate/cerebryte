@@ -61,6 +61,7 @@ enum GatewayProblem: Error, Equatable {
     case .session(.rateLimited), .startsRateLimited, .usageReadsRateLimited: "rate_limited"
     case .session(.verificationBusy): "verification_busy"
     case .session(.relayNotAllowed): "relay_not_allowed"
+    case .session(.responderUnavailable): "responder_unavailable"
     case .sessionUnavailable: "session_unavailable"
     case .clockRefused(let reason): reason
     case .rosterStale: SignedObjectRejection.rosterStale.rawValue
@@ -89,8 +90,8 @@ enum GatewayProblem: Error, Equatable {
     case .overCapacity: 409
     case .bodyTooLarge: 413
     case .session(.rateLimited), .startsRateLimited, .usageReadsRateLimited, .quotaExceeded: 429
-    case .session(.rosterUnavailable), .session(.capacity), .session(.verificationBusy), .sessionUnavailable,
-      .clockRefused, .rosterStale, .storeUnavailable:
+    case .session(.rosterUnavailable), .session(.capacity), .session(.verificationBusy),
+      .session(.responderUnavailable), .sessionUnavailable, .clockRefused, .rosterStale, .storeUnavailable:
       503
     case .responseTooLarge, .internalError: 500
     }

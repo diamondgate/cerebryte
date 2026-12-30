@@ -50,6 +50,12 @@ enum APIProblem: Error {
   /// A gateway link's sign-in refused, for the reason of the check it failed (docs/spec/link.md, "The sign-in"). Its
   /// Problem answers the sign-in on the link, never an HTTP request.
   case gatewaySignIn(GatewaySignInRejection)
+  /// A routed hello or frame its responder could not be asked or did not answer, or answered with what is neither an
+  /// answer nor a Problem (docs/spec/session.md, "Routed sessions").
+  case responderUnavailable
+  /// A routed session's responder refused a hello or a frame with this status and Problem, passed back
+  /// (``RoutedProblem``).
+  case routed(RoutedProblem)
 
   /// Seconds a client waits before retrying a 503.
   static let retryAfter: Int64 = 5
@@ -75,6 +81,8 @@ enum APIProblem: Error {
     case .unrepresentable: "internal_error"
     case .clockRefused(let reason): reason
     case .gatewaySignIn(let rejection): rejection.reason
+    case .responderUnavailable: "responder_unavailable"
+    case .routed(let problem): problem.reason
     }
   }
 
@@ -116,9 +124,10 @@ enum APIProblem: Error {
     case .queue(.quotaExceeded), .queue(.rateLimited), .rateLimited: 429
     case .queue(.rosterUnavailable), .queue(.storeUnavailable), .queue(.verificationBusy),
       .sessionUnavailable,
-      .sessionCapacity, .clockRefused:
+      .sessionCapacity, .clockRefused, .responderUnavailable:
       503
     case .unrepresentable, .responseTooLarge: 500
+    case .routed(let problem): problem.status
     }
   }
 
@@ -244,6 +253,7 @@ enum APIProblem: Error {
     case .rateLimited(let seconds): self = .rateLimited(retryAfterSeconds: seconds)
     case .verificationBusy: self = .queue(.verificationBusy)
     case .relayNotAllowed: self = .relayNotAllowed
+    case .responderUnavailable: self = .responderUnavailable
     }
   }
 
@@ -273,10 +283,34 @@ enum APIProblem: Error {
       body.roster_checkpoint = delivery.checkpoint.map(Base64EncodedData.init)
       body.clock_reset = clockReset.map(Base64EncodedData.init)
       body.clock = clock.map(Components.Schemas.ExchangeTimes.init)
+    case .routed(let problem):
+      body.detail = problem.detail
     default:
       break
     }
     return Components.Responses.Problem(
       headers: .init(Retry_hyphen_After: retryAfterSeconds), body: .json(body))
+  }
+}
+
+/// A routed session's responder's refusal, as its link carried it: passed back only when it is a well-formed Problem, a
+/// status from 400 to 599 and a JSON body whose `reason` is a token (docs/spec/session.md, "Routed sessions"). Only its
+/// `reason` and `detail` are passed back: every other member of a Problem is a statement of the coordinator's own, its
+/// rosters or its clock, which no responder makes for it. Its `Retry-After` is the coordinator's for its status, as
+/// the link carries no header.
+struct RoutedProblem: Equatable, Sendable {
+  let status: Int
+  let reason: String
+  let detail: String?
+
+  /// The Problem `reply` holds; nil when it is not a well-formed one.
+  init?(_ reply: LinkReply) {
+    guard (400...599).contains(reply.status),
+      let problem = try? JSONDecoder().decode(Components.Schemas.Problem.self, from: reply.body),
+      Token.isValid(problem.reason)
+    else { return nil }
+    status = Int(reply.status)
+    reason = problem.reason
+    detail = problem.detail
   }
 }

@@ -437,15 +437,18 @@ private func decision(_ permission: String, _ result: String, _ reason: String) 
   }
 }
 
-/// The coordinator does not route sessions: a hello for the model service is addressed to the roster id it names,
-/// a gateway's or the coordinator's own, so the coordinator refuses it as `wrong_audience`.
-@Test(.timeLimit(.minutes(1))) func aRoutedHelloIsTheWrongAudienceAtTheCoordinator() async throws {
+/// A hello for the model service is addressed to the roster id it names: one to the coordinator's own is refused
+/// `wrong_audience`, as the coordinator answers its own sessions only as `coordinator`, and one to a node that does
+/// not serve is refused `responder_not_serving`.
+@Test(.timeLimit(.minutes(1))) func aRoutedHelloIsRefusedUnlessItsResponderServes() async throws {
   let scene = try await ServedScene()
   try await scene.application().test(.router) { client in
-    for responder in [Fleet.linux, SessionScene.coordinatorID] {
+    for (responder, reason) in [
+      (SessionScene.coordinatorID, "wrong_audience"), (Fleet.linux, "responder_not_serving"),
+    ] {
       let hello = try await client.post("/sessions", try scene.initiator(to: responder, for: .model).hello)
       #expect(hello.status == .forbidden)
-      #expect(hello.problem?.reason == "wrong_audience")
+      #expect(hello.problem?.reason == reason)
     }
   }
 }

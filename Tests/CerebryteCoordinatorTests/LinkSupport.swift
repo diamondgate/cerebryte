@@ -1,5 +1,6 @@
 import CerebryteMetrics
 import CerebryteProtocol
+import CerebryteSession
 import CerebryteSessionServer
 import CerebryteTestSupport
 import Foundation
@@ -86,7 +87,8 @@ struct TestLink {
       .held(signer: Fleet.linux, lapsesIn: nil)
     },
     closed: @escaping @Sendable (LinkHandle) -> Void = { _ in },
-    servingLapsed: @escaping @Sendable () -> Void = {}
+    servingLapsed: @escaping @Sendable () -> Void = {},
+    ended: @escaping @Sendable (String, SessionID, String) -> Void = { _, _, _ in }
   ) async throws {
     self.metrics = metrics
     self.log = log
@@ -104,7 +106,7 @@ struct TestLink {
       servingLapsed: {
         reports.lapse()
         servingLapsed()
-      })
+      }, ended: ended)
     environment.exchangesInFlight = exchangesInFlight
     environment.queuedBytes = queuedBytes
     environment.exchangeTime = .seconds(exchangeSeconds)
@@ -134,9 +136,11 @@ struct TestLink {
     #expect(try await next() == .signInAnswer(LinkReply(status: 200, body: Data())))
   }
 
-  /// The next frame the link wrote.
+  /// The next frame the link wrote, waited for no longer than ``testWaitLimit``, so a link that writes nothing fails
+  /// the test instead of stalling the run.
   func nextFrame() async throws -> WebSocketFrame {
-    try await channel.waitForOutboundWrite(as: WebSocketFrame.self)
+    let channel = channel
+    return try await value(of: Task { try await channel.waitForOutboundWrite(as: WebSocketFrame.self) })
   }
 
   /// The next link message the link wrote.
@@ -174,6 +178,14 @@ struct TestLink {
   /// The last `autoRead` the link set on its channel, nil when it set none.
   var autoRead: Bool? {
     channel.options.last { $0.option is ChannelOptions.Types.AutoReadOption }?.value as? Bool
+  }
+
+  /// The next link message the link wrote that is not a ping it asked.
+  func nextPastPings() async throws -> LinkMessage {
+    while true {
+      let message = try await next()
+      guard case .ping(_, .ask) = message else { return message }
+    }
   }
 
   func nothingWritten() async throws -> Bool {

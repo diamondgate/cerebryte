@@ -53,13 +53,14 @@ private func store(
   _ scene: SessionScene, _ settings: SessionSettings = SessionSettings(),
   link: LinkSettings = LinkSettings(), log: CapturedLog, ends: RoutedEnds = RoutedEnds(),
   replayStore: any ReplayStore = InMemoryReplayStore(), elapsed: Elapsed = Elapsed(),
-  rateLimits: RateLimitSettings? = nil
+  rateLimits: RateLimitSettings? = nil, linked: @escaping @Sendable (String) -> Bool = { _ in true },
+  roster read: (@Sendable () -> RosterHolder.Trust?)? = nil
 ) -> SessionStore {
   let roster = scene.roster
   let logger = Logger(label: "test") { _ in log }
   let instruments = sessionInstruments(logger)
   return SessionStore(
-    settings: settings, clock: scene.clock, signingClock: scene.clock, roster: { roster.current },
+    settings: settings, clock: scene.clock, signingClock: scene.clock, roster: read ?? { roster.current },
     replayStore: replayStore, metrics: instruments.metrics, alerts: instruments.alerts, logger: logger,
     linkSettings: link,
     rateLimits: rateLimits.map {
@@ -67,7 +68,7 @@ private func store(
         settings: $0, elapsed: { elapsed.reading }, metrics: instruments.metrics, alerts: instruments.alerts,
         logger: logger)
     },
-    elapsed: { elapsed.reading }, routedEnded: ends.record)
+    elapsed: { elapsed.reading }, routedEnded: ends.record, holdsLink: linked)
 }
 
 /// A handshake by `id` toward ``gateway``, or `responder`, for the model service, under the current roster.
@@ -326,7 +327,7 @@ func aRelayedRoutedHelloNeedsBothRelayMarks(serveMark: Bool) throws {
     .idle: .idle, .maximumAge: .aged, .rosterEntryChanged: .rosterChanged, .epochChanged: .rosterChanged,
     .evicted: .evicted, .clockReset: .clockReset, .pendingExpired: nil, .peerClosed: nil, .frameRejected: nil,
     .frameLimit: nil, .sealingFailed: nil, .shutdown: nil, .exchangeAbandoned: nil,
-    .responderNotServing: .rosterChanged,
+    .responderNotServing: .rosterChanged, .responderEnded: nil, .answerLost: .answerLost, .linkClosed: nil,
   ]
   #expect(Set(expected.keys) == Set(SessionCloseReason.allCases))
   for (reason, end) in expected { #expect(reason.routedEnd == end, "\(reason)") }
@@ -389,8 +390,8 @@ func aRelayedRoutedHelloNeedsBothRelayMarks(serveMark: Bool) throws {
   #expect(ends.all.map(\.requestID) == [1, 2])
 }
 
-/// A gateway's link closed as it may no longer serve, or as its identity key changed, ends every routed session it
-/// answers, pending ones included, and only those: each told to it as `roster_changed`, under its own reason here.
+/// A gateway's link closed as it may no longer serve ends every routed session it answers, pending ones included, and
+/// only those: each told to it as `roster_changed`, under its own reason here.
 @Test(.timeLimit(.minutes(1))) func aGatewayWhoseLinkIsClosedForTheRosterHasItsRoutedSessionsEnded() throws {
   let scene = try routedScene()
   let log = CapturedLog()
@@ -398,15 +399,43 @@ func aRelayedRoutedHelloNeedsBothRelayMarks(serveMark: Bool) throws {
   let sessions = store(scene, log: log, ends: ends)
   try openRouted(sessions, scene, requestID: 1)
   try forwarded(sessions, scene, as: Fleet.agent, requestID: 2)
-  sessions.endRouted(to: Fleet.mac, .responderNotServing)
+  sessions.sweepRouted(to: gateway)
   #expect(ends.all.isEmpty)
-  sessions.endRouted(to: gateway, .responderNotServing)
-  #expect(log.closeReasons == ["responder_not_serving", "responder_not_serving"])
+  try scene.adopt { document in
+    for index in document.identities.indices where document.identities[index].id == gateway {
+      document.identities[index].status = .suspended
+    }
+  }
+  sessions.sweepRouted(to: Fleet.mac)
+  #expect(ends.all.isEmpty)
+  sessions.sweepRouted(to: gateway)
+  #expect(log.closeReasons == ["roster_entry_changed", "roster_entry_changed"])
   #expect(Set(ends.all.map(\.requestID)) == [1, 2])
   #expect(ends.all.allSatisfy { $0.reason == .rosterChanged && $0.responder == gateway })
   #expect(sessions.metrics.value(MetricCatalog.routedSessionsActive) == 0)
-  sessions.endRouted(to: gateway, .rosterEntryChanged)
+  sessions.sweepRouted(to: gateway)
   #expect(ends.all.count == 2)
+}
+
+/// A gateway's link closed as the roster gave it a new identity key ends only its routed sessions opened under its
+/// old entry: one opened since, under the new key, goes on, as over a link signed in with that key.
+@Test(.timeLimit(.minutes(1))) func aLinkClosedForANewKeyEndsOnlyTheSessionsOpenedUnderTheOldOne() throws {
+  let scene = try routedScene()
+  let log = CapturedLog()
+  let ends = RoutedEnds()
+  let sessions = store(scene, log: log, ends: ends)
+  let old = try openRouted(sessions, scene, requestID: 1)
+  let rotated = try SoftwareCompositeSigningKey()
+  try scene.adopt { document in
+    for index in document.identities.indices where document.identities[index].id == gateway {
+      document.identities[index].identityKey.publicKey = rotated.publicKey.rawRepresentation
+    }
+  }
+  let new = try forwarded(sessions, scene, as: Fleet.agent, requestID: 2).sessionID
+  sessions.sweepRouted(to: gateway)
+  #expect(ends.all.map(\.sessionID) == [old])
+  #expect(log.closeReasons == ["roster_entry_changed"])
+  #expect(sessions.routedAccepted(new))
 }
 
 /// A routed session ends once its responder's roster entry is not the one its hello was checked under, a binding
@@ -791,4 +820,263 @@ func aRoutedSessionsFramesOutComeBackWithItsEnd(ending: EndingWithFramesOut) thr
   }
   #expect(log.closeReasons == ["idle"])
   #expect(ends.all.map(\.reason) == [.idle])
+}
+
+// MARK: Forwarding
+
+/// A routed hello to a gateway that holds no link is refused `responder_unavailable` once it is recorded and charged,
+/// as one to a gateway that does not serve is, logged every time, and ends no session of its initiator's to make room.
+@Test(.timeLimit(.minutes(1))) func aHelloToAGatewayWithNoLinkIsRefusedOnceRecordedAndEndsNothing() throws {
+  let scene = try routedScene()
+  let log = CapturedLog()
+  var settings = SessionSettings()
+  settings.perIdentity = 2
+  var budget = RateLimitSettings()
+  budget.handshakesPerMinute = 3
+  let linked = Mutex(true)
+  let sessions = store(scene, settings, log: log, rateLimits: budget, linked: { _ in linked.withLock { $0 } })
+  try forwarded(sessions, scene, requestID: 1)
+  try forwarded(sessions, scene, requestID: 2)
+  linked.withLock { $0 = false }
+  let hello = try routedInitiator(scene).hello
+  #expect(throws: SessionRefusal.responderUnavailable) {
+    try sessions.openRouted(hello, as: SessionScene.coordinatorID, from: .direct)
+  }
+  #expect(throws: SessionRefusal.handshake(.object(.replayed))) {
+    try sessions.openRouted(hello, as: SessionScene.coordinatorID, from: .direct)
+  }
+  #expect(log.closeReasons.isEmpty)
+  let refusals = log.lines("session_refused").filter { $0["reason"]?.description == "responder_unavailable" }
+  #expect(refusals.map { $0["peer"]?.description } == [Fleet.laptop])
+  #expect(
+    sessions.metrics.value(MetricCatalog.envelopeRejectsTotal, ["reason": "responder_unavailable"]) == 1)
+  #expect(sessions.metrics.value(MetricCatalog.handshakesTotal, ["result": "refused"]) == 2)
+  // Charged: the budget of three is spent.
+  linked.withLock { $0 = true }
+  #expect(throws: SessionRefusal.rateLimited(retryAfterSeconds: 20)) {
+    try sessions.openRouted(try routedInitiator(scene).hello, as: SessionScene.coordinatorID, from: .direct)
+  }
+}
+
+/// A roster adopted while a routed hello was checked is the one it is held under: a hello that roster would end at
+/// once is refused and holds nothing. Signed under an epoch the roster has left, it is `stale_epoch`, so its initiator
+/// catches up; with its initiator's or responder's entry changed, `responder_unavailable`, to be sent again as a new
+/// hello. The session its initiator held before ends for the change, never to make room.
+@Test(.timeLimit(.minutes(1)), arguments: ["epoch", "responder entry", "initiator entry"])
+func aHelloTheRosterHeldAsItIsHeldWouldEndIsRefused(change: String) throws {
+  let scene = try routedScene()
+  let log = CapturedLog()
+  var settings = SessionSettings()
+  settings.perIdentity = 1
+  let reads = Mutex(0)
+  let roster = scene.roster
+  let sessions = store(
+    scene, settings, log: log,
+    roster: {
+      // The second read of each hello is the one it is held under.
+      let read = reads.withLock {
+        $0 += 1
+        return $0
+      }
+      if read == 4 {
+        do {
+          try scene.adopt { document in
+            switch change {
+            case "epoch": document.epoch += 1
+            default:
+              let id = change == "responder entry" ? gateway : Fleet.laptop
+              for index in document.identities.indices where document.identities[index].id == id {
+                document.identities[index].labels.append("moved")
+              }
+            }
+          }
+        } catch {
+          Issue.record(error)
+        }
+      }
+      return roster.current
+    })
+  let held = try forwarded(sessions, scene, requestID: 1)
+  let hello = try routedInitiator(scene).hello
+  let expected: SessionRefusal =
+    change == "epoch" ? .handshake(.object(.staleEpoch)) : .responderUnavailable
+  #expect(throws: expected) {
+    try sessions.openRouted(hello, as: SessionScene.coordinatorID, from: .direct)
+  }
+  #expect(log.closeReasons == [change == "epoch" ? "epoch_changed" : "roster_entry_changed"])
+  #expect(!sessions.routedHelloForwarded(held.sessionID, requestID: 1))
+  #expect(
+    !sessions.routedHelloForwarded(Transcript.sessionID(of: try SignedObject(parsing: hello)), requestID: 2))
+  #expect(
+    sessions.metrics.series(MetricCatalog.handshakesTotal) == [
+      ["result": "refused"]: 1, ["result": "unfinished"]: 1,
+    ])
+  #expect(log.lines("session_refused").last?["reason"]?.description == expected.reason)
+}
+
+extension SessionRefusal {
+  /// The reason a test expects this refusal logged with.
+  fileprivate var reason: String {
+    switch self {
+    case .handshake(let rejection): rejection.reason
+    default: "responder_unavailable"
+    }
+  }
+}
+
+/// A hello its gateway refused, or whose answer never came, is let go awaiting its accept, counted refused once and
+/// logged with its reason, and its gateway is told nothing. A session accepted meanwhile is not let go.
+@Test(.timeLimit(.minutes(1))) func aHelloItsGatewayRefusedIsLetGoAndCountedOnce() throws {
+  let scene = try routedScene()
+  let log = CapturedLog()
+  let ends = RoutedEnds()
+  let sessions = store(scene, log: log, ends: ends)
+  let refused = try forwarded(sessions, scene, requestID: 1).sessionID
+  sessions.routedHelloRefused(refused, reason: "verification_busy", checkedHere: false)
+  sessions.routedHelloRefused(refused, reason: "verification_busy", checkedHere: false)
+  #expect(!sessions.routedAccepted(refused))
+  #expect(sessions.metrics.series(MetricCatalog.handshakesTotal) == [["result": "refused"]: 1])
+  #expect(sessions.metrics.series(MetricCatalog.envelopeRejectsTotal).isEmpty)
+  #expect(log.lines("session_refused").map { $0["reason"]?.description } == ["verification_busy"])
+  #expect(log.lines("session_refused").first?["peer"]?.description == Fleet.laptop)
+  let unanswered = try forwarded(sessions, scene, requestID: 2).sessionID
+  sessions.routedHelloRefused(unanswered, reason: "responder_unavailable", checkedHere: true)
+  #expect(
+    sessions.metrics.value(MetricCatalog.envelopeRejectsTotal, ["reason": "responder_unavailable"]) == 1)
+  let accepted = try openRouted(sessions, scene, requestID: 3)
+  sessions.routedHelloRefused(accepted, reason: "verification_busy", checkedHere: false)
+  try sessions.settleRouted(
+    try sessions.admitRouted(frame(.request, accepted, counter: 1), from: .direct), opened: false)
+  #expect(ends.all.isEmpty)
+  #expect(log.closeReasons.isEmpty)
+}
+
+/// A gateway's `ended` ends its own session alone, whatever its reason, a token no one knows included: the waiters on
+/// the session's frames out are answered at once, and the gateway is told nothing back. Another gateway's `ended` for
+/// it, or one for no session held, ends nothing.
+@Test(.timeLimit(.minutes(1))) func aGatewaysEndedEndsOnlyItsOwnSessionAndTellsItNothing() throws {
+  let scene = try routedScene()
+  let log = CapturedLog()
+  let ends = RoutedEnds()
+  let sessions = store(scene, log: log, ends: ends)
+  let id = try openRouted(sessions, scene, requestID: 4)
+  let request = try sessions.admitRouted(frame(.request, id, counter: 1), from: .direct)
+  let close = try sessions.admitRouted(frame(.close, id, counter: 2), from: .direct)
+  #expect(!sessions.responderEnded(id, by: Fleet.mac, reason: "idle"))
+  let other = try #require(SessionID(bytes: Data(repeating: 7, count: SessionID.count)))
+  #expect(!sessions.responderEnded(other, by: gateway, reason: "idle"))
+  #expect(sessions.isOut(request))
+  #expect(sessions.responderEnded(id, by: gateway, reason: "a_reason_no_one_knows"))
+  #expect(
+    ends.all == [
+      RoutedEnd(
+        sessionID: id, responder: gateway, requestID: 4, reason: nil, tickets: [request.ticket, close.ticket])
+    ])
+  let closed = try #require(log.lines("session_closed").first)
+  #expect(closed["reason"]?.description == "responder_ended")
+  #expect(closed["responder_reason"]?.description == "a_reason_no_one_knows")
+  #expect(!sessions.isOut(request))
+  #expect(throws: RoutedFrameRefusal.unknown) { try sessions.settleRouted(request, opened: true) }
+  #expect(sessions.metrics.value(MetricCatalog.routedSessionsActive) == 0)
+  #expect(!sessions.responderEnded(id, by: gateway, reason: "idle"))
+}
+
+/// A frame of a routed session is told from one of the coordinator's own by its header, for the origin its session
+/// opened on alone, and screened as one: what a transport reads before the rest.
+@Test(.timeLimit(.minutes(1))) func aRoutedFrameIsToldByItsHeaderAndScreened() throws {
+  let scene = try routedScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  let id = try openRouted(sessions, scene)
+  let request = frame(.request, id, counter: 1)
+  #expect(sessions.routes(request, from: .direct))
+  #expect(!sessions.routes(request, from: .relay))
+  #expect(!sessions.routes(Data("not a frame".utf8), from: .direct))
+  try sessions.screen(request.prefix(Frame.headerCount), from: .direct)
+  #expect(throws: SessionRefusal.unknown) {
+    try sessions.screen(request.prefix(Frame.headerCount), from: .relay)
+  }
+  let handshake = try scene.initiator()
+  let (own, finish) = try handshake.accept(
+    try sessions.open(handshake.hello, as: scene.identity, from: .direct))
+  _ = try sessions.receive(finish, from: .direct)
+  #expect(!sessions.routes(try own.seal(SessionRequest(method: "GET", path: "/")), from: .direct))
+  let admitted = try sessions.admitRouted(request, from: .direct)
+  #expect(sessions.isOut(admitted))
+  try sessions.settleRouted(admitted, opened: false)
+  #expect(!sessions.isOut(admitted))
+}
+
+/// A routed finish is charged one unit of its initiator's handshake budget once it is to be forwarded, as its hello
+/// was. Over the budget it is refused with the budget's wait and never forwarded: its pending session is let go with
+/// no `session_closed` and no `ended`, its hello counted refused and no envelope rejected, and a close it had out is
+/// answered at once.
+@Test(.timeLimit(.minutes(1))) func aRoutedFinishOverItsInitiatorsBudgetLetsItsPendingSessionGo() throws {
+  let scene = try routedScene()
+  let log = CapturedLog()
+  let ends = RoutedEnds()
+  var budget = RateLimitSettings()
+  budget.handshakesPerMinute = 3
+  let sessions = store(scene, log: log, ends: ends, rateLimits: budget)
+  // A hello and its finish spend two of the three.
+  try openRouted(sessions, scene, requestID: 1)
+  let pending = try forwarded(sessions, scene, requestID: 2).sessionID
+  #expect(sessions.routedAccepted(pending))
+  let close = try sessions.admitRouted(frame(.close, pending, counter: 0), from: .direct)
+  #expect {
+    try sessions.admitRouted(frame(.finish, pending, counter: 0), from: .direct)
+  } throws: { error in
+    guard case .overBudget(let seconds) = error as? RoutedFrameRefusal else { return false }
+    return seconds > 0
+  }
+  #expect(sessions.metrics.series(MetricCatalog.envelopeRejectsTotal).isEmpty)
+  #expect(
+    ends.all == [
+      RoutedEnd(sessionID: pending, responder: gateway, requestID: 2, reason: nil, tickets: [close.ticket])
+    ])
+  #expect(throws: RoutedFrameRefusal.unknown) {
+    try sessions.admitRouted(frame(.finish, pending, counter: 0), from: .direct)
+  }
+  #expect(
+    sessions.metrics.series(MetricCatalog.envelopeRejectsTotal) == [["reason": "session_unknown"]: 1])
+  #expect(log.closeReasons.isEmpty)
+  #expect(sessions.metrics.value(MetricCatalog.handshakesTotal, ["result": "refused"]) == 1)
+  #expect(sessions.metrics.value(MetricCatalog.rateLimitRefusalsTotal, ["scope": "handshake"]) == 1)
+  #expect(log.lines("rate_limited").first?["peer"]?.description == Fleet.laptop)
+  // Only the first session's finish: the refused one counted toward no result.
+  #expect(sessions.metrics.series(MetricCatalog.routedFramesTotal) == [["result": "opened"]: 1])
+}
+
+/// A routed finish refused over the rate is not charged, so sent again in a later second it is charged once: a budget
+/// with room for its hello and one finish still forwards it.
+@Test(.timeLimit(.minutes(1))) func aRoutedFinishRefusedOverTheRateIsNotCharged() throws {
+  let scene = try routedScene()
+  let elapsed = Elapsed()
+  var link = LinkSettings()
+  link.routedFramesPerSecond = 1
+  var budget = RateLimitSettings()
+  budget.handshakesPerMinute = 2
+  let sessions = store(scene, link: link, log: CapturedLog(), elapsed: elapsed, rateLimits: budget)
+  let pending = try forwarded(sessions, scene).sessionID
+  #expect(sessions.routedAccepted(pending))
+  _ = try sessions.admitRouted(frame(.close, pending, counter: 0), from: .direct)
+  let finish = frame(.finish, pending, counter: 0)
+  #expect(throws: RoutedFrameRefusal.rate) { try sessions.admitRouted(finish, from: .direct) }
+  elapsed.advance(by: .seconds(1))
+  #expect(try sessions.admitRouted(finish, from: .direct).type == .finish)
+  #expect(sessions.metrics.value(MetricCatalog.rateLimitRefusalsTotal, ["scope": "handshake"]) == nil)
+}
+
+/// Every session ending at once leaves the tickets counting on, so a frame taken after never shares a ticket, and so a
+/// waiter, with one taken before.
+@Test(.timeLimit(.minutes(1))) func routedTicketsKeepCountingAcrossEveryEnd() throws {
+  let scene = try routedScene()
+  let log = CapturedLog()
+  let sessions = store(scene, log: log)
+  let before = try sessions.admitRouted(
+    frame(.request, try openRouted(sessions, scene, requestID: 1), counter: 1), from: .direct)
+  sessions.closeAll(.clockReset)
+  let after = try sessions.admitRouted(
+    frame(.request, try openRouted(sessions, scene, requestID: 2), counter: 1), from: .direct)
+  #expect(after.ticket > before.ticket)
 }

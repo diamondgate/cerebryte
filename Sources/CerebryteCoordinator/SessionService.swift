@@ -9,20 +9,24 @@ import Logging
 import OpenAPIRuntime
 
 /// The coordinator's side of sessions (docs/spec/session.md): the responder's hint, the handshake and the frames, each
-/// request a frame carries answered through its operation's own handler for the session's peer.
+/// request a frame carries answered through its operation's own handler for the session's peer, and the routed
+/// sessions forwarded to their gateways over the links they hold (RoutedSessions.swift).
 final class SessionService: Sendable {
   let store: SessionStore
-  /// The gateway links routed sessions are carried on; nil where the coordinator holds none.
+  /// The gateway links routed sessions are carried on; nil where the coordinator holds none, and routes none.
   let links: GatewayLinks?
+  /// The initiators waiting on routed frames: the ends `store` tells of answer them.
+  let waiters: RoutedWaiters
   private let responder: ResponderIdentity
   private let dispatcher: SessionDispatcher
 
   init(
     store: SessionStore, responder: ResponderIdentity, handlers: RecordedHandlers, links: GatewayLinks? = nil,
-    logger: Logger
+    waiters: RoutedWaiters = RoutedWaiters(), logger: Logger
   ) {
     self.store = store
     self.links = links
+    self.waiters = waiters
     self.responder = responder
     dispatcher = SessionDispatcher(
       handlers: handlers,
@@ -37,9 +41,15 @@ final class SessionService: Sendable {
     recheckLinks()
   }
 
-  /// Checks every gateway link held again, ending the routed sessions of a gateway whose link is closed.
+  /// Checks every gateway link held again, ending those routed sessions of a gateway whose link is closed that must end.
   @Sendable func recheckLinks() {
-    links?.recheck { [store] gateway, reason in store.endRouted(to: gateway, reason) }
+    links?.recheck { [store] in store.sweepRouted(to: $0) }
+  }
+
+  /// Ends `gateway`'s routed session `sessionID`, as its `ended` told, for `reason`; an `ended` for a session the
+  /// coordinator does not hold, or holds for another gateway, ends nothing.
+  @Sendable func responderEnded(_ gateway: String, _ sessionID: SessionID, _ reason: String) {
+    store.responderEnded(sessionID, by: gateway, reason: reason)
   }
 
   /// The identity sessions are answered as; `session_unavailable` while there is none. A frame is taken only while
@@ -52,7 +62,8 @@ final class SessionService: Sendable {
     }
   }
 
-  /// Checks `hello`, which arrived on `origin`, and answers the accept; the session is `origin`'s.
+  /// Checks `hello`, which arrived on `origin`, and answers the accept; the session is `origin`'s. A hello addressed to
+  /// a routed responder is forwarded to it, where the coordinator holds links.
   func open(_ hello: Data, from origin: RequestOrigin) async throws(APIProblem) -> Data {
     let identity: SessionIdentity
     do {
@@ -62,6 +73,9 @@ final class SessionService: Sendable {
       // Refused before the table sees it, so counted here, as the table counts the refusals it makes itself.
       store.metrics.increment(MetricCatalog.handshakesTotal, labels: [LabelValue(HandshakeResult.refused)])
       throw .sessionUnavailable
+    }
+    if let links, Self.isRouted(hello) {
+      return try await openRouted(hello, as: identity, from: origin, over: links)
     }
     do {
       return try store.open(hello, as: identity, from: origin)
@@ -80,8 +94,11 @@ final class SessionService: Sendable {
   }
 
   /// Takes one frame from `origin` and answers the frame to send back; nil when there is none, after a finish or a
-  /// close.
+  /// close. A frame of a routed session is forwarded to its responder.
   func exchange(_ frame: Data, from origin: RequestOrigin) async throws(APIProblem) -> Data? {
+    if let links, store.routes(frame, from: origin) {
+      return try await exchangeRouted(frame, from: origin, over: links)
+    }
     let outcome: FrameOutcome
     do {
       outcome = try store.receive(frame, from: origin)

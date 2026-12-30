@@ -22,7 +22,7 @@ public enum Link {
 public enum LinkCloseCode: UInt16, CaseIterable, Sendable {
   /// A normal close: a link a newer sign-in replaces, or one silent for ``Link/silenceLimitSeconds``.
   case normal = 1000
-  /// A message that breaks the framing, or a kind from the side that does not send it.
+  /// A message that breaks the framing, or a kind, or an `ended` of a reason, from the side that does not send it.
   case protocolError = 1002
   /// A text WebSocket message: every link message is binary.
   case textMessage = 1003
@@ -62,7 +62,8 @@ public enum LinkPing: UInt8, CaseIterable, Sendable {
 }
 
 /// The end reasons an `ended` carries today. A receiver keeps any other token as an end with no further meaning, so
-/// a later name does not break an older party, and no reason changes what either side does.
+/// a later name does not break an older party. Beyond the side that may send it (``sender``), no reason changes what
+/// either side does.
 public enum LinkEndReason: String, CaseIterable, Sendable {
   case peerClosed = "peer_closed"
   case closed
@@ -75,6 +76,26 @@ public enum LinkEndReason: String, CaseIterable, Sendable {
   case evicted
   /// Ended as the listener's clock was reset: every session ends in the reset's quarantine.
   case clockReset = "clock_reset"
+  /// Ended as no answer came, within the listener's wait, to a frame of it the listener wrote on a link that stayed
+  /// up: neither side can know whether the frame opened.
+  case answerLost = "answer_lost"
+
+  /// The one side that ends a session for this reason, or nil when either may. The listener never seals or opens a
+  /// routed frame, so the session spec's end names are the dialer's; only the listener evicts, resets its clock or
+  /// loses an answer.
+  public var sender: LinkRole? {
+    switch self {
+    case .peerClosed, .closed, .frameRejected, .frameLimit: .dialer
+    case .evicted, .clockReset, .answerLost: .listener
+    case .idle, .aged, .rosterChanged: nil
+    }
+  }
+
+  /// Whether `side` may send an `ended` of `reason`. A reason this party does not know may come from either side.
+  public static func mayBeSent(_ reason: String, by side: LinkRole) -> Bool {
+    guard let sender = LinkEndReason(rawValue: reason)?.sender else { return true }
+    return sender == side
+  }
 }
 
 /// `u16 status || body`: a sign-in's answer, an accept, or an answer. The status and body are those of the HTTP
@@ -174,8 +195,9 @@ public enum LinkMessage: Equatable, Sendable {
   }
 
   /// Decodes one message `sender` sent. Only a kind 0 message reads by its sender: the dialer's is its sign-in, the
-  /// listener's the sign-in's answer. Every other kind is read from either side: the link refuses a kind from the
-  /// side that does not send it as a protocol error, and enforces when a sign-in may come.
+  /// listener's the sign-in's answer. Every other kind is read from either side: the link refuses a kind, or an
+  /// `ended` of a reason (``LinkEndReason/mayBeSent(_:by:)``), from the side that does not send it as a protocol
+  /// error, and enforces when a sign-in may come.
   ///
   /// The size is checked first, before any of the message is read, then the header, then the payload.
   public init(decoding data: Data, sentBy sender: LinkRole) throws(LinkMessageError) {
