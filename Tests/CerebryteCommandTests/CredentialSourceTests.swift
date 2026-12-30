@@ -456,9 +456,9 @@ private func shellsAndSleepers(in group: pid_t) -> [pid_t] {
 /// that answered and left a process in its group, and one still running and starting more, so that the kill
 /// falls while one is being started. The client is the exit test's process, which holds them in the client's
 /// own registry, and tells each group, when its leader started, and its fake's directory on its standard output,
-/// with when its ending began and finished. Every sleep is 120 s, longer than the test's limit, so only that kill empties a group in time.
-/// Though the client sends itself SIGINT as it kills, as a Ctrl-C once the terminal is let go would, the quit holds
-/// to what docs/tui.md promises. Without `tui_quit_left_running`, the groups are empty. With it, as on a Mac too busy
+/// with when its ending began and finished. Every sleep is 120 s, longer than the test's limit, so only that kill
+/// empties a group in time. Though the client sends itself SIGINT as it kills, as a Ctrl-C once the terminal is let
+/// go would, the quit holds to what docs/tui.md promises. Without `tui_quit_left_running`, the groups are empty. With it, as on a Mac too busy
 /// for the kill to empty them, the ending had used its whole limit of repeated kills first, and the warning counts at
 /// least one process, and no fewer than are still running in the groups once the client has exited. Fewer may be
 /// left later, as killed processes go on exiting, and more, as forks under way at the last kill land: neither is
