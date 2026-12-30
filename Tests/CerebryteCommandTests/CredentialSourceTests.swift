@@ -564,13 +564,16 @@ private func holdHelpersThenQuit() async throws {
   try #require(await eventually { groupMembers(running).contains { isRunning($0, as: "/bin/sleep") } })
   try tell(running, hung)
   Thread.detachNewThread {
+    // When the last slot given was asked for: a slot is given only before the ending begins, so this was before
+    // it, however late the thread runs once the slot is given.
     var given = microsecondsSince1970()
-    while let slot = ChildGroups.running.reserve() {
+    while true {
+      let asked = microsecondsSince1970()
+      guard let slot = ChildGroups.running.reserve() else { break }
       ChildGroups.running.release(slot)
-      given = microsecondsSince1970()
+      given = asked
       usleep(100)
     }
-    // The last time a slot was given, so before the ending began.
     try? FileHandle.standardOutput.write(contentsOf: Data("\nending began after \(given)\n".utf8))
     _ = kill(getpid(), SIGINT)
   }
