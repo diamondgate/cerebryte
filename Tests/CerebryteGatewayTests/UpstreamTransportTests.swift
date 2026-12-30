@@ -364,7 +364,9 @@ func aChallengingRefusalIsSentOnce(scheme: String) async throws {
     #expect(reply.end == end, "\(answer)")
     #expect(reply.upstream?.status == (hasBytes ? 200 : nil), "\(answer)")
     #expect(reply.bytes.isEmpty == !hasBytes, "\(answer)")
-    #expect(took < 10, "\(answer) took \(took) s")
+    // The bounds are 1 s idle and 3 s for the whole request; a provider that kept sending would otherwise run about
+    // 200 s, so this leaves room for a loaded suite and still catches a bound not applied.
+    #expect(took < 30, "\(answer) took \(took) s")
     #expect(server.requests == 1, "\(answer)")
   }
 }

@@ -573,6 +573,13 @@ public enum AlertLabel: String, MetricLabelEnum {
   /// The coordinator refused more frames of one routed session than the threshold within the window
   /// (docs/operations.md, "Sessions").
   case routedFramesRefused = "routed_frames_refused"
+  /// A start was refused for a model gateway's own month: every device is refused until it resets
+  /// (docs/spec/gateway.md, "Budgets").
+  case modelFleetBudgetReached = "model_fleet_budget_reached"
+  /// What a model gateway's month counts reached `model_fleet_budget_alert_percent` of its budget.
+  case modelFleetBudgetThreshold = "model_fleet_budget_threshold"
+  /// A reply reported an attempt on a model its route gives no price (docs/spec/gateway.md, "Settlement").
+  case modelUnpricedModel = "model_unpriced_model"
 }
 
 /// A node's clock standing against the coordinator's offset limits (docs/spec/time.md, "Limits").
@@ -716,4 +723,34 @@ public enum LinkExchangeResult: String, MetricLabelEnum {
   case timedOut = "timed_out"
   /// In flight as its link closed or was replaced.
   case abandoned
+}
+
+/// A budget a model gateway's start must fit (docs/spec/gateway.md, "Budgets").
+public enum BudgetLabel: String, MetricLabelEnum {
+  case deviceDay = "device_day"
+  case deviceMonth = "device_month"
+  case fleetMonth = "fleet_month"
+}
+
+/// How a model gateway settled a request against the budgets (docs/spec/gateway.md, "Settlement"): by the usage the
+/// provider reported, at its whole reservation, or at nothing.
+public enum SettlementBasisLabel: String, MetricLabelEnum {
+  case usage, reservation, none
+}
+
+/// What became of a model gateway's usage read, `getModelUsage` (docs/spec/gateway.md, "Reading the journal"):
+/// served, or the refusal it was answered.
+public enum UsageReadResult: String, MetricLabelEnum {
+  /// Answered with the journal's totals.
+  case served
+  /// Refused 403: the peer holds no grant of `model.usage.read` a session meets, or one that does not cover the query.
+  case denied
+  /// Refused 400 `invalid_query`.
+  case invalid
+  /// Refused 429, past `model_usage_reads_per_minute`.
+  case rateLimited = "rate_limited"
+  /// Refused 503 `store_unavailable`: the journal could not be read.
+  case unavailable
+  /// Refused 503, past the roster's bound for other work.
+  case rosterStale = "roster_stale"
 }

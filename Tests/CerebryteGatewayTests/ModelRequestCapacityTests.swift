@@ -281,7 +281,8 @@ private func endAlone(_ end: ModelRequestEnd, length: Int?, from offset: Int = 0
 
 /// An end the row cannot record is logged `model_request_end_unrecorded` once, with its end, and given to reads
 /// meanwhile, also once a cancel lets go of the reply, before any sweep: never `running` with no bytes. Each sweep
-/// records it again, and once one does the row holds the end and the length, and `model_request_ended` is logged once.
+/// records it again, and once one does the row holds the end and the length, `model_request_ended` is logged once, and
+/// its settlement is counted once.
 @Test(.timeLimit(.minutes(1))) func anEndTheRowCouldNotRecordIsGivenAndRecordedAgain() async throws {
   let scene = try GatewayScene()
   let gateway = try scene.gateway(on: try scene.enrolled(), transport: FakeTransport([completedReply]))
@@ -305,6 +306,7 @@ private func endAlone(_ end: ModelRequestEnd, length: Int?, from offset: Int = 0
   #expect(try await read(id, on: gateway) == endAlone(.completed, length: 24))
   #expect(try gateway.row(id)?.state == "running")
   #expect(scene.log.entries("model_request_end_unrecorded").count == 1)
+  #expect(gateway.metrics.series(MetricCatalog.modelSettlementsTotal).isEmpty)
   try gateway.database.withConnection { try $0.execute("DROP TRIGGER temp.fault") }
   gateway.requests.sweep()
   #expect(try gateway.row(id)?.state == "completed")
@@ -316,6 +318,7 @@ private func endAlone(_ end: ModelRequestEnd, length: Int?, from offset: Int = 0
       $0.metadata["bytes"]?.description
     } == ["24"])
   #expect(scene.log.entries("model_request_end_unrecorded").count == 1)
+  #expect(gateway.metrics.series(MetricCatalog.modelSettlementsTotal).values.reduce(0, +) == 1)
 }
 
 /// A running request canceled or abandoned while its row cannot record its end is warned
