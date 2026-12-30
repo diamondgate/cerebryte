@@ -113,32 +113,37 @@ package final class Withdrawal: Sendable {
 }
 
 /// The coordinator's pending and open sessions, held in memory only, so a restart ends them all
-/// (docs/spec/session.md, "Ending"). It refuses a hello beyond its limits, ends a session that was idle too long, is
-/// too old, or whose peer's roster entry or the roster's epoch changed since its hello, and logs each session it
-/// opens, refuses and ends. It never logs a key, a frame's plaintext or a fingerprint word.
+/// (docs/spec/session.md, "Ending"), and the routed sessions it carries for other responders (SessionStore+Routed.swift).
+/// It refuses a hello beyond its limits, ends a session that was idle too long, is too old, or whose peer's roster entry
+/// or the roster's epoch changed since its hello, and logs each session it opens, refuses and ends. It never logs a key,
+/// a frame's plaintext or a fingerprint word.
 package final class SessionStore: Sendable {
   let settings: SessionSettings
+  /// The limits on the routed sessions the store carries.
+  let linkSettings: LinkSettings
   private let service: ResponderService
-  private let clock: any VerifyingClock
+  let clock: any VerifyingClock
   /// The coordinator's monotonic clock, which times each session's frames for liveness.
   package let elapsed: @Sendable () -> Duration
   /// What accepts are issued at: the coordinator's clock as it reads, not the guarded time it judges by.
   private let signingClock: any SigningClock
   /// The roster requests are checked against now.
-  private let roster: @Sendable () -> RosterHolder.Trust?
+  let roster: @Sendable () -> RosterHolder.Trust?
   /// Where hellos are recorded against replay: the queue's, which survives a restart.
-  private let replayStore: any ReplayStore
-  private let logger: Logger
+  let replayStore: any ReplayStore
+  let logger: Logger
   package let metrics: MetricRegistry
-  private let alerts: AlertSink
-  private let state = Mutex(State())
+  let alerts: AlertSink
+  let state = Mutex(State())
   private let alarms: Mutex<SessionAlarms>
   /// Each identity's budgets; nil when nothing limits them.
   package let rateLimits: RateLimits?
   /// The cap on the checks of hellos, shared with the other checks of signatures nothing has authenticated yet; nil
   /// when nothing caps them.
-  private let verifications: VerificationSlots?
+  let verifications: VerificationSlots?
   private let interleaving: Interleaving
+  /// Where the ends of routed sessions the store makes go, each to be sent its responder as an `ended`.
+  private let routedEnded: @Sendable ([RoutedEnd]) -> Void
 
   /// Points where a test runs something of its own, to fix the order of what would otherwise race. Each runs outside
   /// the store's lock; nothing outside the tests sets one.
@@ -155,18 +160,25 @@ package final class SessionStore: Sendable {
     var afterResponseSealed: @Sendable () -> Void = {}
   }
 
-  /// - Parameter service: the service whose hellos the store answers, which sets their audience: the coordinator's
-  ///   own, or a routed service's, whose audience is the roster id of the identity each hello is answered as.
+  /// - Parameters:
+  ///   - service: the service whose hellos the store answers, which sets their audience: the coordinator's own, or a
+  ///     routed service's, whose audience is the roster id of the identity each hello is answered as.
+  ///   - linkSettings: the limits on the routed sessions the store carries.
+  ///   - routedEnded: called, outside the store's lock, with the routed sessions each sweep, eviction or reset of the
+  ///     clock ended, to tell their responders.
   package init(
     settings: SessionSettings, clock: any VerifyingClock, signingClock: any SigningClock,
     roster: @escaping @Sendable () -> RosterHolder.Trust?,
     replayStore: any ReplayStore, metrics: MetricRegistry, alerts: AlertSink, logger: Logger,
-    service: ResponderService = .coordinator,
+    service: ResponderService = .coordinator, linkSettings: LinkSettings = LinkSettings(),
     rateLimits: RateLimits? = nil, verifications: VerificationSlots? = nil,
-    elapsed: (@Sendable () -> Duration)? = nil, interleaving: Interleaving = Interleaving()
+    elapsed: (@Sendable () -> Duration)? = nil, interleaving: Interleaving = Interleaving(),
+    routedEnded: @escaping @Sendable ([RoutedEnd]) -> Void = { _ in }
   ) {
     self.service = service
     self.settings = settings
+    self.linkSettings = linkSettings
+    self.routedEnded = routedEnded
     self.clock = clock
     let start = ContinuousClock.now
     self.elapsed = elapsed ?? { start.duration(to: .now) }
@@ -186,14 +198,14 @@ package final class SessionStore: Sendable {
   var activeCount: Int { state.withLock { $0.open.count } }
 
   /// The initiator as the roster listed it when its hello was checked.
-  private struct Peer {
+  struct Peer {
     let id: String
     let entry: RosterIdentity?
     let epoch: UInt64
     let rosterVersion: UInt64
   }
 
-  private struct Pending {
+  struct Pending {
     let pending: PendingSession
     let peer: Peer
     /// The listener its hello arrived on: only a frame from there finds it.
@@ -209,7 +221,7 @@ package final class SessionStore: Sendable {
     var refusalLogged = false
   }
 
-  private struct Open {
+  struct Open {
     let session: ResponderSession
     let peer: Peer
     /// The listener its hello arrived on: only a frame from there finds it.
@@ -228,9 +240,11 @@ package final class SessionStore: Sendable {
     var inFlight: Withdrawal?
   }
 
-  private struct State {
+  struct State {
     var pending: [SessionID: Pending] = [:]
     var open: [SessionID: Open] = [:]
+    /// The routed sessions, pending and open, which count with the others toward every limit.
+    var routed: [SessionID: Routed] = [:]
     /// The pending sessions held so far, which numbers the next one's admission.
     var admissions: UInt64 = 0
 
@@ -241,12 +255,28 @@ package final class SessionStore: Sendable {
           let last = $0.value.lastFrameAt
           return ($0.key, $0.value.inFlight == nil ? .open(lastFrameAt: last) : .answering(lastFrameAt: last))
         }
+        + routed.filter { $0.value.peer.id == peer }.map { ($0.key, $0.value.rank) }
     }
+
+    /// Whether any session, pending, open or routed, is held as `id`.
+    func holds(_ id: SessionID) -> Bool { pending[id] != nil || open[id] != nil || routed[id] != nil }
+
+    /// Whether `id` is held pending, a routed session included until its finish opened it.
+    func isPending(_ id: SessionID) -> Bool { pending[id] != nil || routed[id].map { !$0.isOpen } ?? false }
+
+    /// The pending sessions held, routed ones included.
+    var pendingCount: Int { pending.count + routed.values.count { !$0.isOpen } }
+
+    /// Every session held.
+    var count: Int { pending.count + open.count + routed.count }
+
+    /// The open routed sessions.
+    var routedOpenCount: Int { routed.values.count(where: \.isOpen) }
   }
 
   /// Which of an identity's sessions a hello at its limit ends first: in the order of the cases, and within one, of
   /// what it carries.
-  private enum EvictionRank: Comparable {
+  enum EvictionRank: Comparable {
     /// Pending, oldest admission first.
     case pending(admission: UInt64)
     /// Open, with no request in flight, oldest last frame first.
@@ -256,7 +286,7 @@ package final class SessionStore: Sendable {
   }
 
   /// A session ended, for its `session_closed` line.
-  private struct Ended {
+  struct Ended {
     let id: SessionID
     let peer: String
     let reason: SessionCloseReason
@@ -267,6 +297,9 @@ package final class SessionStore: Sendable {
     let inFlight: Withdrawal?
     /// Whether it ended pending, before a finish opened it.
     let wasPending: Bool
+    /// The `ended` its responder is to be sent: only for a routed session whose hello was forwarded, ended for a
+    /// reason the link names.
+    let routedEnd: RoutedEnd?
 
     init(_ id: SessionID, _ pending: Pending, _ reason: SessionCloseReason) {
       self.id = id
@@ -277,6 +310,7 @@ package final class SessionStore: Sendable {
       framesOut = 0
       since = pending.acceptedAt
       inFlight = nil
+      routedEnd = nil
     }
 
     init(_ id: SessionID, _ open: Open, _ reason: SessionCloseReason, closeSent: Bool = false) {
@@ -288,10 +322,27 @@ package final class SessionStore: Sendable {
       since = open.openedAt
       inFlight = open.inFlight
       wasPending = false
+      routedEnd = nil
+    }
+
+    init(_ id: SessionID, _ routed: Routed, _ reason: SessionCloseReason) {
+      self.id = id
+      peer = routed.peer.id
+      self.reason = reason
+      framesIn = Int(routed.toResponder)
+      framesOut = Int(routed.toInitiator)
+      since = routed.openedAt ?? routed.heldAt
+      inFlight = nil
+      wasPending = !routed.isOpen
+      routedEnd = routed.requestID.flatMap { requestID in
+        reason.routedEnd.map {
+          RoutedEnd(sessionID: id, responder: routed.responder, requestID: requestID, reason: $0)
+        }
+      }
     }
   }
 
-  private var now: Int64 { wholeSeconds(clock.now()) }
+  var now: Int64 { wholeSeconds(clock.now()) }
 
   // MARK: Handshake
 
@@ -347,18 +398,9 @@ package final class SessionStore: Sendable {
     let (admission, ended) = state.withLock { state -> (Admission, [Ended]) in
       var ended = sweep(&state, at: now, under: current)
       // A session id names one hello, which replay protection lets through once; this never overwrites a session.
-      guard state.pending[pending.sessionID] == nil, state.open[pending.sessionID] == nil else {
-        return (.duplicate, ended)
-      }
+      guard !state.holds(pending.sessionID) else { return (.duplicate, ended) }
       let evicting = evictions(in: state, toHoldOneMoreOf: peer.id)
-      let pendingEvicted = evicting.count { state.pending[$0] != nil }
-      // The limits as they will be once the evictions are made, which are made only if the hello is then held.
-      guard state.pending.count - pendingEvicted < Int(settings.pending) else {
-        return (.full(SessionSettings.pendingLimit), ended)
-      }
-      guard state.pending.count + state.open.count - evicting.count < Int(settings.total) else {
-        return (.full(SessionSettings.totalLimit), ended)
-      }
+      if let full = fullLimit(of: state, evicting: evicting) { return (.full(full), ended) }
       if let refusal = rateLimits?.spend(.handshake, by: peer.id) { return (.overBudget(refusal), ended) }
       if origin == .relay, !(peer.entry?.relay ?? []).contains(.client) { return (.relayNotAllowed, ended) }
       ended += evict(evicting, from: &state)
@@ -369,36 +411,61 @@ package final class SessionStore: Sendable {
       return (.held, ended)
     }
     log(ended)
-    switch admission {
-    case .held:
-      alarms.withLock { $0.held() }
-      return pending.accept
-    case .full(let limit):
-      refusedForCapacity(limit, peer: peer.id)
-      throw .capacity
-    case .overBudget(let refusal):
-      rateLimits?.report(refusal)
-      countHandshake(.refused)
-      throw .rateLimited(retryAfterSeconds: refusal.wait)
-    case .duplicate:
-      let rejection = SessionRejection.object(.replayed)
-      logRefusal(afterSignaturesOf: pending.sessionID, rejection.reason, peer: peer.id)
-      counted(rejection)
-      throw .handshake(rejection)
-    case .relayNotAllowed:
-      // Logged every time, as for capacity: the hello was recorded against replay and charged.
-      refused(Reason.relayNotAllowed.rawValue, peer: peer.id, afterSignature: true)
-      counted(Reason.relayNotAllowed.rawValue)
-      throw .relayNotAllowed
-    }
+    if let refusal = refusal(of: admission, sessionID: pending.sessionID, peer: peer.id) { throw refusal }
+    return pending.accept
   }
 
-  private enum Admission {
+  /// What came of a hello the store had checked and recorded.
+  enum Admission {
     case held
     case full(SessionSettings.Setting)
     case overBudget(RateLimits.Refusal)
     case duplicate
     case relayNotAllowed
+    /// A routed hello whose responder does not hold a routed service's serving permission.
+    case responderNotServing
+  }
+
+  /// The limit a hello would take the store past, with `evicting` ended to make room for it; nil when it is within
+  /// both. The evictions are made only if the hello is then held.
+  func fullLimit(of state: State, evicting: [SessionID]) -> SessionSettings.Setting? {
+    let pendingEvicted = evicting.count(where: state.isPending)
+    if state.pendingCount - pendingEvicted >= Int(settings.pending) { return SessionSettings.pendingLimit }
+    if state.count - evicting.count >= Int(settings.total) { return SessionSettings.totalLimit }
+    return nil
+  }
+
+  /// Logs and counts a hello `peer` signed that came to `admission`, and answers the refusal to throw for it; nil for a
+  /// hello held.
+  func refusal(of admission: Admission, sessionID: SessionID, peer: String) -> SessionRefusal? {
+    switch admission {
+    case .held:
+      alarms.withLock { $0.held() }
+      return nil
+    case .full(let limit):
+      refusedForCapacity(limit, peer: peer)
+      return .capacity
+    case .overBudget(let refusal):
+      rateLimits?.report(refusal)
+      countHandshake(.refused)
+      return .rateLimited(retryAfterSeconds: refusal.wait)
+    case .duplicate:
+      let rejection = SessionRejection.object(.replayed)
+      logRefusal(afterSignaturesOf: sessionID, rejection.reason, peer: peer)
+      counted(rejection)
+      return .handshake(rejection)
+    case .relayNotAllowed:
+      // Logged every time, as for capacity: the hello was recorded against replay and charged.
+      refused(Reason.relayNotAllowed.rawValue, peer: peer, afterSignature: true)
+      counted(Reason.relayNotAllowed.rawValue)
+      return .relayNotAllowed
+    case .responderNotServing:
+      // Logged every time, as for relay_not_allowed: the hello was recorded against replay and charged.
+      let rejection = SessionRejection.responderNotServing
+      refused(rejection.reason, peer: peer, afterSignature: true)
+      counted(rejection)
+      return .handshake(rejection)
+    }
   }
 
   /// The sessions of `peer` to end so that it holds fewer than its limit: its pending ones first, in the order they
@@ -408,17 +475,18 @@ package final class SessionStore: Sendable {
   /// is ended only once every other session of `peer` has one too, and then still ended, so `peer`'s own requests
   /// never lock it out. The session id settles a tie between open sessions, so the choice never depends on dictionary
   /// order.
-  private func evictions(in state: State, toHoldOneMoreOf peer: String) -> [SessionID] {
+  func evictions(in state: State, toHoldOneMoreOf peer: String) -> [SessionID] {
     let held = state.held(by: peer).sorted { ($0.rank, $0.id.description) < ($1.rank, $1.id.description) }
     let excess = held.count - Int(settings.perIdentity) + 1
     return excess > 0 ? held.prefix(excess).map(\.id) : []
   }
 
-  private func evict(_ ids: [SessionID], from state: inout State) -> [Ended] {
+  func evict(_ ids: [SessionID], from state: inout State) -> [Ended] {
     var ended: [Ended] = []
     for id in ids {
       if let pending = state.pending.removeValue(forKey: id) { ended.append(Ended(id, pending, .evicted)) }
       if let open = state.open.removeValue(forKey: id) { ended.append(Ended(id, open, .evicted)) }
+      if let routed = state.routed.removeValue(forKey: id) { ended.append(Ended(id, routed, .evicted)) }
     }
     return ended
   }
@@ -489,7 +557,7 @@ package final class SessionStore: Sendable {
   }
 
   /// A frame of no session held: `envelope_rejects_total{reason="session_unknown"}`.
-  private func countUnknown() {
+  func countUnknown() {
     countEnvelopeReject(Reason.sessionUnknown.rawValue)
   }
 
@@ -689,13 +757,14 @@ package final class SessionStore: Sendable {
       let ended =
         state.pending.map { Ended($0.key, $0.value, reason) }
         + state.open.map { Ended($0.key, $0.value, reason) }
+        + state.routed.map { Ended($0.key, $0.value, reason) }
       state = State()
       return ended
     }
     log(ended)
   }
 
-  private func sweep(_ state: inout State, at now: Int64, under trust: RosterHolder.Trust?) -> [Ended] {
+  func sweep(_ state: inout State, at now: Int64, under trust: RosterHolder.Trust?) -> [Ended] {
     var ended: [Ended] = []
     for (id, pending) in state.pending {
       guard let reason = closure(of: pending, at: now, under: trust) else { continue }
@@ -706,6 +775,11 @@ package final class SessionStore: Sendable {
       guard let reason = closure(of: open, at: now, under: trust) else { continue }
       state.open[id] = nil
       ended.append(Ended(id, open, reason))
+    }
+    for (id, routed) in state.routed {
+      guard let reason = closure(of: routed, at: now, under: trust) else { continue }
+      state.routed[id] = nil
+      ended.append(Ended(id, routed, reason))
     }
     return ended
   }
@@ -726,7 +800,7 @@ package final class SessionStore: Sendable {
 
   /// Any change to the peer's entry ends its session, as does a new epoch; the grants of each request it carries are
   /// still evaluated under the current roster.
-  private func closure(of peer: Peer, under trust: RosterHolder.Trust?) -> SessionCloseReason? {
+  func closure(of peer: Peer, under trust: RosterHolder.Trust?) -> SessionCloseReason? {
     let document = trust?.roster.document
     guard document?.identities.first(where: { $0.id == peer.id }) == peer.entry else {
       return .rosterEntryChanged
@@ -741,7 +815,7 @@ package final class SessionStore: Sendable {
   /// verified can be sent again by anyone who saw it, to be refused again, so it is logged as
   /// ``logRefusal(afterSignaturesOf:_:peer:)`` says, under the signer its header names: authentic, as the
   /// signatures over that header verified.
-  private func refusedHello(_ rejection: SessionRejection, _ hello: Data) {
+  func refusedHello(_ rejection: SessionRejection, _ hello: Data) {
     if rejection.followsSignatures, let object = try? SignedObject(parsing: hello) {
       let peer: String? = if case .rosterKey(let id) = object.header.signer { id } else { nil }
       if rejection.followsRecording {
@@ -796,12 +870,16 @@ package final class SessionStore: Sendable {
         state.open[id]?.refusalLogged = true
         return !open.refusalLogged
       }
+      if let routed = state.routed[id] {
+        state.routed[id]?.refusalLogged = true
+        return !routed.refusalLogged
+      }
       return nil
     }
   }
 
   /// Counts a refused hello or finish, and raises the alerts it brings on.
-  private func counted(_ rejection: SessionRejection, countingHandshake: Bool = true) {
+  func counted(_ rejection: SessionRejection, countingHandshake: Bool = true) {
     if rejection == .object(.replayed) { metrics.increment(MetricCatalog.replayRejectsTotal) }
     counted(
       rejection.reason, suiteBelowFloor: rejection == .object(.suiteBelowFloor),
@@ -881,24 +959,30 @@ package final class SessionStore: Sendable {
     logger.notice("session_refused", metadata: metadata)
   }
 
-  private func countHandshake(_ result: HandshakeResult) {
+  func countHandshake(_ result: HandshakeResult) {
     metrics.increment(MetricCatalog.handshakesTotal, labels: [LabelValue(result)])
   }
 
-  private func countEnvelopeReject(_ reason: String) {
+  func countEnvelopeReject(_ reason: String) {
     metrics.increment(MetricCatalog.envelopeRejectsTotal, labels: [LabelValue(Reason(token: reason))])
   }
 
-  /// `sessions_active`: the sessions open now, pending ones not counted. Read and set under the state lock, so the
-  /// last set is of the last count.
-  private func publishActive() {
-    state.withLock { metrics.set(MetricCatalog.sessionsActive, to: Double($0.open.count)) }
+  /// `sessions_active`: the sessions open now, routed ones included and pending ones not counted, and, at the
+  /// coordinator, `routed_sessions_active`: the routed ones alone. Read and set under the state lock, so the last set
+  /// is of the last count.
+  func publishActive() {
+    state.withLock { state in
+      metrics.set(MetricCatalog.sessionsActive, to: Double(state.open.count + state.routedOpenCount))
+      if service == .coordinator {
+        metrics.set(MetricCatalog.routedSessionsActive, to: Double(state.routedOpenCount))
+      }
+    }
   }
 
   /// Logs each session ended, withdrawing first the request it had in flight: every end of a session comes here. One
   /// that ended pending is counted `unfinished`, so every hello the table takes is counted once: opened at its finish,
   /// refused for a finish that fails, or unfinished.
-  private func log(_ ended: [Ended]) {
+  func log(_ ended: [Ended]) {
     for session in ended { session.inFlight?.withdraw() }
     if !ended.isEmpty { publishActive() }
     let now = self.now
@@ -912,14 +996,16 @@ package final class SessionStore: Sendable {
           "age_seconds": "\(now - session.since)",
         ])
     }
+    let routed = ended.compactMap(\.routedEnd)
+    if !routed.isEmpty { routedEnded(routed) }
   }
 }
 
-private func seconds(_ duration: Duration) -> Double {
+func seconds(_ duration: Duration) -> Double {
   Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
 }
 
-private func milliseconds(_ duration: Duration) -> Int64 {
+func milliseconds(_ duration: Duration) -> Int64 {
   duration.components.seconds * 1000 + duration.components.attoseconds / 1_000_000_000_000_000
 }
 
@@ -930,23 +1016,20 @@ extension SessionRejection {
   fileprivate var followsSignatures: Bool {
     switch self {
     case .object(let rejection): rejection.followsSignatures ?? false
+    // The coordinator refuses a routed hello as `responder_not_serving` once it verified and was recorded
+    // (docs/spec/session.md, "Routed sessions").
     case .signersNotAuthorized, .body, .responderMismatch, .invalidPublicKey, .initiatorMismatch,
-      .transcriptMismatch, .keyGenerationFailed, .signingFailed, .sealingFailed:
+      .transcriptMismatch, .keyGenerationFailed, .signingFailed, .sealingFailed, .responderNotServing:
       true
-    // No coordinator of this release refuses a hello as `responder_not_serving`: the initiator does. The routing
-    // change, whose coordinator refuses a routed hello so once its signatures verified (docs/spec/session.md,
-    // "Routed sessions"), must make this true for it, and add it to followsRecording.
-    case .frame, .pendingEnded, .invalidEncapsulation, .suiteMismatch, .responderNotRouting,
-      .responderNotServing:
+    case .frame, .pendingEnded, .invalidEncapsulation, .suiteMismatch, .responderNotRouting:
       false
     }
   }
 
   /// Whether the responder refuses a hello for this reason only once it has recorded it against replay: it could not
-  /// make Kr, sign its accept or set up its sending context.
+  /// make Kr, sign its accept or set up its sending context; or, at the coordinator, a routed hello's responder does
+  /// not serve.
   fileprivate var followsRecording: Bool {
-    // The routing change must add `responderNotServing`: its coordinator records a routed hello against replay
-    // before it checks the responder (docs/spec/session.md, "Routed sessions").
-    [.keyGenerationFailed, .signingFailed, .sealingFailed].contains(self)
+    [.keyGenerationFailed, .signingFailed, .sealingFailed, .responderNotServing].contains(self)
   }
 }

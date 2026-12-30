@@ -1,0 +1,412 @@
+import CerebryteMetrics
+import CerebryteProtocol
+import CerebryteQueue
+import CerebryteSession
+import Foundation
+
+// The routed sessions the coordinator carries for a responder other than itself (docs/spec/session.md, "Routed
+// sessions"). It holds no key of theirs and opens nothing: it keeps each one's initiator, responder, origin and the
+// counter each direction has reached, read from the cleartext headers, and counts it with its own sessions toward
+// every limit. Nothing reaches this path from the API yet.
+
+/// A routed session the coordinator ended, which its responder is to be sent as an `ended` on its link
+/// (docs/spec/link.md, "`ended`").
+package struct RoutedEnd: Equatable, Sendable {
+  package let sessionID: SessionID
+  /// The responder whose link the `ended` goes on.
+  package let responder: String
+  /// The link request id of the hello that opened the session, kept when the link it came on has been replaced.
+  package let requestID: UInt64
+  package let reason: LinkEndReason
+}
+
+extension SessionCloseReason {
+  /// What an `ended` tells a routed session's responder when the coordinator ends the session for this; nil when it
+  /// tells nothing.
+  var routedEnd: LinkEndReason? {
+    switch self {
+    case .idle: .idle
+    case .maximumAge: .aged
+    case .rosterEntryChanged, .epochChanged: .rosterChanged
+    case .evicted: .evicted
+    case .clockReset: .clockReset
+    // The responder's own pending wait ends its side of a pending session; it ended itself a session whose close it
+    // acknowledged; and the coordinator closes its links as it stops, which ends nothing at the responder.
+    case .pendingExpired, .peerClosed, .frameRejected, .frameLimit, .sealingFailed, .shutdown,
+      .exchangeAbandoned:
+      nil
+    }
+  }
+}
+
+/// A frame of a routed session the store took, to forward to its responder and settle once answered
+/// (``SessionStore/settleRouted(_:opened:)``).
+package struct AdmittedRoutedFrame: Equatable, Sendable {
+  package let sessionID: SessionID
+  /// The responder to forward it to.
+  package let responder: String
+  package let type: FrameType
+  package let counter: UInt32
+  /// The counter a response frame answering it must carry: the next of the responder's direction.
+  package let responseCounter: UInt32
+}
+
+/// Why the store refused a frame of a routed session, which it then does not forward.
+package enum RoutedFrameRefusal: Error, Equatable {
+  /// The frame's header does not parse.
+  case malformed
+  /// It names no routed session held for its origin, or one that ended as it arrived.
+  case unknown
+  /// Its counter is not the one its direction has reached.
+  case counter
+  /// The session has had as many frames forwarded this second as the coordinator allows.
+  case rate
+  /// The session has an exchange in flight already: its hello's, or a frame other than a close.
+  case inFlight
+
+  /// The result the refusal is counted under, when it is one of a routed session the store holds.
+  var result: RoutedFrameResult? {
+    switch self {
+    case .malformed, .unknown: nil
+    case .counter: .refusedCounter
+    case .rate: .refusedRate
+    case .inFlight: .refusedInFlight
+    }
+  }
+}
+
+extension SessionStore {
+  /// Where a routed session is in its handshake.
+  enum RoutedPhase: Sendable {
+    /// Its hello is on its way to the responder, or held to be.
+    case awaitingAccept
+    /// The responder accepted its hello; it waits for its finish.
+    case pending
+    /// The responder acknowledged its finish.
+    case open
+  }
+
+  struct Routed {
+    let peer: Peer
+    let responder: String
+    /// The listener its hello arrived on: only a frame from there finds it.
+    let origin: RequestOrigin
+    var phase = RoutedPhase.awaitingAccept
+    /// The link request id its hello was forwarded with, once it was: what an `ended` for it carries from then on,
+    /// whatever link that goes on.
+    var requestID: UInt64?
+    /// When the store held it, which its pending wait runs from.
+    let heldAt: Int64
+    let started: ContinuousClock.Instant
+    /// When its finish was acknowledged, which its maximum age runs from.
+    var openedAt: Int64?
+    /// The counter the initiator's next frame must carry: it moves only once the responder's answer shows a frame
+    /// opened.
+    var toResponder: UInt32 = 0
+    /// The counter the responder's next response frame must carry.
+    var toInitiator: UInt32 = 0
+    /// When a frame of it last opened, either way.
+    var lastFrameAt: Int64
+    /// Whether a frame other than a close was forwarded and not yet answered: the one exchange it may have in flight.
+    var inFlight = false
+    /// The whole second of the monotonic clock its frames were last forwarded in, and how many were.
+    var forwarded: (second: Int64, frames: Int64)?
+    /// When the window of its refused frames began, how many were refused in it, and whether that raised
+    /// `routed_frames_refused`.
+    var refusals: (since: Int64, count: Int64, raised: Bool)?
+    /// Where it comes among the pending sessions the store has held.
+    let admission: UInt64
+    /// Whether a refusal of a copy of its hello has been logged.
+    var refusalLogged = false
+
+    var isOpen: Bool { phase == .open }
+
+    /// Where it comes in the order a hello at its initiator's limit ends sessions in, as one of the coordinator's own
+    /// would.
+    var rank: EvictionRank {
+      guard isOpen else { return .pending(admission: admission) }
+      return inFlight ? .answering(lastFrameAt: lastFrameAt) : .open(lastFrameAt: lastFrameAt)
+    }
+
+    /// Counts a frame refused at `now`, and answers whether that raises `routed_frames_refused`: more than
+    /// `threshold` refused within a window of `window` seconds, which begins with the first refusal after the last
+    /// window; once per window. A window that began after `now`, by a clock a reset took back, is over.
+    mutating func refused(at now: Int64, threshold: Int64, window: Int64) -> Bool {
+      let held = refusals.flatMap { (0..<window).contains(now - $0.since) ? $0 : nil }
+      let counted = (since: held?.since ?? now, count: (held?.count ?? 0) + 1, raised: held?.raised ?? false)
+      let raises = !counted.raised && counted.count > threshold
+      refusals = (counted.since, counted.count, counted.raised || raises)
+      return raises
+    }
+  }
+
+  // MARK: Hellos
+
+  /// Checks routed `hello`, which arrived on `origin`, under the current roster, and holds its session awaiting its
+  /// responder's accept: the hello to forward as it was received. `coordinatorID` is the roster id the coordinator
+  /// answers as, which no routed hello may be addressed to. In this order, each refusal ending the checks:
+  ///
+  /// 1. the checks of ``RoutedHelloVerifier``, within one of the coordinator's verifications: with none free the hello
+  ///    is refused unchecked, `verification_busy`, and nothing is recorded;
+  /// 2. the hello is recorded against replay;
+  /// 3. the limits on sessions, as for a hello to the coordinator, counting its own sessions and routed ones together,
+  ///    and its initiator's `sessions_per_identity`, at which one of the initiator's sessions of either kind is
+  ///    ended to make room once the hello is held;
+  /// 4. its initiator's handshake budget is charged;
+  /// 5. its responder holds a routed service's serving permission now (`responder_not_serving`);
+  /// 6. through a relay, its initiator's roster entry is marked `client` and its responder's `serve`
+  ///    (`relay_not_allowed`).
+  ///
+  /// A hello refused after it was recorded is refused for good: its initiator signs a new one.
+  package func openRouted(
+    _ hello: Data, as coordinatorID: String, from origin: RequestOrigin
+  ) throws(SessionRefusal) -> RoutedHello {
+    let started = ContinuousClock.now
+    guard let trust = roster() else {
+      refused("roster_unavailable", afterSignature: false)
+      countHandshake(.refused)
+      throw .rosterUnavailable
+    }
+    let verifier = RoutedHelloVerifier(
+      coordinatorID: coordinatorID, roster: trust.roster, highestEpochSeen: trust.highestEpochSeen,
+      clock: clock, replayStore: replayStore)
+    let check = { () throws(SessionRejection) -> RoutedHello in try verifier.commit(verifier.check(hello)) }
+    let checked: RoutedHello?
+    do throws(SessionRejection) {
+      if let verifications {
+        checked = try verifications.run(.openSession, check)
+      } else {
+        checked = try check()
+      }
+    } catch {
+      refusedHello(error, hello)
+      throw .handshake(error)
+    }
+    guard let routed = checked else {
+      countHandshake(.refused)
+      throw .verificationBusy
+    }
+    let document = trust.roster.document
+    let peer = Peer(
+      id: routed.initiator, entry: document.identities.first { $0.id == routed.initiator },
+      epoch: document.epoch, rosterVersion: trust.roster.rosterVersion)
+    let responderMarks = document.identities.first { $0.id == routed.responder }?.relay ?? []
+    let now = self.now
+    let serving = serves(routed.responder, under: trust.roster, at: now)
+    // The roster held now, which may have moved on since the hello was checked.
+    let current = roster()
+    let (admission, ended) = state.withLock { state -> (Admission, [Ended]) in
+      var ended = sweep(&state, at: now, under: current)
+      guard !state.holds(routed.sessionID) else { return (.duplicate, ended) }
+      let evicting = evictions(in: state, toHoldOneMoreOf: peer.id)
+      if let full = fullLimit(of: state, evicting: evicting) { return (.full(full), ended) }
+      if let refusal = rateLimits?.spend(.handshake, by: peer.id) { return (.overBudget(refusal), ended) }
+      guard serving else { return (.responderNotServing, ended) }
+      if origin == .relay,
+        !(peer.entry?.relay ?? []).contains(.client) || !responderMarks.contains(.serve)
+      {
+        return (.relayNotAllowed, ended)
+      }
+      ended += evict(evicting, from: &state)
+      state.admissions += 1
+      state.routed[routed.sessionID] = Routed(
+        peer: peer, responder: routed.responder, origin: origin, heldAt: now, started: started,
+        lastFrameAt: now, admission: state.admissions)
+      return (.held, ended)
+    }
+    log(ended)
+    if let refusal = refusal(of: admission, sessionID: routed.sessionID, peer: peer.id) { throw refusal }
+    return routed
+  }
+
+  /// Whether `responder` holds a routed service's serving permission at `now`: an active, unexpired node with a live
+  /// binding to a role that grants it. A verified roster grants each only to nodes, and only with no condition.
+  private func serves(_ responder: String, under roster: VerifiedRoster, at now: Int64) -> Bool {
+    let grants = GrantEvaluator(roster: roster)
+    return RoutedService.allCases.contains {
+      grants.holds($0.service.permission, by: responder, evidence: .none, at: now) == .allowed
+    }
+  }
+
+  /// Records the link request id the hello of routed session `id` was forwarded with, the first time it is; answers
+  /// whether the session is still held.
+  package func routedHelloForwarded(_ id: SessionID, requestID: UInt64) -> Bool {
+    state.withLock { state in
+      guard state.routed[id] != nil else { return false }
+      if state.routed[id]?.requestID == nil { state.routed[id]?.requestID = requestID }
+      return true
+    }
+  }
+
+  /// Holds routed session `id` pending, as its responder accepted its hello, to take its finish; answers whether it was
+  /// held awaiting that accept.
+  package func routedAccepted(_ id: SessionID) -> Bool {
+    state.withLock { state in
+      guard state.routed[id]?.phase == .awaitingAccept else { return false }
+      state.routed[id]?.phase = .pending
+      return true
+    }
+  }
+
+  // MARK: Frames
+
+  /// Takes `frame`, from `origin`, to forward to its routed session's responder, from its cleartext header alone, in
+  /// this order:
+  ///
+  /// 1. it names a routed session held for `origin` that need not end as the frame arrives
+  ///    (``RoutedFrameRefusal/unknown``): one that must is ended first;
+  /// 2. its counter is the one the initiator's direction has reached, or, for a `close` sent while a frame is in
+  ///    flight, the one after (``RoutedFrameRefusal/counter``);
+  /// 3. fewer than `routed_frames_per_second` of the session's frames were forwarded in this second of the monotonic
+  ///    clock (``RoutedFrameRefusal/rate``);
+  /// 4. the session has no exchange in flight: its hello's, as no frame of it can be sealed before its accept, or a
+  ///    frame other than a `close`, as a `close` is forwarded even then (``RoutedFrameRefusal/inFlight``).
+  ///
+  /// A frame refused at 2 to 4 is counted under its result in `routed_frames_total`, and toward the session's
+  /// `routed_frames_refused`; one taken counts toward the rate, a `close` too, and, unless a `close`, is in flight
+  /// until settled. A frame that has not opened holds no place, so each frame with the right counter is taken in turn.
+  package func admitRouted(
+    _ frame: Data, from origin: RequestOrigin
+  ) throws(RoutedFrameRefusal) -> AdmittedRoutedFrame {
+    guard let header = Frame.header(of: frame) else {
+      countEnvelopeReject(FrameRejection.malformed.rawValue)
+      throw .malformed
+    }
+    let id = header.sessionID
+    let now = self.now
+    let second = elapsed().components.seconds
+    let trust = roster()
+    // The initiator to name in `routed_frames_refused` when this refusal raises it.
+    let (outcome, ended, alerting) = state.withLock {
+      state -> (Result<AdmittedRoutedFrame, RoutedFrameRefusal>, [Ended], String?) in
+      guard var routed = state.routed[id], routed.origin == origin else {
+        return (.failure(.unknown), [], nil)
+      }
+      if let reason = closure(of: routed, at: now, under: trust) {
+        state.routed[id] = nil
+        return (.failure(.unknown), [Ended(id, routed, reason)], nil)
+      }
+      let outcome = Self.admission(
+        of: header, to: &routed, at: second, perSecond: linkSettings.routedFramesPerSecond)
+      let raises =
+        if case .failure = outcome {
+          routed.refused(
+            at: now, threshold: linkSettings.routedFramesRefusedAlertThreshold,
+            window: linkSettings.routedFramesRefusedAlertWindowSeconds)
+        } else { false }
+      state.routed[id] = routed
+      let admitted = outcome.map {
+        AdmittedRoutedFrame(
+          sessionID: id, responder: routed.responder, type: header.type, counter: header.counter,
+          responseCounter: routed.toInitiator)
+      }
+      return (admitted, [], raises ? routed.peer.id : nil)
+    }
+    log(ended)
+    switch outcome {
+    case .success(let admitted): return admitted
+    case .failure(let refusal):
+      if let result = refusal.result {
+        metrics.increment(MetricCatalog.routedFramesTotal, labels: [LabelValue(result)])
+      } else {
+        countUnknown()
+      }
+      if let peer = alerting {
+        alerts.raise(
+          .routedFramesRefused,
+          [
+            "session_id": "\(id)", "peer": "\(peer)",
+            "threshold": "\(linkSettings.routedFramesRefusedAlertThreshold)",
+            "window_seconds": "\(linkSettings.routedFramesRefusedAlertWindowSeconds)",
+          ])
+      }
+      throw refusal
+    }
+  }
+
+  /// Steps 2 to 4 of ``admitRouted(_:from:)`` for the frame `header` begins, which take it into `routed`'s rate and
+  /// its exchange in flight when it passes.
+  private static func admission(
+    of header: (type: FrameType, sessionID: SessionID, counter: UInt32), to routed: inout Routed,
+    at second: Int64, perSecond: Int64
+  ) -> Result<Void, RoutedFrameRefusal> {
+    let isClose = header.type == .close
+    let next = routed.toResponder
+    let closesAfterInFlight = isClose && routed.inFlight && next < .max && header.counter == next + 1
+    guard header.counter == next || closesAfterInFlight else { return .failure(.counter) }
+    let forwarded = routed.forwarded.flatMap { $0.second == second ? $0.frames : nil } ?? 0
+    guard forwarded < perSecond else { return .failure(.rate) }
+    guard routed.phase != .awaitingAccept, isClose || !routed.inFlight else { return .failure(.inFlight) }
+    routed.forwarded = (second, forwarded + 1)
+    if !isClose { routed.inFlight = true }
+    return .success(())
+  }
+
+  /// Settles `frame` once its responder answered: whether the answer showed it `opened`, as a response frame at
+  /// `frame`'s ``AdmittedRoutedFrame/responseCounter``, or the acknowledgment of a finish or a close does. A frame
+  /// other than a close is no longer in flight. One that opened is the session's activity and moves its initiator's
+  /// counter past it, a request's response the responder's too; a finish opens the session, and a close ends it. One
+  /// that did not open moves nothing. Throws ``RoutedFrameRefusal/unknown`` when the session ended meanwhile.
+  package func settleRouted(_ frame: AdmittedRoutedFrame, opened: Bool) throws(RoutedFrameRefusal) {
+    let now = self.now
+    let (held, ended, nowOpen) = state.withLock { state -> (Routed?, [Ended], Bool) in
+      guard var routed = state.routed[frame.sessionID] else { return (nil, [], false) }
+      if frame.type != .close { routed.inFlight = false }
+      guard opened else {
+        state.routed[frame.sessionID] = routed
+        return (routed, [], false)
+      }
+      routed.toResponder = max(routed.toResponder, frame.counter &+ 1)
+      routed.lastFrameAt = now
+      var nowOpen = false
+      switch frame.type {
+      case .finish where routed.phase == .pending:
+        routed.phase = .open
+        routed.openedAt = now
+        nowOpen = true
+      case .request: routed.toInitiator = frame.responseCounter &+ 1
+      case .close:
+        state.routed[frame.sessionID] = nil
+        return (routed, [Ended(frame.sessionID, routed, .peerClosed)], false)
+      case .finish, .response: break
+      }
+      state.routed[frame.sessionID] = routed
+      return (routed, [], nowOpen)
+    }
+    guard let held else {
+      countUnknown()
+      throw .unknown
+    }
+    if opened {
+      metrics.increment(MetricCatalog.routedFramesTotal, labels: [LabelValue(RoutedFrameResult.opened)])
+    }
+    log(ended)
+    guard nowOpen else { return }
+    let elapsed = ContinuousClock.now - held.started
+    countHandshake(.opened)
+    metrics.observe(MetricCatalog.handshakeSeconds, seconds: seconds(elapsed))
+    publishActive()
+    logger.info(
+      "session_opened",
+      metadata: [
+        "session_id": "\(frame.sessionID)", "peer": "\(held.peer.id)",
+        "kind": "\(held.peer.entry?.kind.rawValue ?? "unknown")",
+        "roster_version": "\(held.peer.rosterVersion)", "handshake_ms": "\(milliseconds(elapsed))",
+      ])
+  }
+
+  // MARK: Closure
+
+  /// Why routed session `routed` has to end at `now`: a pending one past its wait, an open one idle too long or too
+  /// old, or either whose initiator's roster entry or the roster's epoch changed since its hello. An open one with a
+  /// frame in flight is not idle.
+  func closure(of routed: Routed, at now: Int64, under trust: RosterHolder.Trust?) -> SessionCloseReason? {
+    if let openedAt = routed.openedAt {
+      if !routed.inFlight, now - routed.lastFrameAt > settings.idleSeconds { return .idle }
+      if now - openedAt > settings.maximumAgeSeconds { return .maximumAge }
+    } else if now - routed.heldAt > settings.pendingSeconds {
+      return .pendingExpired
+    }
+    return closure(of: routed.peer, under: trust)
+  }
+}
