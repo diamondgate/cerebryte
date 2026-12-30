@@ -61,7 +61,7 @@ private let completed = Components.Schemas.ModelRequestEnd(state: "completed", l
   #expect(parsed.body == request.body)
   #expect(signer.signed.map(\.route) == ["quick"])
   #expect(gateway.calls("readModelStream").map { $0.query("offset") } == [["0"]])
-  #expect(gateway.calls("readModelStream").map { $0.query("wait") } == [["25"]])
+  #expect(gateway.calls("readModelStream").map { $0.query("wait") } == [["15"]])
   #expect(gateway.calls("cancelModelRequest").isEmpty)
   #expect(!gateway.overlapped)
 }
@@ -213,6 +213,67 @@ func aReadGivesUpAfterThreeFailedReopens(failing: Set<Int>, givesUp: Bool) async
   #expect(gateway.opens == 2)
   #expect(gateway.calls("readModelStream").count == 2)
   #expect(clock.sleeps == 1)
+}
+
+/// The session's own request budget, and a gateway that may answer soon: the same offset is read again after a wait.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (429, "rate_limited"), (503, "session_unavailable"), (503, "roster_stale"), (503, "clock_unconfirmed"),
+  ])
+func aReadRefusedForNowIsReadAgainAtItsOffset(status: Int, reason: String) async throws {
+  let cut = 20
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started("r1"))
+  gateway.script(
+    "readModelStream", .stream(streamAnswer(reply[..<cut], at: 0)), .problem(status, .init(reason: reason)),
+    .problem(status, .init(reason: reason)), .stream(streamAnswer(reply[cut...], at: cut)),
+    .problem(status, .init(reason: reason)),
+    .stream(.init(offset: Int64(reply.count), bytes: [], end: completed)))
+  let clock = RecordingClock()
+
+  let read = await collect(try await transport(gateway, FakeSigner(), clock).send(providerRequest()))
+
+  #expect(read.lines == replyLines)
+  #expect(read.error == nil)
+  // An answered read starts the waits over.
+  #expect(clock.slept == [.seconds(1), .seconds(2), .seconds(1)])
+  #expect(
+    gateway.calls("readModelStream").map { $0.query("offset") }
+      == [["0"], ["\(cut)"], ["\(cut)"], ["\(cut)"], ["\(reply.count)"], ["\(reply.count)"]])
+  #expect(Set(gateway.calls("readModelStream").map(\.session)) == [2])
+  #expect(gateway.calls("cancelModelRequest").isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) func aReadRefusedOtherwiseGivesTheReplyUp() async throws {
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started("r1"))
+  gateway.script(
+    "readModelStream", .stream(streamAnswer(reply[..<20], at: 0)), .problem(404, .init(reason: "not_found")))
+  let clock = RecordingClock()
+
+  let read = await collect(try await transport(gateway, FakeSigner(), clock).send(providerRequest()))
+  try await waitFor { !gateway.calls("cancelModelRequest").isEmpty }
+
+  #expect(read.error as? FinalProviderError == FinalProviderError(.badRequest("not_found")))
+  #expect(clock.slept.isEmpty)
+  #expect(gateway.calls("cancelModelRequest").count == 1)
+}
+
+/// A read's wait and every wait of the backoff after it stay under the gateway's 30 s abandon time, so a reply is
+/// never abandoned while its reads fail.
+@Test(.timeLimit(.minutes(1))) func aReadAndItsBackoffStayUnderTheAbandonTime() async throws {
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("readModelStream", .stream(streamAnswer(reply[..<37], at: 0)), .fail)
+  gateway.failOpens([3, 4, 5])
+  let clock = RecordingClock()
+
+  _ = await collect(try await transport(gateway, FakeSigner(), clock).send(providerRequest()))
+
+  let waits = gateway.calls("readModelStream").flatMap { $0.query("wait") }.compactMap(Int64.init)
+  #expect(waits == [15, 15])
+  #expect(.seconds(waits.max() ?? 0) + clock.slept.reduce(.zero, +) < .seconds(30))
 }
 
 @Test(.timeLimit(.minutes(1))) func aReadThatGivesUpBeforeTheHeadIsUnreachable() async throws {

@@ -11,11 +11,12 @@ import Synchronization
 /// canceled, or when its reading stops before the end, so that it stops costing and frees its place, but once only,
 /// and never once its end was read: canceling a request that runs on counts it at its reservation.
 final class Reply: Sendable {
-  /// How long a read waits for bytes, the most the gateway takes.
-  static let wait: Int64 = 25
-  /// The waits before each time in a row a session that failed is opened again for the same read, about 7 s in
-  /// all, so that a coordinator's restart or a link back in a few seconds does not end the reply: after the last,
-  /// the reply is given up.
+  /// How long a read waits for bytes. With the whole backoff after it, it stays under the 30 s in which the gateway
+  /// abandons a running request no read began for (`model_reply_abandon_seconds`).
+  static let wait: Int64 = 15
+  /// The waits before each time in a row a read is sent again, about 7 s in all, after its session failed, or after
+  /// an answer that says the gateway may answer it soon, so that a coordinator's restart or a link back in a few
+  /// seconds does not end the reply: after the last, the reply is given up.
   static let backoff: [Duration] = [.seconds(1), .seconds(2), .seconds(4)]
 
   private enum Phase {
@@ -102,17 +103,8 @@ final class Reply: Sendable {
         answer = try await session.exchange { [id] client in
           try await client.readModelStream(path: .init(request_id: id), query: query)
         }
-        failures = 0
       } catch {
-        guard !Task.isCancelled else { return }
-        guard failures < Self.backoff.count else { return await give(up: ProviderError.unreachable) }
-        // A cancel cancels this task, which ends the wait at once; it holds no session meanwhile.
-        do {
-          try await clock.sleep(for: Self.backoff[failures])
-        } catch {
-          return await give(up: error)
-        }
-        failures += 1
+        guard !Task.isCancelled, await backOff(after: &failures) else { return }
         continue
       }
       let stream: Components.Schemas.ModelStream
@@ -121,6 +113,10 @@ final class Reply: Sendable {
         switch ok.body {
         case .json(let json): stream = json
         }
+        failures = 0
+      case .default(let status, let problem) where Self.passes(status: status, problem):
+        guard await backOff(after: &failures) else { return }
+        continue
       case .default(let status, let problem):
         let error = (try? Refusal(status: status, problem).error) ?? ProviderError.unreachable
         return await give(up: error)
@@ -143,6 +139,29 @@ final class Reply: Sendable {
       guard let end = stream.end else { continue }
       return await finish(at: end, offset: offset, splitter: &splitter, hasHead: hasHead)
     }
+  }
+
+  /// Whether a read's refusal may pass if the read is sent again: the session's own request budget, 429
+  /// `rate_limited`, and a 503, such as `session_unavailable`, `roster_stale` or a clock's. Any other is final.
+  private static func passes(status: Int, _ problem: Components.Responses.Problem) -> Bool {
+    status == 503 || (status == 429 && (try? problem.body.json.reason) == "rate_limited")
+  }
+
+  /// Waits the next of the backoff's waits and is true; past the last, it gives the reply up as unreachable and is
+  /// false. A cancel cancels this task, which ends the wait at once; the wait holds no session.
+  private func backOff(after failures: inout Int) async -> Bool {
+    guard failures < Self.backoff.count else {
+      await give(up: ProviderError.unreachable)
+      return false
+    }
+    do {
+      try await clock.sleep(for: Self.backoff[failures])
+    } catch {
+      await give(up: error)
+      return false
+    }
+    failures += 1
+    return true
   }
 
   /// The reply's end was read: the whole reply when `length` is the bytes read, and cut otherwise.
