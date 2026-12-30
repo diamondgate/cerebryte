@@ -38,13 +38,30 @@ func messageDelta(_ usage: String = #"{"output_tokens":500}"#) -> String {
   event("message_delta", #"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":\#(usage)}"#)
 }
 
+/// One attempt of `usage.iterations`, of `type` on `model`, with all four of its counts.
+func iteration(
+  _ type: String = "message", model: String = "model-large", input: Int64 = 0, output: Int64 = 0,
+  cacheWrite: Int64 = 0, cacheRead: Int64 = 0
+) -> String {
+  #"{"type":"\#(type)","model":"\#(model)","input_tokens":\#(input),"output_tokens":\#(output),"#
+    + #""cache_creation_input_tokens":\#(cacheWrite),"cache_read_input_tokens":\#(cacheRead)}"#
+}
+
+/// A usage listing `attempts` in `usage.iterations`, its totals' output `output`.
+func iterations(_ attempts: [String], output: Int64 = 0) -> String {
+  #"{"output_tokens":\#(output),"iterations":[\#(attempts.joined(separator: ","))]}"#
+}
+
+/// The `message_stop` that ends a stream.
+let messageStop = event("message_stop", #"{"type":"message_stop"}"#)
+
 /// A whole stream: its start, a text delta, the delta with `usage`, and its stop.
 func stream(start: String = messageStart(), usage: String = #"{"output_tokens":500}"#) -> String {
   start
     + event(
       "content_block_delta",
       #"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"usage: not this one"}}"#)
-    + messageDelta(usage) + event("message_stop", #"{"type":"message_stop"}"#)
+    + messageDelta(usage) + messageStop
 }
 
 /// What `text` reports, scanned in chunks of `size` bytes, priced on `route`.
@@ -91,22 +108,121 @@ private func charge(_ text: String, chunkedBy size: Int? = nil) -> UsageCharge {
         == .priced(amount: amount, usage: ReportedUsage(model: "model-large", tokens: tokens)))
   }
 
-  /// Split anywhere, at every byte, or with carriage returns before its line feeds, the stream reports the same.
+  /// Split anywhere, at every byte, its lines ended by a line feed, a carriage return or both, the stream reports the
+  /// same.
   @Test(.timeLimit(.minutes(1))) func aStreamSplitAnywhereReportsTheSame() {
     let whole = charge(stream())
+    #expect(whole != .unknown)
     for size in 1...40 { #expect(charge(stream(), chunkedBy: size) == whole, "\(size)") }
-    let crlf = stream().replacingOccurrences(of: "\n", with: "\r\n")
-    #expect(charge(crlf, chunkedBy: 1) == whole)
+    for ending in ["\r\n", "\r"] {
+      let ended = stream().replacingOccurrences(of: "\n", with: ending)
+      for size in [1, 2, 3, 7, ended.utf8.count] {
+        #expect(charge(ended, chunkedBy: size) == whole, "\(ending.utf8.count) \(size)")
+      }
+    }
+  }
+
+  /// The usage is known only once `message_stop` came and the stream ended with no event partway: a reply cut after
+  /// its first counts, one whose last `message_delta` or `message_stop` has no blank line after it, and one with part
+  /// of a line after its stop, leave it unknown. After its stop, events are passed over, but an `error` is not.
+  @Test(.timeLimit(.minutes(1))) func theUsageIsKnownOnlyOnceTheStreamStopped() {
+    let text = event(
+      "content_block_delta",
+      #"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"x"}}"#)
+    let delta = messageDelta()
+    let unknown = [
+      messageStart() + text,
+      messageStart() + text + String(delta.dropLast()),
+      messageStart() + text + delta,
+      messageStart() + text + delta + String(messageStop.dropLast()),
+      stream() + "event: ping",
+      stream() + "data: {}\n",
+      stream() + event("error", #"{"type":"error"}"#),
+    ]
+    for (index, cut) in unknown.enumerated() {
+      for size in [1, 5, cut.utf8.count] {
+        #expect(charge(cut, chunkedBy: size) == .unknown, "\(index) \(size)")
+      }
+    }
+    for known in [
+      stream() + "\n\n", stream() + event("ping", #"{"type":"ping"}"#), stream() + messageDelta("{}"),
+    ] {
+      #expect(charge(known) == charge(stream()))
+    }
+  }
+
+  /// The bound of one event holds however the stream is split: an event of valid JSON whose data line reaches
+  /// ``ProviderUsage/eventMaximum`` is read, and one a byte past it leaves the usage unknown, in one chunk or many.
+  @Test(.timeLimit(.minutes(1))) func anEventPastItsBoundIsUnknownHoweverItIsSplit() {
+    func padded(to length: Int) -> String {
+      let json = #"{"type":"message_delta","usage":{"output_tokens":500}}"#
+      let line =
+        "data: " + json.dropLast() + String(repeating: " ", count: length - 6 - json.utf8.count) + "}"
+      #expect(line.utf8.count == length)
+      return messageStart() + "event: message_delta\n" + line + "\n\n" + messageStop
+    }
+    let whole = charge(stream())
+    let atMost = padded(to: ProviderUsage.eventMaximum)
+    let past = padded(to: ProviderUsage.eventMaximum + 1)
+    let large = padded(to: 192 << 10)
+    for size in [1, 7, 4_096, 65_536, 1 << 20] {
+      #expect(charge(atMost, chunkedBy: size) == whole, "\(size)")
+      #expect(charge(past, chunkedBy: size) == .unknown, "\(size)")
+      #expect(charge(large, chunkedBy: size) == .unknown, "\(size)")
+    }
+  }
+
+  /// A later `message_delta` with a usage and no attempts gives the totals that stand, priced on `message_start`'s
+  /// model; one with no usage changes nothing.
+  @Test(.timeLimit(.minutes(1))) func theLatestUsageStands() {
+    let listed = iterations([iteration(input: 1_000, output: 10)], output: 10)
+    let text =
+      messageStart() + messageDelta(listed) + messageDelta(#"{"output_tokens":700}"#)
+      + event("message_delta", #"{"type":"message_delta","delta":{}}"#) + messageStop
+    #expect(
+      charge(text)
+        == .priced(
+          amount: 3_000 + 10_500,
+          usage: ReportedUsage(model: "model-large", tokens: TokenCounts(input: 1_000, output: 700))))
+    #expect(
+      charge(messageStart() + messageDelta(#"{"output_tokens":700}"#) + messageDelta(listed) + messageStop)
+        == .priced(
+          amount: 3_150,
+          usage: ReportedUsage(model: "model-large", tokens: TokenCounts(input: 1_000, output: 10))))
+  }
+
+  /// An attempt that leaves out any of its four counts, or gives one null, and a list of more than
+  /// ``ProviderUsage/attemptsMaximum`` attempts, leave the usage unknown; a list of exactly that many is read.
+  @Test(.timeLimit(.minutes(1))) func anAttemptMustGiveEveryCountAndTheirNumberIsBounded() {
+    let whole = iteration(input: 1, output: 2, cacheWrite: 3, cacheRead: 4)
+    let counts = [
+      ("input_tokens", 1), ("output_tokens", 2), ("cache_creation_input_tokens", 3),
+      ("cache_read_input_tokens", 4),
+    ]
+    for (count, value) in counts {
+      let given = #","\#(count)":\#(value)"#
+      #expect(whole.contains(given), "\(count)")
+      let left = whole.replacingOccurrences(of: given, with: "")
+      #expect(charge(stream(usage: iterations([left]))) == .unknown, "\(count)")
+      let null = whole.replacingOccurrences(of: given, with: #","\#(count)":null"#)
+      #expect(charge(stream(usage: iterations([null]))) == .unknown, "\(count)")
+    }
+    #expect(charge(stream(usage: iterations([whole]))) != .unknown)
+    let most = ProviderUsage.attemptsMaximum
+    #expect(
+      charge(stream(usage: iterations(Array(repeating: iteration(output: 1), count: most)))) != .unknown)
+    #expect(
+      charge(stream(usage: iterations(Array(repeating: iteration(output: 1), count: most + 1)))) == .unknown)
   }
 
   /// With fallbacks, every attempt `usage.iterations` lists is priced by its own model, the declined one too, and
   /// the model reported is the one that answered.
   @Test(.timeLimit(.minutes(1))) func everyAttemptIsPricedByItsOwnModel() {
-    let usage =
-      #"{"output_tokens":410,"iterations":["#
-      + #"{"type":"message","model":"model-large","input_tokens":1000,"output_tokens":10},"#
-      + #"{"type":"fallback_message","model":"model-small","input_tokens":1000,"output_tokens":400,"#
-      + #""cache_creation_input_tokens":0,"cache_read_input_tokens":0}]}"#
+    let usage = iterations(
+      [
+        iteration(input: 1_000, output: 10),
+        iteration("fallback_message", model: "model-small", input: 1_000, output: 400),
+      ], output: 410)
     #expect(
       charge(stream(start: messageStart(model: "model-small"), usage: usage))
         == .priced(
@@ -116,9 +232,10 @@ private func charge(_ text: String, chunkedBy size: Int? = nil) -> UsageCharge {
 
   /// An attempt on a model the route gives no price is unpriced, by that model, whatever else was priced.
   @Test(.timeLimit(.minutes(1))) func anAttemptOnAModelWithNoPriceIsUnpriced() {
-    let usage =
-      #"{"iterations":[{"type":"message","model":"model-large","input_tokens":1,"output_tokens":1},"#
-      + #"{"type":"fallback_message","model":"model-other","input_tokens":1,"output_tokens":1}]}"#
+    let usage = iterations([
+      iteration(input: 1, output: 1),
+      iteration("fallback_message", model: "model-other", input: 1, output: 1),
+    ])
     #expect(
       charge(stream(usage: usage))
         == .unpriced(
@@ -163,11 +280,19 @@ private func charge(_ text: String, chunkedBy size: Int? = nil) -> UsageCharge {
     let split =
       messageStart()
       + "event: message_delta\ndata: {\"type\":\"message_delta\",\ndata: \"usage\":{\"output_tokens\":500}}\n\n"
+      + messageStop
     #expect(charge(split) == charge(stream()))
+    let bare =
+      messageStart()
+      + "event: message_delta\ndata: {\"type\":\"message_delta\",\ndata\ndata:\"usage\":{\"output_tokens\":500}}\n\n"
+      + messageStop
+    #expect(charge(bare) == charge(stream()))
     let inNumber =
       messageStart()
       + "event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":5\ndata: 00}}\n\n"
+      + messageStop
     #expect(charge(inNumber) == .unknown)
+    #expect(charge(inNumber.replacingOccurrences(of: "5\ndata: 00", with: "500")) == charge(stream()))
   }
 
   /// Events other than those read, and fields other than `event` and `data`, are passed over.
@@ -182,10 +307,7 @@ private func charge(_ text: String, chunkedBy size: Int? = nil) -> UsageCharge {
   /// the journal holds the charge to.
   @Test(.timeLimit(.minutes(1))) func aCostPastTheRangeIsHeldAtTheMost() {
     let most = RosterVerifier.maximumInteger
-    let usage =
-      #"{"iterations":["#
-      + Array(repeating: #"{"type":"message","model":"model-large","output_tokens":\#(most)}"#, count: 3)
-      .joined(separator: ",") + "]}"
+    let usage = iterations(Array(repeating: iteration(output: most), count: 3))
     guard case .priced(let amount, _) = charge(stream(usage: usage)) else {
       Issue.record("not priced")
       return
