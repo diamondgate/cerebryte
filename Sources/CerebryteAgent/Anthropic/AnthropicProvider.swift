@@ -6,10 +6,11 @@
 /// another, and the request fails. A request waiting to send again whose credential was refused meanwhile, by a
 /// 401 to another request, ends as a 401 would have ended it. Ending the stream, or canceling the task that
 /// reads it, cancels the request, and nothing more is sent; a 401 that arrives as it is canceled is still told
-/// to the chain.
+/// to the chain. A provider made with no chain sends no credential and looks none up, for a transport that holds its
+/// own, such as the fleet's model gateway: a 401 then ends the request as ``ProviderError/unauthorized``.
 public struct AnthropicProvider: ModelProvider {
   public let id = AnthropicRequest.providerID
-  private let credentials: CredentialChain
+  private let credentials: CredentialChain?
   private let transport: any ModelTransport
   private let retry: RetryPolicy
   private let sleeper: any Clock<Duration>
@@ -19,6 +20,17 @@ public struct AnthropicProvider: ModelProvider {
     sleeper: any Clock<Duration> = ContinuousClock()
   ) {
     self.credentials = credentials
+    self.transport = transport
+    self.retry = retry
+    self.sleeper = sleeper
+  }
+
+  /// A provider whose requests carry no credential, over a transport that holds its own.
+  public init(
+    transport: any ModelTransport, retry: RetryPolicy = .init(),
+    sleeper: any Clock<Duration> = ContinuousClock()
+  ) {
+    credentials = nil
     self.transport = transport
     self.retry = retry
     self.sleeper = sleeper
@@ -39,16 +51,28 @@ public struct AnthropicProvider: ModelProvider {
   }
 
   private func respond(to request: ModelRequest, yield: (ModelEvent) -> Void) async throws {
+    guard let credentials else {
+      let response: HTTPStreamResponse
+      do {
+        response = try await retry.response(
+          to: AnthropicRequest.make(request, credential: nil), over: transport, sleeper: sleeper)
+      } catch is CredentialRefused {
+        try Task.checkCancellation()
+        throw ProviderError.unauthorized
+      }
+      try await response.readEvents(yield)
+      return
+    }
     let credential = try await credentials.credential(for: id)
     let response: HTTPStreamResponse
     do {
-      response = try await send(request, with: credential)
+      response = try await send(request, with: credential, from: credentials)
     } catch is CredentialRefused {
       guard !Task.isCancelled else {
         await credentials.reject(credential, for: id)
         throw CancellationError()
       }
-      try await respond(to: request, replacing: credential, yield: yield)
+      try await respond(to: request, replacing: credential, with: credentials, yield: yield)
       return
     }
     try await response.readEvents(yield)
@@ -59,7 +83,8 @@ public struct AnthropicProvider: ModelProvider {
   /// as `.unauthorized`, so the router tries no other route, which would refresh again: one request refreshes
   /// once.
   private func respond(
-    to request: ModelRequest, replacing refused: Credential, yield: (ModelEvent) -> Void
+    to request: ModelRequest, replacing refused: Credential, with credentials: CredentialChain,
+    yield: (ModelEvent) -> Void
   ) async throws {
     var answered = false
     do {
@@ -69,7 +94,7 @@ public struct AnthropicProvider: ModelProvider {
       else { throw ProviderError.unauthorized }
       let response: HTTPStreamResponse
       do {
-        response = try await send(request, with: fresh)
+        response = try await send(request, with: fresh, from: credentials)
       } catch is CredentialRefused {
         await credentials.reject(fresh, for: id)
         // Not in `reject`, where a late 401 to another request would forget a source that answers since.
@@ -87,7 +112,9 @@ public struct AnthropicProvider: ModelProvider {
     }
   }
 
-  private func send(_ request: ModelRequest, with credential: Credential) async throws -> HTTPStreamResponse {
+  private func send(
+    _ request: ModelRequest, with credential: Credential, from credentials: CredentialChain
+  ) async throws -> HTTPStreamResponse {
     try await retry.response(
       to: AnthropicRequest.make(request, credential: credential), over: transport, sleeper: sleeper,
       isRefused: { credentials.hasRefused(credential) })

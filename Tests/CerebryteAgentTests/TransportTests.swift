@@ -128,6 +128,18 @@ func retryAfterBeyondMaximumGivesUp(header: String) async throws {
   #expect(transport.sendCount == 1)
 }
 
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [ProviderError.outcomeUnknown as any Error, FinalProviderError(.outcomeUnknown)])
+func aRequestThatMayHaveStartedIsNotSentAgain(thrown: any Error) async throws {
+  let transport = FakeTransport(.thrown(thrown), .answer(status: 200, lines: lines(of: textStream)))
+
+  let result = await read(from: transport, clock: RecordingClock())
+
+  #expect(result.error as? ProviderError == .outcomeUnknown)
+  #expect(transport.sendCount == 1)
+}
+
 private let retryCases: [(status: Int, headers: [String: String], body: String, retried: Bool)] = [
   (408, [:], "", true), (409, [:], "", true), (429, [:], "", true), (500, [:], "", true),
   (501, [:], "", true), (503, [:], "", true), (504, [:], "", true), (529, [:], "", true),
