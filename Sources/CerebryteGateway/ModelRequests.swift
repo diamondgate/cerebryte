@@ -8,8 +8,8 @@ import Synchronization
 /// The model requests the gateway runs (docs/spec/gateway.md, "Model requests"): each start checked in the spec's
 /// order and committed with its replay record, its reply streamed from the provider into a log of its own, read by
 /// offset, canceled, abandoned when no one reads it, and ended when the peer's grant or the gateway's standing ends.
-/// Every log counts against the capacity of its peer and of the gateway until it is let go: once its end has been read
-/// and the retention has passed, or once no one read it for the abandon time.
+/// Every log counts against the capacity of its peer and of the gateway until it is let go: once the retention has
+/// passed since it ended, read or not, or once no one read it for the abandon time before a read gave its end.
 final class ModelRequests: Sendable {
   /// The work a start holds the roster to the bound of: a start spends the provider credential and a budget (#336).
   /// The listing, reads and cancels hold it to the bound for other work, as the sessions do
@@ -45,8 +45,10 @@ final class ModelRequests: Sendable {
     var lastRead: Duration
     /// Reads of it waiting now.
     var reading = 0
-    /// On the elapsed clock: when a read first gave its end.
-    var endRead: Duration?
+    /// Whether a read has given its end.
+    var endRead = false
+    /// On the elapsed clock: when its log ended.
+    var ended: Duration?
     /// When the last answer to a read of it is due: each answer takes its time under the lock, as it is about to be
     /// given, at least ``ModelRequests/readSpacing`` after the one before.
     var lastAnswer: ContinuousClock.Instant?
@@ -358,7 +360,7 @@ final class ModelRequests: Sendable {
     table.withLock { table in
       table.held[key]?.reading -= 1
       table.held[key]?.lastRead = elapsed
-      if read?.end != nil, table.held[key]?.endRead == nil { table.held[key]?.endRead = elapsed }
+      if read?.end != nil { table.held[key]?.endRead = true }
     }
     // A log only grows, so an offset it held once it holds still.
     return read ?? ModelReplyRead(offset: offset, bytes: Data(), upstream: nil, end: nil)
@@ -366,8 +368,9 @@ final class ModelRequests: Sendable {
 
   // MARK: Ends
 
-  /// Lets go of each log whose end was read longer ago than the retention, and abandons each no one has read for the
-  /// abandon time before its end was read, then ends each request whose grant has ended. Run with each sweep.
+  /// Lets go of each log that ended longer ago than the retention, whether or not its end was read, and abandons each
+  /// no one has read for the abandon time before a read gave its end, then ends each request whose grant has ended.
+  /// Run with each sweep.
   func sweep() {
     let elapsed = clockGuard.elapsed
     let retention = Duration.seconds(settings.modelReplyRetentionSeconds)
@@ -375,9 +378,9 @@ final class ModelRequests: Sendable {
     let abandoned = table.withLock { table -> [(Key, ModelReplyLog, Task<Void, Never>)] in
       var abandoned: [(Key, ModelReplyLog, Task<Void, Never>)] = []
       for (key, held) in table.held where held.reading == 0 {
-        if let endRead = held.endRead {
-          if elapsed - endRead >= retention { table.held[key] = nil }
-        } else if elapsed - held.lastRead >= abandon {
+        if let ended = held.ended, elapsed - ended >= retention {
+          table.held[key] = nil
+        } else if !held.endRead, elapsed - held.lastRead >= abandon {
           table.held[key] = nil
           abandoned.append((key, held.log, held.task))
         }
@@ -440,10 +443,14 @@ final class ModelRequests: Sendable {
     }
   }
 
-  /// Records the end `log` holds in its request's row, once, and logs it.
+  /// Records the end `log` holds in its request's row, once, and logs it; its retention runs from now.
   private func recordEnd(of key: Key, _ log: ModelReplyLog) {
     let reply = log.snapshot
     guard let end = reply.end else { return }
+    let elapsed = clockGuard.elapsed
+    table.withLock { table in
+      if table.held[key]?.ended == nil { table.held[key]?.ended = elapsed }
+    }
     let id = Self.text(of: key.requestID)
     do {
       guard

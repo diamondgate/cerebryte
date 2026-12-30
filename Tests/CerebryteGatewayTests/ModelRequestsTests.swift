@@ -208,6 +208,35 @@ private func holding(_ gate: Gate = Gate()) -> FakeTransport { FakeTransport([],
   #expect(throws: Never.self) { try gateway.start(try scene.start()).get() }
 }
 
+/// A reply read from its start more often than the abandon time, never to its end, holds its place only for the
+/// retention after it ended: then its log is let go, read or not, and a start is taken in its place.
+@Test(.timeLimit(.minutes(1))) func aReplyReadButNeverToItsEndIsLetGoTheRetentionAfterItEnded() async throws {
+  let scene = try GatewayScene()
+  var settings = GatewaySettings()
+  settings.modelStreamsPerIdentity = 1
+  let big = FakeTransport.Script.reply(status: 200, headers: [:], chunks: [Data(count: 300 << 10)])
+  let gateway = try scene.gateway(
+    on: try scene.enrolled(), settings: settings, transport: FakeTransport([big, completedReply]))
+  defer { gateway.requests.endAll(because: .stopped) }
+  let id = try gateway.start(try scene.start()).get()
+  let text = ModelRequests.text(of: id)
+  #expect(try await gateway.ended(id) == "completed")
+  for advance in [29, 29, 29, 29, 3] {
+    scene.clock.advance(by: TimeInterval(advance))
+    gateway.requests.sweep()
+    let read = try await gateway.requests.read(text, from: 0, waiting: 0, by: Fleet.laptop).get()
+    #expect(read.end == nil)
+    #expect(read.bytes.count == ModelRequests.readMaximum)
+  }
+  #expect(gateway.start(try scene.start(issuedAt: scene.clock.unixSeconds)) == .failure(.overCapacity))
+  scene.clock.advance(by: 1)
+  gateway.requests.sweep()
+  #expect(
+    try await gateway.requests.read(text, from: 0, waiting: 0, by: Fleet.laptop).get()
+      == ModelReplyRead(offset: 0, bytes: Data(), upstream: nil, end: .completed))
+  #expect(throws: Never.self) { try gateway.start(try scene.start(issuedAt: scene.clock.unixSeconds)).get() }
+}
+
 /// A roster that ends the peer's `model.invoke` grant for a request's route ends its running requests, `grant_ended`,
 /// and leaves the requests of others; a read of it, and a repeat of its start, are then refused for the grant.
 @Test(.timeLimit(.minutes(1))) func anAdoptionThatEndsAGrantEndsThePeersRequests() async throws {
@@ -366,7 +395,7 @@ private func holding(_ gate: Gate = Gate()) -> FakeTransport { FakeTransport([],
 
 /// Two requests for each identity and eight in all by default; past either, a start is 503 `over_capacity` with a
 /// wait, counted with no identity, and records nothing, so the same start is taken once there is room. A log counts
-/// until it is let go: once its end is read, for the retention after.
+/// until it is let go: once it ended, for the retention after.
 @Test(.timeLimit(.minutes(1))) func overCapacityIsRefusedAndRecordsNothing() async throws {
   #expect(GatewaySettings().modelStreamsPerIdentity == 2)
   #expect(GatewaySettings().modelStreamsTotal == 8)

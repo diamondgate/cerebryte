@@ -1,3 +1,4 @@
+import CerebryteDeviceEnrollment
 import CerebryteMetrics
 import CerebryteProtocol
 import CerebryteSessionServer
@@ -365,6 +366,62 @@ func aChallengingRefusalIsSentOnce(scheme: String) async throws {
     #expect(reply.bytes.isEmpty == !hasBytes, "\(answer)")
     #expect(took < 10, "\(answer) took \(took) s")
     #expect(server.requests == 1, "\(answer)")
+  }
+}
+
+/// A running request read often enough never to be abandoned holds its place no longer than the gateway's time bound
+/// on it and the retention after: the bound ends it, `upstream_cut` for a provider that keeps sending, and its log is
+/// let go the retention after, so a start is taken in its place.
+@Test(.timeLimit(.minutes(1))) func aRunningRequestHoldsItsPlaceNoLongerThanItsBoundAndTheRetention()
+  async throws
+{
+  let head = Array(
+    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 100000\r\n\r\n".utf8)
+  let server = try LoopbackServer { _ in
+    .trickle(head: head, chunk: Array("event: ping\n\n".utf8), times: 1_000, every: 100_000)
+  }
+  defer { server.stop() }
+  let scene = try GatewayScene()
+  var settings = GatewaySettings()
+  settings.modelStreamsPerIdentity = 1
+  // Below its range, which only a start's check of the settings holds it to, so the bound passes in seconds.
+  settings.modelRequestMaxSeconds = 2
+  let database = try scene.enrolled()
+  let gateway = try scene.composed(
+    on: database, settings: settings,
+    upstream: LoopbackTransport(server: server, transport: GatewayServer.upstreamTransport(settings)))
+  defer { gateway.requests.endAll(because: .stopped) }
+  func row(_ id: UUID) throws -> String? {
+    try ModelRequestRows.row(signer: Fleet.laptop, uniqueID: id, in: database)?.state
+  }
+  let id = try gateway.requests.start(try scene.start(), version: allowedVersion, betas: [], by: Fleet.laptop)
+    .get()
+  let text = ModelRequests.text(of: id)
+  let clock = ContinuousClock()
+  let deadline = clock.now + .seconds(20)
+  while try row(id) == ModelRequestRows.running, clock.now < deadline {
+    _ = try await gateway.requests.read(text, from: 0, waiting: 0, by: Fleet.laptop).get()
+    scene.clock.advance(by: 29)
+    gateway.requests.sweep()
+  }
+  #expect(try row(id) == "upstream_cut")
+  #expect(
+    try await gateway.requests.read(text, from: 0, waiting: 0, by: Fleet.laptop).get().end == .upstreamCut)
+  // The roster checkpoint delivered again, so the bound for secret-bearing work holds whatever time passed.
+  _ = try gateway.roster.receive(
+    DeliveredRosters(
+      rosters: [], rosterVersion: scene.roster.rosterVersion,
+      checkpoint: try scene.fleet.checkpoint(of: scene.roster)))
+  let next = try scene.start(issuedAt: scene.clock.unixSeconds)
+  #expect(
+    gateway.requests.start(next, version: allowedVersion, betas: [], by: Fleet.laptop)
+      == .failure(.overCapacity))
+  scene.clock.advance(by: TimeInterval(settings.modelReplyRetentionSeconds))
+  gateway.requests.sweep()
+  #expect(throws: Never.self) {
+    try gateway.requests.start(
+      try scene.start(issuedAt: scene.clock.unixSeconds), version: allowedVersion, betas: [], by: Fleet.laptop
+    ).get()
   }
 }
 

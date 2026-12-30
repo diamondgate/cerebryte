@@ -160,9 +160,10 @@ paths:
         provider's status and four of its headers once known, and the end
         with the last byte. It answers once bytes are there, but no sooner
         than 250 ms after its last answer for that request, and after `wait`
-        seconds when none came. The log is kept until its end is read, then
-        `model_reply_retention_seconds` (120 s by default); one no one reads
-        for `model_reply_abandon_seconds` (30 s by default) before its end is
+        seconds when none came. The log is kept until
+        `model_reply_retention_seconds` (120 s by default) after the request
+        ended, whether or not its end is read; one no one reads for
+        `model_reply_abandon_seconds` (30 s by default) before its end is
         read is abandoned. Once the log is let go, a read gives the end alone,
         with no bytes and no `upstream`. 404 `not_found` for an id that is
         not one of the peer's requests; 403 with the evaluator's reason once

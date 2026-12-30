@@ -470,7 +470,7 @@ struct Run: AsyncParsableCommand {
       """)
   var modelStreamsTotal = GatewaySettings().modelStreamsTotal
 
-  @Option(help: "Seconds a reply is held once a read gave its end. From 120 to 3600.")
+  @Option(help: "Seconds a reply is held once it ended, read or not. From 120 to 3600.")
   var modelReplyRetentionSeconds = GatewaySettings().modelReplyRetentionSeconds
 
   @Option(

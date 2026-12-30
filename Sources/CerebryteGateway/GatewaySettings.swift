@@ -37,13 +37,14 @@ public struct GatewaySettings: Equatable, Sendable {
   public static let modelStreamsTotalName = "model_streams_total"
   public static let modelStreamsTotalRange: ClosedRange<Int64> = 1...64
 
-  /// Seconds a reply's log is kept once a read has given its end. The least is what the docs promise a client.
+  /// Seconds a reply's log is kept once it ended, whether or not a read gave its end. The least is what the docs
+  /// promise a client.
   public var modelReplyRetentionSeconds: Int64 = 120
 
   public static let modelReplyRetentionName = "model_reply_retention_seconds"
   public static let modelReplyRetentionRange: ClosedRange<Int64> = 120...3_600
 
-  /// Seconds a reply no one reads, before its end is read, is kept; then the request is abandoned and its log let
+  /// Seconds a reply no one reads, before a read gave its end, is kept; then the request is abandoned and its log let
   /// go. The least is what the docs promise a client that reads at least that often.
   public var modelReplyAbandonSeconds: Int64 = 30
 

@@ -175,17 +175,27 @@ struct GatewayScene {
     transport: FakeTransport = FakeTransport([]), routes: ModelRoutes? = nil,
     interleaving: GatewaySessions.Interleaving = GatewaySessions.Interleaving()
   ) throws -> ComposedGateway {
+    let gateway = try composed(
+      on: database, settings: settings, upstream: transport, routes: routes, interleaving: interleaving)
+    return ComposedGateway(
+      gateway: gateway, metrics: gateway.metrics, database: database, transport: transport,
+      replaysAtStart: try replayRecords(in: database))
+  }
+
+  /// The enrolled gateway composed on `database`, as a start composes it, sending to the provider through
+  /// `upstream`.
+  func composed(
+    on database: Database, settings: GatewaySettings = GatewaySettings(), upstream: any UpstreamTransport,
+    routes: ModelRoutes? = nil, interleaving: GatewaySessions.Interleaving = GatewaySessions.Interleaving()
+  ) throws -> Gateway {
     let clockGuard = try clocks.clockGuard(on: database)
     let metrics = MetricRegistry(role: .gateway, nodeID: nil, startedAt: 0)
     let alerts = AlertSink(metrics: metrics, clock: clockGuard.clock, logger: log.logger)
     let clock = GatewayClock(clockGuard: clockGuard, alerts: alerts, metrics: metrics, logger: log.logger)
-    let gateway = try Gateway(
+    return try Gateway(
       stateDirectory: directory.path, database: database, clock: clock, routes: routes ?? Self.routes,
-      settings: settings, credentials: FakeCredentials([fakeCredential]), transport: transport,
+      settings: settings, credentials: FakeCredentials([fakeCredential]), transport: upstream,
       metrics: metrics, alerts: alerts, logger: log.logger, interleaving: interleaving)
-    return ComposedGateway(
-      gateway: gateway, metrics: metrics, database: database, transport: transport,
-      replaysAtStart: try replayRecords(in: database))
   }
 
   /// A device's session client with the gateway, as `id`, holding `chain`, by default versions 1 and 2, with a
