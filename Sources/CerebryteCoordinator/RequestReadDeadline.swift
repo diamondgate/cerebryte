@@ -24,7 +24,8 @@ import Synchronization
 ///   raised to the handlers after it, so the idle bound stands down: the connection's end is this handler's.
 ///
 /// It sits after the HTTP decoder, so it sees a request's parts as they are read from the socket, before the
-/// handler takes them.
+/// handler takes them. On the API listener it is added once the connection's first request has been handed over
+/// (``GatewayLinkChannel``), and the deadline of that request runs from its first byte, which ``UpgradeWindow`` saw.
 final class RequestReadDeadline: ChannelDuplexHandler, RemovableChannelHandler {
   typealias InboundIn = HTTPRequestPart
   typealias InboundOut = HTTPRequestPart
@@ -39,6 +40,9 @@ final class RequestReadDeadline: ChannelDuplexHandler, RemovableChannelHandler {
   struct Lingering {}
 
   private let closings: Closings
+  /// When the first bytes of the request being read arrived, before this handler was added; nil once its deadline is
+  /// set.
+  private var readingSince: NIODeadline?
   /// The deadline of the request being read, from its first byte; none between requests.
   private var deadline: Scheduled<Void>?
   /// Whether a request's head has arrived and its end has not.
@@ -55,7 +59,12 @@ final class RequestReadDeadline: ChannelDuplexHandler, RemovableChannelHandler {
   /// what arrives thrown away.
   private var lingering = false
 
-  init(closings: Closings) { self.closings = closings }
+  /// - Parameter readingSince: when the first bytes of the connection's first request arrived, when they did before
+  ///   the handler was added; its deadline runs from then.
+  init(closings: Closings, readingSince: NIODeadline? = nil) {
+    self.closings = closings
+    self.readingSince = readingSince
+  }
 
   func handlerRemoved(context: ChannelHandlerContext) { disarm() }
 
@@ -123,7 +132,9 @@ final class RequestReadDeadline: ChannelDuplexHandler, RemovableChannelHandler {
   }
 
   private func arm(_ context: ChannelHandlerContext) {
-    deadline = context.eventLoop.assumeIsolated().scheduleTask(in: .seconds(closings.seconds)) {
+    let since = readingSince ?? context.eventLoop.now
+    readingSince = nil
+    deadline = context.eventLoop.assumeIsolated().scheduleTask(deadline: since + .seconds(closings.seconds)) {
       self.deadline = nil
       self.deadlinePassed(context)
     }

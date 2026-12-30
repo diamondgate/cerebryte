@@ -12,16 +12,34 @@ import OpenAPIRuntime
 /// request a frame carries answered through its operation's own handler for the session's peer.
 final class SessionService: Sendable {
   let store: SessionStore
+  /// The gateway links routed sessions are carried on; nil where the coordinator holds none.
+  let links: GatewayLinks?
   private let responder: ResponderIdentity
   private let dispatcher: SessionDispatcher
 
-  init(store: SessionStore, responder: ResponderIdentity, handlers: RecordedHandlers, logger: Logger) {
+  init(
+    store: SessionStore, responder: ResponderIdentity, handlers: RecordedHandlers, links: GatewayLinks? = nil,
+    logger: Logger
+  ) {
     self.store = store
+    self.links = links
     self.responder = responder
     dispatcher = SessionDispatcher(
       handlers: handlers,
       transportRefusals: TransportRefusals(elapsed: store.elapsed, metrics: store.metrics, logger: logger),
       logger: logger)
+  }
+
+  /// Ends what a roster just adopted ends: the sessions whose peer's entry or epoch it changed, and the gateway links
+  /// whose signer it no longer lets serve or gave a new identity key, with their routed sessions.
+  func rosterAdopted() {
+    store.sweep()
+    recheckLinks()
+  }
+
+  /// Checks every gateway link held again, ending the routed sessions of a gateway whose link is closed.
+  @Sendable func recheckLinks() {
+    links?.recheck { [store] gateway, reason in store.endRouted(to: gateway, reason) }
   }
 
   /// The identity sessions are answered as; `session_unavailable` while there is none. A frame is taken only while

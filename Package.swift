@@ -85,6 +85,9 @@ var targets: [Target] = [
       "CerebryteQueue", "CerebryteScrape",
       "CerebryteSession", "CerebryteSessionServer", "CerebryteStorage",
       .product(name: "Hummingbird", package: "hummingbird"),
+      // The child channel the gateway link's upgrade is served through, which Hummingbird does not re-export.
+      .product(name: "HummingbirdCore", package: "hummingbird"),
+      .product(name: "NIOWebSocket", package: "swift-nio"),
       .product(name: "OpenAPIHummingbird", package: "swift-openapi-hummingbird"),
       .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
       .product(name: "Logging", package: "swift-log"),
@@ -232,6 +235,10 @@ var targets: [Target] = [
       "CerebryteQueue", "CerebryteScrape", "CerebryteSession", "CerebryteSessionServer", "CerebryteStorage",
       "CerebryteTestSupport",
       .product(name: "HummingbirdTesting", package: "hummingbird"),
+      // A gateway's side of the link, dialed in the tests from a WebSocket client of their own.
+      .product(name: "NIOCore", package: "swift-nio"),
+      .product(name: "NIOPosix", package: "swift-nio"),
+      .product(name: "NIOWebSocket", package: "swift-nio"),
       .product(name: "ServiceLifecycle", package: "swift-service-lifecycle"),
       .product(name: "Yams", package: "Yams"),
     ],
@@ -514,6 +521,7 @@ let package = Package(
     // directly.
     .package(url: "https://github.com/apple/swift-http-types", from: "1.8.0"),
     .package(url: "https://github.com/apple/swift-log", from: "1.18.0"),
+    .package(url: "https://github.com/apple/swift-nio", from: "2.106.0"),
     .package(url: "https://github.com/swift-server/swift-service-lifecycle", from: "2.13.0"),
   ],
   targets: targets

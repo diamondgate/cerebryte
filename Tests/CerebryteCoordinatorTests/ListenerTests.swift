@@ -1,4 +1,3 @@
-import CerebryteCoordinator
 import CerebryteCore
 import CerebryteJobs
 import CerebryteMetrics
@@ -13,6 +12,7 @@ import ServiceLifecycle
 import Synchronization
 import Testing
 
+@testable import CerebryteCoordinator
 @testable import CerebryteScrape
 
 #if canImport(Darwin)
@@ -211,7 +211,8 @@ private func expectListenerStarted(on host: String, scope: String) async throws 
 }
 
 /// Both of the coordinator's listeners, the control API's and the scrape listener, close a connection they let go
-/// unserved (docs/operations.md, "Connection limits"). Building their servers binds nothing.
+/// unserved (docs/operations.md, "Connection limits"); the API's serves the gateway link beside HTTP. Building their
+/// servers binds nothing.
 @Test(.timeLimit(.minutes(1)))
 func bothListenersCloseConnectionsLetGoUnserved() throws {
   let coordinator = try Coordinator()
@@ -223,21 +224,23 @@ func bothListenersCloseConnectionsLetGoUnserved() throws {
     scrape: .init(
       address: try ScrapeAddress(host: "127.0.0.1", port: 0),
       token: try ScrapeToken.loadOrCreate(inStateDirectory: state.path)))
-  #expect(try closesConnectionsLetGoUnserved(application))
+  #expect(try closesConnectionsLetGoUnserved(application, serving: GatewayLinkChannel.self))
   let scrape = application.services.compactMap { $0 as? any ApplicationProtocol }
   #expect(scrape.count == 1)
-  for listener in scrape { #expect(try closesConnectionsLetGoUnserved(listener)) }
+  for listener in scrape { #expect(try closesConnectionsLetGoUnserved(listener, serving: HTTP1Channel.self)) }
 }
 
-/// Whether `application`'s server sets its connections up through ``ClosingUnservedConnections``, with the per-peer
-/// limit inside it (``LimitingPeerConnections``) and the bound on stalled answers inside that
+/// Whether `application`'s server sets its `Channel` connections up through ``ClosingUnservedConnections``, with the
+/// per-peer limit inside it (``LimitingPeerConnections``) and the bound on stalled answers inside that
 /// (``ClosingStalledConnections``).
-private func closesConnectionsLetGoUnserved(_ application: some ApplicationProtocol) throws -> Bool {
+private func closesConnectionsLetGoUnserved<Channel: ServerChildChannel>(
+  _ application: some ApplicationProtocol, serving: Channel.Type
+) throws -> Bool {
   let server = try application.server.buildServer(
     configuration: .init(), eventLoopGroup: application.eventLoopGroup, logger: Logger(label: "test"),
     responder: { _, _, _ in })
   return server
-    is Server<ClosingUnservedConnections<LimitingPeerConnections<ClosingStalledConnections<HTTP1Channel>>>>
+    is Server<ClosingUnservedConnections<LimitingPeerConnections<ClosingStalledConnections<Channel>>>>
 }
 
 /// The scrape listener is a listener of its own: the API's never serves the scrape, whatever a request presents, and

@@ -376,8 +376,9 @@ extension CoordinatorAPI {
             "content_hash": "\(roster.contentHash.lowercaseHex)", "source": "publish",
             "development": "\(roster.acceptedUnderDevelopmentKey)",
           ])
-        // Sessions whose peer's entry or the epoch this roster changed end now, not at their next frame.
-        sessions?.store.sweep()
+        // Sessions whose peer's entry or the epoch this roster changed end now, not at their next frame, as do the
+        // links of gateways it changed.
+        sessions?.rosterAdopted()
       }
       return .ok(.init(body: .json(Components.Schemas.RosterState(publication.state))))
     }
