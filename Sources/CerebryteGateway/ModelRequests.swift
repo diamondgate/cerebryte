@@ -40,6 +40,8 @@ final class ModelRequests: Sendable {
   struct Interleaving: Sendable {
     /// After a start's provider request was checked, before the peer's starts a minute and capacity.
     var beforeLimits: @Sendable () -> Void = {}
+    /// As a start refused at its limits is verified again, once its peer's row shows a copy of it was committed.
+    var verifyingCopy: @Sendable () -> Void = {}
     /// After a start took its place against capacity, before its commit and its send.
     var afterClaim: @Sendable () -> Void = {}
     /// As a start is sent, after the roster it is checked against is read, before the request is held.
@@ -284,12 +286,15 @@ final class ModelRequests: Sendable {
 
   /// `start` as the repeat it became, when a copy of it was committed since it was checked as `checked`; nil
   /// otherwise. The copy's row is looked for first, so a start refused before its commit is verified again only when
-  /// a copy was committed, and a start past its limits costs the gateway no second verification.
+  /// a copy of the same content was committed, and a start past its limits costs the gateway no second
+  /// verification, even one that reuses the unique id of an older request of its peer's with other content.
   private func committedCopy(
     of start: Data, _ checked: CheckedModelRequest, under held: HeldRoster, by peer: String
   ) -> RepeatedModelRequest? {
     let row = try? ModelRequestRows.row(signer: peer, uniqueID: checked.object.header.uniqueID, in: database)
-    guard row != nil,
+    guard row?.contentHash == checked.object.contentHash else { return nil }
+    interleaving.verifyingCopy()
+    guard
       case .repeat(let repeated)? = try? verifier.check(
         start, peer: peer, current: held.head, highestEpochSeen: held.highestEpochSeen)
     else { return nil }

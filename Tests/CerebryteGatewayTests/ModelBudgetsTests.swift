@@ -571,17 +571,21 @@ func theSweepKeepsTheRetentionsMonths(months: Int64, earliest: String) throws {
   #expect(gateway.start(start) == first)
 }
 
-/// A copy committed while another copy of the same start waits before its limits makes the other a repeat, answered
-/// its id, though the copy spent the peer's last start, or took its last place: neither refusal is counted.
+/// A copy committed while another copy of the same start waits before its limits makes the other a repeat, verified
+/// again and answered its id, though the copy spent the peer's last start, or took its last place: neither refusal is
+/// counted.
 @Test(.timeLimit(.minutes(1)), arguments: [true, false])
 func aCopyCommittedBeforeTheLimitsLeavesTheOtherARepeat(pastTheRate: Bool) throws {
   let scene = try GatewayScene()
   let once = Once()
   var settings = budgeted(perMinute: pastTheRate ? 1 : 600)
   if !pastTheRate { settings.modelStreamsPerIdentity = 1 }
+  let verified = Mutex(0)
   let gateway = try scene.gateway(
     on: try scene.enrolled(), settings: settings, transport: FakeTransport([], gate: Gate()),
-    routes: try tenthRoutes, requestInterleaving: ModelRequests.Interleaving(beforeLimits: { once.run() }))
+    routes: try tenthRoutes,
+    requestInterleaving: ModelRequests.Interleaving(
+      beforeLimits: { once.run() }, verifyingCopy: { verified.withLock { $0 += 1 } }))
   defer { gateway.requests.endAll(because: .stopped) }
   let start = try scene.start()
   let copy = Mutex<Result<UUID, GatewayProblem>?>(nil)
@@ -589,6 +593,7 @@ func aCopyCommittedBeforeTheLimitsLeavesTheOtherARepeat(pastTheRate: Bool) throw
   let first = gateway.start(start)
   #expect(first.isSuccess)
   #expect(copy.withLock { $0 } == first)
+  #expect(verified.withLock { $0 } == 1)
   #expect(gateway.metrics.series(MetricCatalog.modelRefusalsTotal).isEmpty)
   let refusal: GatewayProblem = pastTheRate ? .startsRateLimited(retryAfterSeconds: 60) : .overCapacity
   #expect(gateway.start(try scene.start()) == .failure(refusal))
@@ -596,6 +601,31 @@ func aCopyCommittedBeforeTheLimitsLeavesTheOtherARepeat(pastTheRate: Bool) throw
     gateway.metrics.series(MetricCatalog.modelRefusalsTotal) == [
       ["reason": pastTheRate ? "rate_limited" : "over_capacity"]: 1
     ])
+  #expect(try journaled(in: gateway.database) == 1)
+}
+
+/// A start past its limits that reuses the unique id of an older request of its peer's, whose replay record has
+/// expired while its row is kept, with other content, is no copy of it: the row's content hash tells them apart, so
+/// it is not verified again and its refusal stands, counted.
+@Test(.timeLimit(.minutes(1))) func aStartPastItsLimitsWithAnOlderRequestsIDIsNotVerifiedAgain() throws {
+  let scene = try GatewayScene()
+  var settings = budgeted()
+  settings.modelStreamsPerIdentity = 1
+  let verified = Mutex(0)
+  let gateway = try scene.gateway(
+    on: try scene.enrolled(), settings: settings, transport: FakeTransport([], gate: Gate()),
+    routes: try tenthRoutes,
+    requestInterleaving: ModelRequests.Interleaving(verifyingCopy: { verified.withLock { $0 += 1 } }))
+  defer { gateway.requests.endAll(because: .stopped) }
+  let id = SignedObjectHeader.newUniqueID()
+  #expect(try gateway.start(try scene.start(uniqueID: id)).get() == id)
+  scene.clock.advance(by: TimeInterval(ModelRequests.replayWindow + 1))
+  let other = try scene.start(maxCost: 9_000_000, uniqueID: id)
+  #expect(gateway.start(other) == .failure(.overCapacity))
+  #expect(verified.withLock { $0 } == 0)
+  #expect(gateway.metrics.series(MetricCatalog.modelRefusalsTotal) == [["reason": "over_capacity"]: 1])
+  #expect(gateway.start(try scene.start()) == .failure(.overCapacity))
+  #expect(verified.withLock { $0 } == 0)
   #expect(try journaled(in: gateway.database) == 1)
 }
 
