@@ -103,6 +103,13 @@ public struct GatewaySettings: Equatable, Sendable {
   public static let modelStartsPerMinuteName = "model_starts_per_minute"
   public static let modelStartsPerMinuteRange: ClosedRange<Int64> = 1...600
 
+  /// Usage reads one identity may make a minute at most; past it a read is refused `rate_limited`
+  /// (docs/spec/gateway.md, "Reading the journal").
+  public var modelUsageReadsPerMinute: Int64 = 6
+
+  public static let modelUsageReadsPerMinuteName = "model_usage_reads_per_minute"
+  public static let modelUsageReadsPerMinuteRange: ClosedRange<Int64> = 1...120
+
   /// Months the usage journal keeps a request, the current month counted (docs/spec/gateway.md, "The usage journal").
   public var modelUsageRetentionMonths: Int64 = 13
 
@@ -225,6 +232,10 @@ public struct GatewaySettings: Equatable, Sendable {
       (
         Self.modelStartsPerMinuteName, modelStartsPerMinute, Self.modelStartsPerMinuteRange,
         standard.modelStartsPerMinute
+      ),
+      (
+        Self.modelUsageReadsPerMinuteName, modelUsageReadsPerMinute, Self.modelUsageReadsPerMinuteRange,
+        standard.modelUsageReadsPerMinute
       ),
       (
         Self.modelUsageRetentionName, modelUsageRetentionMonths, Self.modelUsageRetentionRange,

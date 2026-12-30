@@ -161,6 +161,8 @@ func everySettingHasAnOptionThatReachesTheGateway(name: String) throws {
     ("--model-request-idle-seconds=601", "model_request_idle_seconds is 601; it must be from 30 to 600"),
     ("--model-starts-per-minute=0", "model_starts_per_minute is 0; it must be from 1 to 600"),
     ("--model-starts-per-minute=601", "model_starts_per_minute is 601; it must be from 1 to 600"),
+    ("--model-usage-reads-per-minute=0", "model_usage_reads_per_minute is 0; it must be from 1 to 120"),
+    ("--model-usage-reads-per-minute=121", "model_usage_reads_per_minute is 121; it must be from 1 to 120"),
     ("--model-usage-retention-months=1", "model_usage_retention_months is 1; it must be from 2 to 120"),
     ("--model-usage-retention-months=121", "model_usage_retention_months is 121; it must be from 2 to 120"),
     (

@@ -517,6 +517,12 @@ struct Run: AsyncParsableCommand {
   var modelStartsPerMinute = GatewaySettings().modelStartsPerMinute
 
   @Option(
+    help: """
+      Usage reads one identity may make a minute at most; past it a read is refused rate_limited. From 1 to 120.
+      """)
+  var modelUsageReadsPerMinute = GatewaySettings().modelUsageReadsPerMinute
+
+  @Option(
     name: .customLong("model-budget-device-daily-usd"),
     help: """
       What one identity's model requests may be charged in a UTC day, in whole USD; past it a start is refused \
@@ -640,6 +646,7 @@ struct Run: AsyncParsableCommand {
     settings.modelRequestMaxSeconds = modelRequestMaxSeconds
     settings.modelRequestIdleSeconds = modelRequestIdleSeconds
     settings.modelStartsPerMinute = modelStartsPerMinute
+    settings.modelUsageReadsPerMinute = modelUsageReadsPerMinute
     settings.modelBudgetDeviceDailyUSD = modelBudgetDeviceDailyUSD.usd
     settings.modelBudgetDeviceMonthlyUSD = modelBudgetDeviceMonthlyUSD.usd
     settings.modelBudgetFleetMonthlyUSD = modelBudgetFleetMonthlyUSD.usd

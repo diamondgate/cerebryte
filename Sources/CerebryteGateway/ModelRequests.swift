@@ -424,8 +424,7 @@ final class ModelRequests: Sendable {
       spending ? starts.spend(peer, at: elapsed) : starts.wait(toSpend: peer, at: elapsed)
     }
     guard let wait else { return nil }
-    let (seconds, attoseconds) = wait.components
-    return .startsRateLimited(retryAfterSeconds: max(1, seconds + (attoseconds > 0 ? 1 : 0)))
+    return .startsRateLimited(retryAfterSeconds: GatewayProblem.seconds(toWait: wait))
   }
 
   /// Counts a start refused for a limit of the gateway's own, over capacity, past its starts a minute or a budget, the

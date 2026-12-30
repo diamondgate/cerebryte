@@ -1,6 +1,8 @@
 import CerebryteProtocol
+import CerebryteSessionServer
 import CerebryteStorage
 import Foundation
+import Synchronization
 
 /// What `getModelUsage` asks of the usage journal (docs/spec/gateway.md, "Reading the journal"): one identity's
 /// requests or the whole gateway's, from one UTC day to another, both counted.
@@ -50,6 +52,28 @@ struct UsageQuery: Equatable, Sendable {
 
   /// Whether the requests read are `peer`'s own: never for the fleet's.
   func isOwn(by peer: String) -> Bool { scope == .identity(peer) }
+}
+
+/// Each identity's usage reads a minute, `model_usage_reads_per_minute`, a minute's worth at once, so no identity
+/// has the gateway sum windows of its journal without pause. In memory only, so a restart makes them whole again.
+final class UsageReads: Sendable {
+  private let reads: Mutex<IdentityBudgets>
+  /// Monotonic time, which a step of the system clock does not move.
+  private let elapsed: @Sendable () -> Duration
+
+  init(perMinute: Int64, elapsed: @escaping @Sendable () -> Duration) {
+    reads = Mutex(IdentityBudgets(perMinute: perMinute))
+    self.elapsed = elapsed
+  }
+
+  /// Spends one of `peer`'s reads; when it has none left, spends nothing and answers its refusal, with the whole
+  /// seconds until it has one. Checked and spent at once, so reads made together never spend past the rate.
+  func spend(by peer: String) -> GatewayProblem? {
+    let now = elapsed()
+    return reads.withLock { $0.spend(peer, at: now) }.map {
+      .usageReadsRateLimited(retryAfterSeconds: GatewayProblem.seconds(toWait: $0))
+    }
+  }
 }
 
 /// The journal's answer to a ``UsageQuery``: the totals of each day of its window and each month the window touches,

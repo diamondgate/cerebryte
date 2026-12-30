@@ -212,7 +212,9 @@ extension Database {
 @Test(.timeLimit(.minutes(1))) func aQueryMissingItsParametersIsAnswered() async throws {
   let scene = try GatewayScene()
   let chain = try readers(in: scene)
-  let gateway = try scene.gateway(on: try scene.enrolled(chain: chain))
+  var settings = GatewaySettings()
+  settings.modelUsageReadsPerMinute = GatewaySettings.modelUsageReadsPerMinuteRange.upperBound
+  let gateway = try scene.gateway(on: try scene.enrolled(chain: chain), settings: settings)
   let phone = try scene.device(Fleet.phone, chain: chain, carrier: InProcessGatewayCarrier(gateway.sessions))
   let period = UsagePeriod(at: scene.clock.unixSeconds)
   try gateway.database.journal(day: period.day, by: Fleet.phone, charged: 3)
@@ -233,6 +235,40 @@ extension Database {
     #expect(response.status == 200, "\(query)")
   }
   #expect(try await phone.usage("fleet", from: nil, to: nil).get().months.first?.charged == 15)
+}
+
+/// Past `model_usage_reads_per_minute` a read its grant allows is refused 429 `rate_limited`, before the journal is
+/// read; a read refused for anything else spends none. Each identity has its own, a minute's worth at once, coming
+/// back one every 60 / the rate seconds.
+@Test(.timeLimit(.minutes(1))) func aReadPastItsRateIsRefused() async throws {
+  let scene = try GatewayScene()
+  let chain = try readers(in: scene)
+  var settings = GatewaySettings()
+  settings.modelUsageReadsPerMinute = 2
+  let gateway = try scene.gateway(on: try scene.enrolled(chain: chain), settings: settings)
+  let phone = try scene.device(Fleet.phone, chain: chain, carrier: InProcessGatewayCarrier(gateway.sessions))
+  let laptop = try scene.device(
+    Fleet.laptop, chain: chain, carrier: InProcessGatewayCarrier(gateway.sessions))
+  let limited = ListingRefusal(429, "rate_limited")
+  #expect(try await phone.usage("fleet").isSuccess)
+  #expect(
+    try await phone.usage("fleet", from: "2027-01-02", to: "2027-01-01")
+      == .failure(ListingRefusal(400, "invalid_query")))
+  #expect(try await phone.usage("fleet").isSuccess)
+  try gateway.database.withConnection { connection in
+    try connection.execute("CREATE TEMP VIEW model_usage AS SELECT 1 AS unreadable")
+  }
+  #expect(try await phone.usage("fleet") == .failure(limited))
+  #expect(try await laptop.usage("fleet") == .failure(ListingRefusal(403, "out_of_scope")))
+  try gateway.database.withConnection { try $0.execute("DROP VIEW temp.model_usage") }
+  #expect(try await laptop.usage("identity").isSuccess)
+  #expect(try await laptop.usage("identity").isSuccess)
+  #expect(try await laptop.usage("identity") == .failure(limited))
+  scene.clock.advance(by: 29)
+  #expect(try await phone.usage("fleet") == .failure(limited))
+  scene.clock.advance(by: 1)
+  #expect(try await phone.usage("fleet").isSuccess)
+  #expect(try await phone.usage("fleet") == .failure(limited))
 }
 
 /// A roster past its bound for other work is refused 503 `roster_stale` before any grant is read, and a journal

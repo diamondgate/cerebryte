@@ -31,6 +31,8 @@ enum GatewayProblem: Error, Equatable {
   case overCapacity
   /// A start past `model_starts_per_minute` for its peer, which may start one more in this many seconds.
   case startsRateLimited(retryAfterSeconds: Int64)
+  /// A usage read past `model_usage_reads_per_minute` for its peer, which may read once more in this many seconds.
+  case usageReadsRateLimited(retryAfterSeconds: Int64)
   /// A start whose reservation does not fit `budget`, which starts again at the Unix second `resetsAt`
   /// (docs/spec/gateway.md, "Budgets").
   case quotaExceeded(budget: Budget, resetsAt: Int64)
@@ -55,7 +57,7 @@ enum GatewayProblem: Error, Equatable {
     case .session(.handshake(let rejection)): rejection.reason
     case .session(.unknown): "session_unknown"
     case .session(.frame(let rejection)): rejection.answered
-    case .session(.rateLimited), .startsRateLimited: "rate_limited"
+    case .session(.rateLimited), .startsRateLimited, .usageReadsRateLimited: "rate_limited"
     case .session(.verificationBusy): "verification_busy"
     case .session(.relayNotAllowed): "relay_not_allowed"
     case .sessionUnavailable: "session_unavailable"
@@ -85,7 +87,7 @@ enum GatewayProblem: Error, Equatable {
     case .notFound: 404
     case .overCapacity: 409
     case .bodyTooLarge: 413
-    case .session(.rateLimited), .startsRateLimited, .quotaExceeded: 429
+    case .session(.rateLimited), .startsRateLimited, .usageReadsRateLimited, .quotaExceeded: 429
     case .session(.rosterUnavailable), .session(.capacity), .session(.verificationBusy), .sessionUnavailable,
       .clockRefused, .rosterStale, .storeUnavailable:
       503
@@ -98,10 +100,18 @@ enum GatewayProblem: Error, Equatable {
   /// names when the budget resets instead.
   var retryAfterSeconds: Int64? {
     switch self {
-    case .session(.rateLimited(let seconds)), .startsRateLimited(let seconds): seconds
+    case .session(.rateLimited(let seconds)), .startsRateLimited(let seconds),
+      .usageReadsRateLimited(let seconds):
+      seconds
     case .session(.verificationBusy): 1
     default: status == 503 ? Self.retryAfter : nil
     }
+  }
+
+  /// The whole seconds of `wait`, rounded up, at least one: what a refusal over an identity's rate waits.
+  static func seconds(toWait wait: Duration) -> Int64 {
+    let (seconds, attoseconds) = wait.components
+    return max(1, seconds + (attoseconds > 0 ? 1 : 0))
   }
 
   /// A handshake message's own checks as a signed request's; its body and the transcript 400; who signed it 403.

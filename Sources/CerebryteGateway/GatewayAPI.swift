@@ -13,6 +13,7 @@ struct GatewayAPI: APIProtocol {
   let metrics: MetricRegistry
   let requests: ModelRequests
   let usage: ModelUsage
+  let reads: UsageReads
 
   /// The routes the peer's `model.invoke` grants cover, in the routes file's order, each evaluated with its name as
   /// the request's route. 403 with the evaluator's reason, `permission_not_granted` for no binding at all, when the
@@ -111,7 +112,8 @@ struct GatewayAPI: APIProtocol {
   /// holds a live `model.usage.read` grant whose condition a session meets, whatever its scope, with no evidence, as
   /// the listing asks of `model.invoke`: 403 with the evaluator's reason when it does not. Then the query, 400
   /// `invalid_query` when it breaks a rule; then the grant evaluated for it, its own identity's requests being the
-  /// peer's alone, so a grant scoped `own` reads no other identity's and never the fleet's: 403 `out_of_scope`. 503
+  /// peer's alone, so a grant scoped `own` reads no other identity's and never the fleet's: 403 `out_of_scope`. Then
+  /// one of the peer's reads a minute, spent, 429 `rate_limited` past `model_usage_reads_per_minute`. 503
   /// `roster_stale` past the roster's bound for other work, and `store_unavailable` when the journal cannot be read.
   /// Each decision that settles the answer is counted under `model.usage.read`.
   func getModelUsage(_ input: Operations.getModelUsage.Input) async throws -> Operations.getModelUsage.Output
@@ -137,6 +139,7 @@ struct GatewayAPI: APIProtocol {
       at: now)
     metrics.countDecision(decision, on: .modelUsageRead)
     if case .denied(let denial) = decision { return .refused(.denied(denial)) }
+    if let refusal = reads.spend(by: peer) { return .refused(refusal) }
     let report: UsageReport
     do {
       report = try usage.report(query, at: now)

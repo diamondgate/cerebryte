@@ -285,7 +285,9 @@ paths:
         evaluator's reason, `permission_not_granted` for no binding to it
         and `out_of_scope` for an identity or a fleet the grant does not
         cover; 400 `invalid_query` for a query that breaks a rule, its
-        `detail` the rule; 503 `roster_stale` past the roster's bound for
+        `detail` the rule; 429 `rate_limited` for a read allowed past
+        `model_usage_reads_per_minute` of the peer's in the last minute;
+        503 `roster_stale` past the roster's bound for
         other work, and `store_unavailable` when the journal cannot be read.
         It takes no body.
       x-cerebryte-authz:
