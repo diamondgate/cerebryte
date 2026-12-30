@@ -45,7 +45,7 @@ public struct ProviderRequest: Equatable, Sendable {
 }
 
 /// Why a provider request was refused: 400 `invalid_body`, with ``detail`` a stable token naming the rule, followed
-/// for some rules by the name it found, when that name is a token of at most 64 bytes without `*`.
+/// for some rules by the name it found, when that name is 1 to 64 bytes of `[A-Za-z0-9_.-]`.
 public struct ProviderBodyRefusal: Error, Equatable, Sendable {
   public let detail: String
 
@@ -54,14 +54,26 @@ public struct ProviderBodyRefusal: Error, Equatable, Sendable {
 
   init(_ detail: String) { self.detail = detail }
 
-  /// `word`, then `name` when it may be repeated: a token, as a route's name is, of at most
-  /// ``longestEchoedName`` bytes. Anything else, or no name, is `word` alone.
+  /// `word`, then `name` when it may be repeated: 1 to ``longestEchoedName`` bytes of ASCII letters, digits, `_`, `.`
+  /// and `-`, as the provider's block and tool types are, so a detail carries no character a client could take for
+  /// markup or a quote. Anything else, or no name, is `word` alone.
   init(_ word: String, naming name: String?) {
-    guard let name, name.utf8.count <= Self.longestEchoedName, Token.isValid(name), !name.contains("*") else {
+    guard let name, (1...Self.longestEchoedName).contains(name.utf8.count), name.utf8.allSatisfy(Self.isRepeated)
+    else {
       self.init(word)
       return
     }
     self.init("\(word) \(name)")
+  }
+
+  /// Whether a name's `byte` may be repeated in a detail: one of `[A-Za-z0-9_.-]`.
+  private static func isRepeated(_ byte: UInt8) -> Bool {
+    switch byte {
+    case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "A")...UInt8(ascii: "Z"),
+      UInt8(ascii: "0")...UInt8(ascii: "9"), UInt8(ascii: "_"), UInt8(ascii: "."), UInt8(ascii: "-"):
+      true
+    default: false
+    }
   }
 }
 

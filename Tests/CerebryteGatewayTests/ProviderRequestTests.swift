@@ -107,15 +107,21 @@ func aMemberNotAllowedIsRefusedByName(name: String) {
   #expect(refusal(body(adding: [(name, "1")])) == "unknown_member \(name)")
 }
 
-/// A name a detail repeats is a token of at most 64 bytes without `*`; any other is left out, so a detail never
-/// carries a long name, a control character or anything not ASCII.
-@Test(.timeLimit(.minutes(1))) func aDetailRepeatsOnlyANameThatIsAShortToken() {
+/// A name a detail repeats is 1 to 64 bytes of `[A-Za-z0-9_.-]`, as the provider's own types are; any other is left
+/// out, so a detail never carries a long name, markup, a quote, a control character or anything not ASCII.
+@Test(.timeLimit(.minutes(1))) func aDetailRepeatsOnlyANameOfLettersDigitsAndPunctuationOfNames() {
   let longest = String(repeating: "a", count: 64)
   #expect(refusal(body(adding: [(longest, "1")])) == "unknown_member \(longest)")
   #expect(refusal(body(adding: [(longest + "a", "1")])) == "unknown_member")
+  #expect(refusal(body(adding: [("Server-Tool_2.v1", "1")])) == "unknown_member Server-Tool_2.v1")
   #expect(refusal(body(adding: [(#"a\u0007b"#, "1")])) == "control_member_name")
-  #expect(refusal(body(adding: [("a b", "1")])) == "unknown_member")
-  #expect(refusal(body(adding: [("a*", "1")])) == "unknown_member")
+  for name in [
+    "a b", "a*", #"<script>\"x"#, "a<b", "a>b", #"a\"b"#, "a/b", "a:b", "a~b", "a(b)", "a,b", "a'b", "a&b", "a;b", "a=b", "a`b",
+    "a!b", "a@b", "a#b", "a%b", "a+b", "a?b", "a[b]", "a{b}", "a|b", "a^b", "a$b", #"a\\b"#,
+  ] {
+    #expect(refusal(body(adding: [(name, "1")])) == "unknown_member", "\(name)")
+  }
+  #expect(refusal(body(adding: [("", "1")])) == "unknown_member")
   // A non-ASCII member name is refused by the parse; a type is a value, so it may be anything.
   #expect(refusal(body(adding: [("é", "1")])) == "non_ascii_member_name")
   let image = #"{"type":"imagé","source":{}}"#
@@ -127,6 +133,9 @@ func aMemberNotAllowedIsRefusedByName(name: String) {
   #expect(refusal(body(["tools": tool])) == "unsupported_tool")
   #expect(refusal(body(["tools": #"[{"type":"\#(longest)","name":"w"}]"#])) == "unsupported_tool \(longest)")
   #expect(refusal(body(["tools": #"[{"type":{"name":"x"},"name":"w"}]"#])) == "unsupported_tool")
+  #expect(refusal(body(["tools": #"[{"type":"<script>\"x","name":"w"}]"#])) == "unsupported_tool")
+  #expect(refusal(body(["tools": #"[{"type":"web_fetch_20250910","name":"w"}]"#])) == "unsupported_tool web_fetch_20250910")
+  #expect(refusal(body(["messages": messages(user: #"{"type":"<img>"}"#)])) == "unsupported_content")
 }
 
 /// Each rule of the top-level members, refused with its detail.
