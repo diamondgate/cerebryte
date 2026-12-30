@@ -271,6 +271,12 @@ private func stubbed(_ protocolClass: AnyClass) -> URLSessionUpstreamTransport {
 /// A 401 that asks for a credential, by any scheme, is sent once: the system sends nothing again for the challenge,
 /// with the body and credential header or without them. A server of the test's own, on the loopback address, counts
 /// what reaches it; the credential it is sent is a fake.
+///
+/// The request's delegate answers the head from the challenge and ends the body, and the body's end cancels the
+/// task, so here the task is gone before the challenge's disposition could send the request again: with that cancel
+/// taken out, declining the protection space in place of canceling the challenge sends it twice. The disposition
+/// itself, canceled for every challenge but the server's trust, is pinned by
+/// `everyChallengeIsCanceledButTheServersTrust`, which drives both delegates directly.
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
@@ -290,6 +296,29 @@ func aChallengingRefusalIsSentOnce(scheme: String) async throws {
   try await Task.sleep(for: .milliseconds(500))
   withExtendedLifetime(transport) {}
   #expect(server.requests == 1)
+}
+
+/// A request is sent once even on a kept-alive connection the server lets go as the request reaches it, as a stale
+/// connection is let go: the request fails, and nothing is sent again, on that connection or a new one.
+@Test(.timeLimit(.minutes(1))) func aRequestOnAConnectionLetGoIsNotSentAgain() async throws {
+  let ok = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+  let server = try LoopbackServer { request in
+    request == 2 ? .closeAtHead : .reply(Array(ok.utf8), thenClose: false)
+  }
+  defer { server.stop() }
+  let transport = URLSessionUpstreamTransport()
+  let first = try await transport.transfer(try server.request(), atMost: 1 << 20)
+  #expect(first.status == 200)
+  for try await _ in first.body {}
+  await #expect(throws: (any Error).self) {
+    let second = try await transport.transfer(try server.request(), atMost: 1 << 20)
+    for try await _ in second.body {}
+  }
+  // Long enough for a request sent again to arrive.
+  try await Task.sleep(for: .milliseconds(500))
+  withExtendedLifetime(transport) {}
+  #expect(server.connections == 1, "the second request went on a new connection")
+  #expect(server.requests == 2)
 }
 
 /// A provider that sends nothing ends the request once the idle bound passes, before any head: the request ends
