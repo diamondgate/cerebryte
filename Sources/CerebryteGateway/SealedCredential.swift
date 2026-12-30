@@ -8,7 +8,10 @@ import Foundation
 /// An ephemeral P-256 key agrees a secret with the Secure Enclave key, HKDF-SHA256 derives a 256-bit key from it
 /// under fixed labels, and AES-GCM seals the value under that key, authenticating the file's tag and both public
 /// keys. Sealing needs only the Secure Enclave key's public half, so `credential set` never asks the Secure Enclave
-/// for anything: only the gateway, which made the key, opens the file.
+/// for anything. The key has the Secure Enclave's default access control, so any process running as the gateway's
+/// user, or as root, that can read both files can open the credential: the wrap keeps it from copies of the files
+/// taken off this Mac, in a backup or on a disk taken out, and the files' owner-only modes keep it from other
+/// users.
 enum SealedCredential {
   /// The first bytes of `credential.sealed`.
   static let tag = Data("cerebryte-gateway-credential-v1\n".utf8)
@@ -94,7 +97,7 @@ extension CredentialOpeningKey {
 extension SecureEnclave.P256.KeyAgreement.PrivateKey: CredentialOpeningKey {}
 
 /// `credential-key`: the gateway's P-256 key-agreement key in this Mac's Secure Enclave, which the gateway makes
-/// itself, since a Secure Enclave key works only for the kind of process that made it:
+/// itself as it first starts:
 ///
 /// ```
 /// tag || u32 length || Secure Enclave blob || public key (X9.63, 65 bytes) || SHA-256 of everything before it
