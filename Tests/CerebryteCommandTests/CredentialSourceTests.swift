@@ -487,11 +487,11 @@ private func shellsAndSleepers(in group: pid_t) -> [pid_t] {
   }
   let began = try #require(output.firstMatch(of: /\nending began after (\d+)\n/).flatMap { Int64($0.1) })
   let finished = try #require(output.firstMatch(of: /\nending finished by (\d+)\n/).flatMap { Int64($0.1) })
-  // Both times bound the ending from outside, so the span is never shorter than the ending was: the tolerance is
-  // only for the wall clock they are read by against the ending's own.
+  // The 3 s docs/tui.md promises, not the client's own limit, which a change could cut short. Both times bound the
+  // ending from outside, so the span is never shorter than the ending was: the tolerance is only for the wall clock
+  // they are read by against the ending's own.
   #expect(
-    .microseconds(finished - began) >= ChildGroups.standardEndingKillLimit - .milliseconds(50),
-    "warned after \(finished - began) µs")
+    .microseconds(finished - began) >= .seconds(3) - .milliseconds(50), "warned after \(finished - began) µs")
   let members = try #require(Int(warning.1))
   #expect(members >= 1)
   #expect(members >= running.count, "warned of \(members), \(running.count) running once the client exited")
