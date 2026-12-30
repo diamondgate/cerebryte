@@ -2,6 +2,7 @@ import CerebryteDeviceEnrollment
 import CerebryteGatewayAPI
 import CerebryteMetrics
 import CerebryteProtocol
+import CerebryteSession
 import CerebryteSessionClient
 import CerebryteStorage
 import CerebryteTestSupport
@@ -175,11 +176,71 @@ private func holding(_ gate: Gate = Gate()) -> FakeTransport { FakeTransport([],
 
   let done = try scene.gateway(on: gateway.database, transport: FakeTransport([completedReply]))
   let other = try done.start(try scene.start()).get()
-  #expect(try await done.readToEnd(other).end == .completed)
-  #expect(throws: Never.self) {
-    try done.requests.cancel(ModelRequests.text(of: other), by: Fleet.laptop).get()
-  }
+  let text2 = ModelRequests.text(of: other)
+  let reply = try await done.readToEnd(other)
+  #expect(reply.end == .completed)
+  #expect(try await done.ended(other) == "completed")
+  #expect(throws: Never.self) { try done.requests.cancel(text2, by: Fleet.laptop).get() }
   #expect(try done.row(other)?.state == "completed")
+  #expect(try await done.readToEnd(other) == reply)
+  // Once its log is let go, a cancel changes nothing either: the row keeps its end.
+  scene.clock.advance(by: TimeInterval(GatewaySettings().modelReplyRetentionSeconds))
+  done.requests.sweep()
+  #expect(throws: Never.self) { try done.requests.cancel(text2, by: Fleet.laptop).get() }
+  #expect(try done.row(other)?.state == "completed")
+  #expect(
+    try await done.requests.read(text2, from: 0, waiting: 0, by: Fleet.laptop).get()
+      == ModelReplyRead(offset: 0, bytes: Data(), upstream: nil, end: .completed))
+  #expect(
+    scene.log.entries("model_request_ended").filter { $0.metadata["request_id"]?.description == text2 }.map {
+      $0.metadata["end"]?.description
+    } == ["completed"])
+}
+
+/// A cancel of another identity's request is `not_found`, answered in the session exactly as the cancel of an id no
+/// request has, and leaves the request running.
+@Test(.timeLimit(.minutes(1))) func aCancelOfAnotherIdentitysRequestIsAnsweredAsAMissingOne() async throws {
+  let scene = try GatewayScene()
+  let gateway = try scene.gateway(on: try scene.enrolled(), transport: holding())
+  defer { gateway.requests.endAll(because: .stopped) }
+  let laptops = try gateway.start(try scene.start()).get()
+  let phone = try scene.device(Fleet.phone, carrier: InProcessGatewayCarrier(gateway.sessions))
+  func cancel(_ id: UUID) async throws -> SessionResponse {
+    try await phone.client.send(
+      SessionRequest(method: "POST", path: "/model/requests/\(ModelRequests.text(of: id))/cancel"))
+  }
+  let others = try await cancel(laptops)
+  let missing = try await cancel(UUID())
+  #expect(others.status == 404)
+  #expect(try JSONDecoder().decode(Components.Schemas.Problem.self, from: others.body).reason == "not_found")
+  #expect(others == missing)
+  #expect(try gateway.row(laptops)?.state == "running")
+}
+
+/// A cancel once the peer's grant was revoked is refused for the grant, whether the request's log is held or let go,
+/// and changes nothing: the request ended `grant_ended` as the roster was adopted, and keeps that end.
+@Test(.timeLimit(.minutes(1))) func aCancelAfterTheGrantWasRevokedIsRefused() async throws {
+  let scene = try GatewayScene()
+  let gateway = try scene.gateway(on: try scene.enrolled(), transport: holding())
+  defer { gateway.requests.endAll(because: .stopped) }
+  let id = try gateway.start(try scene.start()).get()
+  let text = ModelRequests.text(of: id)
+  let revoked = try scene.fleet.successor(of: scene.roster) { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.laptop {
+      document.identities[index].bindings.removeAll { $0.role == "model-user" }
+    }
+  }
+  try adopt(revoked, on: gateway, scene: scene)
+  #expect(try await gateway.ended(id) == "grant_ended")
+  #expect(throws: GatewayProblem.denied(.permissionNotGranted)) {
+    try gateway.requests.cancel(text, by: Fleet.laptop).get()
+  }
+  scene.clock.advance(by: TimeInterval(GatewaySettings().modelReplyRetentionSeconds))
+  gateway.requests.sweep()
+  #expect(throws: GatewayProblem.denied(.permissionNotGranted)) {
+    try gateway.requests.cancel(text, by: Fleet.laptop).get()
+  }
+  #expect(try gateway.row(id)?.state == "grant_ended")
 }
 
 /// A request no one reads for the abandon time is abandoned: its provider request stopped, its end `abandoned`, its
