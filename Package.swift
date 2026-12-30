@@ -129,6 +129,16 @@ var targets: [Target] = [
     swiftSettings: strict,
     plugins: ["ToolCatalogPlugin"]
   ),
+  // The conversational client's model transport through the fleet's model gateway: each provider request a signed
+  // start, its reply read back as the provider's stream, over sessions it is handed.
+  .target(
+    name: "CerebryteFleetModel",
+    dependencies: [
+      "CerebryteAgent", "CerebryteGatewayAPI", "CerebryteProtocol",
+      .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
+    ],
+    swiftSettings: strict
+  ),
   // Writes the client's operation catalog from the control API's spec; the plugin runs it at build time.
   .executableTarget(
     name: "cerebryte-tool-catalog",
@@ -159,6 +169,15 @@ var targets: [Target] = [
   .testTarget(
     name: "CerebryteAgentTests",
     dependencies: ["CerebryteAgent", .product(name: "Crypto", package: "swift-crypto")],
+    swiftSettings: strict
+  ),
+  .testTarget(
+    name: "CerebryteFleetModelTests",
+    dependencies: [
+      "CerebryteAgent", "CerebryteFleetModel", "CerebryteGatewayAPI", "CerebryteProtocol",
+      .product(name: "HTTPTypes", package: "swift-http-types"),
+      .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
+    ],
     swiftSettings: strict
   ),
   .testTarget(

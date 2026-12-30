@@ -229,7 +229,7 @@ extension HTTPStreamResponse {
 /// Splits a stream's bytes into lines as `ServerSentEventParser.feed` takes them. A carriage return, a line
 /// feed, or the two in that order end a line; one byte order mark is stripped from the start. The bytes are
 /// from the network, so a line is bounded while it is read, and must be UTF-8.
-struct LineSplitter {
+package struct LineSplitter {
   private static let byteOrderMark: [UInt8] = [0xEF, 0xBB, 0xBF]
   private static let lineFeed = UInt8(ascii: "\n")
   private static let carriageReturn = UInt8(ascii: "\r")
@@ -239,12 +239,12 @@ struct LineSplitter {
   private var isFirstLine = true
   private var followsCarriageReturn = false
 
-  init(maxLineBytes: Int = ServerSentEventParser.maxBytes) {
+  package init(maxLineBytes: Int = ServerSentEventParser.maxBytes) {
     self.maxLineBytes = maxLineBytes
   }
 
   /// Takes the next byte, and returns the line it ends.
-  mutating func take(_ byte: UInt8) throws(ProviderError) -> String? {
+  package mutating func take(_ byte: UInt8) throws(ProviderError) -> String? {
     let isSecondHalfOfPair = followsCarriageReturn && byte == Self.lineFeed
     followsCarriageReturn = byte == Self.carriageReturn
     switch byte {
@@ -262,7 +262,7 @@ struct LineSplitter {
   }
 
   /// The last line, when the stream ended without a terminator after it.
-  mutating func finish() throws(ProviderError) -> String? {
+  package mutating func finish() throws(ProviderError) -> String? {
     line.isEmpty ? nil : try endLine()
   }
 

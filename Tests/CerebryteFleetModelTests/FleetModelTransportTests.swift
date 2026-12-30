@@ -1,0 +1,558 @@
+import CerebryteAgent
+import CerebryteFleetModel
+import CerebryteGatewayAPI
+import CerebryteProtocol
+import Foundation
+import Testing
+
+// Every gateway here is a script and every credential a generated fake, so no test reaches a network or a real key.
+
+private let reply = Array(
+  """
+  event: message_start
+  data: {"type":"message_start","message":{"content":[]}}
+
+  event: content_block_start
+  data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+  event: content_block_delta
+  data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"h\u{E9}llo \u{1F600}"}}
+
+  event: content_block_stop
+  data: {"type":"content_block_stop","index":0}
+
+  event: message_delta
+  data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}
+
+  event: message_stop
+  data: {"type":"message_stop"}
+
+
+  """.utf8)
+
+private let replyLines = String(decoding: reply, as: UTF8.self).split(
+  separator: "\n", omittingEmptySubsequences: false
+)
+.dropLast().map(String.init)
+
+/// Two bytes into the reply's one character of four.
+private let insideACharacter = (reply.firstIndex(of: 0xF0) ?? 0) + 2
+
+private let completed = Components.Schemas.ModelRequestEnd(state: "completed", length: Int64(reply.count))
+
+// MARK: Reading
+
+@Test(.timeLimit(.minutes(1))) func aWholeReplyInOneReadIsTheProvidersResponse() async throws {
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
+  let signer = FakeSigner()
+  let request = providerRequest()
+
+  let response = try await transport(gateway, signer).send(request)
+  let read = await collect(response)
+
+  #expect(response.status == 200)
+  #expect(response.headers == ["content-type": "text/event-stream"])
+  #expect(read.lines == replyLines)
+  #expect(read.error == nil)
+  let start = try #require(gateway.calls("startModelRequest").first)
+  let parsed = try ModelStart(parsing: start.body)
+  #expect(parsed.body == request.body)
+  #expect(signer.signed.map(\.route) == ["quick"])
+  #expect(gateway.calls("readModelStream").map { $0.query("offset") } == [["0"]])
+  #expect(gateway.calls("readModelStream").map { $0.query("wait") } == [["25"]])
+  #expect(gateway.calls("cancelModelRequest").isEmpty)
+  #expect(!gateway.overlapped)
+}
+
+/// Cut inside a line, and inside a character of four bytes.
+@Test(.timeLimit(.minutes(1)), arguments: [20, insideACharacter])
+func aReplySplitAcrossReadsIsJoinedWhole(cut: Int) async throws {
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started("r1"))
+  gateway.script(
+    "readModelStream", .stream(streamAnswer(reply[..<cut], at: 0)),
+    .stream(streamAnswer(reply[cut...], at: cut, end: completed)))
+
+  let read = await collect(try await transport(gateway).send(providerRequest()))
+
+  #expect(read.lines == replyLines)
+  #expect(read.error == nil)
+  #expect(gateway.calls("readModelStream").map { $0.query("offset") } == [["0"], ["\(cut)"]])
+}
+
+@Test(.timeLimit(.minutes(1))) func anEmptyAnswerIsReadAgain() async throws {
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started("r1"))
+  gateway.script(
+    "readModelStream", .stream(.init(offset: 0, bytes: [])),
+    .stream(streamAnswer(reply, at: 0, end: completed)))
+
+  let read = await collect(try await transport(gateway).send(providerRequest()))
+
+  #expect(read.lines == replyLines)
+  #expect(read.error == nil)
+  #expect(gateway.calls("readModelStream").map { $0.query("offset") } == [["0"], ["0"]])
+}
+
+/// The end names more bytes than were read, or does not know how many there were.
+@Test(.timeLimit(.minutes(1)), arguments: [Int64(reply.count + 10), nil])
+func aCutReplyEndsItsLinesEarly(length: Int64?) async throws {
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started("r1"))
+  gateway.script(
+    "readModelStream", .stream(streamAnswer(reply, at: 0, end: .init(state: "shutdown", length: length))))
+
+  let read = await collect(try await transport(gateway).send(providerRequest()))
+
+  #expect(read.lines == replyLines)
+  #expect(read.error as? ProviderError == .streamEnded)
+  // Its end was read, so there is nothing to cancel.
+  #expect(gateway.calls("cancelModelRequest").isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) func aReadSessionThatFailsIsOpenedAgainAtItsOffset() async throws {
+  let cut = 37
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started("r1"))
+  gateway.script(
+    "readModelStream", .stream(streamAnswer(reply[..<cut], at: 0)), .fail,
+    .stream(streamAnswer(reply[cut...], at: cut, end: completed)))
+
+  let read = await collect(try await transport(gateway).send(providerRequest()))
+
+  #expect(read.lines == replyLines)
+  #expect(read.error == nil)
+  let reads = gateway.calls("readModelStream")
+  #expect(reads.map { $0.query("offset") } == [["0"], ["\(cut)"], ["\(cut)"]])
+  #expect(reads[1].session == reads[0].session)
+  #expect(reads[2].session != reads[1].session)
+}
+
+/// The control session is open 1 and the read session open 2, so the reopens are opens 3 to 5.
+@Test(.timeLimit(.minutes(1)), arguments: [(Set([3, 4]), false), (Set([3, 4, 5]), true)])
+func aReadGivesUpAfterThreeFailedReopens(failing: Set<Int>, givesUp: Bool) async throws {
+  let cut = 37
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started("r1"))
+  gateway.script(
+    "readModelStream", .stream(streamAnswer(reply[..<cut], at: 0)), .fail,
+    .stream(streamAnswer(reply[cut...], at: cut, end: completed)))
+  gateway.failOpens(failing)
+
+  let response = try await transport(gateway).send(providerRequest())
+  let read = await collect(response)
+  try await waitFor { !givesUp || !gateway.calls("cancelModelRequest").isEmpty }
+
+  #expect(response.status == 200)
+  if givesUp {
+    #expect(read.error as? ProviderError == .unreachable)
+    #expect(gateway.opens == 5)
+    // It stopped short of the end, so the request is let go of.
+    #expect(gateway.calls("cancelModelRequest").map(\.session) == [1])
+  } else {
+    #expect(read.error == nil)
+    #expect(read.lines == replyLines)
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func aReadThatGivesUpBeforeTheHeadIsUnreachable() async throws {
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("readModelStream", .fail)
+  gateway.failOpens([3, 4, 5])
+
+  await #expect(throws: ProviderError.unreachable) {
+    try await transport(gateway).send(providerRequest())
+  }
+}
+
+/// The cancel goes through the control session while the read still holds its own, so it does not wait behind it.
+@Test(.timeLimit(.minutes(1))) func cancelingTheReaderCancelsOnceWhileAReadWaits() async throws {
+  let cut = 37
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started("r1"))
+  gateway.script(
+    "readModelStream", .stream(streamAnswer(reply[..<cut], at: 0)),
+    .holdUntilCanceled(streamAnswer([], at: cut, end: .init(state: "canceled", length: Int64(cut)))))
+  let response = try await transport(gateway).send(providerRequest())
+  let reader = Task { await collect(response) }
+  try await waitFor { gateway.calls("readModelStream").count == 2 }
+
+  reader.cancel()
+  let read = await reader.value
+  try await waitFor { !gateway.calls("cancelModelRequest").isEmpty }
+
+  // Its lines end where it was canceled, with a cancel or with no more, as a stream does.
+  #expect(read.lines.count < replyLines.count)
+  #expect(read.error == nil || read.error is CancellationError)
+  let cancels = gateway.calls("cancelModelRequest")
+  #expect(cancels.map(\.session) == [1])
+  #expect(cancels.first?.path == "/model/requests/r1/cancel")
+  #expect(gateway.calls("readModelStream").last?.session != 1)
+  #expect(!gateway.overlapped)
+}
+
+/// A stream asked for a line in a task already canceled does not ask the reply for it.
+@Test(.timeLimit(.minutes(1))) func cancelingBetweenLinesCancelsTheRequest() async throws {
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started("r1"))
+  gateway.script(
+    "readModelStream", .stream(streamAnswer(reply[..<37], at: 0)),
+    .holdUntilCanceled(streamAnswer([], at: 37, end: .init(state: "canceled", length: 37))))
+  let response = try await transport(gateway).send(providerRequest())
+
+  let reader = Task {
+    var lines = response.lines.makeAsyncIterator()
+    _ = try await lines.next()
+    withUnsafeCurrentTask { $0?.cancel() }
+    return try await lines.next()
+  }
+  _ = try? await reader.value
+  try await waitFor { !gateway.calls("cancelModelRequest").isEmpty }
+
+  #expect(gateway.calls("cancelModelRequest").map(\.session) == [1])
+}
+
+/// The provider's message ended, so its lines are let go of; the reply is still read to its end, which frees its
+/// place at the gateway, and is not canceled, which would count it at its reservation.
+@Test(.timeLimit(.minutes(1))) func linesLetGoOfBeforeTheEndAreReadToItWithNoCancel() async throws {
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started("r1"))
+  gateway.script(
+    "readModelStream", .stream(streamAnswer(reply, at: 0)),
+    .stream(.init(offset: Int64(reply.count), bytes: [], end: completed)))
+  let response = try await transport(gateway).send(providerRequest())
+
+  var read: [String] = []
+  for try await line in response.lines {
+    read.append(line)
+    if read.count == replyLines.count { break }
+  }
+  try await waitFor { gateway.calls("readModelStream").count == 2 }
+  try await Task.sleep(for: .milliseconds(50))
+
+  #expect(read == replyLines)
+  #expect(gateway.calls("readModelStream").last?.query("offset") == ["\(reply.count)"])
+  #expect(gateway.calls("cancelModelRequest").isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) func cancelingTheSendCancelsTheRequest() async throws {
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started("r1"))
+  gateway.script(
+    "readModelStream", .holdUntilCanceled(.init(offset: 0, bytes: [], end: .init(state: "canceled"))))
+  let fleet = transport(gateway)
+  let sending = Task { try await fleet.send(providerRequest()) }
+  try await waitFor { gateway.calls("readModelStream").count == 1 }
+
+  sending.cancel()
+
+  await #expect(throws: CancellationError.self) { try await sending.value }
+  try await waitFor { !gateway.calls("cancelModelRequest").isEmpty }
+  #expect(gateway.calls("cancelModelRequest").count == 1)
+}
+
+// MARK: Refusals
+
+@Test(.timeLimit(.minutes(1))) func anExhaustedQuotaNamesItsBudgetAndReset() async throws {
+  let gateway = FakeGateway()
+  gateway.script(
+    "startModelRequest",
+    .problem(429, .init(reason: "quota_exceeded", budget: "device_day", resets_at: 1_798_761_600)))
+
+  await #expect(
+    throws: FinalProviderError(
+      .budgetExhausted(budget: "device_day", resetsAt: Date(timeIntervalSince1970: 1_798_761_600)))
+  ) {
+    try await transport(gateway).send(providerRequest())
+  }
+  #expect(gateway.calls("startModelRequest").count == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) func aRateLimitedStartIsSignedAndStartedOnceMore() async throws {
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .problem(429, .init(reason: "rate_limited")), .started("r1"))
+  gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
+  let (signer, clock) = (FakeSigner(), RecordingClock())
+
+  let read = await collect(try await transport(gateway, signer, clock).send(providerRequest()))
+
+  #expect(read.lines == replyLines)
+  #expect(clock.slept == [.seconds(2)])
+  let starts = try gateway.calls("startModelRequest").map { try ModelStart(parsing: $0.body) }
+  #expect(starts.count == 2)
+  #expect(Set(starts.map(\.salt)).count == 2)
+  #expect(signer.signed.count == 2)
+}
+
+@Test(.timeLimit(.minutes(1))) func aSecondRateLimitEndsTheRequest() async throws {
+  let gateway = FakeGateway()
+  gateway.script(
+    "startModelRequest", .problem(429, .init(reason: "rate_limited")),
+    .problem(429, .init(reason: "rate_limited")))
+  let clock = RecordingClock()
+
+  await #expect(throws: FinalProviderError(.rateLimited)) {
+    try await transport(gateway, FakeSigner(), clock).send(providerRequest())
+  }
+  #expect(gateway.calls("startModelRequest").count == 2)
+  #expect(clock.slept == [.seconds(2)])
+}
+
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (409, Components.Schemas.Problem(reason: "over_capacity"), ProviderError.overloaded),
+    (409, .init(reason: "max_cost_exceeded", reservation: 7), .badRequest("max cost exceeded")),
+    (403, .init(reason: "credential_refused"), .unauthorized),
+    (403, .init(reason: "presence_required"), .badRequest("presence_required")),
+    (
+      400, .init(reason: "invalid_body", detail: "max_tokens_out_of_range 9 over 8"),
+      .badRequest("invalid_body max_tokens_out_of_range")
+    ),
+  ])
+func aRefusedStartEndsTheRequest(status: Int, problem: Components.Schemas.Problem, error: ProviderError)
+  async throws
+{
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .problem(status, problem))
+
+  await #expect(throws: FinalProviderError(error)) {
+    try await transport(gateway).send(providerRequest())
+  }
+  #expect(gateway.calls("startModelRequest").count == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) func aStaleRosterIsUnreachable() async throws {
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .problem(503, .init(reason: "roster_stale")))
+
+  await #expect(throws: ProviderError.unreachable) {
+    try await transport(gateway).send(providerRequest())
+  }
+}
+
+/// A refused credential is never a 401, which would ask the provider to replace a credential it does not hold.
+@Test(.timeLimit(.minutes(1))) func aCredentialTheProviderRefusedIsUnauthorized() async throws {
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started("r1"))
+  gateway.script(
+    "readModelStream", .stream(.init(offset: 0, bytes: [], end: .init(state: "credential_refused"))))
+
+  await #expect(throws: FinalProviderError(.unauthorized, status: nil)) {
+    try await transport(gateway).send(providerRequest())
+  }
+}
+
+@Test(.timeLimit(.minutes(1))) func anUnknownRouteIsListedAgainOnce() async throws {
+  let gateway = FakeGateway()
+  let unknown = GatewayAnswer.problem(400, .init(reason: "invalid_body", detail: "unknown_route quick"))
+  gateway.script("startModelRequest", unknown, .started("r1"))
+  gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
+  let fleet = transport(gateway)
+
+  let read = await collect(try await fleet.send(providerRequest()))
+
+  #expect(read.lines == replyLines)
+  #expect(gateway.calls("listModelRoutes").count == 2)
+  #expect(gateway.calls("startModelRequest").count == 2)
+
+  gateway.script("startModelRequest", unknown, unknown)
+  await #expect(throws: FinalProviderError(.badRequest("invalid_body unknown_route"))) {
+    try await fleet.send(providerRequest())
+  }
+  #expect(gateway.calls("listModelRoutes").count == 3)
+  #expect(gateway.calls("startModelRequest").count == 4)
+}
+
+// MARK: Requests
+
+@Test(.timeLimit(.minutes(1))) func anUpstreamErrorIsTheProvidersStatus() async throws {
+  let body = Array(#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#.utf8)
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started("r1"))
+  gateway.script(
+    "readModelStream",
+    .stream(streamAnswer(body, at: 0, status: 529, end: .init(state: "completed", length: Int64(body.count))))
+  )
+
+  let response = try await transport(gateway).send(providerRequest())
+  let read = await collect(response)
+
+  #expect(response.status == 529)
+  #expect(read.lines == [String(decoding: body, as: UTF8.self)])
+}
+
+/// 101 bytes are 51 tokens at the dearest input price, a fallback's cache write, and the route's 64 000 at the
+/// dearest output price: (51 × 2 500 000 + 64 000 × 10 000 000) / 10^6 = 640 127.5, rounded up.
+@Test(.timeLimit(.minutes(1))) func theMaxCostIsTheGatewaysReservation() async throws {
+  let fallbackPrices = Components.Schemas.ModelPrices(
+    input: 2_000_000, output: 10_000_000, cache_write: 2_500_000, cache_read: 200_000)
+  let route = Components.Schemas.ModelRoute(
+    name: "default", dialect: "anthropic-messages", model: "claude-opus-5-5", max_tokens: 64_000,
+    prices: quickPrices, versions: ["2026-10-21"], betas: ["server-side-fallback-2026-07-01"], efforts: [],
+    fallbacks: true, fallback_prices: .init(additionalProperties: ["claude-sonnet-5-5": fallbackPrices]))
+  let gateway = FakeGateway(routes: [.init(quickRoute.name, model: "other"), route])
+  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
+  let signer = FakeSigner()
+  let request = providerRequest(
+    [
+      "model": .string("claude-opus-5-5"), "max_tokens": .integer(64_000), "fallbacks": .string("default"),
+    ], bytes: 101, beta: "server-side-fallback-2026-07-01")
+
+  _ = await collect(try await transport(gateway, signer).send(request))
+
+  #expect(request.body.count == 101)
+  #expect(signer.signed == [.init(route: "default", body: request.body, maxCost: 640_128)])
+  #expect(
+    gateway.calls("startModelRequest").map { $0.query("beta") } == [["server-side-fallback-2026-07-01"]])
+}
+
+@Test(.timeLimit(.minutes(1))) func noHeaderOfTheRequestReachesTheGateway() async throws {
+  let (key, token) = ("fake-key-\(UUID().uuidString)", "fake-token-\(UUID().uuidString)")
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
+  var request = providerRequest()
+  request.headers["x-api-key"] = key
+  request.headers["authorization"] = "Bearer \(token)"
+
+  _ = await collect(try await transport(gateway).send(request))
+
+  let calls = gateway.calls
+  #expect(calls.count == 3)
+  for call in calls {
+    #expect(call.headers[.authorization] == nil)
+    #expect(call.headers.contains { $0.name.canonicalName == "x-api-key" } == false)
+    #expect(!call.headers.contains { $0.value.contains(key) || $0.value.contains(token) })
+    #expect(!call.path.contains(key) && !call.path.contains(token))
+    #expect(call.body.range(of: Data(key.utf8)) == nil && call.body.range(of: Data(token.utf8)) == nil)
+  }
+  #expect(gateway.calls("startModelRequest").map { $0.query("version") } == [["2026-10-21"]])
+}
+
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (["max_tokens": JSONValue.integer(64_001)], nil, "max_tokens_out_of_range"),
+    (["output_config": .object(["effort": .string("max")])], nil, "effort_not_allowed"),
+    (["fallbacks": .string("default")], nil, "fallbacks_not_allowed"),
+    ([:], "server-side-fallback-2026-07-01", "fallbacks_not_allowed"),
+    ([:], "context-1m-2025-08-07", "beta_not_allowed"),
+  ])
+func aRequestPastItsRoutesBoundsIsNeverStarted(
+  members: [String: JSONValue], beta: String?, refusal: String
+) async throws {
+  let gateway = FakeGateway()
+  let signer = FakeSigner()
+
+  await #expect(throws: FinalProviderError(.badRequest(refusal))) {
+    try await transport(gateway, signer).send(providerRequest(members, beta: beta))
+  }
+  #expect(gateway.calls("startModelRequest").isEmpty)
+  #expect(signer.signed.isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) func anEffortOnARouteWithNoneIsNeverStarted() async throws {
+  var route = quickRoute
+  route.efforts = []
+  let gateway = FakeGateway(routes: [route])
+
+  await #expect(throws: FinalProviderError(.badRequest("effort_not_allowed"))) {
+    try await transport(gateway).send(providerRequest())
+  }
+  #expect(gateway.calls("startModelRequest").isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) func aVersionTheRouteDoesNotListIsNeverStarted() async throws {
+  let gateway = FakeGateway()
+  var request = providerRequest()
+  request.headers["anthropic-version"] = "2023-06-01"
+
+  await #expect(throws: FinalProviderError(.badRequest("version_not_allowed"))) {
+    try await transport(gateway).send(request)
+  }
+  #expect(gateway.calls("startModelRequest").isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) func aTurnRunsThroughTheGateway() async throws {
+  let cut = 50
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started("r1"))
+  gateway.script(
+    "readModelStream", .stream(streamAnswer(reply[..<cut], at: 0)),
+    .stream(streamAnswer(reply[cut...], at: cut, end: completed)))
+  let provider = AnthropicProvider(transport: transport(gateway))
+  let request = ModelRequest(
+    system: "system", messages: [ModelMessage(role: .operator_, parts: [.text("hi")])], tools: [],
+    route: Route(name: "quick", provider: "anthropic", model: "claude-haiku-5-5", effort: "low"))
+
+  var events: [ModelEvent] = []
+  for try await event in provider.stream(request) { events.append(event) }
+
+  #expect(events.contains(.textDelta("h\u{E9}llo \u{1F600}")))
+  #expect(events.last == .stop(.endTurn))
+  let start = try ModelStart(parsing: try #require(gateway.calls("startModelRequest").first).body)
+  let body = try JSONDecoder().decode(JSONValue.self, from: start.body)
+  #expect(body["model"] == .string("claude-haiku-5-5"))
+  #expect(gateway.calls.allSatisfy { $0.headers[.authorization] == nil })
+  #expect(gateway.calls("cancelModelRequest").isEmpty)
+  #expect(!gateway.overlapped)
+}
+
+// MARK: Helpers
+
+private func transport(
+  _ gateway: FakeGateway, _ signer: FakeSigner = FakeSigner(), _ clock: RecordingClock = RecordingClock()
+) -> FleetModelTransport {
+  FleetModelTransport(sessions: gateway, signer: signer, clock: clock)
+}
+
+/// A request for the `quick` route as the provider makes it, with `members` over its own, padded to `bytes`.
+private func providerRequest(
+  _ members: [String: JSONValue] = [:], bytes: Int? = nil, beta: String? = nil
+) -> HTTPRequestParts {
+  var body: [String: JSONValue] = [
+    "model": .string("claude-haiku-5-5"), "max_tokens": .integer(64_000), "stream": .bool(true),
+    "output_config": .object(["effort": .string("low")]),
+  ]
+  body.merge(members) { _, new in new }
+  if let bytes {
+    body = body.filter { ["model", "max_tokens", "fallbacks"].contains($0.key) }
+    let unpadded = (try? JSONValue.object(body.merging(["system": .string("")]) { $1 }).encoded().count) ?? 0
+    body["system"] = .string(String(repeating: "x", count: max(0, bytes - unpadded)))
+  }
+  var headers = [
+    "anthropic-version": "2026-10-21", "content-type": "application/json", "accept": "text/event-stream",
+  ]
+  if let beta { headers["anthropic-beta"] = beta }
+  return HTTPRequestParts(
+    url: URL(fileURLWithPath: "/v1/messages"), headers: headers,
+    body: (try? JSONValue.object(body).encoded()) ?? Data())
+}
+
+private func collect(_ response: HTTPStreamResponse) async -> (lines: [String], error: (any Error)?) {
+  var lines: [String] = []
+  do {
+    for try await line in response.lines { lines.append(line) }
+    return (lines, nil)
+  } catch {
+    return (lines, error)
+  }
+}
+
+/// Waits, a few milliseconds at a time, until `condition` holds.
+private func waitFor(_ condition: () -> Bool) async throws {
+  while !condition() { try await Task.sleep(for: .milliseconds(5)) }
+}
+
+extension Components.Schemas.ModelRoute {
+  fileprivate init(_ name: String, model: String) {
+    self = quickRoute
+    self.name = name
+    self.model = model
+  }
+}
