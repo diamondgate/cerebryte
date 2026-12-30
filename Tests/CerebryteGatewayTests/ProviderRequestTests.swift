@@ -390,11 +390,21 @@ func cacheControlIsEphemeralOnly(control: String, allowed: Bool) {
 
 /// No member name anywhere in the body has a control byte, and no two in one object are the same ignoring case,
 /// in the parts the rules read and in those they do not, such as a tool call's input.
-@Test(.timeLimit(.minutes(1))) func everyMemberNameIsPrintableAndUniqueIgnoringCase() {
+@Test(.timeLimit(.minutes(1))) func everyMemberNameIsPrintableAndUniqueIgnoringCase() throws {
   for name in [#"type\u0000"#, #"a\u001fb"#, #"\u007f"#, #"\t"#, "a\\nb"] {
     let input = messages(assistant: #"{"type":"tool_use","id":"a","name":"b","input":{"\#(name)":1}}"#)
     #expect(refusal(body(["messages": input])) == "control_member_name", "\(name)")
   }
+  // 0x7F written as itself is a control byte of a name; any byte below 0x20 written as itself is no JSON at all.
+  let raw = { (byte: UInt8) in
+    var request = [UInt8](body(["messages": messages(assistant: #"{"type":"text","text":"a","b@":1}"#)]))
+    let at = try #require(request.firstIndex(of: UInt8(ascii: "@")))
+    request[at] = byte
+    return refusal(Data(request))
+  }
+  #expect(try raw(0x7F) == "control_member_name")
+  for byte: UInt8 in [0x00, 0x01, 0x09, 0x0A, 0x1F] { #expect(try raw(byte) == "malformed_body", "\(byte)") }
+  #expect(try raw(UInt8(ascii: "c")) == nil)
   let smuggled = messages(assistant: #"{"type":"text","text":"a","type\u0000":"image"}"#)
   #expect(refusal(body(["messages": smuggled])) == "control_member_name")
   let cased = messages(assistant: #"{"type":"text","text":"a","Type":"image"}"#)
