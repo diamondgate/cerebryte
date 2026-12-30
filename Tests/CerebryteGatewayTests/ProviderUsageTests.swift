@@ -194,7 +194,7 @@ private func charge(_ text: String, chunkedBy size: Int? = nil) -> UsageCharge {
     #expect(
       charge(text)
         == .priced(
-          amount: 3_000 + 10_500,
+          amount: 13_500,
           usage: ReportedUsage(model: "model-large", tokens: TokenCounts(input: 1_000, output: 700))))
     #expect(
       charge(messageStart() + messageDelta(#"{"output_tokens":700}"#) + messageDelta(listed) + messageStop)
