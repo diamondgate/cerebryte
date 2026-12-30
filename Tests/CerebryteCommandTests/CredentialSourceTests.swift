@@ -461,8 +461,8 @@ private func shellsAndSleepers(in group: pid_t) -> [pid_t] {
 /// go would, the quit holds to what docs/tui.md promises. Without `tui_quit_left_running`, the groups are empty.
 /// With it, as on a Mac too busy for the kill to empty them, the ending had used its whole 3 s of repeated kills
 /// first, and the warning counts at least one process, and no fewer than are still running in the groups once the
-/// client has exited. Fewer may be left later, as killed processes go on exiting, and more, as forks under way at
-/// the last kill land: neither is asserted.
+/// client has exited, of those started before the warning. Fewer may be left later, as killed processes go on
+/// exiting, and more, as forks under way at the last kill land, which docs/tui.md accepts: neither is asserted.
 @Test(.timeLimit(.minutes(1))) func quittingKillsTheCredentialHelpersGroups() async throws {
   let client = try #require(
     await #expect(
@@ -479,7 +479,9 @@ private func shellsAndSleepers(in group: pid_t) -> [pid_t] {
   // As close to the warning as the test can read it, by pid and start time. The ending reaped each group's leader,
   // so a group whose id is another's by now has none left, and a process started once the client had exited is
   // another's too.
-  let running = groups.flatMap { $0.members(startedBy: exited) }.filter { ChildProcess.hasNotExited($0.pid) }
+  let runningAtExit = groups.flatMap { $0.members(startedBy: exited) }.filter {
+    ChildProcess.hasNotExited($0.pid)
+  }
   defer {
     for group in groups { group.killMembers(startedBy: exited) }
     for helper in told { try? FileManager.default.removeItem(atPath: String(helper.3)) }
@@ -501,7 +503,14 @@ private func shellsAndSleepers(in group: pid_t) -> [pid_t] {
     .microseconds(finished - began) >= .seconds(3) - .milliseconds(50), "warned after \(finished - began) µs")
   let members = try #require(Int(warning.1))
   #expect(members >= 1)
-  #expect(members >= running.count, "warned of \(members), \(running.count) running once the client exited")
+  // Only what started before the warning: a fork that lands once the kills are over runs on uncounted, as
+  // docs/tui.md accepts. The client can tell the warning's time only once it is written, so this is `finished`, told
+  // as the ending returns from writing it, by the clock start times are told by: what started in between, during
+  // the write itself, is counted.
+  let running = runningAtExit.filter { Int64($0.started) < finished }
+  #expect(
+    members >= running.count,
+    "warned of \(members), \(running.count) started before it running once the client exited")
 }
 
 /// Tells, on standard output, a time by which the client's ending had finished, as an exit handler that runs after
