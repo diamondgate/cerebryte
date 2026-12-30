@@ -140,12 +140,14 @@ func aReadGivesUpAfterThreeFailedReopens(failing: Set<Int>, givesUp: Bool) async
     "readModelStream", .stream(streamAnswer(reply[..<cut], at: 0)), .fail,
     .stream(streamAnswer(reply[cut...], at: cut, end: completed)))
   gateway.failOpens(failing)
+  let clock = RecordingClock()
 
-  let response = try await transport(gateway).send(providerRequest())
+  let response = try await transport(gateway, FakeSigner(), clock).send(providerRequest())
   let read = await collect(response)
   try await waitFor { !givesUp || !gateway.calls("cancelModelRequest").isEmpty }
 
   #expect(response.status == 200)
+  #expect(clock.slept == [.seconds(1), .seconds(2), .seconds(4)])
   if givesUp {
     #expect(read.error as? ProviderError == .unreachable)
     #expect(gateway.opens == 5)
@@ -155,6 +157,62 @@ func aReadGivesUpAfterThreeFailedReopens(failing: Set<Int>, givesUp: Bool) async
     #expect(read.error == nil)
     #expect(read.lines == replyLines)
   }
+}
+
+@Test(.timeLimit(.minutes(1))) func aReadThatFailsTwiceGoesOnAtItsOffsetAfterItsWaits() async throws {
+  let cut = 37
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started("r1"))
+  gateway.script(
+    "readModelStream", .stream(streamAnswer(reply[..<cut], at: 0)), .fail,
+    .stream(streamAnswer(reply[cut...], at: cut, end: completed)))
+  gateway.failOpens([3])
+  let clock = RecordingClock()
+
+  let read = await collect(try await transport(gateway, FakeSigner(), clock).send(providerRequest()))
+
+  #expect(read.lines == replyLines)
+  #expect(read.error == nil)
+  #expect(clock.slept == [.seconds(1), .seconds(2)])
+  #expect(clock.now.offset == .seconds(3))
+  #expect(gateway.opens == 4)
+  #expect(gateway.calls("readModelStream").map { $0.query("offset") } == [["0"], ["\(cut)"], ["\(cut)"]])
+  #expect(gateway.calls("readModelStream").last?.session == 4)
+}
+
+@Test(.timeLimit(.minutes(1))) func fourFailedReadsGiveUpAfterSevenSeconds() async throws {
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("readModelStream", .stream(streamAnswer(reply[..<37], at: 0)), .fail)
+  gateway.failOpens([3, 4, 5])
+  let clock = RecordingClock()
+
+  let read = await collect(try await transport(gateway, FakeSigner(), clock).send(providerRequest()))
+
+  #expect(read.error as? ProviderError == .unreachable)
+  #expect(clock.now.offset == .seconds(7))
+  #expect(gateway.opens == 5)
+}
+
+/// The cancel goes out while the read waits to open its session again, and ends that wait: none is opened.
+@Test(.timeLimit(.minutes(1))) func cancelingDuringABackoffCancelsOnceAtOnce() async throws {
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("readModelStream", .stream(streamAnswer(reply[..<37], at: 0)), .fail)
+  let clock = HoldingClock()
+  let response = try await transport(gateway, FakeSigner(), clock).send(providerRequest())
+  let reader = Task { await collect(response) }
+  try await waitFor { clock.sleeps == 1 }
+
+  reader.cancel()
+  _ = await reader.value
+  try await waitFor { !gateway.calls("cancelModelRequest").isEmpty }
+  try await Task.sleep(for: .milliseconds(50))
+
+  #expect(gateway.calls("cancelModelRequest").map(\.session) == [1])
+  #expect(gateway.opens == 2)
+  #expect(gateway.calls("readModelStream").count == 2)
+  #expect(clock.sleeps == 1)
 }
 
 @Test(.timeLimit(.minutes(1))) func aReadThatGivesUpBeforeTheHeadIsUnreachable() async throws {
@@ -506,7 +564,7 @@ func aRequestPastItsRoutesBoundsIsNeverStarted(
 // MARK: Helpers
 
 private func transport(
-  _ gateway: FakeGateway, _ signer: FakeSigner = FakeSigner(), _ clock: RecordingClock = RecordingClock()
+  _ gateway: FakeGateway, _ signer: FakeSigner = FakeSigner(), _ clock: any Clock<Duration> = RecordingClock()
 ) -> FleetModelTransport {
   FleetModelTransport(sessions: gateway, signer: signer, clock: clock)
 }

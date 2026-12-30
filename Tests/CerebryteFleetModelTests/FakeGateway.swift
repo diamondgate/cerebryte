@@ -196,6 +196,28 @@ final class RecordingClock: Clock {
   }
 }
 
+/// A clock whose sleeps say that they began, then last until their task is canceled.
+final class HoldingClock: Clock {
+  typealias Instant = RecordingClock.Instant
+
+  private let begun = Mutex(0)
+
+  var now: Instant { Instant(offset: .zero) }
+  var minimumResolution: Duration { .zero }
+  var sleeps: Int { begun.withLock { $0 } }
+
+  func sleep(until deadline: Instant, tolerance: Duration?) async throws {
+    begun.withLock { $0 += 1 }
+    let (held, release) = AsyncStream<Never>.makeStream()
+    await withTaskCancellationHandler {
+      for await _ in held {}
+    } onCancel: {
+      release.finish()
+    }
+    throw CancellationError()
+  }
+}
+
 let quickPrices = Components.Schemas.ModelPrices(
   input: 1_000_000, output: 5_000_000, cache_write: 1_250_000, cache_read: 100_000)
 

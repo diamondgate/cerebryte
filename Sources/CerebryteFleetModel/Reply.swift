@@ -13,8 +13,10 @@ import Synchronization
 final class Reply: Sendable {
   /// How long a read waits for bytes, the most the gateway takes.
   static let wait: Int64 = 25
-  /// How many times in a row a session that failed is opened again for the same read before the reply is given up.
-  static let reopens = 3
+  /// The waits before each time in a row a session that failed is opened again for the same read, about 7 s in
+  /// all, so that a coordinator's restart or a link back in a few seconds does not end the reply: after the last,
+  /// the reply is given up.
+  static let backoff: [Duration] = [.seconds(1), .seconds(2), .seconds(4)]
 
   private enum Phase {
     case reading
@@ -25,14 +27,16 @@ final class Reply: Sendable {
   private let id: String
   private let session: GatewaySession
   private let control: GatewaySession
+  private let clock: any Clock<Duration>
   private let lines = ReplyLines()
   private let phase = Mutex(Phase.reading)
   private let reader = Mutex<Task<Void, Never>?>(nil)
 
-  init(id: String, reading session: GatewaySession, control: GatewaySession) {
+  init(id: String, reading session: GatewaySession, control: GatewaySession, clock: any Clock<Duration>) {
     self.id = id
     self.session = session
     self.control = control
+    self.clock = clock
   }
 
   /// Starts reading and waits for the provider's status and headers. Throws what ended the reply before they came.
@@ -101,8 +105,14 @@ final class Reply: Sendable {
         failures = 0
       } catch {
         guard !Task.isCancelled else { return }
+        guard failures < Self.backoff.count else { return await give(up: ProviderError.unreachable) }
+        // A cancel cancels this task, which ends the wait at once; it holds no session meanwhile.
+        do {
+          try await clock.sleep(for: Self.backoff[failures])
+        } catch {
+          return await give(up: error)
+        }
         failures += 1
-        if failures > Self.reopens { return await give(up: ProviderError.unreachable) }
         continue
       }
       let stream: Components.Schemas.ModelStream

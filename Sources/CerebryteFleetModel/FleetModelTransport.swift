@@ -31,8 +31,8 @@ public protocol ModelStartSigner: Sendable {
 /// A start the gateway refuses ends the request, as ``FinalProviderError``, except a `rate_limited`, started again
 /// once after 2 s, an `unknown_route`, started again once on the routes listed again, and what says the gateway
 /// could not be reached, thrown as ``ProviderError/unreachable``, which the provider sends again. A read session
-/// that fails or ends is opened again and the read goes on from its offset, until three reopens in a row fail. A
-/// reply that ends short of its length, or with no length, ends its lines with ``ProviderError/streamEnded``.
+/// that fails or ends is opened again, after 1 s, then 2 s, then 4 s, and the read goes on from its offset, until
+/// three reopens in a row fail. A reply that ends short of its length, or with no length, ends its lines with ``ProviderError/streamEnded``.
 /// Canceling the task that sends, or that reads the lines, cancels the request at the gateway.
 public final class FleetModelTransport: ModelTransport {
   /// How long a `rate_limited` start waits before it is started once more.
@@ -64,7 +64,8 @@ public final class FleetModelTransport: ModelTransport {
       let body = try await signer.startBody(route: route.name, body: asked.body, maxCost: reservation)
       switch try await start(body, asked) {
       case .started(let id):
-        return try await Reply(id: id, reading: GatewaySession(sessions), control: control).response()
+        let reading = GatewaySession(sessions)
+        return try await Reply(id: id, reading: reading, control: control, clock: clock).response()
       case .rateLimited where !rateLimited:
         rateLimited = true
         try await clock.sleep(for: Self.rateLimitedWait)
