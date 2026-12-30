@@ -70,8 +70,7 @@ extension NodeIdentityError: KeyLoadError {
 }
 
 /// `node-hardware-key`: the node key enrollment creates in this Mac's Secure Enclave unless told to use a software
-/// key. The service that enrolls creates it itself, since a Secure Enclave key works only for the kind of process that
-/// created it.
+/// key. The service that enrolls creates it itself, so the key file is the service's own from the start.
 package enum HardwareNodeKey {
   package static let name = "node-hardware-key"
 
