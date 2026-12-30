@@ -99,23 +99,25 @@ paths:
         the evaluator's reason); an exact repeat of a request it committed,
         answered 202 with the first copy's id and never started again; the
         provider request on its route (400 `invalid_body`, its `detail` the
-        rule, `unknown_route` for a route the gateway does not serve);
-        capacity, two places for each identity and eight in all by default,
-        a place held while a request runs and until a read gives its end
-        (409 `over_capacity`); and, as the request is committed with its
-        replay record, the reservation against `max_cost` (409
-        `max_cost_exceeded`, with `reservation`), then the budgets, the
+        rule, `unknown_route` for a route the gateway does not serve); the
+        peer's starts, 30 a minute by default, checked without spending one
+        (429 `rate_limited`); capacity, two places for each identity and
+        eight in all by default, a place held while a request runs and until
+        a read gives its end (409 `over_capacity`); and, as the request is
+        committed with its replay record, the reservation against `max_cost`
+        (409 `max_cost_exceeded`, with `reservation`), then the budgets, the
         peer's day and month and the gateway's month, each in UTC, the
         reservation counted against what each has been charged with every
         running request at its reservation (429 `quota_exceeded`, with
-        `budget` and `resets_at`, the budget that resets last when it fits
-        more than one), then the peer's starts, 30 a minute by default (429
-        `rate_limited`). A refusal records nothing, and a repeat is never
-        counted against the budgets or the starts. Once it ends, a request
-        is charged against the budgets at most its reservation: the usage
-        the provider reports for a reply that ends normally, nothing for an
-        error status or a request never sent, and the reservation for any
-        other end (docs/spec/gateway.md, "Settlement").
+        `budget` and `resets_at`, the budget that resets last when it does
+        not fit more than one), then the peer's starts again, spending one
+        (429 `rate_limited`). A refusal records nothing, and a repeat is
+        never counted against the budgets or the starts. Once it ends, a
+        request is charged against the budgets at most its reservation: the
+        usage the provider reports for a reply that ends normally, nothing
+        for an error status whose reply came to its end or a request never
+        sent, and the reservation for any other end (docs/spec/gateway.md,
+        "Settlement").
       x-cerebryte-authz:
         permission: model.invoke
         scopes: [model_routes]
