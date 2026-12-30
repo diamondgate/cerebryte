@@ -312,3 +312,45 @@ func repositoryFile(_ path: String) -> URL {
 func replayRecords(in database: Database) throws -> Int64 {
   try database.withConnection { try $0.row("SELECT count(*) FROM replay_entries") { try $0.integer(0) } } ?? 0
 }
+
+/// A test run again in a process of its own, by the runner that runs this one, `swift test`'s or CI's: its
+/// arguments name the test bundle, and a filter picks the one test.
+enum Alone {
+  static let variable = "CEREBRYTE_TEST_ALONE"
+  static var isAlone: Bool { ProcessInfo.processInfo.environment[variable] == "1" }
+
+  /// Whether the test can run alone: under CI it always runs, so a runner whose arguments are not recognized fails
+  /// it rather than skipping it unseen.
+  static var isPossible: Bool { runner != nil || ProcessInfo.processInfo.environment["CI"] != nil }
+
+  /// The runner and the arguments before its filter, when it is one that names its bundle.
+  static let runner: (URL, [String])? = {
+    let arguments = CommandLine.arguments
+    guard let index = arguments.firstIndex(of: "--test-bundle-path"), index + 1 < arguments.count,
+      let first = arguments.first
+    else { return nil }
+    let bundle = arguments[index + 1]
+    return (
+      URL(fileURLWithPath: first),
+      ["--test-bundle-path", bundle, bundle, "--testing-library", "swift-testing"]
+    )
+  }()
+
+  /// Runs the test `name` alone, and records an issue unless it ran and passed.
+  static func run(_ name: String) throws {
+    let (executable, arguments) = try #require(runner)
+    let process = Process()
+    process.executableURL = executable
+    process.arguments = arguments + ["--filter", name]
+    process.environment = ProcessInfo.processInfo.environment.merging([variable: "1"]) { $1 }
+    let output = Pipe()
+    process.standardOutput = output
+    process.standardError = output
+    process.standardInput = FileHandle.nullDevice
+    try process.run()
+    let shown = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    process.waitUntilExit()
+    #expect(process.terminationStatus == 0, "\(shown)")
+    #expect(shown.contains("Test run with 1 test"), "\(shown)")
+  }
+}

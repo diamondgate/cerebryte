@@ -46,7 +46,8 @@ struct GatewayAPI: APIProtocol {
   static func listing(_ route: ModelRoute) -> Components.Schemas.ModelRoute {
     Components.Schemas.ModelRoute(
       name: route.name, dialect: route.dialect.rawValue, model: route.model, max_tokens: route.maxTokens,
-      prices: listing(route.prices), versions: route.versions, betas: route.betas, fallbacks: route.fallbacks,
+      prices: listing(route.prices), versions: route.versions, betas: route.betas, efforts: route.efforts,
+      fallbacks: route.fallbacks,
       fallback_prices: route.fallbacks
         ? .init(additionalProperties: route.fallbackPrices.mapValues(listing)) : nil)
   }

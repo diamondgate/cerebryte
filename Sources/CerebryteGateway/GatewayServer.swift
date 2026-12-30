@@ -17,6 +17,12 @@ public enum GatewayServer {
   /// How far the gateway's clock may be from the coordinator's as it enrolls: a worker's refuse limit.
   static let clockOffsetRefuseMilliseconds: Int64 = 5_000
 
+  /// The transport the gateway sends to the provider through: URLSession, each request bounded in time by
+  /// `settings` (``URLSessionUpstreamTransport/configuration(_:)``).
+  static func upstreamTransport(_ settings: GatewaySettings) -> URLSessionUpstreamTransport {
+    URLSessionUpstreamTransport(configuration: URLSessionUpstreamTransport.configuration(settings))
+  }
+
   /// Runs the gateway in `stateDirectory` against the coordinator at `coordinator` until the task is canceled, with
   /// the credential sealed in the state directory.
   public static func run(
@@ -66,7 +72,7 @@ public enum GatewayServer {
     }
     let gateway = try Gateway(
       stateDirectory: stateDirectory, database: database, clock: clock, routes: routes, settings: settings,
-      credentials: credentials, transport: URLSessionUpstreamTransport(), metrics: metrics, alerts: alerts,
+      credentials: credentials, transport: upstreamTransport(settings), metrics: metrics, alerts: alerts,
       logger: logger)
     // Zeroed however the run ends.
     defer { gateway.upstream.close() }

@@ -137,6 +137,10 @@ func everySettingHasAnOptionThatReachesTheGateway(name: String) throws {
       "--model-request-retention-seconds=34560001",
       "model_request_retention_seconds is 34560001; it must be from 360 to 34560000"
     ),
+    ("--model-request-max-seconds=59", "model_request_max_seconds is 59; it must be from 60 to 3600"),
+    ("--model-request-max-seconds=3601", "model_request_max_seconds is 3601; it must be from 60 to 3600"),
+    ("--model-request-idle-seconds=29", "model_request_idle_seconds is 29; it must be from 30 to 600"),
+    ("--model-request-idle-seconds=601", "model_request_idle_seconds is 601; it must be from 30 to 600"),
   ])
 func aSettingOutOfRangeIsRefusedByName(argument: String, message: String) {
   #expect {
@@ -469,7 +473,10 @@ private final class SetOnATerminal {
     posix_spawnattr_setpgroup(&attributes, 0)
     var defaults = sigset_t()
     sigemptyset(&defaults)
-    for signal in [SIGINT, SIGQUIT, SIGTERM, SIGHUP, SIGPIPE, SIGTSTP, SIGTTIN, SIGTTOU] {
+    for signal in [
+      SIGINT, SIGQUIT, SIGTERM, SIGHUP, SIGPIPE, SIGUSR1, SIGUSR2, SIGALRM, SIGVTALRM, SIGPROF, SIGXCPU,
+      SIGXFSZ, SIGTSTP, SIGTTIN, SIGTTOU,
+    ] {
       sigaddset(&defaults, signal)
     }
     posix_spawnattr_setsigdefault(&attributes, &defaults)
@@ -632,7 +639,11 @@ func aStoppingKeyEndsTheReadWithNothing(key: UInt8) throws {
 
 /// A signal from outside that ends the command mid-line ends it as it would have, by that signal, with nothing
 /// sealed and the terminal given back as it was.
-@Test(.timeLimit(.minutes(1)), arguments: [SIGTERM, SIGHUP, SIGQUIT, SIGINT])
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    SIGTERM, SIGHUP, SIGQUIT, SIGINT, SIGUSR1, SIGUSR2, SIGALRM, SIGVTALRM, SIGPROF, SIGXCPU, SIGXFSZ,
+  ])
 func aSignalThatEndsTheCommandGivesTheTerminalBack(signal: Int32) throws {
   let command = try SetOnATerminal()
   _ = command.prompt()
@@ -686,12 +697,13 @@ func aSignalThatEndsTheCommandGivesTheTerminalBack(signal: Int32) throws {
 }
 
 /// A signal the command was started ignoring stays ignored, and the line goes on.
-@Test(.timeLimit(.minutes(1))) func aSignalIgnoredAtTheStartStaysIgnored() throws {
-  let command = try SetOnATerminal(ignoring: [SIGHUP])
+@Test(.timeLimit(.minutes(1)), arguments: [SIGHUP, SIGUSR1, SIGALRM])
+func aSignalIgnoredAtTheStartStaysIgnored(signal: Int32) throws {
+  let command = try SetOnATerminal(ignoring: [signal])
   _ = command.prompt()
   command.terminal.type("test-cred")
   usleep(200_000)
-  kill(command.process, SIGHUP)
+  kill(command.process, signal)
   usleep(200_000)
   #expect(!command.terminal.echoes)
   command.terminal.type("-not-real\n")
@@ -723,10 +735,39 @@ func aSignalThatEndsTheCommandGivesTheTerminalBack(signal: Int32) throws {
     let bytes = Array(line.utf8)
     _ = bytes.withUnsafeBytes { write(ends[1], $0.baseAddress, $0.count) }
     close(ends[1])
-    let read = SetCredential.readLine(from: ends[0], promptingOn: output.fileHandleForWriting.fileDescriptor)
+    let read = try SetCredential.readLine(
+      from: ends[0], promptingOn: output.fileHandleForWriting.fileDescriptor)
     close(ends[0])
     try output.fileHandleForWriting.close()
     #expect(read?.headerValue == expected)
     #expect(try output.fileHandleForReading.readToEnd() == nil)
   }
+}
+
+/// A piped line that ends with a carriage return, as one written with CRLF does, is refused with an error that
+/// names it; the carriage return is never taken off. One elsewhere in the line is refused as any byte that is not
+/// printable is.
+@Test(.timeLimit(.minutes(1))) func aPipedLineEndingInACarriageReturnIsRefusedByName() throws {
+  let named =
+    "no credential is set: the line ends with a carriage return; give one line of 1 to 4096 bytes of printable "
+    + "ASCII, with no space, ended by a line feed alone."
+  for line in ["test-credential-not-real\r\n", "test-credential-not-real\r", "\r\n"] {
+    var ends: [Int32] = [-1, -1]
+    #expect(pipe(&ends) == 0)
+    let bytes = Array(line.utf8)
+    _ = bytes.withUnsafeBytes { write(ends[1], $0.baseAddress, $0.count) }
+    close(ends[1])
+    defer { close(ends[0]) }
+    #expect("\(Array(line.utf8))") {
+      try SetCredential.readLine(from: ends[0], promptingOn: STDERR_FILENO)
+    } throws: { error in
+      (error as? ValidationError)?.message == named
+    }
+  }
+  var ends: [Int32] = [-1, -1]
+  #expect(pipe(&ends) == 0)
+  _ = Array("test-\rcredential\n".utf8).withUnsafeBytes { write(ends[1], $0.baseAddress, $0.count) }
+  close(ends[1])
+  defer { close(ends[0]) }
+  #expect(try SetCredential.readLine(from: ends[0], promptingOn: STDERR_FILENO) == nil)
 }

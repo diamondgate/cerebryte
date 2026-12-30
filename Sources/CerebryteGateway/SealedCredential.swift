@@ -8,7 +8,10 @@ import Foundation
 /// An ephemeral P-256 key agrees a secret with the Secure Enclave key, HKDF-SHA256 derives a 256-bit key from it
 /// under fixed labels, and AES-GCM seals the value under that key, authenticating the file's tag and both public
 /// keys. Sealing needs only the Secure Enclave key's public half, so `credential set` never asks the Secure Enclave
-/// for anything: only the gateway, which made the key, opens the file.
+/// for anything. The key has the Secure Enclave's default access control, so any process running as the gateway's
+/// user, or as root, that can read both files can open the credential: the wrap keeps it from copies of the files
+/// taken off this Mac, in a backup or on a disk taken out, and the files' owner-only modes keep it from other
+/// users.
 enum SealedCredential {
   /// The first bytes of `credential.sealed`.
   static let tag = Data("cerebryte-gateway-credential-v1\n".utf8)
@@ -94,7 +97,7 @@ extension CredentialOpeningKey {
 extension SecureEnclave.P256.KeyAgreement.PrivateKey: CredentialOpeningKey {}
 
 /// `credential-key`: the gateway's P-256 key-agreement key in this Mac's Secure Enclave, which the gateway makes
-/// itself, since a Secure Enclave key works only for the kind of process that made it:
+/// itself as it first starts:
 ///
 /// ```
 /// tag || u32 length || Secure Enclave blob || public key (X9.63, 65 bytes) || SHA-256 of everything before it
@@ -225,7 +228,7 @@ package enum CredentialFiles {
     -> P256.KeyAgreement.PublicKey
   {
     do {
-      try OwnerOnlyPath.checkDirectory(stateDirectory)
+      try checkDirectory(stateDirectory)
     } catch {
       throw .storage(error)
     }
@@ -233,6 +236,27 @@ package enum CredentialFiles {
       return try CredentialKeyFile.publicKey(at: keyPath(in: stateDirectory))
     } catch .noKey {
       throw isFile(at: sealedPath(in: stateDirectory)) ? .sealedWithoutKey : .noKey
+    }
+  }
+
+  /// The state directory, checked as every state directory is (``OwnerOnlyPath/checkDirectory(_:)``), and each
+  /// directory above it, from `/`: none may be open to the writes of others, its group's or everyone's, unless it is
+  /// sticky, as `/tmp` is, so no other user can move or replace a directory on the way to the credential's files.
+  static func checkDirectory(_ stateDirectory: String) throws(StorageError) {
+    try OwnerOnlyPath.checkDirectory(stateDirectory)
+    let absolute =
+      stateDirectory.hasPrefix("/")
+      ? stateDirectory : "\(FileManager.default.currentDirectoryPath)/\(stateDirectory)"
+    var ancestors = ["/"]
+    for component in absolute.split(separator: "/").dropLast() {
+      ancestors.append((ancestors.count == 1 ? "" : ancestors[ancestors.count - 1]) + "/\(component)")
+    }
+    for ancestor in ancestors {
+      var info = stat()
+      guard lstat(ancestor, &info) == 0 else { throw .io(path: ancestor, errno: errno) }
+      guard info.st_mode & 0o022 == 0 || info.st_mode & S_ISVTX != 0 else {
+        throw .insecurePermissions(path: ancestor)
+      }
     }
   }
 
@@ -267,7 +291,7 @@ package enum CredentialFiles {
   package static func remove(in stateDirectory: String, owner: uid_t = geteuid()) throws(CredentialFileError)
   {
     do {
-      try OwnerOnlyPath.checkDirectory(stateDirectory)
+      try checkDirectory(stateDirectory)
     } catch {
       throw .storage(error)
     }
@@ -296,7 +320,13 @@ public struct SealedCredentialSource: CredentialSource {
 
   public init(stateDirectory: String) { self.stateDirectory = stateDirectory }
 
+  /// The state directory is checked each time, before either file is (``CredentialFiles/checkDirectory(_:)``).
   public func read() throws(CredentialReadError) -> ModelCredential {
+    do {
+      try CredentialFiles.checkDirectory(stateDirectory)
+    } catch {
+      throw .unreadable(detail: "state directory: \(error)")
+    }
     let keyPath = CredentialFiles.keyPath(in: stateDirectory)
     let sealed: Data?
     do {

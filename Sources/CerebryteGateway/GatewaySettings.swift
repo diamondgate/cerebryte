@@ -5,7 +5,8 @@ import Logging
 /// The gateway's settings (docs/operations.md, "Gateway settings"): the coordinator's session, rate-limit and clock
 /// guard settings, by the same names and in the same ranges, which the gateway applies again to the sessions it
 /// answers, how often it reads the directory, and the bounds of its model requests: the most of a provider's reply it
-/// holds, how many replies it holds at once, how long it keeps them, and how long it keeps their rows.
+/// holds, how many replies it holds at once, how long it keeps them, how long it keeps their rows, and how long a
+/// request to the provider may take.
 public struct GatewaySettings: Equatable, Sendable {
   public var sessions = SessionSettings()
   public var rateLimits = RateLimitSettings()
@@ -55,6 +56,21 @@ public struct GatewaySettings: Equatable, Sendable {
 
   public static let modelRequestRetentionName = "model_request_retention_seconds"
   public static let modelRequestRetentionRange: ClosedRange<Int64> = ModelRequests.replayWindow...34_560_000
+
+  /// Seconds a request to the provider may take at most, from when it is sent to its reply's last byte; past them the
+  /// request ends (docs/spec/gateway.md, "The provider"). 1800 gives a reply of 64,000 output tokens about 36 tokens
+  /// a second.
+  public var modelRequestMaxSeconds: Int64 = 1_800
+
+  public static let modelRequestMaxName = "model_request_max_seconds"
+  public static let modelRequestMaxRange: ClosedRange<Int64> = 60...3_600
+
+  /// Seconds a request to the provider may wait at most for its next byte: for the reply's head once it is sent,
+  /// then between the reply's bytes; past them the request ends.
+  public var modelRequestIdleSeconds: Int64 = 300
+
+  public static let modelRequestIdleName = "model_request_idle_seconds"
+  public static let modelRequestIdleRange: ClosedRange<Int64> = 30...600
 
   public init() {}
 
@@ -107,6 +123,14 @@ public struct GatewaySettings: Equatable, Sendable {
       (
         Self.modelRequestRetentionName, modelRequestRetentionSeconds, Self.modelRequestRetentionRange,
         standard.modelRequestRetentionSeconds
+      ),
+      (
+        Self.modelRequestMaxName, modelRequestMaxSeconds, Self.modelRequestMaxRange,
+        standard.modelRequestMaxSeconds
+      ),
+      (
+        Self.modelRequestIdleName, modelRequestIdleSeconds, Self.modelRequestIdleRange,
+        standard.modelRequestIdleSeconds
       ),
     ]
   }

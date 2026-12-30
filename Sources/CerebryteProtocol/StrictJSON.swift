@@ -106,7 +106,7 @@ enum StrictJSON {
       switch byte {
       case UInt8(ascii: "{"): try object(depth: depth + 1)
       case UInt8(ascii: "["): try array(depth: depth + 1)
-      case UInt8(ascii: "\""): _ = try string()
+      case UInt8(ascii: "\""): try string { _ in }
       case UInt8(ascii: "t"): try literal("true")
       case UInt8(ascii: "f"): try literal("false")
       case UInt8(ascii: "n"): try literal("null")
@@ -131,13 +131,15 @@ enum StrictJSON {
         skipWhitespace()
         guard current == UInt8(ascii: "\"") else { throw .malformed }
         let start = index
-        let name = try string()
-        try seen.insert(name, at: start, under: names, in: bytes)
+        // Only the top level's names are kept, by a signed body's scan; every other is checked where it stands.
+        var name: [UInt8]?
+        if records { name = try decodedString() } else { try string { _ in } }
+        try seen.insert(nameAt: start, under: names, in: bytes)
         skipWhitespace()
         try expect(UInt8(ascii: ":"))
         skipWhitespace()
         try value(depth: depth)
-        if records { topLevelMembers?.append(Member(name: name, span: start..<index)) }
+        if let name { topLevelMembers?.append(Member(name: name, span: start..<index)) }
         skipWhitespace()
         if current == UInt8(ascii: ",") {
           index += 1
@@ -169,37 +171,71 @@ enum StrictJSON {
       }
     }
 
-    /// Returns the string's value as UTF-8, escapes resolved, so differently escaped names compare equal.
-    mutating func string() throws(Problem) -> [UInt8] {
+    /// Scans the string at ``index``, from its opening quote to past its closing one, checking it where it stands by
+    /// RFC 8259: no raw byte below `0x20`, only the escapes it defines, a `\u` escape of a surrogate only as half of a
+    /// pair, and valid UTF-8 (RFC 3629). Each byte of its value, escapes resolved, is given to `each` in order, and
+    /// nothing of it is kept here, so a string no rule reads costs no memory.
+    mutating func string(_ each: (UInt8) throws(Problem) -> Void) throws(Problem) {
       index += 1
-      var value: [UInt8] = []
       while true {
         guard let byte = current, byte >= 0x20 else { throw .malformed }
-        index += 1
         switch byte {
         case UInt8(ascii: "\""):
-          guard String(validating: value, as: UTF8.self) != nil else { throw .malformed }
-          return value
+          index += 1
+          return
         case UInt8(ascii: "\\"):
-          try escape(into: &value)
+          index += 1
+          try escape(each)
+        case ..<0x80:
+          index += 1
+          try each(byte)
         default:
-          value.append(byte)
+          try scalar(each)
         }
       }
     }
 
-    private mutating func escape(into value: inout [UInt8]) throws(Problem) {
+    /// The string's value as UTF-8, escapes resolved, so differently escaped names compare equal.
+    mutating func decodedString() throws(Problem) -> [UInt8] {
+      var value: [UInt8] = []
+      try string { value.append($0) }
+      return value
+    }
+
+    /// ``decodedString()`` when the value is at most `limit` bytes; nil for a longer one, scanned but not kept.
+    mutating func decodedString(atMost limit: Int) throws(Problem) -> [UInt8]? {
+      var value: [UInt8] = []
+      var longer = false
+      try string { byte in
+        if value.count < limit { value.append(byte) } else { longer = true }
+      }
+      return longer ? nil : value
+    }
+
+    /// One scalar of two to four bytes as written, once the standard library's parser takes it as UTF-8: no overlong
+    /// form, no surrogate, nothing past U+10FFFF, and no sequence cut short. A sequence is whole before the next
+    /// escape or quote, as an escape's bytes never continue one.
+    private mutating func scalar(_ each: (UInt8) throws(Problem) -> Void) throws(Problem) {
+      var input = bytes[index...].makeIterator()
+      var parser = Unicode.UTF8.ForwardParser()
+      guard case .valid(let encoded) = parser.parseScalar(from: &input) else { throw .malformed }
+      for byte in encoded { try each(byte) }
+      index += encoded.count
+    }
+
+    private mutating func escape(_ each: (UInt8) throws(Problem) -> Void) throws(Problem) {
       guard let byte = current else { throw .malformed }
       index += 1
-      let simple: [UInt8: UInt8] = [
-        UInt8(ascii: "\""): 0x22, UInt8(ascii: "\\"): 0x5C, UInt8(ascii: "/"): 0x2F, UInt8(ascii: "b"): 0x08,
-        UInt8(ascii: "f"): 0x0C, UInt8(ascii: "n"): 0x0A, UInt8(ascii: "r"): 0x0D, UInt8(ascii: "t"): 0x09,
-      ]
-      if let replacement = simple[byte] {
-        value.append(replacement)
-        return
+      switch byte {
+      case UInt8(ascii: "\""), UInt8(ascii: "\\"), UInt8(ascii: "/"): return try each(byte)
+      case UInt8(ascii: "b"): return try each(0x08)
+      case UInt8(ascii: "f"): return try each(0x0C)
+      case UInt8(ascii: "n"): return try each(0x0A)
+      case UInt8(ascii: "r"): return try each(0x0D)
+      case UInt8(ascii: "t"): return try each(0x09)
+      case UInt8(ascii: "u"): break
+      default: throw .malformed
       }
-      guard byte == UInt8(ascii: "u") else { throw .malformed }
       var scalar = try hexUnit()
       if (0xD800...0xDBFF).contains(scalar) {
         guard current == UInt8(ascii: "\\") else { throw .malformed }
@@ -210,8 +246,10 @@ enum StrictJSON {
         guard (0xDC00...0xDFFF).contains(low) else { throw .malformed }
         scalar = 0x10000 + ((scalar - 0xD800) << 10) + (low - 0xDC00)
       }
-      guard let unicodeScalar = Unicode.Scalar(scalar) else { throw .malformed }
-      value.append(contentsOf: String(unicodeScalar).utf8)
+      guard let unicodeScalar = Unicode.Scalar(scalar), let encoded = UTF8.encode(unicodeScalar) else {
+        throw .malformed
+      }
+      for unit in encoded { try each(unit) }
     }
 
     private mutating func hexUnit() throws(Problem) -> UInt32 {
@@ -278,27 +316,32 @@ extension StrictJSON.Names {
     /// The names of the object whose `{` is at `objectStart`.
     init(objectAt objectStart: Int) { self.objectStart = objectStart }
 
-    /// Holds `name`, the member name whose opening quote is at `start` in `bytes`, to `rules`.
-    mutating func insert(_ name: [UInt8], at start: Int, under rules: StrictJSON.Names, in bytes: [UInt8])
+    /// Holds the member name whose opening quote is at `start` in `bytes`, already scanned, to `rules`: read where it
+    /// stands to hash it, and decoded only when its hash was seen, to be compared with the names before it.
+    mutating func insert(nameAt start: Int, under rules: StrictJSON.Names, in bytes: [UInt8])
       throws(StrictJSON.Problem)
     {
-      let key: [UInt8]
-      switch rules {
-      case .unchecked: return
-      case .ascii:
-        guard name.allSatisfy({ $0 < 0x80 }) else { throw .nonASCIIMemberName }
-        key = name
-      case .asciiPrintableIgnoringCase:
-        guard name.allSatisfy({ $0 < 0x80 }) else { throw .nonASCIIMemberName }
-        guard name.allSatisfy({ $0 >= 0x20 && $0 != 0x7F }) else { throw .controlInMemberName }
-        key = Self.folded(name)
+      guard rules != .unchecked else { return }
+      let folds = rules == .asciiPrintableIgnoringCase
+      var hasher = Hasher()
+      var (outsideASCII, control) = (false, false)
+      var name = StrictJSON.Scanner(bytes: bytes, integersOnly: false, names: .unchecked, at: start)
+      try name.string { byte in
+        if byte >= 0x80 { outsideASCII = true }
+        if byte < 0x20 || byte == 0x7F { control = true }
+        hasher.combine(folds ? Self.folded(byte) : byte)
       }
-      guard !hashes.insert(key.hashValue).inserted else { return }
-      guard try !isEarlier(key, before: start, under: rules, in: bytes) else { throw .duplicateMemberName }
+      guard !outsideASCII else { throw .nonASCIIMemberName }
+      guard !(folds && control) else { throw .controlInMemberName }
+      guard !hashes.insert(hasher.finalize()).inserted else { return }
+      var key: [UInt8] = []
+      var again = StrictJSON.Scanner(bytes: bytes, integersOnly: false, names: .unchecked, at: start)
+      try again.string { key.append(folds ? Self.folded($0) : $0) }
+      guard try !isEarlier(key, before: start, folding: folds, in: bytes) else { throw .duplicateMemberName }
     }
 
-    /// Whether a member before `end` has the name `key`, under `rules`.
-    private func isEarlier(_ key: [UInt8], before end: Int, under rules: StrictJSON.Names, in bytes: [UInt8])
+    /// Whether a member before `end` has the name `key`, folded when `folding`: each name compared where it stands.
+    private func isEarlier(_ key: [UInt8], before end: Int, folding: Bool, in bytes: [UInt8])
       throws(StrictJSON.Problem) -> Bool
     {
       var scanner = StrictJSON.Scanner(
@@ -306,8 +349,16 @@ extension StrictJSON.Names {
       while true {
         scanner.skipWhitespace()
         guard scanner.index < end else { return false }
-        let name = try scanner.string()
-        if (rules == .asciiPrintableIgnoringCase ? Self.folded(name) : name) == key { return true }
+        var matched = 0
+        var same = true
+        try scanner.string { byte in
+          if same, matched < key.count, (folding ? Self.folded(byte) : byte) == key[matched] {
+            matched += 1
+          } else {
+            same = false
+          }
+        }
+        if same && matched == key.count { return true }
         scanner.skipWhitespace()
         try scanner.expect(UInt8(ascii: ":"))
         scanner.skipWhitespace()
@@ -317,13 +368,12 @@ extension StrictJSON.Names {
       }
     }
 
-    /// `name` with ASCII capitals made small.
-    private static func folded(_ name: [UInt8]) -> [UInt8] {
-      name.map { (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains($0) ? $0 | 0x20 : $0 }
+    /// `byte` made small when it is an ASCII capital.
+    private static func folded(_ byte: UInt8) -> UInt8 {
+      (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(byte) ? byte | 0x20 : byte
     }
   }
 }
-
 /// A value of JSON text ``StrictJSON`` scanned whole, read where it stands: nothing of it is decoded until asked
 /// for, and reading a member or an element costs a scan of the bytes before it and no more memory than the value
 /// asked for, so no reader is made to hold a value it does not read.
@@ -355,12 +405,33 @@ package struct StrictJSONView: Sendable {
     }
   }
 
-  /// A string's value as UTF-8, escapes resolved: compared byte for byte, never as Swift strings, which compare
-  /// canonically equivalent text equal; nil for any other value.
-  package var string: [UInt8]? {
+  /// The longest member name ``members`` decodes: a longer one is given as nil, as no reader's rule names one.
+  package static let longestName = 255
+
+  /// A string's value as UTF-8, escapes resolved, when it is at most `limit` bytes: compared byte for byte, never as
+  /// Swift strings, which compare canonically equivalent text equal. Nil for a longer string, which is not decoded,
+  /// and for any other value.
+  package func string(atMost limit: Int) -> [UInt8]? {
     guard kind == .string else { return nil }
     var scanner = scanner(at: start)
-    return try? scanner.string()
+    return try? scanner.decodedString(atMost: limit)
+  }
+
+  /// Whether the value is a string whose value, escapes resolved, is `expected` byte for byte: compared where it
+  /// stands, so nothing of it is decoded.
+  package func isString(_ expected: some Sequence<UInt8>) -> Bool {
+    guard kind == .string else { return false }
+    var scanner = scanner(at: start)
+    var wanted = expected.makeIterator()
+    var same = true
+    do {
+      try scanner.string { byte in
+        if same, wanted.next() != byte { same = false }
+      }
+    } catch {
+      return false
+    }
+    return same && wanted.next() == nil
   }
 
   /// A number's text, as written; nil for any other value.
@@ -392,21 +463,25 @@ package struct StrictJSONView: Sendable {
 
   /// The member of an object named `name`; nil when it has none, or is no object.
   package func member(_ name: String) -> StrictJSONView? {
-    let wanted = Array(name.utf8)
-    return members.first { $0.name == wanted }?.value
+    members.first { $0.name?.elementsEqual(name.utf8) == true }?.value
   }
 
   package struct Members: Sequence, IteratorProtocol {
     fileprivate var scanner: StrictJSON.Scanner?
     fileprivate let view: StrictJSONView
 
-    /// The next member: its name as UTF-8, escapes resolved, and its value.
-    package mutating func next() -> (name: [UInt8], value: StrictJSONView)? {
+    /// The next member: its name as UTF-8, escapes resolved, or nil for a name longer than
+    /// ``StrictJSONView/longestName``, which is not decoded; and its value.
+    package mutating func next() -> (name: [UInt8]?, value: StrictJSONView)? {
       guard var scanner else { return nil }
       scanner.skipWhitespace()
       if scanner.current == UInt8(ascii: ",") { scanner.index += 1 }
       scanner.skipWhitespace()
-      guard scanner.current == UInt8(ascii: "\""), let name = try? scanner.string() else {
+      let name: [UInt8]?
+      do {
+        guard scanner.current == UInt8(ascii: "\"") else { throw StrictJSON.Problem.malformed }
+        name = try scanner.decodedString(atMost: StrictJSONView.longestName)
+      } catch {
         self.scanner = nil
         return nil
       }

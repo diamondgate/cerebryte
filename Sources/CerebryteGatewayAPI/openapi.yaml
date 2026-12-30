@@ -275,9 +275,10 @@ components:
         A route as the routes file gives it (docs/spec/gateway.md, "Routes"),
         so a client can build a request the route takes: its `model`,
         `max_tokens` up to the route's, an `anthropic-version` from
-        `versions`, betas from `betas`, and fallbacks only when `fallbacks`
-        is true. A client skips a member it does not know.
-      required: [name, dialect, model, max_tokens, prices, versions, betas, fallbacks]
+        `versions`, betas from `betas`, an `output_config.effort` only from
+        `efforts`, and fallbacks only when `fallbacks` is true. A client
+        skips a member it does not know.
+      required: [name, dialect, model, max_tokens, prices, versions, betas, fallbacks, efforts]
       properties:
         name:
           type: string
@@ -297,6 +298,7 @@ components:
             whose dialect it does not know.
         model:
           type: string
+          pattern: "^[!-~]+$"
           maxLength: 255
           description: The provider's model id, which a request's `model` must be exactly.
         max_tokens:
@@ -310,15 +312,29 @@ components:
         versions:
           type: array
           minItems: 1
+          maxItems: 32
           description: The `anthropic-version` values a request may name.
           items:
             type: string
+            pattern: "^[!-~]+$"
             maxLength: 255
         betas:
           type: array
+          maxItems: 32
           description: The `anthropic-beta` values a request may name; may be empty.
           items:
             type: string
+            pattern: "^[!-+--~]+$"
+            maxLength: 255
+        efforts:
+          type: array
+          description: |
+            The `output_config.effort` values a request may name; may be
+            empty, and then a request names none.
+          maxItems: 32
+          items:
+            type: string
+            pattern: "^[!-~]+$"
             maxLength: 255
         fallbacks:
           type: boolean
@@ -330,6 +346,11 @@ components:
           description: |
             Present only when `fallbacks` is true: each other model id that may
             answer, to its prices.
+          minProperties: 1
+          maxProperties: 32
+          propertyNames:
+            pattern: "^[!-~]+$"
+            maxLength: 255
           additionalProperties:
             $ref: "#/components/schemas/ModelPrices"
     ModelPrices:
@@ -426,10 +447,12 @@ components:
         detail:
           type: string
           description: |
-            With `invalid_body`: the rule the body breaks, a stable token,
-            followed for some rules by a space and the name it found
-            (docs/spec/gateway.md, "The provider request"); with
-            `invalid_query`, what the query breaks. Never a metric label.
+            With `invalid_body`: the rule the body breaks, a stable token
+            from the table of details in docs/spec/gateway.md, "The provider
+            request", which lists every one, followed for some rules by a
+            space and the name it found, when that name is 1 to 64 bytes of
+            `[A-Za-z0-9_.-]`; with `invalid_query`, what the query breaks.
+            Never a metric label.
         reservation:
           type: integer
           format: int64

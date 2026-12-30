@@ -9,14 +9,15 @@ import Testing
 // a client sends, changed one member at a time.
 
 private let prices = ModelPrices(input: 1, output: 2, cacheWrite: 3, cacheRead: 4)
+private let efforts = ["low", "medium", "high"]
 private let route = ModelRoute(
   name: "claude-opus", dialect: .anthropicMessages, model: "model-large", maxTokens: 32_000, prices: prices,
-  versions: ["2023-06-01"], betas: ["beta-a", "beta-b"])
+  versions: ["2023-06-01"], betas: ["beta-a", "beta-b"], efforts: efforts)
 private let falling = ModelRoute(
   name: "claude-falling", dialect: .anthropicMessages, model: "model-large", maxTokens: 32_000,
   prices: prices,
   versions: ["2023-06-01"], betas: ["server-side-fallback-2026-07-01"], fallbacks: true,
-  fallbackPrices: ["model-other": prices])
+  fallbackPrices: ["model-other": prices], efforts: efforts)
 
 /// The members of a request a client sends, in order, each as JSON text.
 private let members: [(String, String)] = [
@@ -107,15 +108,22 @@ func aMemberNotAllowedIsRefusedByName(name: String) {
   #expect(refusal(body(adding: [(name, "1")])) == "unknown_member \(name)")
 }
 
-/// A name a detail repeats is a token of at most 64 bytes without `*`; any other is left out, so a detail never
-/// carries a long name, a control character or anything not ASCII.
-@Test(.timeLimit(.minutes(1))) func aDetailRepeatsOnlyANameThatIsAShortToken() {
+/// A name a detail repeats is 1 to 64 bytes of `[A-Za-z0-9_.-]`, as the provider's own types are; any other is left
+/// out, so a detail never carries a long name, markup, a quote, a control character or anything not ASCII.
+@Test(.timeLimit(.minutes(1))) func aDetailRepeatsOnlyANameOfLettersDigitsAndPunctuationOfNames() {
   let longest = String(repeating: "a", count: 64)
   #expect(refusal(body(adding: [(longest, "1")])) == "unknown_member \(longest)")
   #expect(refusal(body(adding: [(longest + "a", "1")])) == "unknown_member")
+  #expect(refusal(body(adding: [("Server-Tool_2.v1", "1")])) == "unknown_member Server-Tool_2.v1")
   #expect(refusal(body(adding: [(#"a\u0007b"#, "1")])) == "control_member_name")
-  #expect(refusal(body(adding: [("a b", "1")])) == "unknown_member")
-  #expect(refusal(body(adding: [("a*", "1")])) == "unknown_member")
+  for name in [
+    "a b", "a*", #"<script>\"x"#, "a<b", "a>b", #"a\"b"#, "a/b", "a:b", "a~b", "a(b)", "a,b", "a'b", "a&b",
+    "a;b", "a=b", "a`b", "a!b", "a@b", "a#b", "a%b", "a+b", "a?b", "a[b]", "a{b}", "a|b", "a^b", "a$b",
+    #"a\\b"#,
+  ] {
+    #expect(refusal(body(adding: [(name, "1")])) == "unknown_member", "\(name)")
+  }
+  #expect(refusal(body(adding: [("", "1")])) == "unknown_member")
   // A non-ASCII member name is refused by the parse; a type is a value, so it may be anything.
   #expect(refusal(body(adding: [("é", "1")])) == "non_ascii_member_name")
   let image = #"{"type":"imagé","source":{}}"#
@@ -127,6 +135,41 @@ func aMemberNotAllowedIsRefusedByName(name: String) {
   #expect(refusal(body(["tools": tool])) == "unsupported_tool")
   #expect(refusal(body(["tools": #"[{"type":"\#(longest)","name":"w"}]"#])) == "unsupported_tool \(longest)")
   #expect(refusal(body(["tools": #"[{"type":{"name":"x"},"name":"w"}]"#])) == "unsupported_tool")
+  #expect(refusal(body(["tools": #"[{"type":"<script>\"x","name":"w"}]"#])) == "unsupported_tool")
+  #expect(
+    refusal(body(["tools": #"[{"type":"web_fetch_20250910","name":"w"}]"#]))
+      == "unsupported_tool web_fetch_20250910")
+  #expect(refusal(body(["messages": messages(user: #"{"type":"<img>"}"#)])) == "unsupported_content")
+}
+
+/// The spec's table of details lists every rule a request is refused for, and no other, so a client reading it knows
+/// each token a detail begins with.
+@Test(.timeLimit(.minutes(1))) func theSpecListsEveryDetail() throws {
+  let text = try String(contentsOf: repositoryFile("docs/spec/gateway.md"), encoding: .utf8)
+  var documented: [String] = []
+  var inTable = false
+  for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+    if line.hasPrefix("| Detail |") {
+      inTable = true
+      continue
+    }
+    guard inTable, line.hasPrefix("|") else {
+      inTable = false
+      continue
+    }
+    let first = line.split(separator: "|").first.map(String.init) ?? ""
+    for token in first.split(separator: "`").enumerated() where token.offset % 2 == 1 {
+      documented.append(String(token.element))
+    }
+  }
+  #expect(documented == ProviderBodyRefusal.Rule.allCases.map(\.rawValue))
+  // The strict scan's refusals are among them.
+  let scanned: [StrictJSONViewError] = [
+    .malformedBody, .duplicateMemberName, .nonASCIIMemberName, .controlInMemberName,
+  ]
+  for error in scanned {
+    #expect(ProviderBodyRefusal.Rule(error).rawValue == error.rawValue)
+  }
 }
 
 /// Each rule of the top-level members, refused with its detail.
@@ -152,8 +195,17 @@ func aMemberNotAllowedIsRefusedByName(name: String) {
       ["output_config": #"{"effort":"high","format":{"type":"json_schema"}}"#], "invalid_member output_config"
     ),
     (["output_config": #"{"effort":1}"#], "invalid_member output_config"),
-    (["output_config": #"{"effort":"very high"}"#], "invalid_member output_config"),
+    (["output_config": #"{"effort":null}"#], "invalid_member output_config"),
+    (["output_config": #"{"effort":["high"]}"#], "invalid_member output_config"),
+    (["output_config": #"{"Effort":"high"}"#], "invalid_member output_config"),
+    (["output_config": #""high""#], "invalid_member output_config"),
     (["output_config": "{}"], "invalid_member output_config"),
+    (["output_config": #"{"format":{"type":"json_schema"}}"#], "invalid_member output_config"),
+    (["output_config": #"{"effort":"very high"}"#], "effort_not_allowed"),
+    (["output_config": #"{"effort":"max"}"#], "effort_not_allowed"),
+    (["output_config": #"{"effort":"HIGH"}"#], "effort_not_allowed"),
+    (["output_config": #"{"effort":"high "}"#], "effort_not_allowed"),
+    (["output_config": #"{"effort":""}"#], "effort_not_allowed"),
     (["tool_choice": #"{"type":"any"}"#], "invalid_member tool_choice"),
     (["tool_choice": #"{"type":"tool","name":"read_file"}"#], "invalid_member tool_choice"),
     (["tool_choice": #"{"type":"auto","disable_parallel_tool_use":true}"#], "invalid_member tool_choice"),
@@ -302,6 +354,27 @@ func cacheControlIsEphemeralOnly(control: String, allowed: Bool) {
   #expect(refusal(body(["messages": #"[{"role":"assistant","content":"Hello."}]"#])) == nil)
 }
 
+/// An effort only from the route's `efforts`, byte for byte, escapes resolved; on a route that lists none, none.
+@Test(.timeLimit(.minutes(1))) func anEffortIsOneTheRouteLists() {
+  for effort in efforts {
+    #expect(refusal(body(["output_config": #"{"effort":"\#(effort)"}"#])) == nil, "\(effort)")
+  }
+  #expect(refusal(body(["output_config": #"{"effort":"hig\u0068"}"#])) == nil)
+  let none = ModelRoute(
+    name: "claude-plain", dialect: .anthropicMessages, model: "model-large", maxTokens: 32_000,
+    prices: prices, versions: ["2023-06-01"], betas: [])
+  for effort in efforts + ["max", "xhigh"] {
+    #expect(refusal(body(["output_config": #"{"effort":"\#(effort)"}"#]), on: none) == "effort_not_allowed")
+  }
+  #expect(refusal(body(["output_config": nil]), on: none) == nil)
+  #expect(refusal(body(["output_config": #"{"effort":1}"#]), on: none) == "invalid_member output_config")
+  let most = ModelRoute(
+    name: "claude-most", dialect: .anthropicMessages, model: "model-large", maxTokens: 32_000,
+    prices: prices, versions: ["2023-06-01"], betas: [], efforts: ["max"])
+  #expect(refusal(body(["output_config": #"{"effort":"max"}"#]), on: most) == nil)
+  #expect(refusal(body(), on: most) == "effort_not_allowed")
+}
+
 /// `fallbacks` and a `fallback` block only on a route with `fallbacks`, and then `fallbacks` is `"default"`.
 @Test(.timeLimit(.minutes(1))) func fallbacksOnlyOnARouteThatAllowsThem() {
   let fallback = #"{"type":"fallback","from":{"model":"model-large"},"to":{"model":"model-other"}}"#
@@ -365,12 +438,17 @@ func cacheControlIsEphemeralOnly(control: String, allowed: Bool) {
   let value = try StrictJSONBody.view(Data(#" {"a":[1,2.5,"x\u0041",true,false,null,{}],"b":-0} "#.utf8))
   #expect(value.kind == .object)
   let members = Array(value.members)
-  #expect(members.map { String(decoding: $0.name, as: UTF8.self) } == ["a", "b"])
+  #expect(members.map { $0.name.map { String(decoding: $0, as: UTF8.self) } } == ["a", "b"])
   let elements = Array(members[0].value.elements)
   #expect(elements.map(\.kind) == [.number, .number, .string, .bool, .bool, .null, .object])
   #expect(elements[0].number == "1")
   #expect(elements[1].number == "2.5")
-  #expect(elements[2].string == Array("xA".utf8))
+  #expect(elements[2].string(atMost: 2) == Array("xA".utf8))
+  #expect(elements[2].string(atMost: 1) == nil)
+  #expect(elements[2].isString("xA".utf8))
+  #expect(!elements[2].isString("x".utf8))
+  #expect(!elements[2].isString("xAB".utf8))
+  #expect(!elements[0].isString("1".utf8))
   #expect(elements[3].bool == true)
   #expect(elements[4].bool == false)
   #expect(Array(elements[6].members).isEmpty)
@@ -385,11 +463,21 @@ func cacheControlIsEphemeralOnly(control: String, allowed: Bool) {
 
 /// No member name anywhere in the body has a control byte, and no two in one object are the same ignoring case,
 /// in the parts the rules read and in those they do not, such as a tool call's input.
-@Test(.timeLimit(.minutes(1))) func everyMemberNameIsPrintableAndUniqueIgnoringCase() {
+@Test(.timeLimit(.minutes(1))) func everyMemberNameIsPrintableAndUniqueIgnoringCase() throws {
   for name in [#"type\u0000"#, #"a\u001fb"#, #"\u007f"#, #"\t"#, "a\\nb"] {
     let input = messages(assistant: #"{"type":"tool_use","id":"a","name":"b","input":{"\#(name)":1}}"#)
     #expect(refusal(body(["messages": input])) == "control_member_name", "\(name)")
   }
+  // 0x7F written as itself is a control byte of a name; any byte below 0x20 written as itself is no JSON at all.
+  let raw = { (byte: UInt8) in
+    var request = [UInt8](body(["messages": messages(assistant: #"{"type":"text","text":"a","b@":1}"#)]))
+    let at = try #require(request.firstIndex(of: UInt8(ascii: "@")))
+    request[at] = byte
+    return refusal(Data(request))
+  }
+  #expect(try raw(0x7F) == "control_member_name")
+  for byte: UInt8 in [0x00, 0x01, 0x09, 0x0A, 0x1F] { #expect(try raw(byte) == "malformed_body", "\(byte)") }
+  #expect(try raw(UInt8(ascii: "c")) == nil)
   let smuggled = messages(assistant: #"{"type":"text","text":"a","type\u0000":"image"}"#)
   #expect(refusal(body(["messages": smuggled])) == "control_member_name")
   let cased = messages(assistant: #"{"type":"text","text":"a","Type":"image"}"#)
@@ -425,9 +513,9 @@ func cacheControlIsEphemeralOnly(control: String, allowed: Bool) {
 }
 
 /// What the rules do not read is scanned and never held: a 4 MiB body whose tool schema is two million elements
-/// is checked with little more memory than its bytes, where building it as values cost about 75 MiB more. Memory
-/// is the process's, which every test running beside this one shares, so the check is measured in a process of its
-/// own: this test, run again alone by the runner that runs it.
+/// is checked with no more memory than the one copy of its bytes the check reads, where building it as values cost
+/// about 75 MiB more. Memory is the process's, which every test running beside this one shares, so the check is
+/// measured in a process of its own: this test, run again alone by the runner that runs it.
 @Test(.timeLimit(.minutes(1)), .enabled(if: Alone.isPossible))
 func whatTheRulesDoNotReadIsNeverHeld() throws {
   guard Alone.isAlone else {
@@ -441,13 +529,30 @@ func whatTheRulesDoNotReadIsNeverHeld() throws {
   let tools = #"[{"name":"a","description":"b","input_schema":\#(schema)}]"#
   let wide = body(["tools": tools])
   #expect(wide.count > 4_000_000)
-  let growth = try peakFootprintGrowth { #expect(refusal(wide) == nil) }
-  #expect(growth < 24 << 20, "grew \(growth >> 20) MiB")
+  let growth = try peakAllocationGrowth { #expect(refusal(wide) == nil) }
+  #expect(growth < wide.count * 3 / 2, "grew \(growth) bytes")
+}
+
+/// A string the rules do not read is checked where it stands, never copied: a 4 MiB body that is one text block's
+/// string is checked with no more memory than the one copy of its bytes the check reads, where decoding the string,
+/// and copying it again to check its UTF-8, cost about twice that. Measured alone, as above.
+@Test(.timeLimit(.minutes(1)), .enabled(if: Alone.isPossible))
+func aLongStringIsCheckedWhereItStands() throws {
+  guard Alone.isAlone else {
+    try Alone.run("aLongStringIsCheckedWhereItStands")
+    return
+  }
+  let text = String(repeating: "Lorem ipsum dolor sit amet, caf\u{E9} \\u00e9 \\n. ", count: 90_000)
+  let long = body(["messages": #"[{"role":"user","content":[{"type":"text","text":"\#(text)"}]}]"#])
+  #expect(long.count > 4_000_000)
+  let growth = try peakAllocationGrowth { #expect(refusal(long) == nil) }
+  #expect(growth < long.count * 3 / 2, "grew \(growth) bytes")
 }
 
 /// An object of many names costs a word for each, not a copy of each: a 4 MiB body whose tool schema is one object
-/// of some 460 thousand names, each unique ignoring case, is checked within the same bound, where holding each name
-/// cost 25 MiB. Measured alone, as above.
+/// of some 460 thousand names, each unique ignoring case, is checked with the one copy of its bytes and the set of
+/// their hashes, a word each in a table that doubles as it grows, where holding each name cost 25 MiB more.
+/// Measured alone, as above.
 @Test(.timeLimit(.minutes(1)), .enabled(if: Alone.isPossible))
 func manyNamesCostAWordEach() throws {
   guard Alone.isAlone else {
@@ -475,78 +580,34 @@ func manyNamesCostAWordEach() throws {
     #"[{"name":"a","description":"b","input_schema":"# + String(decoding: schema, as: UTF8.self) + "}]"
   let wide = body(["tools": tools])
   #expect(names > 450_000)
-  let growth = try peakFootprintGrowth { #expect(refusal(wide) == nil) }
-  #expect(growth < 24 << 20, "grew \(growth >> 20) MiB")
+  let growth = try peakAllocationGrowth { #expect(refusal(wide) == nil) }
+  #expect(growth < wide.count * 3 / 2 + names * 32, "grew \(growth) bytes")
 }
 
-/// A test run again in a process of its own, by the runner that runs this one, `swift test`'s or CI's: its
-/// arguments name the test bundle, and a filter picks the one test.
-private enum Alone {
-  static let variable = "CEREBRYTE_TEST_ALONE"
-  static var isAlone: Bool { ProcessInfo.processInfo.environment[variable] == "1" }
-
-  /// Whether the test can run alone: under CI it always runs, so a runner whose arguments are not recognized fails
-  /// it rather than skipping it unseen.
-  static var isPossible: Bool { runner != nil || ProcessInfo.processInfo.environment["CI"] != nil }
-
-  /// The runner and the arguments before its filter, when it is one that names its bundle.
-  static let runner: (URL, [String])? = {
-    let arguments = CommandLine.arguments
-    guard let index = arguments.firstIndex(of: "--test-bundle-path"), index + 1 < arguments.count,
-      let first = arguments.first
-    else { return nil }
-    let bundle = arguments[index + 1]
-    return (
-      URL(fileURLWithPath: first),
-      ["--test-bundle-path", bundle, bundle, "--testing-library", "swift-testing"]
-    )
-  }()
-
-  /// Runs the test `name` alone, and records an issue unless it ran and passed.
-  static func run(_ name: String) throws {
-    let (executable, arguments) = try #require(runner)
-    let process = Process()
-    process.executableURL = executable
-    process.arguments = arguments + ["--filter", name]
-    process.environment = ProcessInfo.processInfo.environment.merging([variable: "1"]) { $1 }
-    let output = Pipe()
-    process.standardOutput = output
-    process.standardError = output
-    process.standardInput = FileHandle.nullDevice
-    try process.run()
-    let shown = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-    process.waitUntilExit()
-    #expect(process.terminationStatus == 0, "\(shown)")
-    #expect(shown.contains("Test run with 1 test"), "\(shown)")
-  }
-}
-
-/// How far the process's memory footprint rose above where it was while `body` ran, sampled every half
-/// millisecond.
-private func peakFootprintGrowth(_ body: () throws -> Void) throws -> Int {
-  let before = try #require(footprint())
+/// How far the bytes the process has allocated, in every malloc zone, rose above where they were while `body` ran,
+/// sampled every fifth of a millisecond. Bytes allocated, rather than the pages the process holds: memory let go
+/// while a body was built is held by the allocator and used again, so pages would hide what the check allocates.
+private func peakAllocationGrowth(_ body: () throws -> Void) throws -> Int {
+  let before = allocated()
   let peak = Mutex(before)
   let done = Mutex(false)
   let sampler = Thread {
     while !done.withLock({ $0 }) {
-      if let now = footprint() { peak.withLock { $0 = max($0, now) } }
-      usleep(500)
+      let now = allocated()
+      peak.withLock { $0 = max($0, now) }
+      usleep(200)
     }
   }
   sampler.start()
   defer { done.withLock { $0 = true } }
   try body()
-  if let now = footprint() { peak.withLock { $0 = max($0, now) } }
+  let now = allocated()
+  peak.withLock { $0 = max($0, now) }
   return peak.withLock { $0 } - before
 }
 
-private func footprint() -> Int? {
-  var info = task_vm_info_data_t()
-  var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
-  let result = withUnsafeMutablePointer(to: &info) {
-    $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-      task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
-    }
-  }
-  return result == KERN_SUCCESS ? Int(info.phys_footprint) : nil
+private func allocated() -> Int {
+  var statistics = malloc_statistics_t()
+  malloc_zone_statistics(nil, &statistics)
+  return Int(statistics.size_in_use)
 }

@@ -168,6 +168,29 @@ struct GatewayAPIGuardTests {
     }
   }
 
+  /// A route is listed with every member a client needs to build a request it takes, each always there but
+  /// `fallback_prices`, which comes only with `fallbacks`; its efforts always, an array of strings, empty for none.
+  @Test(.timeLimit(.minutes(1))) func aRouteIsListedWithWhatARequestNeeds() throws {
+    let specURL = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .appendingPathComponent(Self.path)
+    let spec = try #require(
+      try Yams.load(yaml: String(contentsOf: specURL, encoding: .utf8)) as? [String: Any])
+    let schemas = try #require((spec["components"] as? [String: Any])?["schemas"] as? [String: [String: Any]])
+    let route = try #require(schemas["ModelRoute"])
+    let required = try #require(route["required"] as? [String])
+    let members = [
+      "name", "dialect", "model", "max_tokens", "prices", "versions", "betas", "efforts", "fallbacks",
+    ]
+    #expect(Set(required) == Set(members))
+    let properties = try #require(route["properties"] as? [String: [String: Any]])
+    #expect(Set(properties.keys) == Set(members + ["fallback_prices"]))
+    let efforts = try #require(properties["efforts"])
+    #expect(efforts["type"] as? String == "array")
+    #expect(efforts["minItems"] == nil)
+    #expect((efforts["items"] as? [String: Any])?["type"] as? String == "string")
+  }
+
   /// The coordinator answers none of the gateway's operations, and no operation of its API names the gateway.
   @Test(.timeLimit(.minutes(1))) func theControlAPINamesNoGatewayOperation() {
     for op in control.operations {

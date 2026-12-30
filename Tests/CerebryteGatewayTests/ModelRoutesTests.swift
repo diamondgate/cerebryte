@@ -35,6 +35,12 @@ import Testing
     parsing: file(GatewayScene.route("a", model: "m", more: #","fallbacks":false"#)))
   #expect(stated.routes.map(\.fallbacks) == [false])
   #expect(stated.routes.map(\.fallbackPrices) == [[:]])
+  #expect(plain.routes.map(\.efforts) == [[]])
+  let effortful = try ModelRoutes(
+    parsing: file(GatewayScene.route("a", model: "m", more: #","efforts":["max","low","xhigh"]"#)))
+  #expect(effortful.routes.map(\.efforts) == [["max", "low", "xhigh"]])
+  let none = try ModelRoutes(parsing: file(GatewayScene.route("a", model: "m", more: #","efforts":[]"#)))
+  #expect(none.routes.map(\.efforts) == [[]])
 }
 
 /// The bounds of a route's numbers: `max_tokens` from 1 to 128000, each price from 0 to 10^9.
@@ -84,6 +90,10 @@ func aRoutesNumbersAreBounded(maxTokens: Int, price: Int, refusal: ModelRoutesEr
     ),
     (one(betas: #"["server-side-fallback-2026-07-01"]"#), .fallbackBetaWithoutFallbacks),
     (one(betas: #"["Server-Side-Fallback-2026-07-01"]"#), .fallbackBetaWithoutFallbacks),
+    (one(#","efforts":["low","low"]"#), .invalidEffort), (one(#","efforts":["low",""]"#), .invalidEffort),
+    (one(#","efforts":["very high"]"#), .invalidEffort), (one(#","efforts":["caf\u00e9"]"#), .invalidEffort),
+    (one(#","efforts":"low""#), .body(.malformedBody)), (one(#","efforts":[1]"#), .body(.malformedBody)),
+    (one(#","efforts":null"#), .body(.unknownField)),
     (one(#","price":1"#), .body(.unknownField)),
     (one(#","url":"https://example.com/v1/messages""#), .body(.unknownField)),
     (one(#","fallbacks":null"#), .body(.unknownField)),
@@ -110,7 +120,7 @@ func aRoutesFileOutsideItsFormatIsRefused(file: String, refusal: ModelRoutesErro
     (.invalidBeta, "invalid_beta"), (.fallbackPricesMissing, "fallback_prices_missing"),
     (.fallbackPricesWithoutFallbacks, "fallback_prices_without_fallbacks"),
     (.invalidFallbackModel, "invalid_fallback_model"),
-    (.fallbackBetaWithoutFallbacks, "fallback_beta_without_fallbacks"),
+    (.fallbackBetaWithoutFallbacks, "fallback_beta_without_fallbacks"), (.invalidEffort, "invalid_effort"),
   ]
   for (error, reason) in reasons { #expect(error.reason == reason) }
 }
@@ -210,7 +220,8 @@ private func property(_ name: String, in text: String) -> [String: String] {
 }
 
 /// The listing gives each route as the file does, so a client can build a request the route takes: its model, its
-/// output cap, prices, versions and betas, whether it allows fallbacks, and their prices only when it does.
+/// output cap, prices, versions, betas and efforts, the efforts always, empty for none, whether it allows fallbacks,
+/// and their prices only when it does.
 @Test(.timeLimit(.minutes(1))) func theListingGivesWhatARequestNeeds() throws {
   let prices = ModelPrices(input: 1, output: 2, cacheWrite: 3, cacheRead: 4)
   let plain = ModelRoute(
@@ -219,7 +230,7 @@ private func property(_ name: String, in text: String) -> [String: String] {
   let falling = ModelRoute(
     name: "b", dialect: .anthropicMessages, model: "m", maxTokens: 64_000, prices: prices,
     versions: ["2026-10-21"], betas: ["server-side-fallback-2026-07-01"], fallbacks: true,
-    fallbackPrices: ["m-2": prices])
+    fallbackPrices: ["m-2": prices], efforts: ["low", "high"])
   let encoder = JSONEncoder()
   encoder.outputFormatting = .sortedKeys
   let listed = try [plain, falling].map {
@@ -228,10 +239,35 @@ private func property(_ name: String, in text: String) -> [String: String] {
   let priced = #"{"cache_read":4,"cache_write":3,"input":1,"output":2}"#
   #expect(
     listed == [
-      #"{"betas":[],"dialect":"anthropic-messages","fallbacks":false,"max_tokens":32000,"model":"m","name":"a","#
-        + #""prices":\#(priced),"versions":["2026-10-21"]}"#,
-      #"{"betas":["server-side-fallback-2026-07-01"],"dialect":"anthropic-messages","#
+      #"{"betas":[],"dialect":"anthropic-messages","efforts":[],"fallbacks":false,"max_tokens":32000,"model":"m","#
+        + #""name":"a","prices":\#(priced),"versions":["2026-10-21"]}"#,
+      #"{"betas":["server-side-fallback-2026-07-01"],"dialect":"anthropic-messages","efforts":["low","high"],"#
         + #""fallback_prices":{"m-2":\#(priced)},"fallbacks":true,"max_tokens":64000,"model":"m","name":"b","#
         + #""prices":\#(priced),"versions":["2026-10-21"]}"#,
     ])
+}
+
+/// A route lists at most 32 versions, betas, efforts and fallback models, as the listing's schema promises.
+@Test(.timeLimit(.minutes(1))) func aRouteListsAtMost32OfEach() throws {
+  let cap = ModelRoute.maximumListCount
+  #expect(cap == 32)
+  func tokens(_ count: Int, _ prefix: String) -> String {
+    "[" + (0..<count).map { #""\#(prefix)\#($0)""# }.joined(separator: ",") + "]"
+  }
+  func fallbacks(_ count: Int) -> String {
+    let priced = #"{"input":1,"output":2,"cache_write":3,"cache_read":4}"#
+    let models = (0..<count).map { #""m-\#($0)":\#(priced)"# }.joined(separator: ",")
+    return #","fallbacks":true,"fallback_prices":{\#(models)}"#
+  }
+  func parse(versions: Int = 1, betas: Int = 0, more: String = "") throws(ModelRoutesError) -> ModelRoutes {
+    try ModelRoutes(
+      parsing: Data(
+        #"{"routes":[\#(GatewayScene.route("a", model: "m", versions: tokens(versions, "v"), betas: tokens(betas, "b"), more: more))]}"#
+          .utf8))
+  }
+  _ = try parse(versions: cap, betas: cap, more: #","efforts":\#(tokens(cap, "e"))"# + fallbacks(cap))
+  #expect(throws: ModelRoutesError.invalidVersion) { try parse(versions: cap + 1) }
+  #expect(throws: ModelRoutesError.invalidBeta) { try parse(betas: cap + 1) }
+  #expect(throws: ModelRoutesError.invalidEffort) { try parse(more: #","efforts":\#(tokens(cap + 1, "e"))"#) }
+  #expect(throws: ModelRoutesError.invalidFallbackModel) { try parse(more: fallbacks(cap + 1)) }
 }
