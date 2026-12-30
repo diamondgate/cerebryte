@@ -117,7 +117,8 @@ private func endAlone(_ end: ModelRequestEnd, length: Int?, from offset: Int = 0
   #expect(throws: Never.self) { try gateway.start(try scene.start(issuedAt: scene.clock.unixSeconds)).get() }
 }
 
-/// A cancel that races the read giving the end frees the place once: one start is taken in its place, and no more.
+/// A cancel that races the read giving the end frees the place once, whichever comes first: one start is taken in its
+/// place, and no more, while another request of the identity keeps its own.
 @Test(.timeLimit(.minutes(1))) func aCancelRacingTheFinalReadFreesThePlaceOnce() async throws {
   let scene = try GatewayScene()
   var settings = GatewaySettings()
@@ -133,6 +134,20 @@ private func endAlone(_ end: ModelRequestEnd, length: Int?, from offset: Int = 0
   #expect(try await waiting.get().end == .canceled)
   #expect(throws: Never.self) { try gateway.start(try scene.start()).get() }
   #expect(gateway.start(try scene.start()) == .failure(.overCapacity))
+
+  // The read first, then the cancel, beside a reply no one read, which holds its place.
+  settings.modelStreamsPerIdentity = 2
+  let next = try GatewayScene()
+  let other = try next.gateway(
+    on: try next.enrolled(), settings: settings,
+    transport: FakeTransport((0..<4).map { _ in completedReply }))
+  defer { other.requests.endAll(because: .stopped) }
+  _ = try other.start(try next.start()).get()
+  let read = try other.start(try next.start()).get()
+  #expect(try await other.readToEnd(read).end == .completed)
+  _ = try other.requests.cancel(ModelRequests.text(of: read), by: Fleet.laptop).get()
+  #expect(throws: Never.self) { try other.start(try next.start()).get() }
+  #expect(other.start(try next.start()) == .failure(.overCapacity))
 }
 
 // MARK: Retention
@@ -245,18 +260,28 @@ private func endAlone(_ end: ModelRequestEnd, length: Int?, from offset: Int = 0
   #expect(turns.step(behind, at: at(800)) == .wait(until: at(1_000)))
   #expect(turns.step(ahead, at: at(1_000)) == .answer)
   #expect(turns.step(behind, at: at(1_000)) == .giveUp)
+  // One behind two others gives up at its bound, 250 ms after the answer before it came, while the first in line
+  // still waits for its turn.
+  let (firstOfThree, secondOfThree, lastOfThree) = (
+    turns.join(waitingUntil: at(1_100)), turns.join(waitingUntil: at(5_000)),
+    turns.join(waitingUntil: at(1_100))
+  )
+  #expect(turns.step(lastOfThree, at: at(1_200)) == .wait(until: at(1_250)))
+  #expect(turns.step(lastOfThree, at: at(1_250)) == .giveUp)
+  #expect(turns.step(firstOfThree, at: at(1_250)) == .answer)
+  #expect(turns.step(secondOfThree, at: at(1_500)) == .answer)
   // One that left gives nobody its place: the next has its turn as if it never came.
   let leaving = turns.join(waitingUntil: at(5_000))
   let next = turns.join(waitingUntil: at(5_000))
   turns.leave(leaving)
-  #expect(turns.step(next, at: at(1_250)) == .answer)
+  #expect(turns.step(next, at: at(1_750)) == .answer)
 }
 
 // MARK: Ends unrecorded
 
 /// An end the row cannot record is logged `model_request_end_unrecorded` once, with its end, and given to reads
-/// meanwhile, also once the reply is let go: never `running` with no bytes. Each sweep records it again, and once one
-/// does the row holds the end and the length, and `model_request_ended` is logged once.
+/// meanwhile, also once a cancel lets go of the reply, before any sweep: never `running` with no bytes. Each sweep
+/// records it again, and once one does the row holds the end and the length, and `model_request_ended` is logged once.
 @Test(.timeLimit(.minutes(1))) func anEndTheRowCouldNotRecordIsGivenAndRecordedAgain() async throws {
   let scene = try GatewayScene()
   let gateway = try scene.gateway(on: try scene.enrolled(), transport: FakeTransport([completedReply]))
@@ -274,7 +299,8 @@ private func endAlone(_ end: ModelRequestEnd, length: Int?, from offset: Int = 0
   )
   #expect(try gateway.row(id)?.state == "running")
   #expect(try await gateway.readToEnd(id).end == .completed)
-  scene.clock.advance(by: TimeInterval(GatewaySettings().modelReplyRetentionSeconds))
+  _ = try gateway.requests.cancel(text, by: Fleet.laptop).get()
+  #expect(try await read(id, on: gateway) == endAlone(.completed, length: 24))
   gateway.requests.sweep()
   #expect(try await read(id, on: gateway) == endAlone(.completed, length: 24))
   #expect(try gateway.row(id)?.state == "running")

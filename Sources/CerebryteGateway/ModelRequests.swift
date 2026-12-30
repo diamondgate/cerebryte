@@ -85,6 +85,8 @@ final class ModelRequests: Sendable {
     var holdsPlace = true
     /// Once a read gave its end, what it counts against `model_retained_bytes`.
     var retention: Retention?
+    /// Whether recording its end in its row was asked, so a failure to is logged once.
+    var askedToRecord = false
     /// Whether its row records its end.
     var recorded = false
     /// The turns its reads take to answer.
@@ -604,14 +606,16 @@ final class ModelRequests: Sendable {
   }
 
   /// Records the end `log` holds in its request's row, and logs it; its retention runs from the first time this is
-  /// asked.
+  /// asked, and a failure is logged only the first time.
   private func recordEnd(of key: Key, _ log: ModelReplyLog) {
     guard let ending = Ending(log.snapshot) else { return }
     let elapsed = clockGuard.elapsed
-    table.withLock { table in
+    let asked = table.withLock { table -> Bool in
       if table.held[key]?.ended == nil { table.held[key]?.ended = elapsed }
+      defer { table.held[key]?.askedToRecord = true }
+      return table.held[key]?.askedToRecord == true
     }
-    record(ending, of: key, retrying: false)
+    record(ending, of: key, retrying: asked)
   }
 
   /// Records `ending` in `key`'s row, once, and logs it. One the row cannot record stays to be recorded again at each
