@@ -543,7 +543,7 @@ private func killingSignal(_ status: Int32?) -> Int32? {
 
 /// The tests that drive `credential set` on a terminal of their own, one at a time: run together, they ask for
 /// so many terminals at once that opening one can fail.
-@Suite(.serialized) struct OnATerminal {
+@Suite(.timeLimit(.minutes(1)), .serialized) struct OnATerminal {
   /// On a terminal, `credential set` prompts, reads the line with echo off, seals it, and gives the terminal back as
   /// it was: the value typed is never shown.
   @Test(.timeLimit(.minutes(1))) func aCredentialTypedAtATerminalIsNotShown() throws {
