@@ -142,7 +142,7 @@ A route without `fallbacks` lists no beta that starts `server-side-fallback-`, i
 
 The price bound keeps any reservation the gateway computes from a route within the range of `max_cost`: a 4 MiB request read as two million tokens, at 10^9 per million, is far below 2^53 millionths of a USD.
 
-A file that breaks a rule stops the start, logged with the rule ([operations.md](../operations.md#model-gateway-state)): `invalid_name`, `duplicate_name`, `unknown_dialect`, `invalid_model`, `max_tokens_out_of_range`, `price_out_of_range`, `no_versions`, `invalid_version`, `invalid_beta`, `fallback_prices_missing`, `fallback_prices_without_fallbacks`, `invalid_fallback_model`, `fallback_beta_without_fallbacks`, or the strict I-JSON reason of a file that is not of the format (`unknown_field` for a member it does not define, `malformed_body` for a member missing or of another type). The file holds no credential and no destination.
+A file that breaks a rule stops the start, logged with the rule ([operations.md](../operations.md#model-gateway-state)): `invalid_name`, `duplicate_name`, `unknown_dialect`, `invalid_model`, `max_tokens_out_of_range`, `price_out_of_range`, `no_versions`, `invalid_version`, `invalid_beta`, `fallback_prices_missing`, `fallback_prices_without_fallbacks`, `invalid_fallback_model`, `fallback_beta_without_fallbacks`, or the strict I-JSON reason of a file that is not of the format (`unknown_field` for a member it does not define, `malformed_body` for a member missing or of another type). The file holds no credential and no destination. Every member of a route is listed to each peer that may use it (`listModelRoutes`), so the file is no place for anything a device should not see.
 
 ```json
 {"routes": [{
