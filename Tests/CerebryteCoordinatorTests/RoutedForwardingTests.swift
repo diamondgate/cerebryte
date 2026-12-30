@@ -1,0 +1,653 @@
+import CerebryteMetrics
+import CerebryteProtocol
+import CerebryteQueue
+import CerebryteSession
+import CerebryteTestSupport
+import Foundation
+import HummingbirdTesting
+import Logging
+import NIOCore
+import NIOWebSocket
+import Synchronization
+import Testing
+
+@testable import CerebryteCoordinator
+@testable import CerebryteSessionServer
+
+// Routed sessions end to end (docs/spec/session.md, "Routed sessions"; docs/spec/link.md): an initiator's hello and
+// frames to the coordinator's API, forwarded over the gateway link to a gateway that signed in with its own software
+// key and answers them from a session table of its own, as a model gateway does.
+
+/// The gateways the scene's roster serves through, each a node bound to `model-gateway`.
+private let gateway = Fleet.linux
+private let otherGateway = Fleet.mac
+
+/// A coordinator enrolled as ``SessionScene/coordinatorID``, whose roster binds ``gateway`` and ``otherGateway`` to
+/// `model-gateway`, served on a port of its own.
+private struct RoutedScene {
+  let served: ServedScene
+  let log = CapturedLog()
+
+  init() async throws {
+    served = try await ServedScene()
+    let serving = try served.successor { document in
+      document.roles.append(
+        RosterRole(
+          name: "model-gateway", builtin: true,
+          grants: [Grant(permission: "node.model.serve", scope: GrantScope(), condition: .none)]))
+      for index in document.identities.indices
+      where [gateway, otherGateway].contains(document.identities[index].id) {
+        document.identities[index].bindings = [RoleBinding(role: "model-gateway", scope: nil, expires: nil)]
+      }
+    }
+    _ = try await served.coordinator.queue.publishRoster(serving)
+  }
+
+  var fleet: Fleet { served.fleet }
+  var metrics: MetricRegistry { served.coordinator.queue.metrics }
+
+  func serving(
+    sessions: SessionSettings = SessionSettings(), link: LinkSettings = LinkSettings(),
+    _ body: (_ port: Int) async throws -> Void
+  ) async throws {
+    let listening = Mutex<Int?>(nil)
+    let key = fleet.key(SessionScene.coordinatorID)
+    let application = try served.coordinator.application(
+      .init(port: 0), log: log, sessionSettings: sessions, linkSettings: link, responderKey: { _ in key },
+      onServerRunning: { channel in listening.withLock { $0 = channel.localAddress?.port } })
+    try await CerebryteCoordinatorTests.serving(application, listening: listening, body)
+  }
+
+  /// A handshake by `id` toward ``gateway`` for the model service.
+  func initiator(as id: String = Fleet.laptop) throws -> SessionInitiator {
+    try served.initiator(as: id, to: gateway, for: .model)
+  }
+
+  func frames(_ result: RoutedFrameResult) -> Double? {
+    metrics.value(MetricCatalog.routedFramesTotal, ["result": result.rawValue])
+  }
+}
+
+/// A client of the API on `port`, shut down once `body` is done.
+private func client<T>(_ port: Int, _ body: (TestClient) async throws -> T) async throws -> T {
+  let client = TestClient(host: "127.0.0.1", port: port, configuration: .init(timeout: .seconds(20)))
+  client.connect()
+  do {
+    let value = try await body(client)
+    try await client.shutdown()
+    return value
+  } catch {
+    try? await client.shutdown()
+    throw error
+  }
+}
+
+extension TestClient {
+  fileprivate func frame(_ frame: Data) async throws -> Response {
+    try await post(
+      "/sessions/frames", headers: [.contentType: sessionFrameMediaType], body: ByteBuffer(bytes: frame))
+  }
+
+  fileprivate func hello(_ hello: Data) async throws -> Response {
+    try await post(
+      "/sessions", headers: [.contentType: signedObjectMediaType], body: ByteBuffer(bytes: hello))
+  }
+
+  fileprivate func publish(_ uri: String, _ object: Data) async throws -> Response {
+    try await put(uri, headers: [.contentType: signedObjectMediaType], body: ByteBuffer(bytes: object))
+  }
+
+  /// A whole handshake through the API.
+  fileprivate func openSession(_ handshake: SessionInitiator) async throws -> InitiatorSession {
+    let accepted = try await hello(handshake.hello)
+    guard accepted.status == .ok else { throw SessionSceneError.unexpected("hello: \(accepted.status)") }
+    let (session, finish) = try handshake.accept(accepted.bytes)
+    let finished = try await frame(finish)
+    guard finished.status == .noContent else {
+      throw SessionSceneError.unexpected("finish: \(finished.status)")
+    }
+    return session
+  }
+
+  /// One request through `session`: the response, or nil when the session was closed instead.
+  fileprivate func send(_ request: SessionRequest, in session: InitiatorSession) async throws
+    -> SessionResponse?
+  {
+    try await response(to: try frame(try session.seal(request)), in: session)
+  }
+}
+
+extension TestClient.Response {
+  fileprivate var bytes: Data { body.map { Data(buffer: $0) } ?? Data() }
+  fileprivate var problem: Problem? { try? JSONDecoder().decode(Problem.self, from: bytes) }
+}
+
+/// The response `answer` holds, or nil for a close.
+private func response(to answer: TestClient.Response, in session: InitiatorSession) throws -> SessionResponse?
+{
+  guard answer.status == .ok else { throw SessionSceneError.unexpected("frame: \(answer.status)") }
+  switch try session.open(answer.bytes) {
+  case .response(let response): return response
+  case .closed: return nil
+  }
+}
+
+/// A model gateway's side of its links: it signs in with its own software key, answers each routed hello and frame it
+/// is sent from a session table of its own, which outlives any one link, and keeps the `ended`s it is told. Its answers
+/// can be held back, to be sent once released, and the next frame's answer can be forged.
+private final class FakeGateway: Sendable {
+  private struct State {
+    var outbound: NIOAsyncChannelOutboundWriter<WebSocketFrame>?
+    var holding = false
+    var held: [LinkMessage] = []
+    var forgeNext: LinkReply?
+    var ended: [LinkMessage] = []
+    var hellos = 0
+    var frames = 0
+    var closeCodes: [UInt16?] = []
+    var pings: UInt64 = 0
+    var echoes: Set<UInt64> = []
+  }
+
+  let id: String
+  let table: SessionStore
+  private let identity: SessionIdentity
+  private let scene: RoutedScene
+  private let state = Mutex(State())
+  private let running = Mutex<Task<Void, any Error>?>(nil)
+
+  init(_ scene: RoutedScene, as id: String = gateway) {
+    self.id = id
+    self.scene = scene
+    let fleet = scene.fleet
+    identity = SessionIdentity(id: id, key: fleet.key(id))
+    let queue = scene.served.coordinator.queue
+    let logger = Logger(label: "gateway")
+    let instruments = sessionInstruments(logger)
+    table = SessionStore(
+      settings: SessionSettings(), clock: fleet.clock, signingClock: fleet.clock,
+      roster: { queue.heldRoster },
+      replayStore: InMemoryReplayStore(), metrics: instruments.metrics, alerts: instruments.alerts,
+      logger: logger,
+      service: .model)
+  }
+
+  var ended: [LinkMessage] { state.withLock { $0.ended } }
+  var hellos: Int { state.withLock { $0.hellos } }
+  var frames: Int { state.withLock { $0.frames } }
+  var isLinked: Bool { state.withLock { $0.outbound != nil } }
+  /// The close code of each link the coordinator closed, nil for none given, in order.
+  var closeCodes: [UInt16?] { state.withLock { $0.closeCodes } }
+
+  /// Dials the link on `port` and signs in, returning once the sign-in passed; the link is read until it closes.
+  func link(_ port: Int) async throws {
+    guard case .link(let link, _) = try await dial(port) else {
+      throw SessionSceneError.unexpected("no link")
+    }
+    let signIn = try scene.fleet.sign(
+      .gatewaySignIn, body: Data(#"{"service":"model"}"#.utf8), by: id,
+      lifetime: GatewaySignIn.maximumLifetime,
+      audience: GatewaySignIn.audience)
+    let task = Task {
+      try await link.executeThenClose { inbound, outbound in
+        self.state.withLock { $0.outbound = outbound }
+        defer { self.state.withLock { $0.outbound = nil } }
+        try await self.write(.signIn(signIn))
+        for try await frame in inbound {
+          guard frame.opcode != .connectionClose else {
+            var data = frame.data
+            let code = data.readWebSocketErrorCode().map { UInt16(webSocketErrorCode: $0) }
+            self.state.withLock { $0.closeCodes.append(code) }
+            return
+          }
+          guard frame.opcode == .binary else { continue }
+          try await self.answer(
+            try LinkMessage(decoding: Data(frame.data.readableBytesView), sentBy: .listener))
+        }
+      }
+    }
+    running.withLock { $0 = task }
+    try await eventually { isLinked }
+    try await eventually { scene.metrics.value(MetricCatalog.gatewayLinks) ?? 0 >= 1 }
+  }
+
+  /// Closes the link from the gateway's side with `1000`, as a network drop would leave it, and waits for it to end.
+  func drop() async throws {
+    let outbound = state.withLock { $0.outbound }
+    var data = ByteBuffer()
+    data.write(webSocketErrorCode: .normalClosure)
+    try await outbound?.write(
+      WebSocketFrame(fin: true, opcode: .connectionClose, maskKey: .random(), data: data))
+    try await finished()
+  }
+
+  /// Waits for the link to end.
+  func finished() async throws {
+    if let task = running.withLock({ $0 }) { try await value(of: task) }
+  }
+
+  func hold() { state.withLock { $0.holding = true } }
+
+  /// Sends every answer held back, and holds none from now on.
+  func release() async throws {
+    let held = state.withLock { state in
+      let held = state.held
+      state.held = []
+      state.holding = false
+      return held
+    }
+    for message in held { try await write(message) }
+  }
+
+  /// Asks a ping and waits for its echo: the coordinator has read everything sent before it.
+  func roundTrip() async throws {
+    let id = state.withLock { state in
+      state.pings += 1
+      return state.pings
+    }
+    try await write(.ping(requestID: id, .ask))
+    try await eventually { state.withLock { $0.echoes.contains(id) } }
+  }
+
+  /// Answers the next frame with `reply`, which its table never sees.
+  func forgeNextAnswer(_ reply: LinkReply) { state.withLock { $0.forgeNext = reply } }
+
+  func send(_ message: LinkMessage) async throws { try await write(message) }
+
+  private func write(_ message: LinkMessage) async throws {
+    guard let outbound = state.withLock({ $0.outbound }) else { return }
+    try await outbound.write(
+      WebSocketFrame(
+        fin: true, opcode: .binary, maskKey: .random(), data: ByteBuffer(bytes: try message.encoded())))
+  }
+
+  private func answer(_ message: LinkMessage) async throws {
+    let answer: LinkMessage
+    switch message {
+    case .hello(let requestID, let origin, let hello):
+      state.withLock { $0.hellos += 1 }
+      answer = .accept(requestID: requestID, reply(opening: hello, from: origin))
+    case .frame(let requestID, let frame):
+      let forged = state.withLock { state in
+        state.frames += 1
+        defer { state.forgeNext = nil }
+        return state.forgeNext
+      }
+      answer = .answer(requestID: requestID, forged ?? reply(to: frame))
+    case .ended:
+      state.withLock { $0.ended.append(message) }
+      return
+    case .ping(let requestID, .ask):
+      return try await write(.ping(requestID: requestID, .echo))
+    case .ping(let requestID, .echo):
+      state.withLock { _ = $0.echoes.insert(requestID) }
+      return
+    default:
+      return
+    }
+    let holding = state.withLock { state in
+      if state.holding { state.held.append(answer) }
+      return state.holding
+    }
+    if !holding { try await write(answer) }
+  }
+
+  private func reply(opening hello: Data, from origin: LinkOrigin) -> LinkReply {
+    do {
+      let accept = try table.open(hello, as: identity, from: origin == .direct ? .direct : .relay)
+      return LinkReply(status: 200, body: accept)
+    } catch {
+      return Self.reply(APIProblem(error))
+    }
+  }
+
+  private func reply(to frame: Data) -> LinkReply {
+    do {
+      switch try table.receive(frame, from: .direct) {
+      case .opened, .closed: return LinkReply(status: 204, body: Data())
+      case .ending(let close): return LinkReply(status: 200, body: close)
+      case .request(let request, let exchange):
+        let echo = SessionResponse(status: 200, contentType: "text/plain", body: Data(request.path.utf8))
+        return LinkReply(
+          status: 200, body: try table.respond(echo, to: exchange, fallback: SessionResponse(status: 500)))
+      }
+    } catch {
+      return Self.reply(APIProblem(error))
+    }
+  }
+
+  /// `problem` as the gateway answers it, the coordinator's status and Problem for the same reason.
+  private static func reply(_ problem: APIProblem) -> LinkReply {
+    let response = SessionDispatcher.problem(problem)
+    return LinkReply(status: UInt16(response.status), body: response.body)
+  }
+}
+
+/// A frame of `type` and `counter` for session `id`, laid out as a session's, whose ciphertext no context opens.
+private func junk(_ type: FrameType, _ id: SessionID, counter: UInt32, buckets: Int = 1) -> Data {
+  var bytes = Data([0, 1, type.rawValue]) + id.bytes
+  withUnsafeBytes(of: counter.bigEndian) { bytes.append(contentsOf: $0) }
+  let ciphertext = Data(repeating: 0xA5, count: buckets * SealedBox.bucketCount + SealedBox.tagCount)
+  withUnsafeBytes(of: UInt32(ciphertext.count).bigEndian) { bytes.append(contentsOf: $0) }
+  return bytes + ciphertext
+}
+
+private let echoRequest = SessionRequest(method: "GET", path: "/models")
+
+// MARK: Exchanges
+
+/// A routed session end to end: its hello forwarded and accepted by the gateway, its finish, a request answered by
+/// the gateway, and its close. The coordinator counts each frame forwarded and opened, the session among its own and
+/// routed ones while it is open, and its handshake.
+@Test(.timeLimit(.minutes(1))) func aRoutedSessionIsForwardedToItsGatewayAndAnswered() async throws {
+  let scene = try await RoutedScene()
+  let gatewaySide = FakeGateway(scene)
+  try await scene.serving { port in
+    try await gatewaySide.link(port)
+    try await client(port) { client in
+      let handshake = try scene.initiator()
+      let session = try await client.openSession(handshake)
+      #expect(scene.metrics.value(MetricCatalog.routedSessionsActive) == 1)
+      #expect(scene.metrics.value(MetricCatalog.sessionsActive) == 1)
+      let response = try await client.send(echoRequest, in: session)
+      #expect(response == SessionResponse(status: 200, contentType: "text/plain", body: Data("/models".utf8)))
+      let close = try #require(session.close())
+      #expect(try await client.frame(close).status == .noContent)
+      let late = try await client.frame(junk(.request, session.sessionID, counter: 2))
+      #expect(late.problem?.reason == "session_unknown")
+    }
+    #expect(gatewaySide.frames == 3)
+    try await gatewaySide.drop()
+  }
+  #expect(scene.frames(.forwarded) == 3)
+  #expect(scene.frames(.opened) == 3)
+  #expect(scene.metrics.value(MetricCatalog.routedSessionsActive) == 0)
+  #expect(scene.metrics.value(MetricCatalog.handshakesTotal, ["result": "opened"]) == 1)
+  #expect(scene.log.closeReasons == ["peer_closed"])
+  #expect(gatewaySide.ended.isEmpty)
+}
+
+/// A frame refused while another is in flight never reached the gateway, so its initiator sends the same bytes again
+/// once the other is answered, and they open. The other here is a forged frame with the session's counter, which the
+/// gateway refuses and which moves nothing.
+@Test(.timeLimit(.minutes(1))) func aFrameRefusedInFlightIsSentAgainWithTheSameBytes() async throws {
+  let scene = try await RoutedScene()
+  let gatewaySide = FakeGateway(scene)
+  try await scene.serving { port in
+    try await gatewaySide.link(port)
+    try await client(port) { client in
+      let session = try await client.openSession(try scene.initiator())
+      let genuine = try session.seal(echoRequest)
+      gatewaySide.hold()
+      let forged = Task {
+        try await CerebryteCoordinatorTests.client(port) { other in
+          try await other.frame(junk(.request, session.sessionID, counter: 1))
+        }
+      }
+      try await eventually { gatewaySide.frames == 2 }
+      let refused = try await client.frame(genuine)
+      #expect(refused.status == .badRequest)
+      #expect(refused.problem?.reason == "frame_refused")
+      #expect(scene.frames(.refusedInFlight) == 1)
+      try await gatewaySide.release()
+      let forgedAnswer = try await value(of: forged)
+      #expect(forgedAnswer.status == .badRequest)
+      #expect(forgedAnswer.problem?.reason == "frame_refused")
+      let answered = try await client.frame(genuine)
+      #expect(try response(to: answered, in: session)?.body == Data("/models".utf8))
+    }
+    try await gatewaySide.drop()
+  }
+  #expect(gatewaySide.frames == 3)
+  #expect(scene.frames(.opened) == 2)
+}
+
+/// A session's frames past `routed_frames_per_second` in one second of the coordinator's monotonic clock are refused
+/// before they are forwarded, closes included in the count; a flood of them reaches the gateway not once, raises
+/// `routed_frames_refused` once, and the same bytes open in the next second.
+@Test(.timeLimit(.minutes(1))) func framesPastTheRateAreRefusedAndOpenInTheNextSecond() async throws {
+  let scene = try await RoutedScene()
+  let gatewaySide = FakeGateway(scene)
+  var link = LinkSettings()
+  link.routedFramesPerSecond = 4
+  link.routedFramesRefusedAlertThreshold = 10
+  try await scene.serving(link: link) { port in
+    try await gatewaySide.link(port)
+    try await client(port) { client in
+      // The finish and three requests are four frames in this second.
+      let session = try await client.openSession(try scene.initiator())
+      for _ in 0..<3 { #expect(try await client.send(echoRequest, in: session) != nil) }
+      let over = try session.seal(echoRequest)
+      for _ in 0..<12 {
+        let refused = try await client.frame(over)
+        #expect(refused.status == .badRequest)
+        #expect(refused.problem?.reason == "frame_refused")
+      }
+      #expect(gatewaySide.frames == 4)
+      #expect(scene.frames(.refusedRate) == 12)
+      #expect(scene.log.lines("routed_frames_refused").count == 1)
+      scene.fleet.clock.advance(by: 1)
+      #expect(try response(to: try await client.frame(over), in: session) != nil)
+    }
+    try await gatewaySide.drop()
+  }
+}
+
+/// A session survives its gateway's link dropping: its frames are answered `responder_unavailable`, with `Retry-After`,
+/// never forwarded, until the gateway links again, and then the same bytes open.
+@Test(.timeLimit(.minutes(1))) func aSessionSurvivesItsLinkDroppingAndOpensOverTheNext() async throws {
+  let scene = try await RoutedScene()
+  let gatewaySide = FakeGateway(scene)
+  try await scene.serving { port in
+    try await gatewaySide.link(port)
+    try await client(port) { client in
+      let session = try await client.openSession(try scene.initiator())
+      try await gatewaySide.drop()
+      try await eventually { scene.metrics.value(MetricCatalog.gatewayLinks) == 0 }
+      let frame = try session.seal(echoRequest)
+      let unavailable = try await client.frame(frame)
+      #expect(unavailable.status == .serviceUnavailable)
+      #expect(unavailable.problem?.reason == "responder_unavailable")
+      #expect(unavailable.headers[.retryAfter] == "5")
+      #expect(scene.frames(.refusedUnavailable) == 1)
+      let hello = try await client.hello(try scene.initiator().hello)
+      #expect(hello.status == .serviceUnavailable)
+      #expect(hello.problem?.reason == "responder_unavailable")
+      #expect(hello.headers[.retryAfter] == "5")
+      try await gatewaySide.link(port)
+      #expect(try response(to: try await client.frame(frame), in: session) != nil)
+    }
+    try await gatewaySide.drop()
+  }
+  #expect(gatewaySide.hellos == 1)
+  #expect(scene.log.closeReasons == ["shutdown"])
+}
+
+/// The gateway's `ended` ends the session it names at the coordinator, which tells it nothing back; a frame in flight
+/// is answered `session_unknown` at once, and later frames are never forwarded. Another gateway's `ended` for the
+/// session, or one for no session held, ends nothing.
+@Test(.timeLimit(.minutes(1))) func aGatewaysEndedEndsItsSessionAndAnswersItsWaiterAtOnce() async throws {
+  let scene = try await RoutedScene()
+  let gatewaySide = FakeGateway(scene)
+  let other = FakeGateway(scene, as: otherGateway)
+  try await scene.serving { port in
+    try await gatewaySide.link(port)
+    try await other.link(port)
+    try await client(port) { client in
+      let handshake = try scene.initiator()
+      let session = try await client.openSession(handshake)
+      let id = session.sessionID.bytes
+      try await other.send(.ended(requestID: 1, sessionID: id, reason: "idle"))
+      try await other.roundTrip()
+      try await gatewaySide.send(
+        .ended(requestID: 1, sessionID: Data(repeating: 9, count: 16), reason: "idle"))
+      try await gatewaySide.roundTrip()
+      #expect(try await client.send(echoRequest, in: session) != nil)
+      gatewaySide.hold()
+      let held = try session.seal(echoRequest)
+      let waiting = Task {
+        try await CerebryteCoordinatorTests.client(port) { waiter in try await waiter.frame(held) }
+      }
+      try await eventually { gatewaySide.frames == 3 }
+      try await gatewaySide.send(.ended(requestID: 1, sessionID: id, reason: "aged"))
+      let answer = try await value(of: waiting)
+      #expect(answer.status == .unauthorized)
+      #expect(answer.problem?.reason == "session_unknown")
+      #expect(try await client.frame(held).problem?.reason == "session_unknown")
+      #expect(gatewaySide.frames == 3)
+      try await gatewaySide.release()
+    }
+    try await gatewaySide.drop()
+    try await other.drop()
+  }
+  let closed = scene.log.lines("session_closed")
+  #expect(closed.map { $0["reason"]?.description } == ["responder_ended"])
+  #expect(closed.first?["responder_reason"]?.description == "aged")
+  #expect(gatewaySide.ended.isEmpty)
+  #expect(other.ended.isEmpty)
+}
+
+/// A roster published through the API that changes the gateway's roster entry, though it still serves, ends its
+/// routed sessions, each told to it as `roster_changed`, and keeps its link.
+@Test(.timeLimit(.minutes(1))) func aRosterChangeEndsTheRoutedSessionsAndTellsTheGateway() async throws {
+  let scene = try await RoutedScene()
+  let gatewaySide = FakeGateway(scene)
+  try await scene.serving { port in
+    try await gatewaySide.link(port)
+    try await client(port) { client in
+      let handshake = try scene.initiator()
+      let session = try await client.openSession(handshake)
+      let relabeled = try scene.served.successor { document in
+        for index in document.identities.indices where document.identities[index].id == gateway {
+          document.identities[index].labels.append("relabeled")
+        }
+      }
+      #expect(try await client.publish("/roster", relabeled).status == .ok)
+      try await eventually { !gatewaySide.ended.isEmpty }
+      let helloID = try #require(gatewaySide.ended.first?.requestID)
+      #expect(
+        gatewaySide.ended == [
+          .ended(
+            requestID: helloID, sessionID: session.sessionID.bytes,
+            reason: LinkEndReason.rosterChanged.rawValue)
+        ])
+      #expect(try await client.frame(try session.seal(echoRequest)).problem?.reason == "session_unknown")
+      #expect(scene.metrics.value(MetricCatalog.gatewayLinks) == 1)
+    }
+    try await gatewaySide.drop()
+  }
+  #expect(scene.log.closeReasons == ["roster_entry_changed"])
+}
+
+/// A reset of the coordinator's clock ends every routed session in its quarantine, each told to its gateway as
+/// `clock_reset`, and keeps the link.
+@Test(.timeLimit(.minutes(1))) func aClockQuarantineEndsTheRoutedSessionsAndKeepsTheLink() async throws {
+  let scene = try await RoutedScene()
+  let gatewaySide = FakeGateway(scene)
+  let coordinator = scene.served.coordinator
+  try await scene.serving { port in
+    try await gatewaySide.link(port)
+    try await client(port) { client in
+      let session = try await client.openSession(try scene.initiator())
+      // The mark run an hour ahead, then a reset of the coordinator's own that replaces it.
+      scene.fleet.clock.advance(by: 3_600)
+      _ = coordinator.clockGuard.status
+      scene.fleet.clock.advance(by: -3_600)
+      let reset = try scene.fleet.clockReset(for: SessionScene.coordinatorID, replaces: Fleet.start + 3_600)
+      #expect(
+        try await client.publish("/nodes/\(SessionScene.coordinatorID)/clock-reset", reset).status == .ok)
+      try await eventually { !gatewaySide.ended.isEmpty }
+      #expect(gatewaySide.ended.map(\.endedReason) == [LinkEndReason.clockReset.rawValue])
+      #expect(gatewaySide.ended.first.map(\.endedSession) == session.sessionID.bytes)
+      #expect(scene.metrics.value(MetricCatalog.gatewayLinks) == 1)
+    }
+    try await gatewaySide.drop()
+  }
+  #expect(scene.log.closeReasons == ["clock_reset"])
+}
+
+/// The coordinator stopping ends its routed sessions and closes the link with `1000`, telling the gateway of no
+/// session's end.
+@Test(.timeLimit(.minutes(1))) func theCoordinatorStoppingClosesTheLinkAndTellsNoEnd() async throws {
+  let scene = try await RoutedScene()
+  let gatewaySide = FakeGateway(scene)
+  try await scene.serving { port in
+    try await gatewaySide.link(port)
+    try await client(port) { client in _ = try await client.openSession(try scene.initiator()) }
+  }
+  try await gatewaySide.finished()
+  #expect(gatewaySide.closeCodes == [1000])
+  #expect(gatewaySide.ended.isEmpty)
+  #expect(scene.log.closeReasons == ["shutdown"])
+}
+
+// MARK: Adversarial
+
+/// Frames that are not the initiator's, or come too late, reach no gateway or move nothing: one over the largest a
+/// frame may be is refused by its size, one not laid out as a frame is refused before it is forwarded, a forged answer
+/// of 200 whose frame is not the session's moves no counter and is answered `responder_unavailable`, and a frame after
+/// the session's close finds no session.
+@Test(.timeLimit(.minutes(1))) func forgedOversizedAndLateFramesMoveNothing() async throws {
+  let scene = try await RoutedScene()
+  let gatewaySide = FakeGateway(scene)
+  try await scene.serving { port in
+    try await gatewaySide.link(port)
+    try await client(port) { client in
+      let session = try await client.openSession(try scene.initiator())
+      let id = session.sessionID
+      let oversized = junk(.request, id, counter: 1) + Data(count: Frame.maximumCount)
+      #expect(try await client.frame(oversized).status == .contentTooLarge)
+      let unaligned = junk(.request, id, counter: 1).dropLast()
+      let malformed = try await client.frame(Data(unaligned))
+      #expect(malformed.status == .badRequest)
+      #expect(malformed.problem?.reason == "frame_refused")
+      #expect(gatewaySide.frames == 1)
+
+      let genuine = try session.seal(echoRequest)
+      let elsewhere = try #require(SessionID(bytes: Data(repeating: 3, count: SessionID.count)))
+      for forged in [
+        junk(.response, id, counter: 7), junk(.response, elsewhere, counter: 0), Data("no frame".utf8),
+      ] {
+        gatewaySide.forgeNextAnswer(LinkReply(status: 200, body: forged))
+        let unavailable = try await client.frame(genuine)
+        #expect(unavailable.status == .serviceUnavailable)
+        #expect(unavailable.problem?.reason == "responder_unavailable")
+      }
+      gatewaySide.forgeNextAnswer(LinkReply(status: 418, body: Data("not a problem".utf8)))
+      #expect(try await client.frame(genuine).problem?.reason == "responder_unavailable")
+      gatewaySide.forgeNextAnswer(
+        LinkReply(status: 503, body: Data(#"{"reason":"verification_busy","rosters":["AA=="]}"#.utf8)))
+      let passed = try await client.frame(genuine)
+      #expect(passed.status == .serviceUnavailable)
+      #expect(passed.headers[.retryAfter] == "5")
+      let members = try JSONSerialization.jsonObject(with: passed.bytes) as? [String: Any]
+      #expect(members?.keys.sorted() == ["reason"])
+      #expect(passed.problem?.reason == "verification_busy")
+      // No forged answer moved the counter: the same bytes open.
+      let answered = try await client.frame(genuine)
+      #expect(answered.status == .ok)
+      #expect(scene.frames(.opened) == 2)
+
+      let close = try #require(session.close())
+      #expect(try await client.frame(close).status == .noContent)
+      let late = try await client.frame(junk(.request, id, counter: 2))
+      #expect(late.problem?.reason == "session_unknown")
+      #expect(gatewaySide.frames == 8)
+    }
+    try await gatewaySide.drop()
+  }
+}
+
+extension LinkMessage {
+  /// An `ended`'s reason; empty for any other message.
+  fileprivate var endedReason: String {
+    guard case .ended(_, _, let reason) = self else { return "" }
+    return reason
+  }
+
+  /// The session an `ended` names; empty for any other message.
+  fileprivate var endedSession: Data {
+    guard case .ended(_, let sessionID, _) = self else { return Data() }
+    return sessionID
+  }
+}

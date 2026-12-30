@@ -51,7 +51,7 @@ private struct LinkScene {
   ///     under, as a roster adopted while it is checked.
   init(
     servingUntil: Int64? = nil, published: Bool = true, clockAheadOfMark: TimeInterval = 0,
-    verifications: VerificationSlots? = nil,
+    verifications: VerificationSlots? = nil, sessions: SessionSettings = SessionSettings(),
     adoptingDuringSignIn: (@Sendable (inout RosterDocument) -> Void)? = nil
   ) throws {
     scene = try SessionScene()
@@ -86,7 +86,7 @@ private struct LinkScene {
       }, metrics: metrics, logger: logger)
     self.links = links
     let store = SessionStore(
-      settings: SessionSettings(), clock: clockGuard.clock, signingClock: clockGuard.rawClock,
+      settings: sessions, clock: clockGuard.clock, signingClock: clockGuard.rawClock,
       roster: { roster.current }, replayStore: InMemoryReplayStore(), metrics: metrics,
       alerts: alertSink(logger, metrics: metrics), logger: logger, routedEnded: links.tell)
     self.store = store
@@ -114,19 +114,20 @@ private struct LinkScene {
   /// A link whose sign-in the scene checks, released as it closes and checked again as its signer's serving lapses;
   /// `before` runs ahead of each check, and `after` once it is done.
   func link(
+    exchangeSeconds: Int64 = LinkSettings().exchangeSeconds,
     before: @escaping @Sendable () async -> Void = {}, after: @escaping @Sendable () -> Void = {}
   ) async throws -> TestLink {
     let signIns = signIns
     let links = links
     let store = store
     return try await TestLink(
-      metrics: metrics, log: log, instruments: instruments,
+      exchangeSeconds: exchangeSeconds, metrics: metrics, log: log, instruments: instruments,
       signIn: { object, handle in
         await before()
         defer { after() }
         return signIns.signIn(object, on: handle)
       },
-      closed: links.release, servingLapsed: { links.recheck { store.endRouted(to: $0, $1) } })
+      closed: links.release, servingLapsed: { links.recheck { store.sweepRouted(to: $0) } })
   }
 
   /// A gateway sign-in by `signer`, signed with its own key or `key`.
@@ -141,8 +142,8 @@ private struct LinkScene {
   }
 
   /// Opens a link and signs it in as the gateway.
-  func signedIn() async throws -> TestLink {
-    let link = try await link()
+  func signedIn(exchangeSeconds: Int64 = LinkSettings().exchangeSeconds) async throws -> TestLink {
+    let link = try await link(exchangeSeconds: exchangeSeconds)
     try await link.send(.signIn(try signIn()))
     #expect(try await link.next() == .signInAnswer(LinkReply(status: 200, body: Data())))
     return link
@@ -159,7 +160,7 @@ private struct LinkScene {
     return hello.sessionID
   }
 
-  func recheck() { links.recheck { [store] in store.endRouted(to: $0, $1) } }
+  func recheck() { links.recheck { [store] in store.sweepRouted(to: $0) } }
 
   /// What the coordinator does once it adopts a roster, and on each sweep: its session table is swept, then every
   /// link held is checked again.
@@ -379,7 +380,8 @@ func aRosterAdoptedDuringTheSignInIsTheOneTheLinkIsHeldUnder(change: String) asy
 // MARK: Checked again
 
 /// A roster that no longer lets the gateway serve ends its routed sessions, each told as `roster_changed` on its link,
-/// then closes the link with `1008`, for the recheck's reason.
+/// then closes the link with `1008`, for the recheck's reason. Each session ends for its own: taking the binding away
+/// changed the gateway's roster entry.
 @Test(.timeLimit(.minutes(1))) func aRosterThatTakesTheServingAwayClosesTheLink() async throws {
   let scene = try LinkScene()
   let link = try await scene.signedIn()
@@ -394,7 +396,7 @@ func aRosterAdoptedDuringTheSignInIsTheOneTheLinkIsHeldUnder(change: String) asy
     try await link.next()
       == .ended(requestID: 3, sessionID: sessionID.bytes, reason: LinkEndReason.rosterChanged.rawValue))
   #expect(try await link.closeCode() == 1008)
-  #expect(scene.log.closeReasons == ["responder_not_serving"])
+  #expect(scene.log.closeReasons == ["roster_entry_changed"])
   #expect(scene.log.lines("gateway_link_closed").last?["reason"] == "permission_not_granted")
   #expect(scene.links.link(for: Fleet.linux) == nil)
   #expect(scene.heldLinks == 0)
@@ -419,6 +421,29 @@ func aRosterAdoptedDuringTheSignInIsTheOneTheLinkIsHeldUnder(change: String) asy
   #expect(try await link.closeCode() == 1008)
   #expect(scene.log.closeReasons == ["roster_entry_changed"])
   #expect(scene.log.lines("gateway_link_closed").last?["reason"] == "identity_key_changed")
+}
+
+/// A link closed as the roster gave its gateway a new identity key ends only the routed sessions opened under the old
+/// entry: one opened under the new entry before the gateway signs in with the new key goes on, to be answered over the
+/// link that key signs in.
+@Test(.timeLimit(.minutes(1))) func aRotatedKeysRecheckEndsOnlyTheSessionsUnderTheOldEntry() async throws {
+  let scene = try LinkScene()
+  let link = try await scene.signedIn()
+  let old = try scene.forwardedHello(requestID: 4)
+  let rotated = try SoftwareCompositeSigningKey()
+  try scene.scene.adopt { document in
+    for index in document.identities.indices where document.identities[index].id == Fleet.linux {
+      document.identities[index].identityKey.publicKey = rotated.publicKey.rawRepresentation
+    }
+  }
+  let new = try scene.forwardedHello(requestID: 5)
+  scene.recheck()
+  #expect(
+    try await link.next()
+      == .ended(requestID: 4, sessionID: old.bytes, reason: LinkEndReason.rosterChanged.rawValue))
+  #expect(try await link.closeCode() == 1008)
+  #expect(scene.log.closeReasons == ["roster_entry_changed"])
+  #expect(scene.store.routedAccepted(new))
 }
 
 /// A gateway given a new identity key has its routed sessions to the old one ended by the roster's adoption, as its
@@ -590,9 +615,11 @@ func aGatewayWithNoLinkHasItsRoutedSessionsEndedOnceItMayNoLongerServe(lapses: B
 }
 
 /// Once the gateway's binding has expired, its link is checked again and closed with `1008`, its sessions ended; it
-/// is not checked before.
+/// is not checked before. The session's pending wait outlasts the test.
 @Test(.timeLimit(.minutes(1))) func aLinkIsClosedOnceItsSignersServingLapses() async throws {
-  let scene = try LinkScene(servingUntil: Fleet.start + 30)
+  var sessions = SessionSettings()
+  sessions.pendingSeconds = 120
+  let scene = try LinkScene(servingUntil: Fleet.start + 30, sessions: sessions)
   let link = try await scene.signedIn()
   let sessionID = try scene.forwardedHello(requestID: 6)
   #expect(scene.log.lines("gateway_link_signed_in").first?["serves_until"] == "\(Fleet.start + 30)")
@@ -610,4 +637,94 @@ func aGatewayWithNoLinkHasItsRoutedSessionsEndedOnceItMayNoLongerServe(lapses: B
       == .ended(requestID: 6, sessionID: sessionID.bytes, reason: LinkEndReason.rosterChanged.rawValue))
   #expect(try await link.closeCode() == 1008)
   #expect(scene.log.lines("gateway_link_closed").last?["reason"] == "binding_expired")
+  #expect(scene.log.closeReasons == ["responder_not_serving"])
+}
+
+// MARK: Forwarding
+
+/// A frame whose answer does not come within `link_exchange_seconds` is answered `responder_unavailable` and settled
+/// unopened, so it holds no exchange in flight; the answer that comes later is counted and ignored, and the same bytes
+/// sent again are forwarded and open.
+@Test(.timeLimit(.minutes(1))) func aFrameAnsweredTooLateIsUnavailableAndItsBytesOpenWhenSentAgain()
+  async throws
+{
+  let scene = try LinkScene()
+  let link = try await scene.signedIn(exchangeSeconds: 30)
+  let coordinator = scene.coordinator
+  let key = coordinator.fleet.key(SessionScene.coordinatorID)
+  let logger = Logger(label: "test") { [log = scene.log] _ in log }
+  let service = SessionService(
+    store: scene.store,
+    responder: ResponderIdentity(
+      queue: coordinator.queue, loadKey: { _ in key }, clock: coordinator.clockGuard.clock, logger: logger,
+      failureLogWindow: SessionSettings().refusalAlertWindowSeconds),
+    handlers: RecordedHandlers(), links: scene.links, logger: logger)
+  let roster = scene.scene.roster
+  let gatewayTable = SessionStore(
+    settings: SessionSettings(), clock: scene.scene.clock, signingClock: scene.scene.clock,
+    roster: { roster.current }, replayStore: InMemoryReplayStore(), metrics: .forTests(),
+    alerts: alertSink(logger), logger: logger, service: .model)
+  let gatewayIdentity = SessionIdentity(id: Fleet.linux, key: scene.scene.fleet.key(Fleet.linux))
+  let trust = try scene.scene.current
+  let initiator = try SessionInitiator(
+    identity: SessionIdentity(id: Fleet.laptop, key: scene.scene.fleet.key(Fleet.laptop)),
+    responder: Fleet.linux,
+    service: .model, roster: trust.roster, highestEpochSeen: trust.highestEpochSeen, clock: scene.scene.clock)
+
+  let opening = Task {
+    try await service.openRouted(initiator.hello, as: scene.scene.identity, from: .direct, over: scene.links)
+  }
+  guard case .hello(let helloID, .direct, let hello) = try await link.next() else {
+    throw SessionSceneError.unexpected("no hello")
+  }
+  let accept = try gatewayTable.open(hello, as: gatewayIdentity, from: .direct)
+  try await link.send(.accept(requestID: helloID, LinkReply(status: 200, body: accept)))
+  let (_, finish) = try initiator.accept(try await value(of: opening))
+
+  let unanswered = Task { try await service.exchangeRouted(finish, from: .direct, over: scene.links) }
+  guard case .frame(let lateID, let forwarded) = try await link.next() else {
+    throw SessionSceneError.unexpected("no frame")
+  }
+  #expect(forwarded == finish)
+  await link.advance(by: 30)
+  do {
+    _ = try await value(of: unanswered)
+    Issue.record("a frame with no answer was answered")
+  } catch let problem as APIProblem {
+    #expect(problem.reason == "responder_unavailable")
+  }
+  try await link.send(.answer(requestID: lateID, LinkReply(status: 204, body: Data())))
+  try await eventually { scene.metrics.value(MetricCatalog.linkLateAnswersTotal) == 1 }
+  #expect(scene.metrics.value(MetricCatalog.routedSessionsActive) ?? 0 == 0)
+
+  let resent = Task { try await service.exchangeRouted(finish, from: .direct, over: scene.links) }
+  guard case .frame(let resentID, let again) = try await link.nextPastPings() else {
+    throw SessionSceneError.unexpected("no frame")
+  }
+  #expect(again == finish && resentID > lateID)
+  guard case .opened = try gatewayTable.receive(again, from: .direct) else {
+    throw SessionSceneError.unexpected("the finish did not open")
+  }
+  try await link.send(.answer(requestID: resentID, LinkReply(status: 204, body: Data())))
+  #expect(try await value(of: resent) == nil)
+  #expect(scene.metrics.value(MetricCatalog.routedSessionsActive) == 1)
+  #expect(scene.metrics.value(MetricCatalog.routedFramesTotal, ["result": "forwarded"]) == 2)
+  #expect(scene.metrics.value(MetricCatalog.routedFramesTotal, ["result": "opened"]) == 1)
+}
+
+/// An `ended` from a held link's gateway is passed on with the gateway's id, matched by the session it names alone.
+@Test(.timeLimit(.minutes(1))) func anEndedFromTheGatewayIsPassedOnWithItsSigner() async throws {
+  let told = Mutex<[(String, SessionID, String)]>([])
+  let link = try await TestLink(ended: { gateway, id, reason in
+    told.withLock { $0.append((gateway, id, reason)) }
+  })
+  try await link.signIn()
+  let id = Data(repeating: 4, count: SessionID.count)
+  try await link.send(.ended(requestID: 77, sessionID: id, reason: "frame_limit"))
+  try await link.send(.ping(requestID: 1, .ask))
+  #expect(try await link.next() == .ping(requestID: 1, .echo))
+  let passed = told.withLock { $0 }
+  #expect(passed.map(\.0) == [Fleet.linux])
+  #expect(passed.map(\.1) == [SessionID(bytes: id)])
+  #expect(passed.map(\.2) == ["frame_limit"])
 }

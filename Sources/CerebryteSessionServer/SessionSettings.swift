@@ -18,7 +18,7 @@ public struct SessionSettings: Equatable, Sendable {
   /// Open and pending sessions one identity holds at most; at the limit its longest-idle one with no request in
   /// flight is ended, or its longest-idle one when each has a request in flight. At least 2, so
   /// a worker may hold a session for its claim beside one for its other requests.
-  public var perIdentity: Int64 = 4
+  public var perIdentity: Int64 = 6
   /// Open and pending sessions held at most.
   public var total: Int64 = 256
   /// Pending sessions held at most.

@@ -138,18 +138,22 @@ public enum CoordinatorServer {
     let clock = clockGuard.clock
     let links = GatewayLinks(
       clock: clock, roster: { queue.heldRoster }, metrics: queue.metrics, logger: logger)
+    let waiters = RoutedWaiters()
     let store = SessionStore(
       settings: sessionSettings, clock: clock, signingClock: clockGuard.rawClock,
       roster: { queue.heldRoster }, replayStore: queue.replayStore,
       metrics: queue.metrics, alerts: alerts, logger: logger, linkSettings: linkSettings,
       rateLimits: limits.rateLimits, verifications: limits.verifications, elapsed: { clockGuard.elapsed },
-      routedEnded: links.tell)
+      routedEnded: { ends in
+        links.tell(ends)
+        waiters.ended(ends)
+      }, holdsLink: { links.link(for: $0) != nil })
     let sessions = SessionService(
       store: store,
       responder: ResponderIdentity(
         queue: queue, loadKey: responderKey, clock: clock, logger: logger,
         failureLogWindow: sessionSettings.refusalAlertWindowSeconds),
-      handlers: handlers, links: links,
+      handlers: handlers, links: links, waiters: waiters,
       logger: logger)
     let signIns = GatewaySignIns(
       links: links, clockGuard: clockGuard, roster: { queue.heldRoster }, replayStore: queue.replayStore,
@@ -157,7 +161,8 @@ public enum CoordinatorServer {
     let linkEnvironment = LinkEnvironment(
       settings: linkSettings,
       instruments: LinkInstruments(metrics: queue.metrics, clock: clockGuard.rawClock, logger: logger),
-      signIn: { signIns.signIn($0, on: $1) }, closed: links.release, servingLapsed: sessions.recheckLinks)
+      signIn: { signIns.signIn($0, on: $1) }, closed: links.release, servingLapsed: sessions.recheckLinks,
+      ended: sessions.responderEnded)
     let router = Router()
     // First, so every request this listener takes, and every session its hellos open, is the direct listener's.
     router.add(middleware: DirectListenerMiddleware())

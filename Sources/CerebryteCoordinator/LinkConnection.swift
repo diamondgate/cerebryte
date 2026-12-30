@@ -57,13 +57,18 @@ struct LinkEnvironment: Sendable {
   let closed: @Sendable (LinkHandle) -> Void
   /// Called once the signer of a held link may have stopped serving, to check its link again.
   let servingLapsed: @Sendable () -> Void
+  /// Told of each `ended` the gateway of a held link sends: the gateway, the session it names, and its reason.
+  let ended: @Sendable (_ gateway: String, _ sessionID: SessionID, _ reason: String) -> Void
   let instruments: LinkInstruments
 
   /// The limits `settings` give, with the sign-in and reports as given.
   init(
     settings: LinkSettings, instruments: LinkInstruments,
     signIn: @escaping @Sendable (_ object: Data, _ link: LinkHandle) async -> LinkSignInDecision,
-    closed: @escaping @Sendable (LinkHandle) -> Void, servingLapsed: @escaping @Sendable () -> Void
+    closed: @escaping @Sendable (LinkHandle) -> Void, servingLapsed: @escaping @Sendable () -> Void,
+    ended: @escaping @Sendable (_ gateway: String, _ sessionID: SessionID, _ reason: String) -> Void = {
+      _, _, _ in
+    }
   ) {
     exchangesInFlight = Int(settings.exchangesInFlight)
     queuedBytes = settings.queuedBytes
@@ -72,6 +77,7 @@ struct LinkEnvironment: Sendable {
     self.signIn = signIn
     self.closed = closed
     self.servingLapsed = servingLapsed
+    self.ended = ended
     self.instruments = instruments
   }
 }
@@ -176,6 +182,7 @@ final class LinkHandle: Sendable {
 /// - **Backpressure.** While the connection takes no more writes, the link reads nothing more from it, and holds only
 ///   the latest WebSocket ping and `ping` asked to answer once it does (RFC 6455 §5.5.3): a gateway that does not read
 ///   what it is sent cannot make the link queue without bound.
+/// - **Ends.** An `ended` from the gateway is passed on with the gateway's id, to end that gateway's session it names.
 /// - **Exchanges.** Each hello and frame is an exchange of its own request id, from 1 up, never reused. At most
 ///   `link_exchanges_in_flight` are in flight, and none is taken past `link_queued_bytes` written and not yet sent;
 ///   one refused, or unanswered within `link_exchange_seconds`, or in flight as the link closes, comes to
@@ -351,8 +358,11 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
     case (.open, .accept(let id, let reply)): settle(id, .hello, reply)
     case (.open, .answer(let id, let reply)): settle(id, .frame, reply)
     case (.open, .ping(let id, .ask)): answerAsk(id)
-    // The coordinator routes no session over a link yet, so an `ended` names none it holds.
-    case (.open, .ping(_, .echo)), (.open, .ended): break
+    // Matched by its session id alone, never its request id (docs/spec/link.md, "`ended`"); the codec holds the id to
+    // its length.
+    case (.open(let signer), .ended(_, let sessionID, let reason)):
+      if let id = SessionID(bytes: sessionID) { environment.ended(signer, id, reason) }
+    case (.open, .ping(_, .echo)): break
     default: close(.protocolError, reason: "protocol_error")
     }
   }

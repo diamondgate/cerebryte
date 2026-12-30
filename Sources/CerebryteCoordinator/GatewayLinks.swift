@@ -18,7 +18,8 @@ import Synchronization
 /// - Each link held is checked again against every roster the coordinator adopts, on each sweep, and once its signer's
 ///   last second of serving has passed (``recheck(ending:)``). A gateway that may no longer serve has its routed
 ///   sessions ended and its link closed with `1008`, as does one the roster gives a new identity key, since the link
-///   was signed in with the old one.
+///   was signed in with the old one: then only its sessions opened under its old roster entry end, and none opened
+///   over a link signed in with the new key.
 /// - Each end of a routed session the session table makes is told to its gateway's link held then, as an `ended`.
 final class GatewayLinks: Sendable {
   private struct Held {
@@ -118,14 +119,14 @@ final class GatewayLinks: Sendable {
   /// sign-in's is (``GatewaySignInVerifier/recheck(_:against:at:)``), and its identity key must be the one it signed in
   /// with. A link that passes may serve until the second the roster now gives, and is checked again once that has
   /// passed, unless the roster was replaced while it was checked: the check against the newer one, which follows its
-  /// adoption, sets that. For one that fails, `ending` is given its gateway and why its routed sessions end, while its
-  /// link is still held, so each `ended` goes out on it; then the link is closed with `1008`.
-  func recheck(ending: (_ gateway: String, _ reason: SessionCloseReason) -> Void) {
+  /// adoption, sets that. For one that fails, `ending` is given its gateway, to end those of its routed sessions that
+  /// must end, while its link is still held, so each `ended` goes out on it; then the link is closed with `1008`.
+  func recheck(ending: (_ gateway: String) -> Void) {
     let (trust, links) = held.withLock { held in (roster(), held.map { ($0.key, $0.value) }) }
     guard let trust else { return }
     let now = wholeSeconds(clock.now())
     for (gateway, link) in links {
-      let lost: (reason: String, sessions: SessionCloseReason)
+      let lost: String
       do {
         let kept = try GatewaySignInVerifier.recheck(link.signIn, against: trust.roster, at: now)
         let key = trust.roster.document.identities.first { $0.id == gateway }?.identityKey
@@ -139,17 +140,17 @@ final class GatewayLinks: Sendable {
           }
           continue
         }
-        lost = ("identity_key_changed", .rosterEntryChanged)
+        lost = "identity_key_changed"
       } catch {
-        lost = (error.reason, .responderNotServing)
+        lost = error.reason
       }
-      ending(gateway, lost.sessions)
+      ending(gateway)
       held.withLock { held in
         guard held[gateway]?.link === link.link else { return }
         held[gateway] = nil
         metrics.set(MetricCatalog.gatewayLinks, to: Double(held.count))
       }
-      link.link.close(.refused, reason: lost.reason)
+      link.link.close(.refused, reason: lost)
     }
   }
 }

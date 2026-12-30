@@ -20,13 +20,13 @@ import Testing
 // upgrade, the bounds before it, the sign-in, and a roster published through the API closing a link.
 
 /// What dialing the link came to: the link, with the subprotocol its `101` named, or the status it was answered.
-private enum Dialed: Sendable {
+enum Dialed: Sendable {
   case link(NIOAsyncChannel<WebSocketFrame, WebSocketFrame>, subprotocol: String?)
   case notUpgraded
 }
 
 /// Dials the gateway link on `port` as a gateway does, offering the link's subprotocol.
-private func dial(_ port: Int) async throws -> Dialed {
+func dial(_ port: Int) async throws -> Dialed {
   let upgrade = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton).connect(
     host: "127.0.0.1", port: port
   ) { channel in
@@ -56,7 +56,7 @@ private func dial(_ port: Int) async throws -> Dialed {
 }
 
 /// The gateway's side of a dialed link.
-private struct GatewaySide {
+struct GatewaySide {
   var inbound: NIOAsyncChannelInboundStream<WebSocketFrame>.AsyncIterator
   let outbound: NIOAsyncChannelOutboundWriter<WebSocketFrame>
 

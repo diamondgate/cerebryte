@@ -7,7 +7,7 @@ import Foundation
 // The routed sessions the coordinator carries for a responder other than itself (docs/spec/session.md, "Routed
 // sessions"). It holds no key of theirs and opens nothing: it keeps each one's initiator, responder, origin and the
 // counter each direction has reached, read from the cleartext headers, and counts it with its own sessions toward
-// every limit. Nothing reaches this path from the API yet.
+// every limit. The coordinator's session service forwards what it takes over the responder's link.
 
 /// A routed session the store ended, which its link is to be told of: its responder sent an `ended` when `reason` is
 /// set, and the initiators waiting on its frames still out answered `session_unknown` at once.
@@ -38,8 +38,9 @@ extension SessionCloseReason {
     case .clockReset: .clockReset
     // The responder's own pending wait ends its side of a pending session; it ended itself a session whose close it
     // acknowledged; and the coordinator closes its links as it stops, which ends nothing at the responder.
+    // A responder that ended the session itself knows.
     case .pendingExpired, .peerClosed, .frameRejected, .frameLimit, .sealingFailed, .shutdown,
-      .exchangeAbandoned:
+      .exchangeAbandoned, .responderEnded:
       nil
     }
   }
@@ -170,9 +171,13 @@ extension SessionStore {
   /// 4. its initiator's handshake budget is charged;
   /// 5. its responder holds a routed service's serving permission now (`responder_not_serving`);
   /// 6. through a relay, its initiator's roster entry is marked `client` and its responder's `serve`
-  ///    (`relay_not_allowed`).
+  ///    (`relay_not_allowed`);
+  /// 7. its responder holds a link (`responder_unavailable`);
+  /// 8. the session would not end at once under the roster held as it is held, which may have moved on since the hello
+  ///    was checked: as ``refusal(ofStale:)`` says.
   ///
-  /// A hello refused after it was recorded is refused for good: its initiator signs a new one.
+  /// A hello refused after it was recorded is refused for good: its initiator signs a new one. One refused at 3 or
+  /// later ends no session to make room.
   package func openRouted(
     _ hello: Data, as coordinatorID: String, from origin: RequestOrigin
   ) throws(SessionRefusal) -> RoutedHello {
@@ -209,6 +214,7 @@ extension SessionStore {
     let responderMarks = responderEntry?.relay ?? []
     let now = self.now
     let serving = serves(routed.responder, under: trust.roster, at: now)
+    let linked = holdsLink(routed.responder)
     // The roster held now, which may have moved on since the hello was checked.
     let current = roster()
     let (admission, ended) = state.withLock { state -> (Admission, [Ended]) in
@@ -223,11 +229,14 @@ extension SessionStore {
       {
         return (.relayNotAllowed, ended)
       }
+      guard linked else { return (.responderUnavailable, ended) }
+      let held = Routed(
+        peer: peer, responder: routed.responder, responderEntry: responderEntry, origin: origin, heldAt: now,
+        started: started, lastFrameAt: now, admission: state.admissions + 1)
+      if let reason = closure(of: held, at: now, under: current) { return (.stale(reason), ended) }
       ended += evict(evicting, from: &state)
       state.admissions += 1
-      state.routed[routed.sessionID] = Routed(
-        peer: peer, responder: routed.responder, responderEntry: responderEntry, origin: origin, heldAt: now,
-        started: started, lastFrameAt: now, admission: state.admissions)
+      state.routed[routed.sessionID] = held
       return (.held, ended)
     }
     log(ended)
@@ -264,7 +273,41 @@ extension SessionStore {
     }
   }
 
+  /// Lets routed session `id` go, still awaiting its accept, as its hello was refused for `reason`: by its responder,
+  /// or `responder_unavailable` once the link gave no answer. It ends nothing at the responder, which holds no session
+  /// for a hello it refused, and whose own pending wait ends one it may hold for a hello whose answer never came. The
+  /// hello is counted refused and logged every time, as it was recorded; `checkedHere` counts it under
+  /// `envelope_rejects_total` too, for a reason of the coordinator's own. A session no longer held was counted as it
+  /// ended.
+  package func routedHelloRefused(_ id: SessionID, reason: String, checkedHere: Bool) {
+    let peer = state.withLock { state -> String? in
+      guard let routed = state.routed[id], routed.phase == .awaitingAccept else { return nil }
+      state.routed[id] = nil
+      return routed.peer.id
+    }
+    guard let peer else { return }
+    refused(reason, peer: peer, afterSignature: true)
+    countHandshake(.refused)
+    if checkedHere { countEnvelopeReject(reason) }
+  }
+
   // MARK: Frames
+
+  /// Whether `frame` names a routed session held for `origin`, from its header alone: what tells a frame to forward
+  /// from one of the coordinator's own sessions.
+  package func routes(_ frame: Data, from origin: RequestOrigin) -> Bool {
+    guard let id = Frame.sessionID(of: frame) else { return false }
+    return state.withLock { $0.routed[id]?.origin == origin }
+  }
+
+  /// Whether `frame`, which ``admitRouted(_:from:)`` took, is still out: neither settled nor ended with its session.
+  package func isOut(_ frame: AdmittedRoutedFrame) -> Bool {
+    state.withLock { state in
+      guard let routed = state.routed[frame.sessionID] else { return false }
+      return frame.type == .close
+        ? routed.closes.contains(frame.ticket) : routed.inFlight?.ticket == frame.ticket
+    }
+  }
 
   /// Takes `frame`, from `origin`, to forward to its routed session's responder, from its cleartext header alone, in
   /// this order:
@@ -438,15 +481,40 @@ extension SessionStore {
 
   // MARK: Closure
 
-  /// Ends every routed session `responder` answers, for `reason`: its link was closed as it may no longer serve, or as
-  /// the roster gave it a new identity key (docs/spec/link.md, "Limits"). Each end is told to its link, as every other.
-  package func endRouted(to responder: String, _ reason: SessionCloseReason) {
+  /// Ends every routed session `responder` answers that has to end now, as a sweep would: its link is being closed, as
+  /// it may no longer serve or the roster gave it a new identity key (docs/spec/link.md, "Limits"). A session opened
+  /// under its responder's entry the roster holds now, as over a link signed in with the new key, goes on. Each end is
+  /// told to its link, as every other.
+  package func sweepRouted(to responder: String) {
+    let now = self.now
+    let trust = roster()
     let ended = state.withLock { state -> [Ended] in
-      let answered = state.routed.filter { $0.value.responder == responder }
-      for id in answered.keys { state.routed[id] = nil }
-      return answered.map { Ended($0.key, $0.value, reason) }
+      var ended: [Ended] = []
+      for (id, routed) in state.routed where routed.responder == responder {
+        guard let reason = closure(of: routed, at: now, under: trust) else { continue }
+        state.routed[id] = nil
+        ended.append(Ended(id, routed, reason))
+      }
+      return ended
     }
     log(ended)
+  }
+
+  /// Ends routed session `id`, as its responder told the coordinator in an `ended`, for `reason`, a token it is not
+  /// held to: only `responder`'s own session, so a link ends no session of another responder's. The responder is told
+  /// nothing back. A session not held is no matter: answers whether one ended.
+  @discardableResult
+  package func responderEnded(_ id: SessionID, by responder: String, reason: String) -> Bool {
+    let ended = state.withLock { state -> Ended? in
+      guard let routed = state.routed[id], routed.responder == responder else { return nil }
+      state.routed[id] = nil
+      var ended = Ended(id, routed, .responderEnded)
+      ended.responderReason = reason
+      return ended
+    }
+    guard let ended else { return false }
+    log([ended])
+    return true
   }
 
   /// Why routed session `routed` has to end at `now`: a pending one past its wait, an open one idle too long or too

@@ -337,7 +337,7 @@ func serveRefusesAHostTheListenerRefuses(host: String) throws {
     [
       defaults.pendingSeconds, defaults.idleSeconds, defaults.maximumAgeSeconds, defaults.perIdentity,
       defaults.total, defaults.pending, defaults.refusalAlertThreshold, defaults.refusalAlertWindowSeconds,
-    ] == [30, 3_600, 43_200, 4, 256, 64, 20, 60])
+    ] == [30, 3_600, 43_200, 6, 256, 64, 20, 60])
 }
 
 /// Each session setting is an option of its name in dashes, taken at each end of its range.
