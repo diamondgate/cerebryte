@@ -94,8 +94,10 @@ struct QuietTerminal: ~Copyable {
 
   /// Gives the terminal back as it was, ends the line the prompt began, and puts back the handlers there were. A
   /// handler that runs meanwhile gives the terminal back too, and quiets it no more.
+  /// Gives the terminal back once: a failed init gives it back, and its deinit, which still runs, then finds it given.
   private func giveBack() {
     let shared = quietTerminalShared
+    guard shared.numbers[Shared.reading] == 1 else { return }
     shared.numbers[Shared.reading] = 0
     quietTerminalGiveBack(shared)
     _ = write(shared.numbers[Shared.output], "\n", 1)
