@@ -33,6 +33,34 @@ enum GatewayAnswer: Sendable {
   case fail
   /// A read that answers only once a cancel has come, through another session.
   case holdUntilCanceled(Components.Schemas.ModelStream)
+  /// The answer, once the gate is opened.
+  indirect case gated(Gate, GatewayAnswer)
+  /// The answer, once the clock was moved on, as by a call that took that long.
+  indirect case advancing(RecordingClock, Duration, GatewayAnswer)
+}
+
+/// Holds whatever waits at it until it is opened.
+final class Gate: Sendable {
+  private let state = Mutex((open: false, waiters: [CheckedContinuation<Void, Never>]()))
+
+  func open() {
+    let waiters = state.withLock { state in
+      state.open = true
+      defer { state.waiters = [] }
+      return state.waiters
+    }
+    waiters.forEach { $0.resume() }
+  }
+
+  func wait() async {
+    await withCheckedContinuation { waiter in
+      let isOpen = state.withLock { state in
+        if !state.open { state.waiters.append(waiter) }
+        return state.open
+      }
+      if isOpen { waiter.resume() }
+    }
+  }
 }
 
 struct SessionFailed: Error {}
@@ -101,7 +129,7 @@ final class FakeGateway: GatewaySessionOpener {
       return state.answers[operation]?.isEmpty == false ? state.answers[operation]?.removeFirst() : nil
     }
     defer { state.withLock { _ = $0.busy.remove(session) } }
-    switch answer ?? unscripted(operation) {
+    switch await resolved(answer ?? unscripted(operation)) {
     case .routes(let routes): return try json(200, Components.Schemas.ModelRoutes(routes: routes))
     case .started(let id): return try json(202, Components.Schemas.ModelRequestStarted(request_id: id))
     case .stream(let stream): return try json(200, stream)
@@ -110,6 +138,8 @@ final class FakeGateway: GatewaySessionOpener {
     case .fail:
       state.withLock { _ = $0.failed.insert(session) }
       throw SessionFailed()
+    case .gated, .advancing:
+      preconditionFailure("taken apart above")
     case .holdUntilCanceled(let stream):
       await withCheckedContinuation { waiter in
         let resume = state.withLock { state in
@@ -120,6 +150,20 @@ final class FakeGateway: GatewaySessionOpener {
         if resume { waiter.resume() }
       }
       return try json(200, stream)
+    }
+  }
+
+  /// The answer once its gate opened and its clock moved on.
+  private func resolved(_ answer: GatewayAnswer) async -> GatewayAnswer {
+    switch answer {
+    case .gated(let gate, let next):
+      await gate.wait()
+      return await resolved(next)
+    case .advancing(let clock, let duration, let next):
+      clock.advance(by: duration)
+      return await resolved(next)
+    default:
+      return answer
     }
   }
 
@@ -158,13 +202,19 @@ final class FakeSigner: ModelStartSigner {
   }
 
   private let state = Mutex<[Signed]>([])
+  private let object: Data
   var signed: [Signed] { state.withLock { $0 } }
+
+  /// Its placeholder object is `objectSize` bytes, a few by default.
+  init(objectSize: Int? = nil) {
+    object = objectSize.map { Data(count: $0) } ?? Data("placeholder signed object".utf8)
+  }
 
   func startBody(route: String, body: Data, maxCost: Int64) async throws -> Data {
     state.withLock { $0.append(Signed(route: route, body: body, maxCost: maxCost)) }
     var generator = SystemRandomNumberGenerator()
     var writer = ByteWriter()
-    writer.appendLong(Data("placeholder signed object".utf8))
+    writer.appendLong(object)
     writer.append(Data((0..<32).map { _ in UInt8.random(in: .min ... .max, using: &generator) }))
     writer.append(body)
     return writer.bytes
@@ -194,6 +244,8 @@ final class RecordingClock: Clock {
       state.now = deadline
     }
   }
+
+  func advance(by duration: Duration) { state.withLock { $0.now = $0.now.advanced(by: duration) } }
 }
 
 /// A clock whose sleeps say that they began, then last until their task is canceled.

@@ -1,5 +1,6 @@
 import CerebryteAgent
 import CerebryteGatewayAPI
+import CerebryteProtocol
 import Foundation
 import OpenAPIRuntime
 import Synchronization
@@ -19,7 +20,7 @@ public protocol ModelStartSigner: Sendable {
 }
 
 /// Sends a provider request through the fleet's model gateway (docs/spec/gateway.md, "Model requests"), in place of
-/// the provider's own HTTPS endpoint, so that no provider credential is on the Mac: each send is a new signed start,
+/// the provider's own HTTPS endpoint, so that no provider credential is on the Mac: each send is a signed start,
 /// whose reply is read back as the provider's stream, with the provider's status and headers.
 ///
 /// No header of the request is sent: its `anthropic-version` and `anthropic-beta` go in the start's query, and the
@@ -28,21 +29,30 @@ public protocol ModelStartSigner: Sendable {
 /// one control session; each reply is read through a session of its own, since a read waits, so a cancel never
 /// waits behind one.
 ///
-/// A start the gateway refuses ends the request, as ``FinalProviderError``, except a `rate_limited`, started again
-/// once after 2 s, an `unknown_route`, started again once on the routes listed again, and what says the gateway
-/// could not be reached, thrown as ``ProviderError/unreachable``, which the provider sends again. A read session
-/// that fails or ends is opened again, after 1 s, then 2 s, then 4 s, and the read goes on from its offset, until
-/// three reopens in a row fail. A reply that ends short of its length, or with no length, ends its lines with ``ProviderError/streamEnded``.
-/// Canceling the task that sends, or that reads the lines, cancels the request at the gateway.
+/// A start is signed once, and its bytes are sent again, never signed again, while the gateway may have carried
+/// them out (docs/spec/gateway.md, "Repeats"): after its session failed, or after a refusal the gateway makes before
+/// it looks for a repeat. Once a start may have been carried out, or its id is known, whatever ends the request is
+/// final, so the provider never sends it again as a new start. A start is signed again only after a refusal that
+/// says no copy of it was carried out: a `rate_limited`, started again once after 2 s, and an `unknown_route`, a
+/// `max_cost_exceeded` or a broken bound, started again once on the routes listed again. An `over_capacity` sends
+/// the same bytes again. Each resend waits 1 s, then 2 s, then 4 s first, and none goes after the start's lifetime.
+///
+/// A read session that fails or ends is opened again, after the same waits, and the read goes on from its offset,
+/// until three reopens in a row fail. A reply that ends short of its length, or with no length, ends its lines with
+/// ``ProviderError/streamEnded``. Canceling the task that sends, or that reads the lines, cancels the request at the
+/// gateway: a start already sent is let finish, and its id, or the id a resend of the same bytes learns, canceled.
 public final class FleetModelTransport: ModelTransport {
   /// How long a `rate_limited` start waits before it is started once more.
   static let rateLimitedWait: Duration = .seconds(2)
+  /// How long a signed start may be sent for: its object's lifetime, counted from before it was signed.
+  static let lifetime: Duration = .seconds(ModelRequestObject.maximumLifetime)
 
   private let sessions: any GatewaySessionOpener
   private let signer: any ModelStartSigner
   private let clock: any Clock<Duration>
   private let control: GatewaySession
-  private let listed = Mutex<[GatewayRoute]?>(nil)
+  /// The routes the gateway listed, with the control session that listed them.
+  private let listed = Mutex<(routes: [GatewayRoute], session: Int)?>(nil)
 
   public init(
     sessions: any GatewaySessionOpener, signer: any ModelStartSigner,
@@ -56,36 +66,33 @@ public final class FleetModelTransport: ModelTransport {
 
   public func send(_ request: HTTPRequestParts) async throws -> HTTPStreamResponse {
     let asked = try ProviderRequest(request)
-    var refetched = false
-    var route = try await self.route(for: asked, refetched: &refetched)
+    var listedAgain = false
+    var route = try await self.route(for: asked, listedAgain: &listedAgain)
     var rateLimited = false
     while true {
-      let reservation = route.reservation(forBodyOf: asked.body.count)
-      let body = try await signer.startBody(route: route.name, body: asked.body, maxCost: reservation)
-      switch try await start(body, asked) {
+      var start = try await sign(asked, on: route)
+      switch try await run(&start) {
       case .started(let id):
         let reading = GatewaySession(sessions)
         return try await Reply(id: id, reading: reading, control: control, clock: clock).response()
-      case .rateLimited where !rateLimited:
+      case .refused(let refusal) where refusal.reason == "rate_limited" && !rateLimited:
         rateLimited = true
         try await clock.sleep(for: Self.rateLimitedWait)
-      case .unknownRoute where !refetched:
-        refetched = true
+      case .refused(let refusal) where refusal.asksForTheRoutes && !listedAgain:
+        listedAgain = true
         listed.withLock { $0 = nil }
-        route = try await self.route(for: asked, refetched: &refetched)
-      case .rateLimited:
-        throw FinalProviderError(.rateLimited)
-      case .unknownRoute:
-        throw FinalProviderError(.badRequest("invalid_body unknown_route"))
+        route = try await self.route(for: asked, listedAgain: &listedAgain)
+      case .refused(let refusal):
+        throw refusal.error
       }
     }
   }
 
   /// The listed route of the request's `model`, listed again once when none is, and checked against its bounds.
-  private func route(for request: ProviderRequest, refetched: inout Bool) async throws -> GatewayRoute {
+  private func route(for request: ProviderRequest, listedAgain: inout Bool) async throws -> GatewayRoute {
     var routes = try await self.routes()
-    if !routes.contains(where: { $0.model == request.model }), !refetched {
-      refetched = true
+    if !routes.contains(where: { $0.model == request.model }), !listedAgain {
+      listedAgain = true
       listed.withLock { $0 = nil }
       routes = try await self.routes()
     }
@@ -96,45 +103,173 @@ public final class FleetModelTransport: ModelTransport {
     return route
   }
 
-  /// The routes the gateway lists for this device, listed once and kept.
+  /// The routes the gateway lists for this device, kept while the control session that listed them stays open.
   private func routes() async throws -> [GatewayRoute] {
-    if let routes = listed.withLock({ $0 }) { return routes }
-    let answer = try await control.exchange { try await $0.listModelRoutes() }
+    let open = await control.open
+    if let listed = listed.withLock({ $0 }), listed.session == open { return listed.routes }
+    let answered: GatewaySession.Answered<Operations.listModelRoutes.Output>
+    switch await control.attempt({ try await $0.listModelRoutes() }) {
+    case .success(let answer): answered = answer
+    case .failure(.canceled): throw CancellationError()
+    case .failure: throw ProviderError.unreachable
+    }
     let routes: [GatewayRoute]
-    switch answer {
+    switch answered.output {
     case .ok(let ok): routes = try ok.body.json.routes.compactMap(GatewayRoute.init)
     case .forbidden(let problem): throw try Refusal(status: 403, problem).error
     case .serviceUnavailable(let problem): throw try Refusal(status: 503, problem).error
     case .default(let status, let problem): throw try Refusal(status: status, problem).error
     }
-    listed.withLock { $0 = routes }
+    listed.withLock { $0 = (routes, answered.session) }
     return routes
+  }
+
+  /// A start of `request` on `route`, for the gateway's reservation. One too large for a start body is refused,
+  /// unsent.
+  private func sign(_ request: ProviderRequest, on route: GatewayRoute) async throws -> SignedStart {
+    let age = clock.stopwatch()
+    let reservation = route.reservation(forBodyOf: request.body.count)
+    let body = try await signer.startBody(route: route.name, body: request.body, maxCost: reservation)
+    guard body.count <= ModelRequestObject.maximumStartSize else {
+      throw FinalProviderError(.badRequest("body_too_large"))
+    }
+    let query = Operations.startModelRequest.Input.Query(
+      version: request.version, beta: request.betas.isEmpty ? nil : request.betas)
+    return SignedStart(body: body, query: query, age: age)
   }
 
   private enum Started {
     case started(String)
-    case rateLimited
-    case unknownRoute
+    /// A refusal that says no copy of the start was carried out.
+    case refused(Refusal)
   }
 
-  private func start(_ body: Data, _ request: ProviderRequest) async throws -> Started {
-    let query = Operations.startModelRequest.Input.Query(
-      version: request.version, beta: request.betas.isEmpty ? nil : request.betas)
-    let answer = try await control.exchange { client in
-      try await client.startModelRequest(
-        query: query, body: .application_vnd_period_cerebryte_period_model_hyphen_start(HTTPBody(body)))
-    }
-    switch answer {
-    case .accepted(let accepted):
-      return .started(try accepted.body.json.request_id)
-    case .default(let status, let problem):
-      let refusal = try Refusal(status: status, problem)
-      switch (refusal.reason, refusal.detailToken) {
-      case ("rate_limited", _): return .rateLimited
-      case ("invalid_body", "unknown_route"): return .unknownRoute
-      default: throw refusal.error
+  /// Sends `start` until the gateway gives its id, or refuses it in a way that says no copy was carried out.
+  private func run(_ start: inout SignedStart) async throws -> Started {
+    while true {
+      if Task.isCancelled { throw canceled(start) }
+      let answer = await exchange(start)
+      if Task.isCancelled {
+        if case .success(.accepted(let accepted)) = answer, let id = try? accepted.body.json.request_id {
+          cancel(id)
+          throw CancellationError()
+        }
+        if case .failure(.outcomeUnknown) = answer { start.mayHaveCommitted = true }
+        throw canceled(start)
+      }
+      switch answer {
+      case .success(.accepted(let accepted)):
+        return .started(try accepted.body.json.request_id)
+      case .success(.default(let status, let problem)):
+        let refusal = try Refusal(status: status, problem)
+        if start.mayHaveCommitted, !refusal.settles {
+          guard refusal.mayPass else { throw FinalProviderError(.unreachable) }
+          try await backOff(&start, then: FinalProviderError(.unreachable))
+          continue
+        }
+        start.mayHaveCommitted = false
+        guard refusal.reason == "over_capacity" else { return .refused(refusal) }
+        try await backOff(&start, then: FinalProviderError(.overloaded))
+      case .failure(.outcomeUnknown):
+        start.mayHaveCommitted = true
+        try await backOff(&start, then: FinalProviderError(.unreachable))
+      case .failure:
+        // Nothing of this copy left, so only an earlier copy may have been carried out.
+        let exhausted: any Error =
+          start.mayHaveCommitted ? FinalProviderError(.unreachable) : ProviderError.unreachable
+        try await backOff(&start, then: exhausted)
       }
     }
+  }
+
+  /// Waits before `start` is sent again, or throws `exhausted` when no resend is left within its lifetime.
+  private func backOff(_ start: inout SignedStart, then exhausted: any Error) async throws {
+    guard let wait = start.nextWait else { throw exhausted }
+    do {
+      try await clock.sleep(for: wait)
+    } catch {
+      throw canceled(start)
+    }
+    start.resends += 1
+  }
+
+  /// A send canceled: a start that may have been carried out is sent again, in a task of its own, to learn its id,
+  /// and canceled.
+  private func canceled(_ start: SignedStart) -> CancellationError {
+    if start.mayHaveCommitted { Task { await learnAndCancel(start) } }
+    return CancellationError()
+  }
+
+  /// Best effort, within the start's resends and lifetime.
+  private func learnAndCancel(_ start: SignedStart) async {
+    var start = start
+    while let wait = start.nextWait {
+      try? await clock.sleep(for: wait)
+      start.resends += 1
+      switch await exchange(start) {
+      case .success(.accepted(let accepted)):
+        if let id = try? accepted.body.json.request_id { cancel(id) }
+        return
+      case .success(.default(let status, let problem)):
+        if (try? Refusal(status: status, problem))?.settles ?? false { return }
+      case .failure:
+        continue
+      }
+    }
+  }
+
+  /// One exchange of `start`, in a task of its own, so that a cancel does not cut off what may already have left.
+  private func exchange(
+    _ start: SignedStart
+  ) async -> Result<Operations.startModelRequest.Output, GatewaySession.Failure> {
+    let control = control
+    return await Task {
+      await control.attempt { client in
+        try await client.startModelRequest(
+          query: start.query,
+          body: .application_vnd_period_cerebryte_period_model_hyphen_start(HTTPBody(start.body)))
+      }.map(\.output)
+    }.value
+  }
+
+  /// Best effort: a cancel that fails leaves the request to end on its own.
+  private func cancel(_ id: String) {
+    let control = control
+    Task {
+      _ = try? await control.exchange { client in
+        try await client.cancelModelRequest(path: .init(request_id: id))
+      }
+    }
+  }
+}
+
+/// A signed start body, as it is sent and sent again.
+struct SignedStart: Sendable {
+  let body: Data
+  let query: Operations.startModelRequest.Input.Query
+  /// How long ago it was signed.
+  let age: Stopwatch
+  var resends = 0
+  /// Whether a copy of it may have been carried out: one whose bytes may have left with no answer back since.
+  var mayHaveCommitted = false
+
+  /// The wait before the next resend; nil when none is left, or the resend would go after its lifetime.
+  var nextWait: Duration? {
+    guard resends < Reply.backoff.count else { return nil }
+    let wait = Reply.backoff[resends]
+    return age.elapsed() + wait < FleetModelTransport.lifetime ? wait : nil
+  }
+}
+
+/// The time since it was made, on the clock that made it.
+struct Stopwatch: Sendable {
+  let elapsed: @Sendable () -> Duration
+}
+
+extension Clock where Duration == Swift.Duration {
+  func stopwatch() -> Stopwatch {
+    let start = now
+    return Stopwatch { start.duration(to: now) }
   }
 }
 
@@ -147,6 +282,17 @@ struct Refusal {
   let detailToken: String?
   let problem: Components.Schemas.Problem
 
+  /// The detail tokens of a provider request that breaks a bound its route's listing names
+  /// (docs/spec/gateway.md, "The provider request"), or names a route the gateway no longer serves as listed.
+  static let routeTokens: Set = [
+    "unknown_route", "model_not_route", "version_not_allowed", "beta_not_allowed", "fallbacks_not_allowed",
+    "max_tokens_out_of_range", "effort_not_allowed",
+  ]
+  /// The refusals the gateway makes only once it looked for a repeat (docs/spec/gateway.md, "Starting", steps 5 to
+  /// 10), so that one of a copy says that no copy was carried out. A `rate_limited` may be the session's own request
+  /// budget, refused before that, so it is not among them.
+  static let settlingReasons: Set = ["invalid_body", "over_capacity", "max_cost_exceeded", "quota_exceeded"]
+
   init(status: Int, _ response: Components.Responses.Problem) throws {
     problem = try response.body.json
     self.status = status
@@ -158,6 +304,18 @@ struct Refusal {
       }
       return (1...64).contains(token.utf8.count) && allowed ? String(token) : nil
     }
+  }
+
+  /// Whether it says that no copy of the start it refused was carried out.
+  var settles: Bool { Self.settlingReasons.contains(reason) }
+
+  /// Whether the same start may pass if it is sent again soon: a 503, or a `rate_limited`.
+  var mayPass: Bool { status == 503 || (status == 429 && reason == "rate_limited") }
+
+  /// Whether the routes may have changed since they were listed, so that a start signed on them again may pass.
+  var asksForTheRoutes: Bool {
+    reason == "max_cost_exceeded"
+      || (reason == "invalid_body" && detailToken.map(Self.routeTokens.contains) == true)
   }
 
   /// What the request ends as. Only a refusal that says the gateway is out of reach for now, a 503, is sent again:
@@ -184,6 +342,20 @@ struct Refusal {
 /// A session with the gateway that carries one exchange at a time, opened as it is first needed, and again after an
 /// exchange through it failed, since a session that failed or ended carries nothing more.
 actor GatewaySession {
+  /// How an exchange failed: before anything of it was handed to a session, or after, when the gateway may have
+  /// carried it out, or in a task canceled before it was sent.
+  enum Failure: Error {
+    case notSent
+    case outcomeUnknown
+    case canceled
+  }
+
+  /// An exchange's answer, with the session, counted from 1, that answered it.
+  struct Answered<Output: Sendable>: Sendable {
+    let output: Output
+    let session: Int
+  }
+
   private let opener: any GatewaySessionOpener
   /// Any URL: the session, not the URL, names the gateway.
   private static let serverURL: URL = {
@@ -191,38 +363,53 @@ actor GatewaySession {
     return url
   }()
   private var client: Client?
+  private var opened = 0
   private var busy = false
   private var waiting: [CheckedContinuation<Void, Never>] = []
 
   init(_ opener: any GatewaySessionOpener) { self.opener = opener }
 
+  /// The session open now, counted from 1; nil when none is.
+  var open: Int? { client == nil ? nil : opened }
+
+  /// An exchange through the session, unreachable when it failed. The client's own error describes the request,
+  /// its body among them, so none of it goes further.
   func exchange<Output: Sendable>(_ body: @Sendable (Client) async throws -> Output) async throws -> Output {
+    let result = await attempt(body)
+    if Task.isCancelled { throw CancellationError() }
+    switch result {
+    case .success(let answered): return answered.output
+    case .failure(.canceled): throw CancellationError()
+    case .failure: throw ProviderError.unreachable
+    }
+  }
+
+  func attempt<Output: Sendable>(
+    _ body: @Sendable (Client) async throws -> Output
+  ) async -> Result<Answered<Output>, Failure> {
     if busy { await withCheckedContinuation { waiting.append($0) } }
     busy = true
     defer {
       if waiting.isEmpty { busy = false } else { waiting.removeFirst().resume() }
     }
     // A task canceled while it waited for its turn sends nothing.
-    try Task.checkCancellation()
+    guard !Task.isCancelled else { return .failure(.canceled) }
     let client: Client
     if let open = self.client {
       client = open
     } else {
-      do {
-        client = Client(serverURL: Self.serverURL, transport: try await opener.open())
-      } catch {
-        if Task.isCancelled { throw CancellationError() }
-        throw ProviderError.unreachable
+      guard let transport = try? await opener.open() else {
+        return .failure(Task.isCancelled ? .canceled : .notSent)
       }
+      client = Client(serverURL: Self.serverURL, transport: transport)
       self.client = client
+      opened += 1
     }
     do {
-      return try await body(client)
+      return .success(Answered(output: try await body(client), session: opened))
     } catch {
       self.client = nil
-      // The client's own error describes the request, its body among them, so none of it goes further.
-      if Task.isCancelled { throw CancellationError() }
-      throw ProviderError.unreachable
+      return .failure(.outcomeUnknown)
     }
   }
 }

@@ -43,10 +43,16 @@ final class Reply: Sendable {
   /// Starts reading and waits for the provider's status and headers. Throws what ended the reply before they came.
   func response() async throws -> HTTPStreamResponse {
     reader.withLock { $0 = Task { await self.read() } }
-    let head = try await withTaskCancellationHandler {
-      try await lines.head()
-    } onCancel: {
-      self.cancel()
+    let head: Components.Schemas.UpstreamHead
+    do {
+      head = try await withTaskCancellationHandler {
+        try await lines.head()
+      } onCancel: {
+        self.cancel()
+      }
+    } catch ProviderError.unreachable {
+      // The request was started, so the provider must not start it again as a new one.
+      throw FinalProviderError(.unreachable)
     }
     let release = CancelOnRelease(self)
     let stream = AsyncThrowingStream<String, any Error> { [lines] in

@@ -83,8 +83,9 @@ struct ProviderRequest: Sendable {
   let version: String
   let betas: [String]
 
-  /// Refuses a body too large for a start, which the gateway would refuse too, one that is not a JSON object, and a
-  /// request that names no `anthropic-version`, which every start must.
+  /// Refuses a body larger than a whole start body, one that is not a JSON object, and a request that names no
+  /// `anthropic-version`, which every start must. One that does not fit beside its signed object, its length and
+  /// its salt is refused once signed, unsent.
   init(_ request: HTTPRequestParts) throws(FinalProviderError) {
     guard request.body.count <= ModelRequestObject.maximumStartSize else {
       throw FinalProviderError(.badRequest("body_too_large"))
