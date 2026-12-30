@@ -11,7 +11,7 @@ import Testing
 // The gateway's refusals are the coordinator's: the same status, reason, wait and session response for each.
 
 /// Every refusal of a session table, a handshake's for each of its reasons and a frame's for each of its.
-private let refusals: [SessionRefusal] =
+let everySessionRefusal: [SessionRefusal] =
   [
     .rosterUnavailable, .capacity, .unknown, .verificationBusy, .relayNotAllowed, .responderUnavailable,
     .rateLimited(retryAfterSeconds: 7),
@@ -39,7 +39,7 @@ private func listed(_ rejection: SessionRejection) -> SessionRejection {
 
 /// Each of the gateway's own refusals beside the coordinator's that answers the same.
 private let answers: [(GatewayProblem, APIProblem)] =
-  refusals.map { (.session($0), APIProblem($0)) }
+  everySessionRefusal.map { (.session($0), APIProblem($0)) }
   + [
     (.sessionUnavailable, .sessionUnavailable), (.rosterStale, .queue(.object(.rosterStale))),
     (.notFound, .queue(.notFound)), (.overCapacity, .queue(.overCapacity)), (.bodyTooLarge, .bodyTooLarge),

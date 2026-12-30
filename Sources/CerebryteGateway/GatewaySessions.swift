@@ -38,6 +38,32 @@ final class GatewaySessions: Sendable {
   private let standing: Mutex<GatewayStanding>
   private let requests: ModelRequests
   private let interleaving: Interleaving
+  private let observers: Observers
+
+  /// Who is told of the table's ends and of the standing's changes: what carries the sessions, one of each, set once.
+  private final class Observers: Sendable {
+    private let held = Mutex<
+      (ended: (@Sendable ([OwnEnd]) -> Void)?, standing: (@Sendable (GatewayStanding) -> Void)?)
+    >((nil, nil))
+
+    var ended: (@Sendable ([OwnEnd]) -> Void)? { held.withLock { $0.ended } }
+
+    var standing: (@Sendable (GatewayStanding) -> Void)? { held.withLock { $0.standing } }
+
+    func observeEnds(_ observer: @escaping @Sendable ([OwnEnd]) -> Void) {
+      held.withLock {
+        precondition($0.ended == nil, "the table's ends are observed once")
+        $0.ended = observer
+      }
+    }
+
+    func observeStanding(_ observer: @escaping @Sendable (GatewayStanding) -> Void) {
+      held.withLock {
+        precondition($0.standing == nil, "the standing is observed once")
+        $0.standing = observer
+      }
+    }
+  }
 
   init(
     identity: SessionIdentity, roster: GatewayRoster, clock: GatewayClock, database: Database,
@@ -46,6 +72,8 @@ final class GatewaySessions: Sendable {
   ) {
     let clockGuard = clock.clockGuard
     let elapsed = { @Sendable in clockGuard.elapsed }
+    let observers = Observers()
+    self.observers = observers
     store = SessionStore(
       settings: settings.sessions, clock: clockGuard.clock, signingClock: clockGuard.rawClock,
       roster: { roster.held.sessionTrust }, replayStore: SQLiteReplayStore(database: database),
@@ -54,7 +82,7 @@ final class GatewaySessions: Sendable {
         settings: settings.rateLimits, elapsed: elapsed, metrics: metrics, alerts: alerts, logger: logger),
       verifications: VerificationSlots(
         maximum: settings.rateLimits.verificationsMaximum, elapsed: elapsed, metrics: metrics, logger: logger),
-      elapsed: elapsed)
+      elapsed: elapsed, ownEnded: { observers.ended?($0) })
     self.identity = identity
     self.roster = roster
     self.clock = clock
@@ -72,6 +100,13 @@ final class GatewaySessions: Sendable {
   /// other by the table, refused, opened at its finish, or unfinished, as one the gateway refuses just after the
   /// table took it is, its session ending with every other.
   func open(_ hello: Data, from origin: RequestOrigin) throws(GatewayProblem) -> Data {
+    try openSession(hello, from: origin).accept
+  }
+
+  /// ``open(_:from:)``, answering with the accept the id of the session the table holds for it.
+  func openSession(_ hello: Data, from origin: RequestOrigin) throws(GatewayProblem) -> (
+    id: SessionID, accept: Data
+  ) {
     if let reason = clock.refusalReason {
       store.refused(reason, afterSignature: false)
       countRefusedHandshake()
@@ -83,9 +118,9 @@ final class GatewaySessions: Sendable {
       throw .sessionUnavailable
     }
     interleaving.afterStandingChecked()
-    let accept: Data
+    let opened: (id: SessionID, accept: Data)
     do {
-      accept = try store.open(hello, as: identity, from: origin)
+      opened = try store.openSession(hello, as: identity, from: origin)
     } catch {
       throw .session(error)
     }
@@ -95,8 +130,23 @@ final class GatewaySessions: Sendable {
       refusedAfterSignatures(hello)
       throw .sessionUnavailable
     }
-    return accept
+    return opened
   }
+
+  /// Tells `observer` of each of the table's sessions that ends, as it ends and before the call that ended it returns:
+  /// a session a frame ends is told before the frame's answer is given. What carries the sessions sets it, once; a
+  /// second is a programming error.
+  func observeEnds(_ observer: @escaping @Sendable ([OwnEnd]) -> Void) { observers.observeEnds(observer) }
+
+  /// Tells `observer` of each change of the standing, once the standing's lock is let go, so it may call back into the
+  /// sessions. Two changes judged at once may be told in either order: what the observer does is best judged on
+  /// ``standingNow``, which is the latest. What carries the sessions sets it, once; a second is a programming error.
+  func observeStanding(_ observer: @escaping @Sendable (GatewayStanding) -> Void) {
+    observers.observeStanding(observer)
+  }
+
+  /// The standing as last judged.
+  var standingNow: GatewayStanding { standing.withLock { $0 } }
 
   /// Logs `session_refused` for `hello`, every time. The table counts it, as its session ended unfinished.
   private func refusedAfterSignatures(_ hello: Data) {
@@ -120,6 +170,23 @@ final class GatewaySessions: Sendable {
   /// through ``SessionStore/screen(_:from:)`` before it reads the body, as the coordinator's API does: by then the
   /// whole frame is in memory.
   func exchange(_ frame: Data, from origin: RequestOrigin) async throws(GatewayProblem) -> Data? {
+    switch try receive(frame, from: origin) {
+    case .answered(let answer): answer
+    case .request(let request, let exchange): try await answer(request, in: exchange)
+    }
+  }
+
+  /// A frame the table took: answered already, or a request its handler is still to answer.
+  enum ReceivedFrame: Sendable {
+    /// The frame to send back; nil for none.
+    case answered(Data?)
+    /// A request, to answer through ``answer(_:in:)``.
+    case request(SessionRequest, SessionExchange)
+  }
+
+  /// The first step of ``exchange(_:from:)``, which waits for nothing: the frame opened in the table, as the frames
+  /// of one session must be, in the order they came.
+  func receive(_ frame: Data, from origin: RequestOrigin) throws(GatewayProblem) -> ReceivedFrame {
     guard frame.count <= Frame.maximumCount else { throw .bodyTooLarge }
     let outcome: FrameOutcome
     do {
@@ -135,44 +202,49 @@ final class GatewaySessions: Sendable {
         store.refused(GatewayProblem.sessionUnavailable.reason, afterSignature: true)
         throw .sessionUnavailable
       }
-      return nil
+      return .answered(nil)
     case .closed:
-      return nil
+      return .answered(nil)
     case .ending(let close):
-      return close
+      return .answered(close)
     case .request(let request, let exchange):
-      // The coordinator's SessionService.exchange, less the withdrawal of a claim; a seam both could share is #332.
-      let response: SessionResponse
-      var ending = false
-      if let wait = store.rateLimits?.charge(.request, to: exchange.peer) {
-        response = GatewayProblem.session(.rateLimited(retryAfterSeconds: wait)).sessionResponse
-      } else if let reason = clock.refusalReason {
-        response = GatewayProblem.clockRefused(reason: reason).sessionResponse
-      } else if judge() != .serving {
-        // Answered in the session, which then ends with every other.
+      return .request(request, exchange)
+    }
+  }
+
+  /// The rest of ``exchange(_:from:)``: `request` answered in its session, and the frame to send back.
+  func answer(_ request: SessionRequest, in exchange: SessionExchange) async throws(GatewayProblem) -> Data? {
+    // The coordinator's SessionService.exchange, less the withdrawal of a claim; a seam both could share is #332.
+    let response: SessionResponse
+    var ending = false
+    if let wait = store.rateLimits?.charge(.request, to: exchange.peer) {
+      response = GatewayProblem.session(.rateLimited(retryAfterSeconds: wait)).sessionResponse
+    } else if let reason = clock.refusalReason {
+      response = GatewayProblem.clockRefused(reason: reason).sessionResponse
+    } else if judge() != .serving {
+      // Answered in the session, which then ends with every other.
+      response = GatewayProblem.sessionUnavailable.sessionResponse
+      ending = true
+    } else {
+      interleaving.afterRequestJudged()
+      let answered = await dispatcher.answer(request, in: exchange)
+      // A roster adopted while the handler ran may have ended the standing: its answer is not sent.
+      if judge() == .serving {
+        response = answered
+      } else {
         response = GatewayProblem.sessionUnavailable.sessionResponse
         ending = true
-      } else {
-        interleaving.afterRequestJudged()
-        let answered = await dispatcher.answer(request, in: exchange)
-        // A roster adopted while the handler ran may have ended the standing: its answer is not sent.
-        if judge() == .serving {
-          response = answered
-        } else {
-          response = GatewayProblem.sessionUnavailable.sessionResponse
-          ending = true
-        }
       }
-      let answer: Data?
-      do {
-        answer = try store.respond(
-          response, to: exchange, fallback: GatewayProblem.responseTooLarge.sessionResponse)
-      } catch {
-        throw .session(error)
-      }
-      if ending { closingUnlessServing() }
-      return answer
     }
+    let answer: Data?
+    do {
+      answer = try store.respond(
+        response, to: exchange, fallback: GatewayProblem.responseTooLarge.sessionResponse)
+    } catch {
+      throw .session(error)
+    }
+    if ending { closingUnlessServing() }
+    return answer
   }
 
   /// Judges the standing again, then ends every session that has to end now: all of them while the gateway is not
@@ -201,13 +273,13 @@ final class GatewaySessions: Sendable {
   /// ends every model request, `standing_ended`; coming back to it lets them start again.
   private func judge() -> GatewayStanding {
     let key = identity.key.publicKey.rawRepresentation
-    return standing.withLock { standing in
+    let (now, changed) = standing.withLock { standing -> (GatewayStanding, Bool) in
       let held = roster.held.head
       let now = GatewayStanding(
         of: identity.id, key: key, in: held, on: clock.clockGuard.clock)
       let before = standing
       standing = now
-      guard now != before else { return now }
+      guard now != before else { return (now, false) }
       let metadata: Logger.Metadata = [
         "standing": "\(now.rawValue)", "previous": "\(before.rawValue)",
         "roster_version": "\(held.rosterVersion)", "content_hash": "\(held.contentHash.lowercaseHex)",
@@ -224,7 +296,9 @@ final class GatewaySessions: Sendable {
       } else if now == .serving {
         requests.resume()
       }
-      return now
+      return (now, true)
     }
+    if changed { observers.standing?(now) }
+    return now
   }
 }

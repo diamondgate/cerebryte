@@ -32,8 +32,12 @@ package enum SessionCloseReason: String, Sendable, CaseIterable {
   /// For a routed session: no answer the coordinator could pass on came, within `link_exchange_seconds`, to a frame of
   /// it written on a link that stayed up.
   case answerLost = "answer_lost"
-  /// For a routed session: the link a frame of it was written on closed, or was replaced, before its answer came.
+  /// For a routed session: the link a frame of it was written on closed, or was replaced, before its answer came. For
+  /// a session the store answers over a link: the link closed with an exchange of it read and its answer not written.
   case linkClosed = "link_closed"
+  /// For a session the store answers over a link: the link's listener told the store, in an `ended`, that it ended
+  /// the session.
+  case listenerEnded = "listener_ended"
 
   init(_ end: SessionEnd) {
     switch end {
@@ -77,6 +81,13 @@ package enum FrameOutcome {
   case request(SessionRequest, SessionExchange)
   /// The session ended as the frame arrived: the close to answer with.
   case ending(Data)
+}
+
+/// One of the store's own sessions, pending or open, that ended, for whatever carries it to tell the other side of its
+/// link: never a routed session, whose ends are a ``RoutedEnd``.
+package struct OwnEnd: Equatable, Sendable {
+  package let sessionID: SessionID
+  package let reason: SessionCloseReason
 }
 
 /// One request in flight in an open session.
@@ -158,6 +169,8 @@ package final class SessionStore: Sendable {
   let routedEnded: @Sendable ([RoutedEnd]) -> Void
   /// Whether a routed responder holds a link to the coordinator now.
   let holdsLink: @Sendable (_ responder: String) -> Bool
+  /// Where the ends of the store's own sessions go, each to be told to the link it is answered over.
+  let ownEnded: @Sendable ([OwnEnd]) -> Void
 
   /// Points where a test runs something of its own, to fix the order of what would otherwise race. Each runs outside
   /// the store's lock; nothing outside the tests sets one.
@@ -180,6 +193,10 @@ package final class SessionStore: Sendable {
   ///   - linkSettings: the limits on the routed sessions the store carries.
   ///   - routedEnded: called, outside the store's lock, with every routed session that ended, to tell its link.
   ///   - holdsLink: whether a routed responder holds a link now; read outside the store's lock.
+  ///   - ownEnded: called, outside the store's lock, with every one of the store's own sessions that ended,
+  ///     pending or open, as it ended, before the call that ended it returns: a session a frame ends is told before
+  ///     that frame is answered. A pending session whose finish is refused is the one not told: whatever holds it
+  ///     learns of that end from ``holds(_:)``, once the finish is answered.
   package init(
     settings: SessionSettings, clock: any VerifyingClock, signingClock: any SigningClock,
     roster: @escaping @Sendable () -> RosterHolder.Trust?,
@@ -188,9 +205,11 @@ package final class SessionStore: Sendable {
     rateLimits: RateLimits? = nil, verifications: VerificationSlots? = nil,
     elapsed: (@Sendable () -> Duration)? = nil, interleaving: Interleaving = Interleaving(),
     routedEnded: @escaping @Sendable ([RoutedEnd]) -> Void = { _ in },
-    holdsLink: @escaping @Sendable (_ responder: String) -> Bool = { _ in true }
+    holdsLink: @escaping @Sendable (_ responder: String) -> Bool = { _ in true },
+    ownEnded: @escaping @Sendable ([OwnEnd]) -> Void = { _ in }
   ) {
     self.holdsLink = holdsLink
+    self.ownEnded = ownEnded
     self.service = service
     self.settings = settings
     self.linkSettings = linkSettings
@@ -319,6 +338,9 @@ package final class SessionStore: Sendable {
     let routedEnd: RoutedEnd?
     /// The reason a routed session's responder gave in the `ended` that ended it, as it gave it.
     var responderReason: String?
+    /// The reason the listener of the link the session is answered over gave in the `ended` that ended it, as it gave
+    /// it.
+    var listenerReason: String?
 
     init(_ id: SessionID, _ pending: Pending, _ reason: SessionCloseReason) {
       self.id = id
@@ -366,8 +388,12 @@ package final class SessionStore: Sendable {
         "frames_out": "\(framesOut)", "age_seconds": "\(now - since)",
       ]
       if let responderReason { metadata["responder_reason"] = "\(responderReason)" }
+      if let listenerReason { metadata["listener_reason"] = "\(listenerReason)" }
       return metadata
     }
+
+    /// What the store's `ownEnded` is told of it: nil for a routed session.
+    var ownEnd: OwnEnd? { routedEnd == nil ? OwnEnd(sessionID: id, reason: reason) : nil }
   }
 
   var now: Int64 { wholeSeconds(clock.now()) }
@@ -387,6 +413,13 @@ package final class SessionStore: Sendable {
   package func open(
     _ hello: Data, as identity: SessionIdentity, from origin: RequestOrigin
   ) throws(SessionRefusal) -> Data {
+    try openSession(hello, as: identity, from: origin).accept
+  }
+
+  /// ``open(_:as:from:)``, answering with the accept the id of the session held for it.
+  package func openSession(
+    _ hello: Data, as identity: SessionIdentity, from origin: RequestOrigin
+  ) throws(SessionRefusal) -> (id: SessionID, accept: Data) {
     let started = ContinuousClock.now
     // Before the accept is made, so its first request, sealed after the accept opened, comes no sooner after this.
     let accepting = elapsed()
@@ -440,7 +473,7 @@ package final class SessionStore: Sendable {
     }
     log(ended)
     if let refusal = refusal(of: admission, sessionID: pending.sessionID, peer: peer.id) { throw refusal }
-    return pending.accept
+    return (pending.sessionID, pending.accept)
   }
 
   /// What came of a hello the store had checked and recorded.
@@ -795,6 +828,27 @@ package final class SessionStore: Sendable {
     return SessionCloseReason(end)
   }
 
+  /// Ends session `id`, pending or open, for `reason`, as whatever carries the store's sessions over a link has to:
+  /// `link_closed` when the link closed with an exchange of it unanswered, or `listener_ended` when the link's listener
+  /// ended it, with the reason the listener gave as `listenerReason`. A routed session is not ended here. A session no
+  /// longer held is no matter: answers whether one ended.
+  @discardableResult
+  package func end(_ id: SessionID, _ reason: SessionCloseReason, listenerReason: String? = nil) -> Bool {
+    let held = state.withLock { state -> Ended? in
+      if let pending = state.pending.removeValue(forKey: id) { return Ended(id, pending, reason) }
+      return state.open.removeValue(forKey: id).map { Ended(id, $0, reason) }
+    }
+    guard var ended = held else { return false }
+    ended.listenerReason = listenerReason
+    log([ended])
+    return true
+  }
+
+  /// Whether session `id` is held, pending or open; a routed session is not counted.
+  package func holds(_ id: SessionID) -> Bool {
+    state.withLock { $0.pending[id] != nil || $0.open[id] != nil }
+  }
+
   /// Ends a session still held. One no longer held was ended, and logged, by whatever removed it.
   private func end(_ id: SessionID, _ open: Open, _ reason: SessionCloseReason) {
     let held = state.withLock { state -> Open? in state.open.removeValue(forKey: id) }
@@ -1046,7 +1100,8 @@ package final class SessionStore: Sendable {
 
   /// Logs each session ended, withdrawing first the request it had in flight: every end of a session comes here. One
   /// that ended pending is counted `unfinished`, so every hello the table takes is counted once: opened at its finish,
-  /// refused for a finish that fails, or unfinished.
+  /// refused for a finish that fails, or unfinished. Each routed session's end is then given to `routedEnded`, and
+  /// each of the store's own sessions' to `ownEnded`.
   func log(_ ended: [Ended]) {
     for session in ended { session.inFlight?.withdraw() }
     if !ended.isEmpty { publishActive() }
@@ -1057,6 +1112,8 @@ package final class SessionStore: Sendable {
     }
     let routed = ended.compactMap(\.routedEnd)
     if !routed.isEmpty { routedEnded(routed) }
+    let own = ended.compactMap(\.ownEnd)
+    if !own.isEmpty { ownEnded(own) }
   }
 }
 

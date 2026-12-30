@@ -107,6 +107,8 @@ func everySettingHasAnOptionThatReachesTheGateway(name: String) throws {
   .timeLimit(.minutes(1)),
   arguments: [
     ("--roster-refresh-seconds=29", "roster_refresh_seconds is 29; it must be from 30 to 3600"),
+    ("--link-exchanges-in-flight=7", "link_exchanges_in_flight is 7; it must be from 8 to 1024"),
+    ("--link-exchanges-in-flight=1025", "link_exchanges_in_flight is 1025; it must be from 8 to 1024"),
     ("--sessions-per-identity=1", "sessions_per_identity is 1; it must be from 2 to 16"),
     ("--clock-step-settle-seconds=3601", "clock_step_settle_seconds is 3601; it must be from 30 to 3600"),
     (
