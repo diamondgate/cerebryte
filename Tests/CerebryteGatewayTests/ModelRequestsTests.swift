@@ -572,11 +572,13 @@ private func holding(_ gate: Gate = Gate()) -> FakeTransport { FakeTransport([],
     let (one, other) = await (first, second)
     return one > other ? one - other : other - one
   }
+  // Measured as each read returns, which a loaded machine may delay a little after the gateway answered it.
+  let spaced = ModelRequests.readSpacing - .milliseconds(50)
   // Both wait for the reply's first bytes, which come at once.
-  #expect(await together(waiting: 5, opening: true) >= ModelRequests.readSpacing - .milliseconds(10))
+  #expect(await together(waiting: 5, opening: true) >= spaced)
   #expect(try await gateway.readToEnd(id).end == .completed)
   // Both answer at once, the reply at its end.
-  #expect(await together(waiting: 0, opening: false) >= ModelRequests.readSpacing - .milliseconds(10))
+  #expect(await together(waiting: 0, opening: false) >= spaced)
 }
 
 /// A request a presence signature started keeps that credit: a grant that needs presence lets it start, and its

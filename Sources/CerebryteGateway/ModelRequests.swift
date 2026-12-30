@@ -49,8 +49,8 @@ final class ModelRequests: Sendable {
     var endRead = false
     /// On the elapsed clock: when its log ended.
     var ended: Duration?
-    /// When the last answer to a read of it is due: each answer takes its time under the lock, as it is about to be
-    /// given, at least ``ModelRequests/readSpacing`` after the one before.
+    /// When the last answer to a read of it was given: each answer takes its time under the lock as it is given, at
+    /// least ``ModelRequests/readSpacing`` after the one before.
     var lastAnswer: ContinuousClock.Instant?
   }
 
@@ -327,8 +327,8 @@ final class ModelRequests: Sendable {
   }
 
   /// Waits as a read does, keeping the request read while it waits. Once it has bytes, the end, or waited `wait`, it
-  /// takes its answer's time under the lock, ``readSpacing`` after the last one taken, so reads that answer together
-  /// are spaced all the same, and reads again at that time.
+  /// answers no sooner than ``readSpacing`` after the last answer, taking its own answer's time under the lock as it
+  /// answers, so reads that answer together take turns; each reads the log again after waiting its turn.
   private func waitForReply(
     of key: Key, in log: ModelReplyLog, from offset: Int, for wait: Duration
   ) async -> ModelReplyRead {
@@ -346,14 +346,17 @@ final class ModelRequests: Sendable {
       try? await clock.sleep(for: Self.pollInterval)
       read = log.read(from: offset, atMost: Self.readMaximum)
     }
-    let slot = table.withLock { table -> ContinuousClock.Instant in
-      let now = clock.now
-      let slot = table.held[key]?.lastAnswer.map { max(now, $0 + Self.readSpacing) } ?? now
-      table.held[key]?.lastAnswer = slot
-      return slot
-    }
-    if slot > clock.now {
-      try? await clock.sleep(until: slot)
+    while !Task.isCancelled,
+      let turn = table.withLock({ table -> ContinuousClock.Instant? in
+        let now = clock.now
+        if let last = table.held[key]?.lastAnswer, now < last + Self.readSpacing {
+          return last + Self.readSpacing
+        }
+        table.held[key]?.lastAnswer = now
+        return nil
+      })
+    {
+      try? await clock.sleep(until: turn)
       read = log.read(from: offset, atMost: Self.readMaximum)
     }
     let elapsed = clockGuard.elapsed
