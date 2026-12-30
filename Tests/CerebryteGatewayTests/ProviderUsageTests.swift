@@ -108,8 +108,8 @@ private func charge(_ text: String, chunkedBy size: Int? = nil) -> UsageCharge {
         == .priced(amount: amount, usage: ReportedUsage(model: "model-large", tokens: tokens)))
   }
 
-  /// Split anywhere, at every byte, its lines ended by a line feed, a carriage return or both, the stream reports the
-  /// same.
+  /// Split anywhere, at every byte, its lines ended by a line feed, a carriage return or both, and with empty chunks
+  /// between a carriage return and its line feed, the stream reports the same.
   @Test(.timeLimit(.minutes(1))) func aStreamSplitAnywhereReportsTheSame() {
     let whole = charge(stream())
     #expect(whole != .unknown)
@@ -120,6 +120,12 @@ private func charge(_ text: String, chunkedBy size: Int? = nil) -> UsageCharge {
         #expect(charge(ended, chunkedBy: size) == whole, "\(ending.utf8.count) \(size)")
       }
     }
+    var interrupted = ProviderUsage()
+    for byte in Data(stream().replacingOccurrences(of: "\n", with: "\r\n").utf8) {
+      interrupted.scan(Data([byte]))
+      interrupted.scan(Data())
+    }
+    #expect(interrupted.charge(on: route) == whole)
   }
 
   /// The usage is known only once `message_stop` came and the stream ended with no event partway: a reply cut after
@@ -153,9 +159,9 @@ private func charge(_ text: String, chunkedBy size: Int? = nil) -> UsageCharge {
     }
   }
 
-  /// The bound of one event holds however the stream is split: an event of valid JSON whose data line reaches
+  /// The bound of one event holds however the stream is split: an event of valid JSON whose name and data line reach
   /// ``ProviderUsage/eventMaximum`` is read, and one a byte past it leaves the usage unknown, in one chunk or many;
-  /// the bound is of the event's data lines together, each of which may fit.
+  /// the bound is of the event's name and data lines together, each of which may fit.
   @Test(.timeLimit(.minutes(1))) func anEventPastItsBoundIsUnknownHoweverItIsSplit() {
     func padded(to length: Int) -> String {
       let json = #"{"type":"message_delta","usage":{"output_tokens":500}}"#
@@ -165,17 +171,26 @@ private func charge(_ text: String, chunkedBy size: Int? = nil) -> UsageCharge {
       return messageStart() + "event: message_delta\n" + line + "\n\n" + messageStop
     }
     let whole = charge(stream())
-    let atMost = padded(to: ProviderUsage.eventMaximum)
-    let past = padded(to: ProviderUsage.eventMaximum + 1)
+    let name = "message_delta".utf8.count
+    let atMost = padded(to: ProviderUsage.eventMaximum - name)
+    let past = padded(to: ProviderUsage.eventMaximum - name + 1)
     let large = padded(to: 192 << 10)
     func split(padding: Int) -> String {
       let spaces = String(repeating: " ", count: padding)
       return messageStart() + "event: message_delta\ndata: {\"type\":\"message_delta\"," + spaces
         + "\ndata: \"usage\":{\"output_tokens\":500}" + spaces + "}\n\n" + messageStop
     }
+    func named(_ length: Int, data padding: Int) -> String {
+      messageStart() + "event: " + String(repeating: "n", count: length) + "\ndata: "
+        + String(repeating: " ", count: padding) + "{}\n\n" + messageStop
+    }
+    let nameWithin = named(30_000, data: 30_000)
+    let namePast = named(40_000, data: 30_000)
     let linesWithin = split(padding: 32_000)
     let linesPast = split(padding: 33_000)
     for size in [1, 7, 4_096, 65_536, 1 << 20] {
+      #expect(charge(nameWithin, chunkedBy: size) == charge(messageStart() + messageStop), "\(size)")
+      #expect(charge(namePast, chunkedBy: size) == .unknown, "\(size)")
       #expect(charge(linesWithin, chunkedBy: size) == whole, "\(size)")
       #expect(charge(linesPast, chunkedBy: size) == .unknown, "\(size)")
       #expect(charge(atMost, chunkedBy: size) == whole, "\(size)")

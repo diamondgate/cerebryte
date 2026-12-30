@@ -10,7 +10,7 @@ import Foundation
 /// an event past the most, one of these that is not of its form, an `error` event, a stream with no `message_start`,
 /// and one that ends before `message_stop` or partway through an event, leave it unknown.
 struct ProviderUsage: Sendable {
-  /// The most bytes of one event held while it arrives: its data, and the line arriving.
+  /// The most bytes of one event held while it arrives: its name, its data, and the line arriving.
   static let eventMaximum = 64 << 10
 
   /// The most attempts one `usage.iterations` may list: far more than a provider makes for one request, so a list past
@@ -40,9 +40,11 @@ struct ProviderUsage: Sendable {
     let tokens: TokenCounts
   }
 
-  /// Reads `chunk`, as the reply's bytes go on from where the last left off. A line that would take the event past
-  /// ``eventMaximum`` makes the usage unknown before any of it is held, however the bytes are split into chunks.
+  /// Reads `chunk`, as the reply's bytes go on from where the last left off; an empty one changes nothing, so a
+  /// carriage return and the line feed after it end one line however they are split. A line that would take the
+  /// event past ``eventMaximum`` makes the usage unknown before any of it is held, however the bytes are split.
   mutating func scan(_ chunk: Data) {
+    guard !chunk.isEmpty else { return }
     var rest = chunk[...]
     if afterCarriageReturn, rest.first == 0x0A { rest = rest.dropFirst() }
     afterCarriageReturn = false
@@ -63,7 +65,9 @@ struct ProviderUsage: Sendable {
   }
 
   /// Whether `count` more bytes of the line arriving keep the event within ``eventMaximum``.
-  private func fits(_ count: Int) -> Bool { line.count + count + data.count <= Self.eventMaximum }
+  private func fits(_ count: Int) -> Bool {
+    line.count + count + data.count + (name?.utf8.count ?? 0) <= Self.eventMaximum
+  }
 
   /// What the stream reported, priced by `route`: the route's prices for its model, `fallback_prices` for another.
   /// Every attempt `usage.iterations` lists is priced by its own model; with none listed, the counts are
