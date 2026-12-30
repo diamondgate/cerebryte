@@ -38,6 +38,8 @@ final class ModelRequests: Sendable {
   /// Points where a test runs something of its own, to fix the order of what would otherwise race; nothing outside the
   /// tests sets one.
   struct Interleaving: Sendable {
+    /// After a start's provider request was checked, before the peer's starts a minute and capacity.
+    var beforeLimits: @Sendable () -> Void = {}
     /// After a start took its place against capacity, before its commit and its send.
     var afterClaim: @Sendable () -> Void = {}
     /// As a start is sent, after the roster it is checked against is read, before the request is held.
@@ -223,8 +225,9 @@ final class ModelRequests: Sendable {
   /// bound for secret-bearing work; the request's verification; `model.invoke` for its route, with what its object
   /// proves; the answer to a repeat; the provider request on its route; the peer's starts a minute, unspent;
   /// capacity; then, in one transaction, the reservation against `max_cost` with the replay record, the budgets, the
-  /// rows, and the peer's starts a minute, spent. A refusal records nothing, and spends none of the peer's starts. A copy committed between this one's verification
-  /// and its commit makes this one a repeat, and it is answered as one.
+  /// rows, and the peer's starts a minute, spent. A refusal records nothing, and spends none of the peer's starts. A
+  /// copy committed between this one's verification and its commit makes this one a repeat, and it is answered as
+  /// one, whether the commit finds it or the starts a minute or capacity refuse this one first.
   func start(
     _ start: Data, version: String, betas: [String], by peer: String
   ) -> Result<UUID, GatewayProblem> {
@@ -256,11 +259,14 @@ final class ModelRequests: Sendable {
       } catch {
         return .failure(.invalidBody(detail: error.detail))
       }
-      if let refusal = startsRefusal(for: peer, spending: false) {
+      interleaving.beforeLimits()
+      if let refusal = startsRefusal(for: peer) ?? claim(for: peer) {
+        if let repeated = committedCopy(of: start, checked, under: held, by: peer) {
+          return answer(repeated, under: grants, by: peer)
+        }
         refused(refusal, by: peer)
         return .failure(refusal)
       }
-      if let refusal = claim(for: peer) { return .failure(refusal) }
       interleaving.afterClaim()
       let presence = grants.recording(checked.evidence, by: peer)
       let started = begin(checked, sending: request, on: route, presence: presence, by: peer)
@@ -274,6 +280,20 @@ final class ModelRequests: Sendable {
       }
       return started
     }
+  }
+
+  /// `start` as the repeat it became, when a copy of it was committed since it was checked as `checked`; nil
+  /// otherwise. The copy's row is looked for first, so a start refused before its commit is verified again only when
+  /// a copy was committed, and a start past its limits costs the gateway no second verification.
+  private func committedCopy(
+    of start: Data, _ checked: CheckedModelRequest, under held: HeldRoster, by peer: String
+  ) -> RepeatedModelRequest? {
+    let row = try? ModelRequestRows.row(signer: peer, uniqueID: checked.object.header.uniqueID, in: database)
+    guard row != nil,
+      case .repeat(let repeated)? = try? verifier.check(
+        start, peer: peer, current: held.head, highestEpochSeen: held.highestEpochSeen)
+    else { return nil }
+    return repeated
   }
 
   /// A repeat's id, once `grants` give `model.invoke` for its route with what it proves and its content hash is the
@@ -296,8 +316,8 @@ final class ModelRequests: Sendable {
     return .success(repeated.uniqueID)
   }
 
-  /// Takes a place for a start by `peer`; the refusal when there is none: `over_capacity`, counted, or
-  /// `session_unavailable` while the gateway is not serving.
+  /// Takes a place for a start by `peer`; the refusal when there is none: `over_capacity`, or `session_unavailable`
+  /// while the gateway is not serving.
   private func claim(for peer: String) -> GatewayProblem? {
     let (perIdentity, total) = (Int(settings.modelStreamsPerIdentity), Int(settings.modelStreamsTotal))
     let refusal = table.withLock { table -> GatewayProblem? in
@@ -305,9 +325,6 @@ final class ModelRequests: Sendable {
       guard table.count(of: peer) < perIdentity, table.total < total else { return .overCapacity }
       table.claims[peer, default: 0] += 1
       return nil
-    }
-    if refusal == .overCapacity {
-      metrics.increment(MetricCatalog.modelRefusalsTotal, labels: [LabelValue(Reason.overCapacity)])
     }
     return refusal
   }
@@ -387,26 +404,27 @@ final class ModelRequests: Sendable {
   }
 
   /// The refusal of a start by `peer` past `model_starts_per_minute`, with the whole seconds until it has one, at least
-  /// one; nil when it has one, which is spent when `spending`. Without spending, a copy is charged, so a start past
-  /// the rate is refused before it takes a place or reaches the database, and one let by is charged again, as the
-  /// commit's last step.
-  private func startsRefusal(for peer: String, spending: Bool) -> GatewayProblem? {
+  /// one; nil when it has one, which is spent when `spending`. Without spending, nothing is charged, so a start past
+  /// the rate is refused before it takes a place or reaches the database, and one let by is charged as the commit's
+  /// last step.
+  private func startsRefusal(for peer: String, spending: Bool = false) -> GatewayProblem? {
     let elapsed = clockGuard.elapsed
-    let wait = starts.withLock { starts -> Duration? in
-      guard !spending else { return starts.spend(peer, at: elapsed) }
-      var probe = starts
-      return probe.spend(peer, at: elapsed)
+    let wait = starts.withLock { starts in
+      spending ? starts.spend(peer, at: elapsed) : starts.wait(toSpend: peer, at: elapsed)
     }
     guard let wait else { return nil }
     let (seconds, attoseconds) = wait.components
     return .startsRateLimited(retryAfterSeconds: max(1, seconds + (attoseconds > 0 ? 1 : 0)))
   }
 
-  /// Counts a start refused for a limit of the gateway's own, past its starts a minute or a budget, and logs it, at
-  /// most once a minute for each identity and budget, and for the gateway's own budget once a minute in all.
+  /// Counts a start refused for a limit of the gateway's own, over capacity, past its starts a minute or a budget, and
+  /// logs the last two, at most once a minute for each identity and budget, and for the gateway's own budget once a
+  /// minute in all.
   private func refused(_ refusal: GatewayProblem, by peer: String) {
     let elapsed = clockGuard.elapsed
     switch refusal {
+    case .overCapacity:
+      metrics.increment(MetricCatalog.modelRefusalsTotal, labels: [LabelValue(Reason.overCapacity)])
     case .startsRateLimited(let seconds):
       metrics.increment(MetricCatalog.modelRefusalsTotal, labels: [LabelValue(Reason.rateLimited)])
       guard lines.withLock({ $0.admit("starts \(peer)", at: elapsed) }) else { return }

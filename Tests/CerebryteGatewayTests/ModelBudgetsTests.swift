@@ -571,6 +571,34 @@ func theSweepKeepsTheRetentionsMonths(months: Int64, earliest: String) throws {
   #expect(gateway.start(start) == first)
 }
 
+/// A copy committed while another copy of the same start waits before its limits makes the other a repeat, answered
+/// its id, though the copy spent the peer's last start, or took its last place: neither refusal is counted.
+@Test(.timeLimit(.minutes(1)), arguments: [true, false])
+func aCopyCommittedBeforeTheLimitsLeavesTheOtherARepeat(pastTheRate: Bool) throws {
+  let scene = try GatewayScene()
+  let once = Once()
+  var settings = budgeted(perMinute: pastTheRate ? 1 : 600)
+  if !pastTheRate { settings.modelStreamsPerIdentity = 1 }
+  let gateway = try scene.gateway(
+    on: try scene.enrolled(), settings: settings, transport: FakeTransport([], gate: Gate()),
+    routes: try tenthRoutes, requestInterleaving: ModelRequests.Interleaving(beforeLimits: { once.run() }))
+  defer { gateway.requests.endAll(because: .stopped) }
+  let start = try scene.start()
+  let copy = Mutex<Result<UUID, GatewayProblem>?>(nil)
+  once.set { copy.withLock { $0 = gateway.start(start) } }
+  let first = gateway.start(start)
+  #expect(first.isSuccess)
+  #expect(copy.withLock { $0 } == first)
+  #expect(gateway.metrics.series(MetricCatalog.modelRefusalsTotal).isEmpty)
+  let refusal: GatewayProblem = pastTheRate ? .startsRateLimited(retryAfterSeconds: 60) : .overCapacity
+  #expect(gateway.start(try scene.start()) == .failure(refusal))
+  #expect(
+    gateway.metrics.series(MetricCatalog.modelRefusalsTotal) == [
+      ["reason": pastTheRate ? "rate_limited" : "over_capacity"]: 1
+    ])
+  #expect(try journaled(in: gateway.database) == 1)
+}
+
 /// A start past its peer's starts a minute is refused `rate_limited` before capacity is checked, and never reaches
 /// the database; then capacity comes before the commit; and in the commit a start over `max_cost` is refused
 /// `max_cost_exceeded` even when the budget is full too.
