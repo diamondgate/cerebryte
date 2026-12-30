@@ -87,8 +87,15 @@ private func sealRaw(
   #expect(read.map(\.type) == [.request, .response, .request, .close])
   #expect(read.map(\.counter) == [1, 0, 2, 3])
   #expect(read.allSatisfy { $0.sessionID == id })
-  #expect(Frame.header(of: Data(first.prefix(FrameHeader.count)))?.counter == 1)
-  #expect(Frame.header(of: Data(first.prefix(FrameHeader.count - 1))) == nil)
+  // A frame no session could open is no frame: one cut short, one with a byte more, and one whose ciphertext is no
+  // whole bucket.
+  #expect(Frame.header(of: Data(first.prefix(FrameHeader.count))) == nil)
+  #expect(Frame.header(of: Data(first.dropLast())) == nil)
+  #expect(Frame.header(of: first + Data([0])) == nil)
+  #expect(Frame.header(of: Data(finish.prefix(FrameHeader.count + 4 + SealedBox.encapsulationCount))) == nil)
+  var shortCiphertext = Data(first.prefix(FrameHeader.count))
+  withUnsafeBytes(of: UInt32(SealedBox.bucketCount).bigEndian) { shortCiphertext.append(contentsOf: $0) }
+  #expect(Frame.header(of: shortCiphertext + Data(count: SealedBox.bucketCount)) == nil)
   var otherVersion = first
   otherVersion[1] = 2
   #expect(Frame.header(of: otherVersion) == nil)

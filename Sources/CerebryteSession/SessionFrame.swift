@@ -119,17 +119,13 @@ public struct Frame: Sendable {
   }
 
   /// The cleartext header a frame starts with, read without opening the frame: its type, the session it names and its
-  /// counter; nil when the header does not parse. A party that carries frames it cannot open, as the coordinator does a
-  /// routed session's, reads by it where each frame belongs and where it comes in its direction. Nothing in it is
+  /// counter; nil when the frame is not laid out as one, as it is refused `malformed_frame` on arrival, so that a
+  /// frame no session could open goes no further. A party that carries frames it cannot open, as the coordinator does
+  /// a routed session's, reads by it where each frame belongs and where it comes in its direction. Nothing in it is
   /// authenticated until the frame opens under the header.
   public static func header(of data: Data) -> (type: FrameType, sessionID: SessionID, counter: UInt32)? {
-    var reader = ByteReader(data)
-    guard reader.read(UInt16.self) == FrameHeader.version,
-      let type = reader.read(UInt8.self).flatMap(FrameType.init(rawValue:)),
-      let sessionID = reader.read(count: SessionID.count).flatMap(SessionID.init(bytes:)),
-      let counter = reader.read(UInt32.self)
-    else { return nil }
-    return (type, sessionID, counter)
+    guard let header = (try? Frame(parsing: data))?.header else { return nil }
+    return (header.type, header.sessionID, header.counter)
   }
 
   /// A padded plaintext of at least one bucket and at most the maximum, and the tag.
