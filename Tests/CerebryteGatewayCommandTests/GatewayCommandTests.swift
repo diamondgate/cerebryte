@@ -158,12 +158,65 @@ func everySettingHasAnOptionThatReachesTheGateway(name: String) throws {
     ("--model-request-max-seconds=3601", "model_request_max_seconds is 3601; it must be from 60 to 3600"),
     ("--model-request-idle-seconds=29", "model_request_idle_seconds is 29; it must be from 30 to 600"),
     ("--model-request-idle-seconds=601", "model_request_idle_seconds is 601; it must be from 30 to 600"),
+    ("--model-starts-per-minute=0", "model_starts_per_minute is 0; it must be from 1 to 600"),
+    ("--model-starts-per-minute=601", "model_starts_per_minute is 601; it must be from 1 to 600"),
+    ("--model-usage-retention-months=1", "model_usage_retention_months is 1; it must be from 2 to 120"),
+    ("--model-usage-retention-months=121", "model_usage_retention_months is 121; it must be from 2 to 120"),
+    (
+      "--model-budget-device-daily-usd=0",
+      "model_budget_device_daily_usd is 0; it must be from 1 to 100000, or unlimited"
+    ),
+    (
+      "--model-budget-device-daily-usd=100001",
+      "model_budget_device_daily_usd is 100001; it must be from 1 to 100000, or unlimited"
+    ),
+    (
+      "--model-budget-device-monthly-usd=0",
+      "model_budget_device_monthly_usd is 0; it must be from 1 to 1000000, or unlimited"
+    ),
+    (
+      "--model-budget-device-monthly-usd=1000001",
+      "model_budget_device_monthly_usd is 1000001; it must be from 1 to 1000000, or unlimited"
+    ),
+    (
+      "--model-budget-fleet-monthly-usd=0",
+      "model_budget_fleet_monthly_usd is 0; it must be from 1 to 10000000, or unlimited"
+    ),
+    (
+      "--model-budget-fleet-monthly-usd=10000001",
+      "model_budget_fleet_monthly_usd is 10000001; it must be from 1 to 10000000, or unlimited"
+    ),
   ])
 func aSettingOutOfRangeIsRefusedByName(argument: String, message: String) {
   #expect {
     try Run.parse(stateDir + argument.split(separator: " ").map(String.init))
   } throws: { error in
     Run.message(for: error) == message
+  }
+}
+
+/// Each budget has an option, listed in the help with its default, taking whole USD or `unlimited`, and reaching the
+/// settings the gateway runs with, changing only its own; anything else is refused.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    ("model-budget-device-daily-usd", \GatewaySettings.modelBudgetDeviceDailyUSD, "10"),
+    ("model-budget-device-monthly-usd", \GatewaySettings.modelBudgetDeviceMonthlyUSD, "100"),
+    ("model-budget-fleet-monthly-usd", \GatewaySettings.modelBudgetFleetMonthlyUSD, "300"),
+  ] as [(String, WritableKeyPath<GatewaySettings, Int64?> & Sendable, String)])
+func eachBudgetIsWholeUSDOrUnlimited(
+  option: String, setting: WritableKeyPath<GatewaySettings, Int64?> & Sendable, standard: String
+) throws {
+  let help = Run.helpMessage(columns: 400)
+  #expect(help.contains("--\(option) <\(option)>"))
+  #expect(help.contains("or unlimited. (default: \(standard))"))
+  for (argument, value) in [("1", Int64?.some(1)), ("unlimited", nil), (standard, Int64(standard))] {
+    var expected = GatewaySettings()
+    expected[keyPath: setting] = value
+    #expect(try Run.parse(stateDir + ["--" + option, argument]).settings == expected, "\(argument)")
+  }
+  for argument in ["", "ten", "1.5", "Unlimited", "none", "-unlimited", " 1", "0x10"] {
+    #expect(throws: (any Error).self, "\(argument)") { try Run.parse(stateDir + ["--" + option, argument]) }
   }
 }
 

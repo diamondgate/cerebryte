@@ -17,22 +17,27 @@ struct ModelRequestRow: Equatable, Sendable {
 }
 
 /// The rows of the model requests the gateway committed: each written in the transaction that records its object
-/// against replay, ended once, and let go once it has ended for longer than `model_request_retention_seconds`.
+/// against replay, with its journal row, ended once, with its journal row settled, and let go once it has ended for
+/// longer than `model_request_retention_seconds`.
 enum ModelRequestRows {
   /// The state of a request that has not ended.
   static let running = "running"
   /// Ended rows let go at each commit, at most, so letting go never makes one start slow.
   static let pruneBatch: Int64 = 256
 
-  /// In one transaction: `checked`'s reservation against its `max_cost`, its replay record, through `verifier`, which
-  /// checked it, and its row, as `running` from `now` with `presence`'s key digest; and up to ``pruneBatch`` rows that ended
-  /// before `prunedBefore` let go. A refusal records nothing, and so does a storage error, refused
-  /// `replay_store_unavailable`.
+  /// In one transaction: up to ``pruneBatch`` rows that ended before `prunedBefore` let go; `checked`'s reservation
+  /// against its `max_cost` and its replay record, through `verifier`, which checked it; the reservation against
+  /// each of `budgets` for the UTC day and month of `now`; its row, as `running` from `now` with `presence`'s key
+  /// digest, and its journal row (``ModelUsageRows``); and last `admit`, which refuses a start past its peer's rate.
+  /// A refusal records nothing, and so does a storage error, refused `replay_store_unavailable`. The budgets come
+  /// after the replay record, so a copy committed first refuses this one `replayed`, which a check again makes the
+  /// repeat it is, whatever the budgets.
   static func commit(
     _ checked: CheckedModelRequest, presence: RecordedPresence?, reservation: UInt64,
     by verifier: ModelRequestVerifier, signer: String, in database: Database, at now: Int64,
-    prunedBefore: Int64
-  ) throws(ModelRequestRejection) -> VerifiedModelRequest {
+    prunedBefore: Int64, budgets: BudgetLimits, admit: () -> GatewayProblem?
+  ) throws(GatewayProblem) -> VerifiedModelRequest {
+    let period = UsagePeriod(at: now)
     do {
       return try database.withConnection { connection in
         try connection.transaction {
@@ -44,6 +49,11 @@ enum ModelRequestRows {
           let verified = try verifier.commit(checked, reservation: reservation) { key, retainUntil, at in
             try SQLiteReplayStore.insert(key, retainUntil: retainUntil, at: at, in: connection)
           }
+          if let budget = try ModelUsageRows.overBudget(
+            budgets, reservation: reservation, signer: signer, period: period, on: connection)
+          {
+            throw GatewayProblem.quotaExceeded(budget: budget, resetsAt: budget.resets(period))
+          }
           try connection.run(
             """
             INSERT INTO model_requests
@@ -53,13 +63,18 @@ enum ModelRequestRows {
             .blob(verified.object.contentHash), .text(verified.route),
             presence.map { .blob($0.keyDigest) } ?? .null, .integer(Int64(reservation)),
             .text(running), .integer(now))
+          try ModelUsageRows.insert(
+            verified, signer: signer, reservation: reservation, period: period, at: now, on: connection)
+          if let refusal = admit() { throw refusal }
           return verified
         }
       }
+    } catch let refusal as GatewayProblem {
+      throw refusal
     } catch let rejection as ModelRequestRejection {
-      throw rejection
+      throw .modelRequest(rejection)
     } catch {
-      throw .object(.replayStoreUnavailable)
+      throw .modelRequest(.object(.replayStoreUnavailable))
     }
   }
 
@@ -81,30 +96,41 @@ enum ModelRequestRows {
     }
   }
 
-  /// Records `end` for `signer`'s request `uniqueID` at `now`, with its reply's total byte count `length`; false when
-  /// it had ended already, or has no row.
+  /// Records `end` for `signer`'s request `uniqueID` at `now`, with its reply's total byte count `length`, and
+  /// settles its journal row by `settlement`, in one transaction: what it is charged, 0 for a request with no
+  /// journal row; nil when it had ended already, or has no row.
   static func end(
-    signer: String, uniqueID: UUID, as end: ModelRequestEnd, length: Int, at now: Int64, in database: Database
-  ) throws -> Bool {
+    signer: String, uniqueID: UUID, as end: ModelRequestEnd, length: Int, settlement: Settlement,
+    at now: Int64,
+    in database: Database
+  ) throws -> Int64? {
     try database.withConnection { connection in
-      try connection.run(
-        """
-        UPDATE model_requests SET state = ?3, ended_at = ?4, reply_length = ?5
-        WHERE signer = ?1 AND unique_id = ?2 AND state = ?6
-        """, .text(signer), .blob(bytes(of: uniqueID)), .text(end.rawValue), .integer(now),
-        .integer(Int64(length)), .text(running))
-      return connection.changes == 1
+      try connection.transaction {
+        try connection.run(
+          """
+          UPDATE model_requests SET state = ?3, ended_at = ?4, reply_length = ?5
+          WHERE signer = ?1 AND unique_id = ?2 AND state = ?6
+          """, .text(signer), .blob(bytes(of: uniqueID)), .text(end.rawValue), .integer(now),
+          .integer(Int64(length)), .text(running))
+        guard connection.changes == 1 else { return nil }
+        return try ModelUsageRows.settle(
+          signer: signer, uniqueID: uniqueID, by: settlement, at: now, on: connection) ?? 0
+      }
     }
   }
 
   /// Ends every request still running as `end` at `now`, as a start finds those its last run left, their length
-  /// unknown, so null: how many.
+  /// unknown, so null, and settles their journal rows at their reservation, in one transaction: how many.
   static func endRunning(as end: ModelRequestEnd, at now: Int64, in database: Database) throws -> Int {
     try database.withConnection { connection in
-      try connection.run(
-        "UPDATE model_requests SET state = ?1, ended_at = ?2 WHERE state = ?3", .text(end.rawValue),
-        .integer(now), .text(running))
-      return connection.changes
+      try connection.transaction {
+        try connection.run(
+          "UPDATE model_requests SET state = ?1, ended_at = ?2 WHERE state = ?3", .text(end.rawValue),
+          .integer(now), .text(running))
+        let ended = connection.changes
+        try ModelUsageRows.settleReserved(at: now, on: connection)
+        return ended
+      }
     }
   }
 

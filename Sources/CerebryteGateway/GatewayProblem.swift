@@ -29,6 +29,11 @@ enum GatewayProblem: Error, Equatable {
   case modelRequest(ModelRequestRejection)
   /// A start while the gateway holds as many model requests as it may, for the peer or for all.
   case overCapacity
+  /// A start past `model_starts_per_minute` for its peer, which may start one more in this many seconds.
+  case startsRateLimited(retryAfterSeconds: Int64)
+  /// A start whose reservation does not fit `budget`, which starts again at the Unix second `resetsAt`
+  /// (docs/spec/gateway.md, "Budgets").
+  case quotaExceeded(budget: Budget, resetsAt: Int64)
   /// A query that breaks a rule of its operation, which `detail` names.
   case invalidQuery(detail: String)
   /// A request for no operation of the gateway's API, or for a model request that is not the peer's.
@@ -48,7 +53,7 @@ enum GatewayProblem: Error, Equatable {
     case .session(.handshake(let rejection)): rejection.reason
     case .session(.unknown): "session_unknown"
     case .session(.frame(let rejection)): rejection.answered
-    case .session(.rateLimited): "rate_limited"
+    case .session(.rateLimited), .startsRateLimited: "rate_limited"
     case .session(.verificationBusy): "verification_busy"
     case .session(.relayNotAllowed): "relay_not_allowed"
     case .sessionUnavailable: "session_unavailable"
@@ -58,6 +63,7 @@ enum GatewayProblem: Error, Equatable {
     case .invalidBody: "invalid_body"
     case .modelRequest(let rejection): rejection.reason
     case .overCapacity: "over_capacity"
+    case .quotaExceeded: "quota_exceeded"
     case .invalidQuery: "invalid_query"
     case .bodyTooLarge: "body_too_large"
     case .notFound: "not_found"
@@ -76,7 +82,7 @@ enum GatewayProblem: Error, Equatable {
     case .notFound: 404
     case .overCapacity: 409
     case .bodyTooLarge: 413
-    case .session(.rateLimited): 429
+    case .session(.rateLimited), .startsRateLimited, .quotaExceeded: 429
     case .session(.rosterUnavailable), .session(.capacity), .session(.verificationBusy), .sessionUnavailable,
       .clockRefused, .rosterStale:
       503
@@ -84,11 +90,12 @@ enum GatewayProblem: Error, Equatable {
     }
   }
 
-  /// Seconds the client waits before sending again: for a 503, and for a request over its identity's budget. A check
-  /// refused as too many run is over within moments, so it is sent again soonest.
+  /// Seconds the client waits before sending again: for a 503, and for a request or a start over its identity's
+  /// rate. A check refused as too many run is over within moments, so it is sent again soonest. A start over a budget
+  /// names when the budget resets instead.
   var retryAfterSeconds: Int64? {
     switch self {
-    case .session(.rateLimited(let seconds)): seconds
+    case .session(.rateLimited(let seconds)), .startsRateLimited(let seconds): seconds
     case .session(.verificationBusy): 1
     default: status == 503 ? Self.retryAfter : nil
     }
@@ -148,8 +155,16 @@ enum GatewayProblem: Error, Equatable {
     return Int64(exactly: reservation)
   }
 
+  /// The budget a start refused `quota_exceeded` does not fit, and when it resets; nil for every other refusal.
+  var budget: (name: String, resetsAt: Int64)? {
+    guard case .quotaExceeded(let budget, let resetsAt) = self else { return nil }
+    return (budget.rawValue, resetsAt)
+  }
+
   var problem: Components.Schemas.Problem {
-    Components.Schemas.Problem(reason: reason, detail: detail, reservation: reservation)
+    Components.Schemas.Problem(
+      reason: reason, detail: detail, reservation: reservation, budget: budget?.name,
+      resets_at: budget?.resetsAt)
   }
 
   var response: Components.Responses.Problem {

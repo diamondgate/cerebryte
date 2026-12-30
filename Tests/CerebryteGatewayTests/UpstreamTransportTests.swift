@@ -428,6 +428,53 @@ func aChallengingRefusalIsSentOnce(scheme: String) async throws {
 
 /// A transport that sends each request to the test's server, over plain HTTP on the loopback address, in place of
 /// the provider, through the gateway's own URLSession transport.
+/// A request to a port nothing listens on sends no byte, and fails ``UpstreamTransportError/notSent``, so it is charged
+/// nothing; one whose head a server read, let go there or left unanswered past the idle bound, fails as one that may
+/// have reached the provider. The task's metrics, which come before its end, tell them apart.
+@Test(.timeLimit(.minutes(1))) func onlyARequestNoByteOfWhichWasSentFailsAsNotSent() async throws {
+  let configuration = URLSessionUpstreamTransport.configuration()
+  configuration.timeoutIntervalForRequest = 1
+  let transport = URLSessionUpstreamTransport(configuration: configuration)
+  let stopped = try LoopbackServer { _ in .silence }
+  stopped.stop()
+  var unreachable = try stopped.request()
+  unreachable.url = URL(string: "http://127.0.0.1:\(try closedPort())/v1/messages")
+  for _ in 0..<3 {
+    await #expect(throws: UpstreamTransportError.notSent) {
+      _ = try await transport.transfer(unreachable, atMost: 1 << 20)
+    }
+  }
+  for answer in [LoopbackServer.Answer.closeAtHead, .silence] {
+    let server = try LoopbackServer { _ in answer }
+    defer { server.stop() }
+    do {
+      _ = try await transport.transfer(try server.request(), atMost: 1 << 20)
+      Issue.record("\(answer) answered a head")
+    } catch {
+      #expect(error as? UpstreamTransportError != .notSent, "\(answer)")
+    }
+    #expect(server.requests == 1, "\(answer)")
+  }
+}
+
+/// A loopback port that was bound and let go, so nothing listens on it.
+private func closedPort() throws -> UInt16 {
+  let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+  guard socket >= 0 else { throw POSIXError(.EMFILE) }
+  defer { close(socket) }
+  var address = sockaddr_in()
+  address.sin_family = sa_family_t(AF_INET)
+  address.sin_addr.s_addr = inet_addr("127.0.0.1")
+  var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+  let named = withUnsafeMutablePointer(to: &address) {
+    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+      bind(socket, $0, length) == 0 && getsockname(socket, $0, &length) == 0
+    }
+  }
+  guard named else { throw POSIXError(.EADDRNOTAVAIL) }
+  return UInt16(bigEndian: address.sin_port)
+}
+
 private struct LoopbackTransport: UpstreamTransport {
   let server: LoopbackServer
   let transport: URLSessionUpstreamTransport

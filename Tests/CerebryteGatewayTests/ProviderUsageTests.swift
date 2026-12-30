@@ -1,0 +1,307 @@
+import CerebryteProtocol
+import Foundation
+import Testing
+
+@testable import CerebryteGateway
+
+// Reading the usage a provider's stream reports, and pricing it by the charge table (docs/spec/gateway.md,
+// "Settlement").
+
+/// The scene's prices: 3 USD a million input tokens, 15 output, 3.75 to write the cache, 0.30 to read it.
+private let large = ModelPrices(
+  input: 3_000_000, output: 15_000_000, cacheWrite: 3_750_000, cacheRead: 300_000)
+/// A third of them.
+private let small = ModelPrices(
+  input: 1_000_000, output: 5_000_000, cacheWrite: 1_250_000, cacheRead: 100_000)
+
+/// A route to `model-large` that may fall back to `model-small`.
+private let route = ModelRoute(
+  name: "claude-opus", dialect: .anthropicMessages, model: "model-large", maxTokens: 32_000, prices: large,
+  versions: ["2023-06-01"], betas: [], fallbacks: true, fallbackPrices: ["model-small": small])
+
+/// One server-sent event of `name` with `data`, as the provider frames it.
+func event(_ name: String, _ data: String) -> String {
+  "event: \(name)\ndata: \(data)\n\n"
+}
+
+/// A `message_start` naming `model`, with its first counts.
+func messageStart(model: String = "model-large", input: Int64 = 1_000, cacheWrite: Int64 = 0) -> String {
+  event(
+    "message_start",
+    #"{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"\#(model)","#
+      + #""content":[],"usage":{"input_tokens":\#(input),"output_tokens":1,"#
+      + #""cache_creation_input_tokens":\#(cacheWrite),"cache_read_input_tokens":0}}}"#)
+}
+
+/// A `message_delta` with `usage`, the running totals.
+func messageDelta(_ usage: String = #"{"output_tokens":500}"#) -> String {
+  event("message_delta", #"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":\#(usage)}"#)
+}
+
+/// A whole stream: its start, a text delta, the delta with `usage`, and its stop.
+func stream(start: String = messageStart(), usage: String = #"{"output_tokens":500}"#) -> String {
+  start
+    + event(
+      "content_block_delta",
+      #"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"usage: not this one"}}"#)
+    + messageDelta(usage) + event("message_stop", #"{"type":"message_stop"}"#)
+}
+
+/// What `text` reports, scanned in chunks of `size` bytes, priced on `route`.
+private func charge(_ text: String, chunkedBy size: Int? = nil) -> UsageCharge {
+  let bytes = Data(text.utf8)
+  var usage = ProviderUsage()
+  let step = size ?? max(bytes.count, 1)
+  for start in stride(from: 0, to: bytes.count, by: step) {
+    usage.scan(bytes[start..<min(start + step, bytes.count)])
+  }
+  return usage.charge(on: route)
+}
+
+@Suite(.timeLimit(.minutes(1))) struct ProviderUsageTests {
+  /// The last counts stand: `message_start`'s input, the delta's output, priced and rounded up to a millionth of a
+  /// USD.
+  @Test(.timeLimit(.minutes(1))) func theLastCountsArePricedAndRoundedUp() {
+    #expect(
+      charge(stream())
+        == .priced(
+          amount: 10_500,
+          usage: ReportedUsage(model: "model-large", tokens: TokenCounts(input: 1_000, output: 500))))
+    #expect(
+      charge(stream(start: messageStart(input: 1), usage: #"{"output_tokens":0}"#))
+        == .priced(amount: 3, usage: ReportedUsage(model: "model-large", tokens: TokenCounts(input: 1))))
+    #expect(
+      charge(stream(start: messageStart(input: 0), usage: #"{"output_tokens":0}"#))
+        == .priced(amount: 0, usage: ReportedUsage(model: "model-large", tokens: TokenCounts())))
+  }
+
+  /// Every cache count is priced at its own price.
+  @Test(.timeLimit(.minutes(1))) func theCacheIsPricedByItsOwnPrices() {
+    let usage =
+      #"{"input_tokens":10,"output_tokens":20,"cache_creation_input_tokens":1000,"#
+      + #""cache_read_input_tokens":2000}"#
+    let tokens = TokenCounts(input: 10, output: 20, cacheWrite: 1_000, cacheRead: 2_000)
+    let amount: UInt64 = 30 + 300 + 3_750 + 600
+    #expect(
+      charge(stream(usage: usage))
+        == .priced(amount: amount, usage: ReportedUsage(model: "model-large", tokens: tokens)))
+  }
+
+  /// Split anywhere, at every byte, or with carriage returns before its line feeds, the stream reports the same.
+  @Test(.timeLimit(.minutes(1))) func aStreamSplitAnywhereReportsTheSame() {
+    let whole = charge(stream())
+    for size in 1...40 { #expect(charge(stream(), chunkedBy: size) == whole, "\(size)") }
+    let crlf = stream().replacingOccurrences(of: "\n", with: "\r\n")
+    #expect(charge(crlf, chunkedBy: 1) == whole)
+  }
+
+  /// With fallbacks, every attempt `usage.iterations` lists is priced by its own model, the declined one too, and
+  /// the model reported is the one that answered.
+  @Test(.timeLimit(.minutes(1))) func everyAttemptIsPricedByItsOwnModel() {
+    let usage =
+      #"{"output_tokens":410,"iterations":["#
+      + #"{"type":"message","model":"model-large","input_tokens":1000,"output_tokens":10},"#
+      + #"{"type":"fallback_message","model":"model-small","input_tokens":1000,"output_tokens":400,"#
+      + #""cache_creation_input_tokens":0,"cache_read_input_tokens":0}]}"#
+    #expect(
+      charge(stream(start: messageStart(model: "model-small"), usage: usage))
+        == .priced(
+          amount: 6_150,
+          usage: ReportedUsage(model: "model-small", tokens: TokenCounts(input: 2_000, output: 410))))
+  }
+
+  /// An attempt on a model the route gives no price is unpriced, by that model, whatever else was priced.
+  @Test(.timeLimit(.minutes(1))) func anAttemptOnAModelWithNoPriceIsUnpriced() {
+    let usage =
+      #"{"iterations":[{"type":"message","model":"model-large","input_tokens":1,"output_tokens":1},"#
+      + #"{"type":"fallback_message","model":"model-other","input_tokens":1,"output_tokens":1}]}"#
+    #expect(
+      charge(stream(usage: usage))
+        == .unpriced(
+          model: "model-other",
+          usage: ReportedUsage(model: "model-other", tokens: TokenCounts(input: 2, output: 2))))
+    #expect(
+      charge(stream(start: messageStart(model: "model-unknown")))
+        == .unpriced(
+          model: "model-unknown",
+          usage: ReportedUsage(model: "model-unknown", tokens: TokenCounts(input: 1_000, output: 500))))
+  }
+
+  /// An `error` event, an event past the most, one of the events read that is not of its form, a count out of
+  /// range, or a stream with no `message_start`, leaves the usage unknown.
+  @Test(.timeLimit(.minutes(1))) func aStreamNotOfItsFormLeavesTheUsageUnknown() {
+    let unknown: [String] = [
+      stream() + event("error", #"{"type":"error","error":{"type":"overloaded_error","message":"x"}}"#),
+      messageStart() + event("error", #"{"type":"error"}"#) + messageDelta(),
+      messageDelta() + event("message_stop", "{}"),
+      "",
+      stream(start: event("message_start", "{not json")),
+      stream(start: event("message_start", #"{"type":"message_delta","message":{}}"#)),
+      stream(usage: #"{"output_tokens":-1}"#),
+      stream(usage: #"{"output_tokens":9007199254740992}"#),
+      stream(usage: #"{"output_tokens":"500"}"#),
+      stream(usage: #"{"output_tokens":1.5}"#),
+      messageStart() + "event: message_delta\ndata: "
+        + String(repeating: " ", count: ProviderUsage.eventMaximum)
+        + "\n\n",
+      messageStart() + "event: ping\ndata: " + String(repeating: "x", count: ProviderUsage.eventMaximum + 1),
+    ]
+    for (index, text) in unknown.enumerated() {
+      #expect(charge(text) == .unknown, "\(index)")
+      #expect(charge(text, chunkedBy: 7) == .unknown, "\(index)")
+    }
+    #expect(charge(stream(usage: #"{"output_tokens":9007199254740991}"#)) != .unknown)
+  }
+
+  /// Events other than those read, and fields other than `event` and `data`, are passed over.
+  @Test(.timeLimit(.minutes(1))) func otherEventsAndFieldsArePassedOver() {
+    let noisy =
+      ": a comment\nid: 7\nretry: 10\n" + event("ping", #"{"type":"ping"}"#) + stream()
+      + event("unknown_later_event", "not json at all")
+    #expect(charge(noisy) == charge(stream()))
+  }
+
+  /// Counts that cannot be summed or priced in range are held at the most, never wrapped: past any reservation, which
+  /// the journal holds the charge to.
+  @Test(.timeLimit(.minutes(1))) func aCostPastTheRangeIsHeldAtTheMost() {
+    let most = RosterVerifier.maximumInteger
+    let usage =
+      #"{"iterations":["#
+      + Array(repeating: #"{"type":"message","model":"model-large","output_tokens":\#(most)}"#, count: 3)
+      .joined(separator: ",") + "]}"
+    guard case .priced(let amount, _) = charge(stream(usage: usage)) else {
+      Issue.record("not priced")
+      return
+    }
+    #expect(amount == UInt64.max / 1_000_000 + 1)
+    #expect(amount > ModelRequests.reservation(forBodyOf: 4 << 20, on: route))
+    #expect(TokenCounts(input: .max) + TokenCounts(input: 1) == TokenCounts(input: .max))
+    #expect(TokenCounts(output: .max).cost(at: large) == .max)
+  }
+}
+
+@Suite(.timeLimit(.minutes(1))) struct UsagePeriodTests {
+  /// Days and months are UTC, and each ends exactly at the next one's first second, a leap day and a year's end too.
+  @Test(.timeLimit(.minutes(1))) func daysAndMonthsAreUTC() {
+    let lastSecond = UsagePeriod(at: 1_798_761_599)  // 2026-12-31T23:59:59Z
+    #expect(lastSecond.day == "2026-12-31")
+    #expect(lastSecond.month == "2026-12")
+    #expect(lastSecond.dayEnds == 1_798_761_600)
+    #expect(lastSecond.monthEnds == 1_798_761_600)
+    let next = UsagePeriod(at: 1_798_761_600)  // 2027-01-01T00:00:00Z
+    #expect(next.day == "2027-01-01")
+    #expect(next.month == "2027-01")
+    #expect(next.dayEnds == 1_798_848_000)
+    #expect(next.monthEnds == 1_801_440_000)  // 2027-02-01
+    let leap = UsagePeriod(at: 1_835_395_200)  // 2028-02-29T00:00:00Z
+    #expect(leap.day == "2028-02-29")
+    #expect(leap.dayEnds == 1_835_481_600)
+    #expect(leap.monthEnds == 1_835_481_600)  // 2028-03-01
+    #expect(Budget.deviceDay.resets(next) == next.dayEnds)
+    #expect(Budget.deviceMonth.resets(next) == next.monthEnds)
+    #expect(Budget.fleetMonth.resets(next) == next.monthEnds)
+  }
+
+  /// The month a count of months before, across a year's end.
+  @Test(.timeLimit(.minutes(1))) func aMonthBeforeCountsBackAcrossYears() {
+    let january = UsagePeriod(at: 1_798_761_600)
+    #expect(january.month(before: 0) == "2027-01")
+    #expect(january.month(before: 1) == "2026-12")
+    #expect(january.month(before: 12) == "2026-01")
+    #expect(january.month(before: 13) == "2025-12")
+    #expect(UsagePeriod(at: 1_835_395_200).month(before: 119) == "2018-03")
+  }
+}
+
+@Suite(.timeLimit(.minutes(1))) struct SettlementTests {
+  private let usage = ReportedUsage(model: "model-large", tokens: TokenCounts(input: 1, output: 2))
+
+  /// A reply that came to its end with a 2xx status is charged its usage priced, or its reservation when the usage
+  /// is unknown or unpriced; one with an error status, a refused credential, and a request never handed to the
+  /// transport are charged nothing; every other end of a request handed over is charged the reservation.
+  @Test(.timeLimit(.minutes(1))) func theChargeTable() {
+    let priced = UsageCharge.priced(amount: 7, usage: usage)
+    func basis(
+      _ end: ModelRequestEnd, status: Int? = 200, dispatched: Bool = true, charge: UsageCharge? = nil
+    ) -> Settlement.Basis {
+      Settlement(end: end, status: status, dispatched: dispatched, charge: charge).basis
+    }
+    #expect(Settlement(end: .completed, status: 200, dispatched: true, charge: priced).amount == 7)
+    #expect(basis(.completed, charge: priced) == .usage)
+    #expect(basis(.completed, status: 299, charge: priced) == .usage)
+    #expect(basis(.completed, charge: .unknown) == .reservation)
+    #expect(basis(.completed, charge: nil) == .reservation)
+    for status in [199, 300, 400, 429, 500, 529] {
+      #expect(basis(.completed, status: status, charge: nil) == Settlement.Basis.none, "\(status)")
+    }
+    #expect(basis(.credentialRefused, status: nil) == Settlement.Basis.none)
+    for end: ModelRequestEnd in [
+      .canceled, .abandoned, .upstreamUnreachable, .upstreamCut, .replyTooLarge, .grantEnded, .shutdown,
+    ] {
+      #expect(basis(end, charge: priced) == .reservation, "\(end)")
+      #expect(basis(end, dispatched: false) == Settlement.Basis.none, "\(end)")
+    }
+    let unpriced = Settlement(
+      end: .completed, status: 200, dispatched: true, charge: .unpriced(model: "model-other", usage: usage))
+    #expect(unpriced.basis == .reservation)
+    #expect(unpriced.unpriced == "model-other")
+    #expect(unpriced.usage == usage)
+    #expect(Settlement(end: .upstreamCut, status: 200, dispatched: true, charge: priced).usage == nil)
+  }
+
+  /// A reply's settlement is fixed with its first end, by whether the request was handed to the transport then: an
+  /// end before charges nothing, and once it ended the request is not handed over. A later end, a usage read after,
+  /// or letting go of the reply changes nothing.
+  @Test(.timeLimit(.minutes(1))) func theSettlementIsFixedWithTheFirstEnd() {
+    let priced = UsageCharge.priced(amount: 9, usage: usage)
+    func log() -> ModelReplyLog { ModelReplyLog(maximumBytes: 1 << 10) }
+    let early = log()
+    early.end(.canceled)
+    #expect(!early.dispatch())
+    #expect(early.ending?.settlement.basis == Settlement.Basis.none)
+    let canceled = log()
+    #expect(canceled.dispatch())
+    canceled.end(.canceled)
+    canceled.complete(charging: priced)
+    canceled.letGo()
+    #expect(canceled.ending?.end == .canceled)
+    #expect(canceled.ending?.settlement.basis == .reservation)
+    let unsent = log()
+    #expect(unsent.dispatch())
+    unsent.endUnsent(.upstreamUnreachable)
+    #expect(unsent.ending?.settlement.basis == Settlement.Basis.none)
+    let cut = log()
+    #expect(cut.dispatch())
+    cut.end(.upstreamCut)
+    cut.endUnsent(.upstreamUnreachable)
+    #expect(cut.ending?.settlement.basis == .reservation)
+    let completed = log()
+    #expect(completed.dispatch())
+    completed.record(UpstreamHead(status: 200, headers: [:]))
+    #expect(completed.append(Data("event: x\n\n".utf8)))
+    #expect(completed.ending == nil)
+    completed.complete(charging: priced)
+    completed.end(.canceled)
+    #expect(completed.ending?.status == 200)
+    completed.letGo()
+    #expect(
+      completed.ending?.settlement
+        == Settlement(end: .completed, status: 200, dispatched: true, charge: priced))
+    #expect(completed.ending?.length == 10)
+    let large = log()
+    #expect(large.dispatch())
+    #expect(!large.append(Data(count: 2 << 10)))
+    #expect(large.ending?.end == .replyTooLarge)
+    #expect(large.ending?.settlement.basis == .reservation)
+  }
+
+  /// Each budget is its setting in millionths of a USD, and an unlimited one has no limit.
+  @Test(.timeLimit(.minutes(1))) func theLimitsAreTheSettingsInMillionths() {
+    var settings = GatewaySettings()
+    #expect(BudgetLimits(settings).limit(of: .deviceDay) == 10_000_000)
+    #expect(BudgetLimits(settings).limit(of: .deviceMonth) == 100_000_000)
+    #expect(BudgetLimits(settings).limit(of: .fleetMonth) == 300_000_000)
+    settings.modelBudgetDeviceMonthlyUSD = nil
+    #expect(BudgetLimits(settings).limit(of: .deviceMonth) == nil)
+  }
+}

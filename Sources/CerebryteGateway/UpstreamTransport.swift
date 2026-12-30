@@ -3,9 +3,10 @@ import Synchronization
 
 /// What carries a provider request to the provider and its reply back: URLSession in the gateway, a fake in tests.
 public protocol UpstreamTransport: Sendable {
-  /// Sends `request` once, answering once the provider's status and headers have come; throws when none came. The
-  /// body is let go once more than `maximumBytes` of it came, and ends with ``UpstreamTransportError/replyTooLarge``
-  /// after the chunk that went past.
+  /// Sends `request` once, answering once the provider's status and headers have come; throws when none came,
+  /// ``UpstreamTransportError/notSent`` only when it knows no byte of the request was sent. The body is let go once
+  /// more than `maximumBytes` of it came, and ends with ``UpstreamTransportError/replyTooLarge`` after the chunk that
+  /// went past.
   func send(_ request: URLRequest, atMost maximumBytes: Int) async throws -> UpstreamReply
 }
 
@@ -37,6 +38,8 @@ enum UpstreamTransportError: Error, Equatable {
   case notHTTP
   /// The body went past the most the gateway keeps, and was let go.
   case replyTooLarge
+  /// No head came, and no byte of the request was sent, so it cannot have reached the provider.
+  case notSent
 }
 
 /// The gateway's transport to the provider: one URLSession, HTTPS only, under the system's default trust, keeping
@@ -131,7 +134,10 @@ final class RefusingDelegate: NSObject, URLSessionTaskDelegate, Sendable {
 
 /// One request's delegate: it refuses as ``RefusingDelegate`` does, answers the head once it comes, and streams the
 /// body as it arrives, letting the task go once more than `maximumBytes` came, so the stream never holds more than
-/// that and the one chunk past it, whoever reads it.
+/// that and the one chunk past it, whoever reads it. A task that fails before its head is answered
+/// ``UpstreamTransportError/notSent`` only when the task's metrics, which come before its end, show that none of its
+/// transactions sent a byte of the request's head or body, and the task counts no body byte sent: a connection that
+/// could not be made, or whose TLS failed. With no metrics, the request may have been sent.
 final class ReplyDelegate: NSObject, URLSessionDataDelegate, Sendable {
   private let task: URLSessionDataTask
   private let maximumBytes: Int
@@ -140,6 +146,8 @@ final class ReplyDelegate: NSObject, URLSessionDataDelegate, Sendable {
   private let chunks: AsyncThrowingStream<Data, any Error>.Continuation
   /// Waiting for the head, until it comes or the task ends.
   private let head = Mutex<CheckedContinuation<UpstreamReply, any Error>?>(nil)
+  /// Whether the task's metrics show a byte of the request sent; nil until they come.
+  private let sent = Mutex<Bool?>(nil)
 
   init(task: URLSessionDataTask, maximumBytes: Int) {
     self.task = task
@@ -190,8 +198,18 @@ final class ReplyDelegate: NSObject, URLSessionDataDelegate, Sendable {
     }
   }
 
+  func urlSession(
+    _ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics
+  ) {
+    let any = metrics.transactionMetrics.contains {
+      $0.countOfRequestHeaderBytesSent > 0 || $0.countOfRequestBodyBytesSent > 0
+    }
+    sent.withLock { $0 = any }
+  }
+
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-    answer(.failure(error ?? UpstreamTransportError.notHTTP))
+    let unsent = sent.withLock { $0 } == false && task.countOfBytesSent == 0
+    answer(.failure(unsent ? UpstreamTransportError.notSent : error ?? UpstreamTransportError.notHTTP))
     if let error { chunks.finish(throwing: error) } else { chunks.finish() }
   }
 

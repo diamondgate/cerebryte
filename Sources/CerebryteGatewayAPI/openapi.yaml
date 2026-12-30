@@ -102,10 +102,20 @@ paths:
         rule, `unknown_route` for a route the gateway does not serve);
         capacity, two places for each identity and eight in all by default,
         a place held while a request runs and until a read gives its end
-        (409 `over_capacity`); and the reservation against
-        `max_cost` (409 `max_cost_exceeded`, with `reservation`), made as
-        the request is committed with its replay record. A refusal records
-        nothing.
+        (409 `over_capacity`); and, as the request is committed with its
+        replay record, the reservation against `max_cost` (409
+        `max_cost_exceeded`, with `reservation`), then the budgets, the
+        peer's day and month and the gateway's month, each in UTC, the
+        reservation counted against what each has been charged with every
+        running request at its reservation (429 `quota_exceeded`, with
+        `budget` and `resets_at`, the budget that resets last when it fits
+        more than one), then the peer's starts, 30 a minute by default (429
+        `rate_limited`). A refusal records nothing, and a repeat is never
+        counted against the budgets or the starts. Once it ends, a request
+        is charged against the budgets at most its reservation: the usage
+        the provider reports for a reply that ends normally, nothing for an
+        error status or a request never sent, and the reservation for any
+        other end (docs/spec/gateway.md, "Settlement").
       x-cerebryte-authz:
         permission: model.invoke
         scopes: [model_routes]
@@ -224,8 +234,9 @@ paths:
         the request ends `canceled` unless it ended already. Its reply is let
         go and its place against capacity freed at once, so a read then gives
         the end and its length alone. Answered the same however often it is
-        sent. It is not signed: it only ever lowers what a request costs, as
-        not reading it does after the abandon time.
+        sent. It is not signed: it can only lower what the provider bills,
+        as not reading it does after the abandon time, though against the
+        budgets a canceled request counts at its reservation.
         404 `not_found` for an id that is not one of the peer's requests; 403
         with the evaluator's reason once the peer's grant, evaluated with the
         evidence the request's start was verified with, no longer covers the
@@ -262,7 +273,9 @@ components:
       description: The request was refused; see `reason`.
       headers:
         Retry-After:
-          description: Seconds to wait before retrying (503, and 429 `rate_limited`).
+          description: |
+            Seconds to wait before retrying (503, and 429 `rate_limited`);
+            never with `quota_exceeded`, which names `resets_at`.
           schema:
             type: integer
             format: int64
@@ -484,3 +497,16 @@ components:
           description: |
             With `max_cost_exceeded`: the gateway's reservation for the
             request, in millionths of a USD, which its `max_cost` is under.
+        budget:
+          type: string
+          description: |
+            With `quota_exceeded`: the budget the start does not fit,
+            `device_day`, `device_month` or `fleet_month`
+            (docs/spec/gateway.md, "Budgets"). An open set: a client takes a
+            value it does not know as a budget all the same.
+        resets_at:
+          type: integer
+          format: int64
+          description: |
+            With `quota_exceeded`: when the budget starts again, in Unix
+            seconds, the start of the next UTC day or month.
