@@ -67,9 +67,11 @@ import Testing
 /// The first end stands, and nothing is added or recorded once ended.
 @Test(.timeLimit(.minutes(1))) func theFirstEndStands() {
   let log = ModelReplyLog(maximumBytes: 100)
+  #expect(log.end == nil)
   log.end(.canceled)
   log.end(.completed)
   #expect(log.snapshot.end == .canceled)
+  #expect(log.end == .canceled)
   #expect(!log.append(Data([1])))
   log.record(UpstreamHead(status: 200, headers: [:]))
   #expect(log.snapshot == ModelReply(bytes: Data(), upstream: nil, end: .canceled))

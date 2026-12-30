@@ -397,7 +397,7 @@ final class ModelRequests: Sendable {
     let time = now
     let ended = table.withLock { table in
       table.held.compactMap { key, held -> (Key, ModelReplyLog, Task<Void, Never>)? in
-        guard held.log.snapshot.end == nil,
+        guard held.log.end == nil,
           granted(key.peer, route: held.route, evidence: held.evidence, under: roster, at: time) != .allowed
         else { return nil }
         return (key, held.log, held.task)
@@ -423,7 +423,7 @@ final class ModelRequests: Sendable {
       case .stopped: table.stopped = true
       }
       return table.held.compactMap { key, held -> (Key, ModelReplyLog, Task<Void, Never>)? in
-        held.log.snapshot.end == nil ? (key, held.log, held.task) : nil
+        held.log.end == nil ? (key, held.log, held.task) : nil
       }
     }
     finish(ended, as: .shutdown)

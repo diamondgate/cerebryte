@@ -87,9 +87,13 @@ public final class ModelReplyLog: Sendable {
   /// What it holds now.
   public var snapshot: ModelReply { reply.withLock { $0 } }
 
-  /// ``ModelReply/read(from:atMost:)`` of what it holds now.
+  /// Its end, once it ended.
+  public var end: ModelRequestEnd? { reply.withLock { $0.end } }
+
+  /// ``ModelReply/read(from:atMost:)`` of what it holds now: sliced under the lock, so no copy of the whole reply is
+  /// held for an append to copy again.
   public func read(from offset: Int, atMost count: Int) -> ModelReplyRead? {
-    snapshot.read(from: offset, atMost: count)
+    reply.withLock { $0.read(from: offset, atMost: count) }
   }
 
   /// Records the provider's head, unless one is recorded already or the reply ended.
