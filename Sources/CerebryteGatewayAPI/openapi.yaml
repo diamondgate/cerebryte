@@ -105,7 +105,13 @@ components:
             $ref: "#/components/schemas/ModelRoute"
     ModelRoute:
       type: object
-      required: [name, dialect]
+      description: |
+        A route as the routes file gives it (docs/spec/gateway.md, "Routes"),
+        so a client can build a request the route takes: its `model`,
+        `max_tokens` up to the route's, an `anthropic-version` from
+        `versions`, betas from `betas`, and fallbacks only when `fallbacks`
+        is true. A client skips a member it does not know.
+      required: [name, dialect, model, max_tokens, prices, versions, betas, fallbacks]
       properties:
         name:
           type: string
@@ -123,6 +129,70 @@ components:
             The provider request format the route takes, a token:
             `anthropic-messages`. More may come; a client skips a route
             whose dialect it does not know.
+        model:
+          type: string
+          maxLength: 255
+          description: The provider's model id, which a request's `model` must be exactly.
+        max_tokens:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 128000
+          description: The most a request's `max_tokens` may be.
+        prices:
+          $ref: "#/components/schemas/ModelPrices"
+        versions:
+          type: array
+          minItems: 1
+          description: The `anthropic-version` values a request may name.
+          items:
+            type: string
+            maxLength: 255
+        betas:
+          type: array
+          description: The `anthropic-beta` values a request may name; may be empty.
+          items:
+            type: string
+            maxLength: 255
+        fallbacks:
+          type: boolean
+          description: |
+            Whether a request may ask the provider to answer with another
+            model (`"fallbacks": "default"`), with the route's fallback beta.
+        fallback_prices:
+          type: object
+          description: |
+            Present only when `fallbacks` is true: each other model id that may
+            answer, to its prices.
+          additionalProperties:
+            $ref: "#/components/schemas/ModelPrices"
+    ModelPrices:
+      type: object
+      description: |
+        What a model's tokens cost, each an integer of millionths of a USD per
+        million tokens, from 0 to 10^9.
+      required: [input, output, cache_write, cache_read]
+      properties:
+        input:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 1000000000
+        output:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 1000000000
+        cache_write:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 1000000000
+        cache_read:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 1000000000
     Problem:
       type: object
       required: [reason]

@@ -36,8 +36,23 @@ struct GatewayAPI: APIProtocol {
       count(decision)
       return decision == .allowed
     }
-    let listed = allowed.map { Components.Schemas.ModelRoute(name: $0.name, dialect: $0.dialect.rawValue) }
+    let listed = allowed.map(Self.listing)
     return .ok(.init(body: .json(Components.Schemas.ModelRoutes(routes: listed))))
+  }
+
+  /// A route as the listing gives it: all a client needs to build a request the route takes.
+  static func listing(_ route: ModelRoute) -> Components.Schemas.ModelRoute {
+    Components.Schemas.ModelRoute(
+      name: route.name, dialect: route.dialect.rawValue, model: route.model, max_tokens: route.maxTokens,
+      prices: listing(route.prices), versions: route.versions, betas: route.betas, fallbacks: route.fallbacks,
+      fallback_prices: route.fallbacks
+        ? .init(additionalProperties: route.fallbackPrices.mapValues(listing)) : nil)
+  }
+
+  private static func listing(_ prices: ModelPrices) -> Components.Schemas.ModelPrices {
+    Components.Schemas.ModelPrices(
+      input: prices.input, output: prices.output, cache_write: prices.cacheWrite, cache_read: prices.cacheRead
+    )
   }
 
   /// Counts a decision on `model.invoke` as the gateway's.

@@ -208,3 +208,30 @@ private func property(_ name: String, in text: String) -> [String: String] {
   }
   return values
 }
+
+/// The listing gives each route as the file does, so a client can build a request the route takes: its model, its
+/// output cap, prices, versions and betas, whether it allows fallbacks, and their prices only when it does.
+@Test(.timeLimit(.minutes(1))) func theListingGivesWhatARequestNeeds() throws {
+  let prices = ModelPrices(input: 1, output: 2, cacheWrite: 3, cacheRead: 4)
+  let plain = ModelRoute(
+    name: "a", dialect: .anthropicMessages, model: "m", maxTokens: 32_000, prices: prices,
+    versions: ["2026-10-21"], betas: [])
+  let falling = ModelRoute(
+    name: "b", dialect: .anthropicMessages, model: "m", maxTokens: 64_000, prices: prices,
+    versions: ["2026-10-21"], betas: ["server-side-fallback-2026-07-01"], fallbacks: true,
+    fallbackPrices: ["m-2": prices])
+  let encoder = JSONEncoder()
+  encoder.outputFormatting = .sortedKeys
+  let listed = try [plain, falling].map {
+    String(decoding: try encoder.encode(GatewayAPI.listing($0)), as: UTF8.self)
+  }
+  let priced = #"{"cache_read":4,"cache_write":3,"input":1,"output":2}"#
+  #expect(
+    listed == [
+      #"{"betas":[],"dialect":"anthropic-messages","fallbacks":false,"max_tokens":32000,"model":"m","name":"a","#
+        + #""prices":\#(priced),"versions":["2026-10-21"]}"#,
+      #"{"betas":["server-side-fallback-2026-07-01"],"dialect":"anthropic-messages","#
+        + #""fallback_prices":{"m-2":\#(priced)},"fallbacks":true,"max_tokens":64000,"model":"m","name":"b","#
+        + #""prices":\#(priced),"versions":["2026-10-21"]}"#,
+    ])
+}

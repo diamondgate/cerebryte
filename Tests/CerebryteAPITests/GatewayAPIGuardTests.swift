@@ -93,7 +93,7 @@ struct GatewayAPIGuardTests {
     let spec = try #require(
       try Yams.load(yaml: String(contentsOf: specURL, encoding: .utf8)) as? [String: Any])
     let schemas = try #require((spec["components"] as? [String: Any])?["schemas"] as? [String: [String: Any]])
-    #expect(Set(schemas.keys) == ["ModelRoutes", "ModelRoute", "Problem"])
+    #expect(Set(schemas.keys) == ["ModelRoutes", "ModelRoute", "ModelPrices", "Problem"])
     for (name, schema) in schemas {
       #expect(schema["additionalProperties"] as? Bool != false, "\(name) refuses members it does not name")
     }
