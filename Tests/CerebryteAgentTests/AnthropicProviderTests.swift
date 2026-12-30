@@ -48,6 +48,27 @@ import Testing
   #expect(transport.sent.map { $0.headers["authorization"] } == ["Bearer \(rejected)", "Bearer \(fresh)"])
 }
 
+@Test(.timeLimit(.minutes(1))) func providerWithNoCredentialSendsNone() async throws {
+  let transport = RecordingTransport(.answer(status: 200, text: textStream))
+
+  let result = await read(AnthropicProvider(transport: transport).stream(quickRequest))
+
+  #expect(result.error == nil)
+  #expect(result.events.last == .stop(.endTurn))
+  #expect(
+    transport.sent.map { $0.headers.keys.sorted() } == [["accept", "anthropic-version", "content-type"]])
+}
+
+/// With no credential of its own there is none to replace, so a refusal ends the request.
+@Test(.timeLimit(.minutes(1))) func providerWithNoCredentialEndsARefusal() async throws {
+  let transport = RecordingTransport(.answer(status: 401, text: ""), .answer(status: 200, text: textStream))
+
+  let result = await read(AnthropicProvider(transport: transport).stream(quickRequest))
+
+  #expect(result.error as? ProviderError == .unauthorized)
+  #expect(transport.sent.count == 1)
+}
+
 /// The rejected value is not sent again, whether its own source gives it back or another one does.
 @Test(.timeLimit(.minutes(1)), arguments: [false, true])
 func refreshReturningSameValueIsNotResent(fromAnotherSource: Bool) async throws {
