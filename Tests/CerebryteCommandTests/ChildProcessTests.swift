@@ -2614,6 +2614,25 @@ private func heldUntil(_ ready: @escaping @Sendable () -> Bool) -> ChildReading 
   }
 }
 
+/// A cleanup signals a noted process only while its pid is still the one noted: one noted with another start, as a
+/// process that took a freed pid would have, is not signaled, nor are the members of a group noted with another
+/// leader, as a group whose id is a new process's would be. One noted as it is is killed.
+@Test(.timeLimit(.minutes(1))) func cleanupSignalsOnlyWhatItNoted() async throws {
+  let sleeper = try spawnChild(["/bin/sleep", "120"], inGroup: 0)
+  defer { killAndReap(sleeper) }
+  try await waitUntilRunning(sleeper, as: "/bin/sleep", within: .seconds(45))
+  let started = try #require(startTime(of: sleeper))
+
+  NotedProcess(sleeper, started: started - 1).killIfStillIt()
+  #expect(NotedProcess(sleeper, startedBy: started - 1) == nil)
+  NotedGroup(id: sleeper, leaderStarted: started - 1).killMembers(startedBy: .max)
+  NotedGroup(id: sleeper, leaderStarted: started).killMembers(startedBy: started - 1)
+  #expect(isRunning(sleeper, as: "/bin/sleep"))
+
+  NotedGroup(id: sleeper, leaderStarted: started).killMembers(startedBy: started)
+  #expect(await eventually { !ChildProcess.hasNotExited(sleeper) })
+}
+
 /// Kills the child whose pid `pidFile` holds if a test left it running, whatever became of the test.
 func killLeftover(pidFile: String) {
   for process in NotedProcess.noted(in: pidFile) where isChildOfThisProcess(process.pid) {
