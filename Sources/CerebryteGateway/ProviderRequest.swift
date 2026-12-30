@@ -115,8 +115,11 @@ enum AnthropicMessages {
     }
     if let output = body["output_config"] {
       guard let config = Object(output, allowing: ["effort"]), config.has(exactly: ["effort"]),
-        let effort = config["effort"]?.text, Token.isValid(effort)
+        let effort = config["effort"], effort.kind == .string
       else { throw invalid("output_config") }
+      guard route.efforts.contains(where: effort.isString) else {
+        throw ProviderBodyRefusal("effort_not_allowed")
+      }
     }
     if let choice = body["tool_choice"] {
       guard Object(choice, allowing: ["type"])?.isExactly(["type": "auto"]) == true else {

@@ -9,14 +9,15 @@ import Testing
 // a client sends, changed one member at a time.
 
 private let prices = ModelPrices(input: 1, output: 2, cacheWrite: 3, cacheRead: 4)
+private let efforts = ["low", "medium", "high"]
 private let route = ModelRoute(
   name: "claude-opus", dialect: .anthropicMessages, model: "model-large", maxTokens: 32_000, prices: prices,
-  versions: ["2023-06-01"], betas: ["beta-a", "beta-b"])
+  versions: ["2023-06-01"], betas: ["beta-a", "beta-b"], efforts: efforts)
 private let falling = ModelRoute(
   name: "claude-falling", dialect: .anthropicMessages, model: "model-large", maxTokens: 32_000,
   prices: prices,
   versions: ["2023-06-01"], betas: ["server-side-fallback-2026-07-01"], fallbacks: true,
-  fallbackPrices: ["model-other": prices])
+  fallbackPrices: ["model-other": prices], efforts: efforts)
 
 /// The members of a request a client sends, in order, each as JSON text.
 private let members: [(String, String)] = [
@@ -164,8 +165,17 @@ func aMemberNotAllowedIsRefusedByName(name: String) {
       ["output_config": #"{"effort":"high","format":{"type":"json_schema"}}"#], "invalid_member output_config"
     ),
     (["output_config": #"{"effort":1}"#], "invalid_member output_config"),
-    (["output_config": #"{"effort":"very high"}"#], "invalid_member output_config"),
+    (["output_config": #"{"effort":null}"#], "invalid_member output_config"),
+    (["output_config": #"{"effort":["high"]}"#], "invalid_member output_config"),
+    (["output_config": #"{"Effort":"high"}"#], "invalid_member output_config"),
+    (["output_config": #""high""#], "invalid_member output_config"),
     (["output_config": "{}"], "invalid_member output_config"),
+    (["output_config": #"{"format":{"type":"json_schema"}}"#], "invalid_member output_config"),
+    (["output_config": #"{"effort":"very high"}"#], "effort_not_allowed"),
+    (["output_config": #"{"effort":"max"}"#], "effort_not_allowed"),
+    (["output_config": #"{"effort":"HIGH"}"#], "effort_not_allowed"),
+    (["output_config": #"{"effort":"high "}"#], "effort_not_allowed"),
+    (["output_config": #"{"effort":""}"#], "effort_not_allowed"),
     (["tool_choice": #"{"type":"any"}"#], "invalid_member tool_choice"),
     (["tool_choice": #"{"type":"tool","name":"read_file"}"#], "invalid_member tool_choice"),
     (["tool_choice": #"{"type":"auto","disable_parallel_tool_use":true}"#], "invalid_member tool_choice"),
@@ -312,6 +322,27 @@ func cacheControlIsEphemeralOnly(control: String, allowed: Bool) {
   #expect(refusal(body(["messages": messages(assistant: #"{"text":"a"}"#)])) == "unsupported_content")
   #expect(refusal(body(["messages": messages(assistant: #""a""#)])) == "unsupported_content")
   #expect(refusal(body(["messages": #"[{"role":"assistant","content":"Hello."}]"#])) == nil)
+}
+
+/// An effort only from the route's `efforts`, byte for byte, escapes resolved; on a route that lists none, none.
+@Test(.timeLimit(.minutes(1))) func anEffortIsOneTheRouteLists() {
+  for effort in efforts {
+    #expect(refusal(body(["output_config": #"{"effort":"\#(effort)"}"#])) == nil, "\(effort)")
+  }
+  #expect(refusal(body(["output_config": #"{"effort":"hig\u0068"}"#])) == nil)
+  let none = ModelRoute(
+    name: "claude-plain", dialect: .anthropicMessages, model: "model-large", maxTokens: 32_000,
+    prices: prices, versions: ["2023-06-01"], betas: [])
+  for effort in efforts + ["max", "xhigh"] {
+    #expect(refusal(body(["output_config": #"{"effort":"\#(effort)"}"#]), on: none) == "effort_not_allowed")
+  }
+  #expect(refusal(body(["output_config": nil]), on: none) == nil)
+  #expect(refusal(body(["output_config": #"{"effort":1}"#]), on: none) == "invalid_member output_config")
+  let most = ModelRoute(
+    name: "claude-most", dialect: .anthropicMessages, model: "model-large", maxTokens: 32_000,
+    prices: prices, versions: ["2023-06-01"], betas: [], efforts: ["max"])
+  #expect(refusal(body(["output_config": #"{"effort":"max"}"#]), on: most) == nil)
+  #expect(refusal(body(), on: most) == "effort_not_allowed")
 }
 
 /// `fallbacks` and a `fallback` block only on a route with `fallbacks`, and then `fallbacks` is `"default"`.

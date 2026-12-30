@@ -37,7 +37,8 @@ public struct ModelPrices: Equatable, Sendable, Codable {
 
 /// A route the gateway serves (docs/spec/gateway.md, "Routes"): the name a `model_routes` grant names, its dialect,
 /// the provider's model it sends to, the most output tokens a request may ask for, its prices, the provider API
-/// versions and betas a request may name, and whether the provider may answer with another model.
+/// versions and betas a request may name, the efforts it may ask for, and whether the provider may answer with another
+/// model.
 public struct ModelRoute: Equatable, Sendable {
   public let name: String
   public let dialect: ModelDialect
@@ -54,13 +55,16 @@ public struct ModelRoute: Equatable, Sendable {
   public let fallbacks: Bool
   /// The prices of each other model that may answer, by its model id: empty unless ``fallbacks``.
   public let fallbackPrices: [String: ModelPrices]
+  /// The `output_config.effort` values a request may name; empty for none, so a request on the route names none.
+  public let efforts: [String]
 
   /// The most output tokens any route may allow a request.
   public static let maximumTokensCap: Int64 = 128_000
 
   public init(
     name: String, dialect: ModelDialect, model: String, maxTokens: Int64, prices: ModelPrices,
-    versions: [String], betas: [String], fallbacks: Bool = false, fallbackPrices: [String: ModelPrices] = [:]
+    versions: [String], betas: [String], fallbacks: Bool = false, fallbackPrices: [String: ModelPrices] = [:],
+    efforts: [String] = []
   ) {
     self.name = name
     self.dialect = dialect
@@ -71,6 +75,7 @@ public struct ModelRoute: Equatable, Sendable {
     self.betas = betas
     self.fallbacks = fallbacks
     self.fallbackPrices = fallbackPrices
+    self.efforts = efforts
   }
 }
 
@@ -116,6 +121,9 @@ public struct ModelRoutes: Equatable, Sendable {
     guard route.versions.allSatisfy(Token.isValid) else { throw .invalidVersion }
     // A comma would split the one header the betas travel in.
     guard route.betas.allSatisfy({ Token.isValid($0) && !$0.contains(",") }) else { throw .invalidBeta }
+    let efforts = route.efforts ?? []
+    // Tokens are ASCII, so a set of them compares them byte for byte.
+    guard efforts.allSatisfy(Token.isValid), Set(efforts).count == efforts.count else { throw .invalidEffort }
     let fallbacks = route.fallbacks ?? false
     let fallbackPrices = route.fallbackPrices ?? [:]
     if fallbacks {
@@ -133,7 +141,7 @@ public struct ModelRoutes: Equatable, Sendable {
     return ModelRoute(
       name: route.name, dialect: dialect, model: route.model, maxTokens: route.maxTokens,
       prices: route.prices, versions: route.versions, betas: route.betas, fallbacks: fallbacks,
-      fallbackPrices: fallbackPrices)
+      fallbackPrices: fallbackPrices, efforts: efforts)
   }
 
   /// The routes file at `path`.
@@ -158,9 +166,10 @@ public struct ModelRoutes: Equatable, Sendable {
       let betas: [String]
       let fallbacks: Bool?
       let fallbackPrices: [String: ModelPrices]?
+      let efforts: [String]?
 
       private enum CodingKeys: String, CodingKey {
-        case name, dialect, model, prices, versions, betas, fallbacks
+        case name, dialect, model, prices, versions, betas, fallbacks, efforts
         case maxTokens = "max_tokens"
         case fallbackPrices = "fallback_prices"
       }
@@ -203,6 +212,8 @@ public enum ModelRoutesError: Error, Equatable, Sendable {
   case invalidFallbackModel
   /// A fallback beta on a route without `fallbacks`.
   case fallbackBetaWithoutFallbacks
+  /// An effort that is not a token, or is listed twice.
+  case invalidEffort
 
   public var reason: String {
     switch self {
@@ -223,6 +234,7 @@ public enum ModelRoutesError: Error, Equatable, Sendable {
     case .fallbackPricesWithoutFallbacks: "fallback_prices_without_fallbacks"
     case .invalidFallbackModel: "invalid_fallback_model"
     case .fallbackBetaWithoutFallbacks: "fallback_beta_without_fallbacks"
+    case .invalidEffort: "invalid_effort"
     }
   }
 }

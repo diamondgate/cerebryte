@@ -109,9 +109,10 @@ components:
         A route as the routes file gives it (docs/spec/gateway.md, "Routes"),
         so a client can build a request the route takes: its `model`,
         `max_tokens` up to the route's, an `anthropic-version` from
-        `versions`, betas from `betas`, and fallbacks only when `fallbacks`
-        is true. A client skips a member it does not know.
-      required: [name, dialect, model, max_tokens, prices, versions, betas, fallbacks]
+        `versions`, betas from `betas`, an `output_config.effort` only from
+        `efforts`, and fallbacks only when `fallbacks` is true. A client
+        skips a member it does not know.
+      required: [name, dialect, model, max_tokens, prices, versions, betas, fallbacks, efforts]
       properties:
         name:
           type: string
@@ -151,6 +152,14 @@ components:
         betas:
           type: array
           description: The `anthropic-beta` values a request may name; may be empty.
+          items:
+            type: string
+            maxLength: 255
+        efforts:
+          type: array
+          description: |
+            The `output_config.effort` values a request may name; may be
+            empty, and then a request names none.
           items:
             type: string
             maxLength: 255

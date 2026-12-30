@@ -135,6 +135,7 @@ The gateway reads its routes from a file it is given, once, at start: strict I-J
 | `prices` | object | What the model's tokens cost: `input`, `output`, `cache_write` and `cache_read`, each an integer of millionths of a USD per million tokens, from 0 to 10^9 (1,000 USD per million tokens). Every one is required, so no route runs unpriced |
 | `versions` | array of strings | The `anthropic-version` values a request may name: tokens, at least one |
 | `betas` | array of strings | The `anthropic-beta` values a request may name: tokens without a comma, since one header carries them all; may be empty |
+| `efforts` | array of strings | Optional, none when absent: the `output_config.effort` values a request may name, tokens, each listed once, compared byte for byte. A route that lists none takes no request that names an effort, so a request on it runs at the model's default |
 | `fallbacks` | boolean | Optional, false when absent: whether a request may ask the provider to answer with another model when the route's model declines (`"fallbacks": "default"` in the request) |
 | `fallback_prices` | object | Required with `fallbacks`, and refused without it: an object from each other model id that may answer, a token other than `model`, to its prices, in the shape of `prices`. At least one |
 
@@ -142,7 +143,7 @@ A route without `fallbacks` lists no beta that starts `server-side-fallback-`, i
 
 The price bound keeps any reservation the gateway computes from a route within the range of `max_cost`: a 4 MiB request read as two million tokens, at 10^9 per million, is far below 2^53 millionths of a USD.
 
-A file that breaks a rule stops the start, logged with the rule ([operations.md](../operations.md#model-gateway-state)): `invalid_name`, `duplicate_name`, `unknown_dialect`, `invalid_model`, `max_tokens_out_of_range`, `price_out_of_range`, `no_versions`, `invalid_version`, `invalid_beta`, `fallback_prices_missing`, `fallback_prices_without_fallbacks`, `invalid_fallback_model`, `fallback_beta_without_fallbacks`, or the strict I-JSON reason of a file that is not of the format (`unknown_field` for a member it does not define, `malformed_body` for a member missing or of another type). The file holds no credential and no destination. Every member of a route is listed to each peer that may use it (`listModelRoutes`), so the file is no place for anything a device should not see.
+A file that breaks a rule stops the start, logged with the rule ([operations.md](../operations.md#model-gateway-state)): `invalid_name`, `duplicate_name`, `unknown_dialect`, `invalid_model`, `max_tokens_out_of_range`, `price_out_of_range`, `no_versions`, `invalid_version`, `invalid_beta`, `invalid_effort` (an effort that is not a token, or is listed twice), `fallback_prices_missing`, `fallback_prices_without_fallbacks`, `invalid_fallback_model`, `fallback_beta_without_fallbacks`, or the strict I-JSON reason of a file that is not of the format (`unknown_field` for a member it does not define, `malformed_body` for a member missing or of another type). The file holds no credential and no destination. Every member of a route is listed to each peer that may use it (`listModelRoutes`), so the file is no place for anything a device should not see.
 
 ```json
 {"routes": [{
@@ -153,6 +154,7 @@ A file that breaks a rule stops the start, logged with the rule ([operations.md]
   "prices": {"input": 5000000, "output": 25000000, "cache_write": 6250000, "cache_read": 500000},
   "versions": ["2026-10-21"],
   "betas": ["server-side-fallback-2026-07-01"],
+  "efforts": ["low", "medium", "high"],
   "fallbacks": true,
   "fallback_prices": {
     "<another provider model id>": {"input": 3000000, "output": 15000000, "cache_write": 3750000, "cache_read": 300000}
@@ -182,7 +184,7 @@ A `detail` that names what it found, a member or a type, is the rule's token, a 
 | `max_tokens` | Required: an integer from 1 to the route's `max_tokens` | `missing_member max_tokens`; a number with a fraction or exponent, or not a number, `invalid_member max_tokens`; any other integer, `max_tokens_out_of_range` |
 | `fallbacks` | `"default"` | `invalid_member fallbacks` |
 | `thinking` | `{"type": "adaptive"}`, with nothing else: no `display`, which no client sends | `invalid_member thinking` |
-| `output_config` | `{"effort": <token>}`, with nothing else | `invalid_member output_config` |
+| `output_config` | `{"effort": <string>}`, with nothing else, and the effort one of the route's `efforts`, byte for byte: none on a route that lists none. No `format` and no other member | `invalid_member output_config`; an effort the route does not list, `effort_not_allowed` |
 | `tool_choice` | `{"type": "auto"}`, with nothing else | `invalid_member tool_choice` |
 | `system` | A string, or an array of text blocks | `invalid_member system`, or as a block below |
 | `tools` | An array of client tools: each exactly `name` (a string), `description` (a string) and `input_schema` (an object, whose contents are not checked), with `strict` and `eager_input_streaming` (booleans) if it likes. A tool with a `type` is one the provider runs, and is refused, whatever else it holds | `invalid_member tools`; `unsupported_tool <type>`; any other, `invalid_tool` |
@@ -243,11 +245,11 @@ The gateway's operations are described by `Sources/CerebryteGatewayAPI/openapi.y
 
 | Operation | Request | Permission | Answer |
 |---|---|---|---|
-| `listModelRoutes` | `GET /model/routes` | `model.invoke`, scoped by `model_routes` | `{"routes": [{"name", "dialect", "model", "max_tokens", "prices", "versions", "betas", "fallbacks", "fallback_prices"?}]}`: the routes the peer may use, in the routes file's order, each with the members of the routes file ([Routes](#routes)) a client needs to build a request the route takes; `fallback_prices` only when `fallbacks` is true. None of them is a secret: the file holds no credential and no destination |
+| `listModelRoutes` | `GET /model/routes` | `model.invoke`, scoped by `model_routes` | `{"routes": [{"name", "dialect", "model", "max_tokens", "prices", "versions", "betas", "efforts", "fallbacks", "fallback_prices"?}]}`: the routes the peer may use, in the routes file's order, each with the members of the routes file ([Routes](#routes)) a client needs to build a request the route takes; `efforts` always, empty for a route that lists none, and `fallback_prices` only when `fallbacks` is true. None of them is a secret: the file holds no credential and no destination |
 
 The gateway first asks whether the peer holds a live `model.invoke` grant whose condition a session meets, whatever its scope (`GrantEvaluator.holds`, with no route and no evidence): when it does not, the listing is 403 with the evaluator's reason, `permission_not_granted` for a peer with no binding to it, `binding_expired` for one whose bindings to it have all expired, and `presence_required` for one whose only grant of it carries `condition: device`, since a session carries no presence. When it does, each route is evaluated with its name as the request's `model_routes` attribute ([grants.md](grants.md#steps)), and the answer is 200 with the routes allowed: an exact entry, a `prefix*` entry, or a grant with no `model_routes`, which covers every route. A peer that covers none of them is answered 200 with an empty list. Past the roster's bound it is 503 `roster_stale`. Each decision that settles the answer is counted in `authz_decisions_total`, with `verifier` `gateway`: the refusal, or each route's.
 
-The routes come from the routes file the gateway is given ([Routes](#routes)). The listing names each route and its dialect only: its model, prices and a suggested `max_cost` are not listed yet.
+The routes come from the routes file the gateway is given ([Routes](#routes)). A suggested `max_cost` is not listed yet.
 
 ### Refusals
 
