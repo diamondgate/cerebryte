@@ -451,7 +451,10 @@ private final class SetOnATerminal {
     posix_spawnattr_setpgroup(&attributes, 0)
     var defaults = sigset_t()
     sigemptyset(&defaults)
-    for signal in [SIGINT, SIGQUIT, SIGTERM, SIGHUP, SIGPIPE, SIGTSTP, SIGTTIN, SIGTTOU] {
+    for signal in [
+      SIGINT, SIGQUIT, SIGTERM, SIGHUP, SIGPIPE, SIGUSR1, SIGUSR2, SIGALRM, SIGVTALRM, SIGPROF, SIGXCPU,
+      SIGXFSZ, SIGTSTP, SIGTTIN, SIGTTOU,
+    ] {
       sigaddset(&defaults, signal)
     }
     posix_spawnattr_setsigdefault(&attributes, &defaults)
@@ -614,7 +617,11 @@ func aStoppingKeyEndsTheReadWithNothing(key: UInt8) throws {
 
 /// A signal from outside that ends the command mid-line ends it as it would have, by that signal, with nothing
 /// sealed and the terminal given back as it was.
-@Test(.timeLimit(.minutes(1)), arguments: [SIGTERM, SIGHUP, SIGQUIT, SIGINT])
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    SIGTERM, SIGHUP, SIGQUIT, SIGINT, SIGUSR1, SIGUSR2, SIGALRM, SIGVTALRM, SIGPROF, SIGXCPU, SIGXFSZ,
+  ])
 func aSignalThatEndsTheCommandGivesTheTerminalBack(signal: Int32) throws {
   let command = try SetOnATerminal()
   _ = command.prompt()
@@ -668,12 +675,13 @@ func aSignalThatEndsTheCommandGivesTheTerminalBack(signal: Int32) throws {
 }
 
 /// A signal the command was started ignoring stays ignored, and the line goes on.
-@Test(.timeLimit(.minutes(1))) func aSignalIgnoredAtTheStartStaysIgnored() throws {
-  let command = try SetOnATerminal(ignoring: [SIGHUP])
+@Test(.timeLimit(.minutes(1)), arguments: [SIGHUP, SIGUSR1, SIGALRM])
+func aSignalIgnoredAtTheStartStaysIgnored(signal: Int32) throws {
+  let command = try SetOnATerminal(ignoring: [signal])
   _ = command.prompt()
   command.terminal.type("test-cred")
   usleep(200_000)
-  kill(command.process, SIGHUP)
+  kill(command.process, signal)
   usleep(200_000)
   #expect(!command.terminal.echoes)
   command.terminal.type("-not-real\n")

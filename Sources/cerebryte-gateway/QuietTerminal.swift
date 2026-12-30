@@ -5,18 +5,23 @@ import Darwin
 /// keys cannot send while its signals are off.
 ///
 /// While the line is read, each signal that would stop or end the command is caught, as `readpassphrase(3)` catches
-/// them. One that ends it, `SIGINT`, `SIGQUIT`, `SIGTERM`, `SIGHUP` or `SIGPIPE`, gives the terminal back and is
-/// raised again with its default action, so the command ends as it would have, with the terminal as it was. One that
+/// them. One whose default action ends it, `SIGINT`, `SIGQUIT`, `SIGTERM`, `SIGHUP`, `SIGPIPE`, `SIGUSR1`, `SIGUSR2`,
+/// `SIGALRM`, `SIGVTALRM`, `SIGPROF`, `SIGXCPU` or `SIGXFSZ`, gives the terminal back and is raised again with its
+/// default action, so the command ends as it would have, with the terminal as it was. One that
 /// stops it, `SIGTSTP`, `SIGTTIN` or `SIGTTOU`, gives the terminal back and stops the command; once it is continued in
 /// the foreground, the terminal is made quiet again and the prompt written again, and the read goes on where it was.
 /// Giving the terminal back lets go of what was typed and not yet read, so none of it reaches what reads the
 /// terminal next, and nothing typed while the command was stopped, or after, is ever shown. A signal the command was
 /// started ignoring is left ignored, as a shell's background job or `nohup` asks. The handlers call only
 /// `tcflush(3)`, `tcsetattr(3)`, `tcgetpgrp(3)`, `getpgrp(2)`, `write(2)`, `sigaction(2)` and `raise(3)`, which
-/// POSIX lets a signal handler call, and read only what is set before they are installed.
+/// POSIX lets a signal handler call, and read only what is set before they are installed. `SIGKILL` and `SIGSTOP`
+/// cannot be caught, so after either the terminal stays quiet until it is reset, with `stty sane` or `reset`.
 struct QuietTerminal: ~Copyable {
   /// The signals caught while the terminal is quiet, and those of them that stop the command.
-  private static let ending = [SIGINT, SIGQUIT, SIGTERM, SIGHUP, SIGPIPE]
+  private static let ending = [
+    SIGINT, SIGQUIT, SIGTERM, SIGHUP, SIGPIPE, SIGUSR1, SIGUSR2, SIGALRM, SIGVTALRM, SIGPROF, SIGXCPU,
+    SIGXFSZ,
+  ]
   private static let stopping = [SIGTSTP, SIGTTIN, SIGTTOU]
   private static var caught: [Int32] { ending + stopping }
   /// The longest prompt written.
