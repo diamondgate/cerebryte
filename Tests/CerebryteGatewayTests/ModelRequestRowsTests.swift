@@ -33,44 +33,64 @@ private func recorded(in database: Database, past baseline: Int64 = 0) throws ->
   return [rows ?? 0, try replayRecords(in: database) - baseline]
 }
 
-/// A row that cannot be written undoes the replay record written before it in the transaction, and a gateway started
-/// again on the file finds neither; a commit that completes leaves both, which a restart finds.
-@Test(.timeLimit(.minutes(1))) func theRowAndTheReplayRecordAreBothWrittenOrNeither() throws {
+/// Where a commit is made to fail: the replay record's insert, the row's, or the commit itself.
+enum CommitFault: CaseIterable {
+  case replayRecord, row, commit
+
+  /// Makes the fault on `connection`'s next commit of a model request: temporary, so it goes with the connection.
+  func inject(on connection: Connection) throws {
+    switch self {
+    case .replayRecord:
+      try connection.execute(
+        "CREATE TEMP TRIGGER fault BEFORE INSERT ON replay_entries BEGIN SELECT RAISE(ABORT, 'injected'); END"
+      )
+    case .row:
+      try connection.execute(
+        "CREATE TEMP TRIGGER fault BEFORE INSERT ON model_requests BEGIN SELECT RAISE(ABORT, 'injected'); END"
+      )
+    case .commit:
+      // A deferred foreign key the row's insert breaks, which SQLite checks only at the commit, and refuses it.
+      try connection.execute(
+        """
+        CREATE TEMP TABLE fault_parent (id INTEGER PRIMARY KEY);
+        CREATE TEMP TABLE fault_child (parent INTEGER REFERENCES fault_parent (id) DEFERRABLE INITIALLY DEFERRED);
+        CREATE TEMP TRIGGER fault AFTER INSERT ON model_requests BEGIN INSERT INTO fault_child VALUES (1); END
+        """)
+    }
+  }
+}
+
+/// A commit that fails anywhere, at the replay record's insert, the row's, or the commit itself, leaves neither the
+/// row nor the replay record, and a gateway started again on the file finds neither; a commit that completes leaves
+/// both, which a restart finds.
+@Test(.timeLimit(.minutes(1)), arguments: CommitFault.allCases)
+func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws {
   let scene = try GatewayScene()
   let path = scene.directory.path
   let baseline: Int64
   do {
     let database = try scene.enrolled()
     baseline = try replayRecords(in: database)
-    let uniqueID = SignedObjectHeader.newUniqueID()
-    // A row of the same key, which no start could leave, so the insert fails after the replay record.
-    try database.withConnection { connection in
-      try connection.run(
-        """
-        INSERT INTO model_requests
-          (signer, unique_id, content_hash, route, presence, reservation, state, started_at, ended_at)
-        VALUES (?1, ?2, zeroblob(32), 'claude-opus', 0, 0, 'canceled', 0, 0)
-        """, .text(Fleet.laptop), .blob(ModelRequestRows.bytes(of: uniqueID)))
-    }
-    let (checked, verifier) = try scene.checked(try scene.start(uniqueID: uniqueID), on: database)
+    try database.withConnection { try fault.inject(on: $0) }
+    let (checked, verifier) = try scene.checked(try scene.start(), on: database)
     #expect(throws: ModelRequestRejection.object(.replayStoreUnavailable)) {
       try ModelRequestRows.commit(
         checked, reservation: 1, by: verifier, signer: Fleet.laptop, in: database,
         at: scene.clock.unixSeconds,
         prunedBefore: 0)
     }
-    #expect(try recorded(in: database, past: baseline) == [1, 0])
+    #expect(try recorded(in: database, past: baseline) == [0, 0])
   }
   do {
     let restarted = try StateDatabase.open(GatewayDatabase.kind, in: path, at: scene.clock.unixSeconds)
-    #expect(try recorded(in: restarted, past: baseline) == [1, 0])
+    #expect(try recorded(in: restarted, past: baseline) == [0, 0])
     let (next, verifier) = try scene.checked(try scene.start(), on: restarted)
     _ = try ModelRequestRows.commit(
       next, reservation: 1, by: verifier, signer: Fleet.laptop, in: restarted, at: scene.clock.unixSeconds,
       prunedBefore: 0)
   }
   let again = try StateDatabase.open(GatewayDatabase.kind, in: path, at: scene.clock.unixSeconds)
-  #expect(try recorded(in: again, past: baseline) == [2, 1])
+  #expect(try recorded(in: again, past: baseline) == [1, 1])
 }
 
 /// A copy committed between another's check and its commit wins: the other is `replayed`, writing no row.
