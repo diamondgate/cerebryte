@@ -142,6 +142,36 @@ func aMemberNotAllowedIsRefusedByName(name: String) {
   #expect(refusal(body(["messages": messages(user: #"{"type":"<img>"}"#)])) == "unsupported_content")
 }
 
+/// The spec's table of details lists every rule a request is refused for, and no other, so a client reading it knows
+/// each token a detail begins with.
+@Test(.timeLimit(.minutes(1))) func theSpecListsEveryDetail() throws {
+  let text = try String(contentsOf: repositoryFile("docs/spec/gateway.md"), encoding: .utf8)
+  var documented: [String] = []
+  var inTable = false
+  for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+    if line.hasPrefix("| Detail |") {
+      inTable = true
+      continue
+    }
+    guard inTable, line.hasPrefix("|") else {
+      inTable = false
+      continue
+    }
+    let first = line.split(separator: "|").first.map(String.init) ?? ""
+    for token in first.split(separator: "`").enumerated() where token.offset % 2 == 1 {
+      documented.append(String(token.element))
+    }
+  }
+  #expect(documented == ProviderBodyRefusal.Rule.allCases.map(\.rawValue))
+  // The strict scan's refusals are among them.
+  let scanned: [StrictJSONViewError] = [
+    .malformedBody, .duplicateMemberName, .nonASCIIMemberName, .controlInMemberName,
+  ]
+  for error in scanned {
+    #expect(ProviderBodyRefusal.Rule(error).rawValue == error.rawValue)
+  }
+}
+
 /// Each rule of the top-level members, refused with its detail.
 @Test(
   .timeLimit(.minutes(1)),

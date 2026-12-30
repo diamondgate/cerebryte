@@ -172,6 +172,31 @@ These rules hold for the whole request, the history it sends back included. A to
 
 A `detail` that names what it found, a member or a type, is the rule's token, a space and the name, when the name is 1 to 64 bytes of ASCII letters, digits, `_`, `.` and `-` (`[A-Za-z0-9_.-]`), as the provider's block and tool types are: `unsupported_tool web_search_20250305`, say. Any other name, one with any other character, such as a space, a quote, `<`, `*`, a control character or a byte outside ASCII, an empty one, one longer than 64 bytes, or a type that is not a string, is left out, and the detail is the rule's token alone: `unsupported_content`, say. So a client can tell the provider added a block type it does not know, and a detail never carries what a sender chose to put there beyond a short name of those characters.
 
+Every `detail` begins with one of these tokens, the rule's; those marked with a name repeat what they found, by the rule above:
+
+| Detail | Refused when |
+|---|---|
+| `malformed_body` | The request is not JSON text of one object: its grammar, its UTF-8, a byte below `0x20` written as itself in a string, or nesting past 64 levels |
+| `duplicate_member_name` | Two members of one object have names the same ignoring ASCII case |
+| `non_ascii_member_name` | A member name has a byte outside ASCII |
+| `control_member_name` | A member name has a control byte: `0x7F` written as itself, or any control byte written as an escape |
+| `version_not_allowed` | The `anthropic-version` the start names is not one of the route's `versions` |
+| `beta_not_allowed` | An `anthropic-beta` the start names is not one of the route's `betas` |
+| `unknown_member` | A top-level member the dialect does not allow, with its name |
+| `fallbacks_not_allowed` | `fallbacks` on a route without `fallbacks` |
+| `missing_member` | A required top-level member is missing, with its name |
+| `invalid_member` | A top-level member is not of its form, with its name |
+| `model_not_route` | `model` is not the route's |
+| `stream_required` | `stream` is not `true` |
+| `max_tokens_out_of_range` | `max_tokens` is an integer outside 1 to the route's `max_tokens` |
+| `effort_not_allowed` | `output_config.effort` is not one of the route's `efforts`, or the route lists none |
+| `invalid_tool` | A tool is not of a client tool's form |
+| `unsupported_tool` | A tool has a `type`, so the provider would run it, with the type |
+| `invalid_message` | A turn is not of its form |
+| `unsupported_content` | A block is of a type not allowed where it is, with the type |
+| `invalid_content` | A block of an allowed type is not of its form, with the type |
+| `invalid_cache_control` | A `cache_control` is not of its form |
+
 ### `anthropic-messages`
 
 | Part | Allowed | Refused as |

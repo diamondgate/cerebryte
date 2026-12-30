@@ -21,14 +21,14 @@ public struct ProviderRequest: Equatable, Sendable {
     do {
       value = try StrictJSONBody.view(body)
     } catch {
-      throw ProviderBodyRefusal(error.rawValue)
+      throw ProviderBodyRefusal(ProviderBodyRefusal.Rule(error))
     }
-    guard value.kind == .object else { throw ProviderBodyRefusal("malformed_body") }
+    guard value.kind == .object else { throw ProviderBodyRefusal(.malformedBody) }
     guard route.versions.contains(where: { $0.utf8.elementsEqual(version.utf8) }) else {
-      throw ProviderBodyRefusal("version_not_allowed")
+      throw ProviderBodyRefusal(.versionNotAllowed)
     }
     guard betas.allSatisfy({ beta in route.betas.contains { $0.utf8.elementsEqual(beta.utf8) } }) else {
-      throw ProviderBodyRefusal("beta_not_allowed")
+      throw ProviderBodyRefusal(.betaNotAllowed)
     }
     switch route.dialect {
     case .anthropicMessages: try AnthropicMessages.check(value, on: route)
@@ -44,27 +44,64 @@ public struct ProviderRequest: Equatable, Sendable {
   }
 }
 
-/// Why a provider request was refused: 400 `invalid_body`, with ``detail`` a stable token naming the rule, followed
+/// Why a provider request was refused: 400 `invalid_body`, with ``detail`` the token of the rule it breaks, followed
 /// for some rules by the name it found, when that name is 1 to 64 bytes of `[A-Za-z0-9_.-]`.
 public struct ProviderBodyRefusal: Error, Equatable, Sendable {
   public let detail: String
 
+  /// The rules a request is refused for, by the token a detail begins with (docs/spec/gateway.md, "The provider
+  /// request", whose table of details a test holds equal to these).
+  public enum Rule: String, CaseIterable, Sendable {
+    case malformedBody = "malformed_body"
+    case duplicateMemberName = "duplicate_member_name"
+    case nonASCIIMemberName = "non_ascii_member_name"
+    case controlMemberName = "control_member_name"
+    case versionNotAllowed = "version_not_allowed"
+    case betaNotAllowed = "beta_not_allowed"
+    case unknownMember = "unknown_member"
+    case fallbacksNotAllowed = "fallbacks_not_allowed"
+    case missingMember = "missing_member"
+    case invalidMember = "invalid_member"
+    case modelNotRoute = "model_not_route"
+    case streamRequired = "stream_required"
+    case maxTokensOutOfRange = "max_tokens_out_of_range"
+    case effortNotAllowed = "effort_not_allowed"
+    case invalidTool = "invalid_tool"
+    case unsupportedTool = "unsupported_tool"
+    case invalidMessage = "invalid_message"
+    case unsupportedContent = "unsupported_content"
+    case invalidContent = "invalid_content"
+    case invalidCacheControl = "invalid_cache_control"
+
+    /// The rule of a body the strict scan refused.
+    init(_ error: StrictJSONViewError) {
+      switch error {
+      case .malformedBody: self = .malformedBody
+      case .duplicateMemberName: self = .duplicateMemberName
+      case .nonASCIIMemberName: self = .nonASCIIMemberName
+      case .controlInMemberName: self = .controlMemberName
+      }
+    }
+  }
+
   /// The longest name a detail repeats.
   static let longestEchoedName = 64
 
-  init(_ detail: String) { self.detail = detail }
+  init(_ rule: Rule) { self.init(detail: rule.rawValue) }
 
-  /// `word`, then `name` when it may be repeated: 1 to ``longestEchoedName`` bytes of ASCII letters, digits, `_`, `.`
-  /// and `-`, as the provider's block and tool types are, so a detail carries no character a client could take for
-  /// markup or a quote. Anything else, or no name, is `word` alone.
-  init(_ word: String, naming name: String?) {
+  private init(detail: String) { self.detail = detail }
+
+  /// `rule`'s token, then `name` when it may be repeated: 1 to ``longestEchoedName`` bytes of ASCII letters, digits,
+  /// `_`, `.` and `-`, as the provider's block and tool types are, so a detail carries no character a client could
+  /// take for markup or a quote. Anything else, or no name, is the token alone.
+  init(_ rule: Rule, naming name: String?) {
     guard let name, (1...Self.longestEchoedName).contains(name.utf8.count),
       name.utf8.allSatisfy(Self.isRepeated)
     else {
-      self.init(word)
+      self.init(rule)
       return
     }
-    self.init("\(word) \(name)")
+    self.init(detail: "\(rule.rawValue) \(name)")
   }
 
   /// Whether a name's `byte` may be repeated in a detail: one of `[A-Za-z0-9_.-]`.
@@ -96,17 +133,17 @@ enum AnthropicMessages {
     for (name, member) in value.members {
       let name = name.map { String(decoding: $0, as: UTF8.self) }
       guard let name, Self.members.contains(name) else {
-        throw ProviderBodyRefusal("unknown_member", naming: name)
+        throw ProviderBodyRefusal(.unknownMember, naming: name)
       }
       body[name] = member
     }
     if let fallbacks = body["fallbacks"] {
-      guard route.fallbacks else { throw ProviderBodyRefusal("fallbacks_not_allowed") }
+      guard route.fallbacks else { throw ProviderBodyRefusal(.fallbacksNotAllowed) }
       guard fallbacks.isString("default") else { throw invalid("fallbacks") }
     }
     guard let model = body["model"] else { throw missing("model") }
-    guard model.isString(route.model) else { throw ProviderBodyRefusal("model_not_route") }
-    guard body["stream"]?.bool == true else { throw ProviderBodyRefusal("stream_required") }
+    guard model.isString(route.model) else { throw ProviderBodyRefusal(.modelNotRoute) }
+    guard body["stream"]?.bool == true else { throw ProviderBodyRefusal(.streamRequired) }
     try checkMaxTokens(body["max_tokens"], cap: route.maxTokens)
     if let thinking = body["thinking"] {
       guard Object(thinking, allowing: ["type"])?.isExactly(["type": "adaptive"]) == true else {
@@ -118,7 +155,7 @@ enum AnthropicMessages {
         let effort = config["effort"], effort.kind == .string
       else { throw invalid("output_config") }
       guard route.efforts.contains(where: effort.isString) else {
-        throw ProviderBodyRefusal("effort_not_allowed")
+        throw ProviderBodyRefusal(.effortNotAllowed)
       }
     }
     if let choice = body["tool_choice"] {
@@ -149,7 +186,7 @@ enum AnthropicMessages {
       throw invalid("max_tokens")
     }
     guard let tokens = Int64(text), (1...cap).contains(tokens) else {
-      throw ProviderBodyRefusal("max_tokens_out_of_range")
+      throw ProviderBodyRefusal(.maxTokensOutOfRange)
     }
   }
 
@@ -159,15 +196,15 @@ enum AnthropicMessages {
   private static func checkTool(_ value: StrictJSONView) throws(ProviderBodyRefusal) {
     let members: Set = ["name", "description", "input_schema", "strict", "eager_input_streaming"]
     guard let tool = Object(value, allowing: members.union(["type"])) else {
-      throw ProviderBodyRefusal("invalid_tool")
+      throw ProviderBodyRefusal(.invalidTool)
     }
-    if let type = tool["type"] { throw ProviderBodyRefusal("unsupported_tool", naming: type.text) }
+    if let type = tool["type"] { throw ProviderBodyRefusal(.unsupportedTool, naming: type.text) }
     guard
       tool.has(["name", "description", "input_schema"], optionally: ["strict", "eager_input_streaming"]),
       tool["name"]?.kind == .string, tool["description"]?.kind == .string,
       tool["input_schema"]?.kind == .object, tool["strict"].map({ $0.kind == .bool }) ?? true,
       tool["eager_input_streaming"].map({ $0.kind == .bool }) ?? true
-    else { throw ProviderBodyRefusal("invalid_tool") }
+    else { throw ProviderBodyRefusal(.invalidTool) }
   }
 
   /// A turn: exactly a role, `user` or `assistant`, and its content, a string or an array of the role's blocks.
@@ -176,7 +213,7 @@ enum AnthropicMessages {
       message.has(exactly: ["role", "content"]),
       let role = message["role"], role.isString("user") || role.isString("assistant"),
       let content = message["content"]
-    else { throw ProviderBodyRefusal("invalid_message") }
+    else { throw ProviderBodyRefusal(.invalidMessage) }
     switch content.kind {
     case .string: return
     case .array where role.isString("user"): for block in content.elements { try checkUserBlock(block) }
@@ -185,10 +222,10 @@ enum AnthropicMessages {
       for block in content.elements {
         let type = Object(block, allowing: ["type"])?["type"]
         guard let type, allowed.contains(where: type.isString) else {
-          throw ProviderBodyRefusal("unsupported_content", naming: type?.text)
+          throw ProviderBodyRefusal(.unsupportedContent, naming: type?.text)
         }
       }
-    default: throw ProviderBodyRefusal("invalid_message")
+    default: throw ProviderBodyRefusal(.invalidMessage)
     }
   }
 
@@ -202,7 +239,7 @@ enum AnthropicMessages {
     guard block.has(["type", "tool_use_id", "content"], optionally: ["is_error", "cache_control"]),
       block["tool_use_id"]?.kind == .string, block["is_error"].map({ $0.kind == .bool }) ?? true,
       let content = block["content"], content.kind == .string || content.kind == .array
-    else { throw ProviderBodyRefusal("invalid_content", naming: "tool_result") }
+    else { throw ProviderBodyRefusal(.invalidContent, naming: "tool_result") }
     for text in content.elements { try checkText(text) }
     try checkCacheControl(block["cache_control"])
   }
@@ -212,10 +249,10 @@ enum AnthropicMessages {
     let block = Object(value, allowing: ["type", "text", "cache_control"])
     let type = block?["type"]
     guard let block, let type, type.isString("text") else {
-      throw ProviderBodyRefusal("unsupported_content", naming: type?.text)
+      throw ProviderBodyRefusal(.unsupportedContent, naming: type?.text)
     }
     guard block.has(["type", "text"], optionally: ["cache_control"]), block["text"]?.kind == .string else {
-      throw ProviderBodyRefusal("invalid_content", naming: "text")
+      throw ProviderBodyRefusal(.invalidContent, naming: "text")
     }
     try checkCacheControl(block["cache_control"])
   }
@@ -226,15 +263,15 @@ enum AnthropicMessages {
     guard let control = Object(value, allowing: ["type", "ttl"]), control.has(["type"], optionally: ["ttl"]),
       control["type"]?.isString("ephemeral") == true,
       control["ttl"].map({ $0.isString("5m") || $0.isString("1h") }) ?? true
-    else { throw ProviderBodyRefusal("invalid_cache_control") }
+    else { throw ProviderBodyRefusal(.invalidCacheControl) }
   }
 
   private static func missing(_ name: String) -> ProviderBodyRefusal {
-    ProviderBodyRefusal("missing_member", naming: name)
+    ProviderBodyRefusal(.missingMember, naming: name)
   }
 
   private static func invalid(_ name: String) -> ProviderBodyRefusal {
-    ProviderBodyRefusal("invalid_member", naming: name)
+    ProviderBodyRefusal(.invalidMember, naming: name)
   }
 }
 
