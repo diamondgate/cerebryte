@@ -16,7 +16,7 @@ final class ModelSpending: Sendable {
     /// When the month `model_fleet_budget_reached` and `model_fleet_budget_threshold` were last raised for ends.
     var reached: Int64?
     var threshold: Int64?
-    /// The models `model_usage_unpriced` was raised for.
+    /// The models `model_unpriced_model` was raised for.
     var unpriced: Set<String> = []
   }
 
@@ -34,7 +34,7 @@ final class ModelSpending: Sendable {
   }
 
   /// Counts a request settled by `settlement` as its journal row records it, `settled`; and raises
-  /// `model_usage_unpriced` for a model its route gives no price, `model`, a token or `unnamed`, the first time.
+  /// `model_unpriced_model` for a model its route gives no price, `model`, a token or `unnamed`, the first time.
   func count(_ settlement: Settlement, _ settled: ModelUsageRows.Settled) {
     let basis = LabelValue(SettlementBasisLabel(settlement.basis))
     metrics.increment(MetricCatalog.modelSettlementsTotal, labels: [basis])
@@ -58,7 +58,7 @@ final class ModelSpending: Sendable {
       guard raised.unpriced.count < Self.unpricedModelsAlerted else { return false }
       return raised.unpriced.insert(model).inserted
     }
-    if first { alerts.raise(.modelUsageUnpriced, ["model": "\(model)"]) }
+    if first { alerts.raise(.modelUnpricedModel, ["model": "\(model)"]) }
   }
 
   /// Counts the rows a start settled at their reservation, `settled`, ending what its last run left running: each

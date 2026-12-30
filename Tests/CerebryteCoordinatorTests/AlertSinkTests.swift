@@ -48,7 +48,7 @@ private func queueAlert(_ token: AlertLabel) -> QueueAlert? {
     .identityRateLimited,
     .enrollmentResponseRefused, .clockBehind, .clockSteppedForward, .clockResetApplied, .tuiAuditWriteFailed,
     .listenerAddressLost, .gatewayNotServing, .modelCredentialRefused, .routedFramesRefused,
-    .modelFleetBudgetReached, .modelFleetBudgetThreshold, .modelUsageUnpriced:
+    .modelFleetBudgetReached, .modelFleetBudgetThreshold, .modelUnpricedModel:
     nil
   }
 }

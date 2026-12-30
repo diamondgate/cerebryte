@@ -911,7 +911,7 @@ func aCopyCommittedBeforeTheLimitsLeavesTheOtherARepeat(pastTheRate: Bool) throw
   let settled = scene.log.entries("model_request_settled")
   #expect(settled.map { $0.metadata["basis"]?.description } == scripts.map(\.settlement))
   #expect(settled.map { $0.metadata["charged"]?.description } == scripts.map { "\($0.charged)" })
-  let unpriced = scene.log.entries("model_usage_unpriced").filter { $0.metadata["alert"] == nil }
+  let unpriced = scene.log.entries("model_usage_unpriced")
   #expect(unpriced.count == 1)
   #expect(unpriced.first?.level == .warning)
   #expect(unpriced.first?.metadata["model"]?.description == "model-other")
@@ -932,7 +932,9 @@ func aCopyCommittedBeforeTheLimitsLeavesTheOtherARepeat(pastTheRate: Bool) throw
       ["kind": "cache_read"]: 0,
     ])
   #expect(gateway.metrics.value(MetricCatalog.modelUnpricedRepliesTotal) == 1)
-  #expect(gateway.metrics.value(MetricCatalog.alertsTotal, ["alert": "model_usage_unpriced"]) == 1)
+  #expect(gateway.metrics.value(MetricCatalog.alertsTotal, ["alert": "model_unpriced_model"]) == 1)
+  #expect(
+    scene.log.entries("model_unpriced_model").map { $0.metadata["model"]?.description } == ["model-other"])
 }
 
 /// A cancel of a request handed to the provider, and an abandoned one, charge the reservation: a cancel only ever

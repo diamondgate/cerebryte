@@ -440,7 +440,8 @@ public enum MetricCatalog {
   )
   public static let modelTokensTotal = MetricFamily(
     "model_tokens_total", .counter,
-    "Tokens the provider reported for the model requests a gateway settled by their usage, by kind.",
+    "Tokens the provider reported for every model reply whose usage a gateway read and journaled, priced or not, "
+      + "by kind.",
     labels: [.enumeration("kind", TokenKindLabel.self)])
   public static let modelFleetMonthChargedMicrousd = MetricFamily(
     "model_fleet_month_charged_microusd", .gauge,

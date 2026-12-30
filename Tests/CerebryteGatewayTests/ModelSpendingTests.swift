@@ -123,14 +123,14 @@ private let february = UsagePeriod(at: january.monthEnds)
   for model in ["model-other", "model-other", "not a token", ""] {
     counted.spending.count(unpriced(model), settled)
   }
-  #expect(counted.raised(.modelUsageUnpriced) == [2, 2])
+  #expect(counted.raised(.modelUnpricedModel) == [2, 2])
   #expect(
-    counted.log.entries(AlertLabel.modelUsageUnpriced.rawValue).map { $0.metadata["model"]?.description } == [
+    counted.log.entries(AlertLabel.modelUnpricedModel.rawValue).map { $0.metadata["model"]?.description } == [
       "model-other", "unnamed",
     ])
   for index in 0..<(ModelSpending.unpricedModelsAlerted + 5) {
     counted.spending.count(unpriced("model-\(index)"), settled)
   }
-  #expect(counted.raised(.modelUsageUnpriced) == [64, 64])
+  #expect(counted.raised(.modelUnpricedModel) == [64, 64])
   #expect(counted.metrics.value(MetricCatalog.modelUnpricedRepliesTotal) == Double(4 + 69))
 }

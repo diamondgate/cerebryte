@@ -579,7 +579,7 @@ public enum AlertLabel: String, MetricLabelEnum {
   /// What a model gateway's month counts reached `model_fleet_budget_alert_percent` of its budget.
   case modelFleetBudgetThreshold = "model_fleet_budget_threshold"
   /// A reply reported an attempt on a model its route gives no price (docs/spec/gateway.md, "Settlement").
-  case modelUsageUnpriced = "model_usage_unpriced"
+  case modelUnpricedModel = "model_unpriced_model"
 }
 
 /// A node's clock standing against the coordinator's offset limits (docs/spec/time.md, "Limits").
