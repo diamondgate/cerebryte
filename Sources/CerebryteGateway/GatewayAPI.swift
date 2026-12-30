@@ -115,38 +115,47 @@ struct GatewayAPI: APIProtocol {
   /// peer's alone, so a grant scoped `own` reads no other identity's and never the fleet's: 403 `out_of_scope`. Then
   /// one of the peer's reads a minute, spent, 429 `rate_limited` past `model_usage_reads_per_minute`. 503
   /// `roster_stale` past the roster's bound for other work, and `store_unavailable` when the journal cannot be read.
-  /// Each decision that settles the answer is counted under `model.usage.read`.
+  /// Each decision that settles the answer is counted under `model.usage.read`, and each read once in
+  /// `model_usage_reads_total`, under its result.
   func getModelUsage(_ input: Operations.getModelUsage.Input) async throws -> Operations.getModelUsage.Output
   {
     guard let peer = GatewayPrincipal.current else { return .refused(.internalError) }
-    guard roster.isFresh(on: clock) else { return .refused(.rosterStale) }
+    let (result, answer) = read(input.query, by: peer)
+    metrics.increment(MetricCatalog.modelUsageReadsTotal, labels: [LabelValue(result)])
+    return answer
+  }
+
+  /// The answer to `peer`'s usage read of `asked` (``getModelUsage(_:)``), with its result.
+  private func read(
+    _ asked: Operations.getModelUsage.Input.Query, by peer: String
+  ) -> (UsageReadResult, Operations.getModelUsage.Output) {
+    guard roster.isFresh(on: clock) else { return (.rosterStale, .refused(.rosterStale)) }
     let now = wholeSeconds(clock.now())
     let grants = GrantEvaluator(roster: roster.held.head)
     if case .denied(let denial) = grants.holds(.modelUsageRead, by: peer, evidence: .none, at: now) {
       metrics.countDecision(.denied(denial), on: .modelUsageRead)
-      return .refused(.denied(denial))
+      return (.denied, .refused(.denied(denial)))
     }
     let query: UsageQuery
     do {
-      let asked = input.query
       query = try UsageQuery(
         scope: asked.scope, identity: asked.identity, from: asked.from, to: asked.to, peer: peer, at: now)
     } catch {
-      return .refused(error)
+      return (.invalid, .refused(error))
     }
     let decision = grants.evaluate(
       .modelUsageRead, by: peer, attributes: RequestAttributes(own: query.isOwn(by: peer)), evidence: .none,
       at: now)
     metrics.countDecision(decision, on: .modelUsageRead)
-    if case .denied(let denial) = decision { return .refused(.denied(denial)) }
-    if let refusal = reads.spend(by: peer) { return .refused(refusal) }
+    if case .denied(let denial) = decision { return (.denied, .refused(.denied(denial))) }
+    if let refusal = reads.spend(by: peer) { return (.rateLimited, .refused(refusal)) }
     let report: UsageReport
     do {
       report = try usage.report(query, at: now)
     } catch {
-      return .refused(.storeUnavailable)
+      return (.unavailable, .refused(.storeUnavailable))
     }
-    return .ok(.init(body: .json(Self.usage(report))))
+    return (.served, .ok(.init(body: .json(Self.usage(report)))))
   }
 
   /// A report as the API gives it: a budget's limit left out when it is unlimited.

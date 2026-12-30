@@ -287,6 +287,87 @@ extension Database {
   #expect(try await phone.usage("fleet").isSuccess)
 }
 
+/// Each read is counted once in `model_usage_reads_total`, under the one result its path gives: `served`; `denied`
+/// for a grant a session does not meet and for one that does not cover the query; `invalid`; `unavailable`;
+/// `rate_limited`; and `roster_stale`. A read refused before a grant is evaluated makes no decision, and every read
+/// past the grant one `allowed`.
+@Test(.timeLimit(.minutes(1))) func eachReadIsCountedOnceUnderItsResult() async throws {
+  let scene = try GatewayScene()
+  let chain = try readers(in: scene)
+  var settings = GatewaySettings()
+  settings.modelUsageReadsPerMinute = 1
+  let gateway = try scene.gateway(on: try scene.enrolled(chain: chain), settings: settings)
+  scene.clock.advance(by: TimeInterval(RosterStaleness.otherWorkBound - 100))
+  let carrier = InProcessGatewayCarrier(gateway.sessions)
+  let phone = try scene.device(Fleet.phone, chain: chain, carrier: carrier)
+  let laptop = try scene.device(Fleet.laptop, chain: chain, carrier: carrier)
+  let tablet = try scene.device(GatewayScene.tablet, key: scene.tabletKey, chain: chain, carrier: carrier)
+  var counted: [[String: String]: Double] = [:]
+  func expectCounted(_ result: String, sourceLocation: SourceLocation = #_sourceLocation) {
+    counted[["result": result], default: 0] += 1
+    #expect(
+      gateway.metrics.series(MetricCatalog.modelUsageReadsTotal) == counted, sourceLocation: sourceLocation)
+  }
+  #expect(try await phone.usage("fleet").isSuccess)
+  expectCounted("served")
+  #expect(try await tablet.usage("identity") == .failure(ListingRefusal(403, "presence_required")))
+  expectCounted("denied")
+  #expect(try await laptop.usage("fleet") == .failure(ListingRefusal(403, "out_of_scope")))
+  expectCounted("denied")
+  #expect(try await phone.usage("everyone") == .failure(ListingRefusal(400, "invalid_query")))
+  expectCounted("invalid")
+  try gateway.database.withConnection { connection in
+    try connection.execute("CREATE TEMP VIEW model_usage AS SELECT 1 AS unreadable")
+  }
+  #expect(try await laptop.usage("identity") == .failure(ListingRefusal(503, "store_unavailable")))
+  expectCounted("unavailable")
+  try gateway.database.withConnection { try $0.execute("DROP VIEW temp.model_usage") }
+  #expect(try await phone.usage("fleet") == .failure(ListingRefusal(429, "rate_limited")))
+  expectCounted("rate_limited")
+  scene.clock.advance(by: 101)
+  #expect(try await phone.usage("fleet") == .failure(ListingRefusal(503, "roster_stale")))
+  expectCounted("roster_stale")
+  #expect(
+    gateway.metrics.series(MetricCatalog.authzDecisionsTotal) == [
+      decision("allowed", "none"): 3, decision("denied", "presence_required"): 1,
+      decision("denied", "out_of_scope"): 1,
+    ])
+}
+
+/// A read refused `rate_limited` is logged `model_usage_reads_rate_limited`, a notice with its peer and the seconds
+/// until it may read again, at most once a minute for each identity, and counted every time.
+@Test(.timeLimit(.minutes(1))) func aRateLimitedReadIsLoggedOnceAMinuteForEachIdentity() async throws {
+  let scene = try GatewayScene()
+  let chain = try readers(in: scene)
+  var settings = GatewaySettings()
+  settings.modelUsageReadsPerMinute = 1
+  let gateway = try scene.gateway(on: try scene.enrolled(chain: chain), settings: settings)
+  let carrier = InProcessGatewayCarrier(gateway.sessions)
+  let phone = try scene.device(Fleet.phone, chain: chain, carrier: carrier)
+  let laptop = try scene.device(Fleet.laptop, chain: chain, carrier: carrier)
+  let limited = ListingRefusal(429, "rate_limited")
+  #expect(try await phone.usage("fleet").isSuccess)
+  #expect(try await phone.usage("fleet") == .failure(limited))
+  #expect(try await phone.usage("fleet") == .failure(limited))
+  #expect(try await laptop.usage("identity").isSuccess)
+  #expect(try await laptop.usage("identity") == .failure(limited))
+  scene.clock.advance(by: 59)
+  #expect(try await phone.usage("fleet") == .failure(limited))
+  scene.clock.advance(by: 1)
+  #expect(try await phone.usage("fleet").isSuccess)
+  #expect(try await phone.usage("fleet") == .failure(limited))
+  let logged = scene.log.entries("model_usage_reads_rate_limited")
+  #expect(
+    logged.map { [$0.metadata["peer"]?.description, $0.metadata["retry_after_seconds"]?.description] } == [
+      [Fleet.phone, "60"], [Fleet.laptop, "60"], [Fleet.phone, "60"],
+    ])
+  #expect(logged.allSatisfy { $0.level == .notice })
+  #expect(
+    gateway.metrics.series(MetricCatalog.modelUsageReadsTotal) == [
+      ["result": "served"]: 3, ["result": "rate_limited"]: 5,
+    ])
+}
+
 // MARK: What is read
 
 /// The report's totals are the journal's: each day of the window with a request, each month it touches whole, what

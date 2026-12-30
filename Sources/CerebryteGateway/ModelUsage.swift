@@ -2,6 +2,7 @@ import CerebryteProtocol
 import CerebryteSessionServer
 import CerebryteStorage
 import Foundation
+import Logging
 import Synchronization
 
 /// What `getModelUsage` asks of the usage journal (docs/spec/gateway.md, "Reading the journal"): one identity's
@@ -60,19 +61,27 @@ final class UsageReads: Sendable {
   private let reads: Mutex<IdentityBudgets>
   /// Monotonic time, which a step of the system clock does not move.
   private let elapsed: @Sendable () -> Duration
+  private let logger: Logger
+  private let lines = Mutex(RecentLines())
 
-  init(perMinute: Int64, elapsed: @escaping @Sendable () -> Duration) {
+  init(perMinute: Int64, elapsed: @escaping @Sendable () -> Duration, logger: Logger) {
     reads = Mutex(IdentityBudgets(perMinute: perMinute))
     self.elapsed = elapsed
+    self.logger = logger
   }
 
   /// Spends one of `peer`'s reads; when it has none left, spends nothing and answers its refusal, with the whole
-  /// seconds until it has one. Checked and spent at once, so reads made together never spend past the rate.
+  /// seconds until it has one, logged `model_usage_reads_rate_limited` at most once a minute for each identity.
+  /// Checked and spent at once, so reads made together never spend past the rate.
   func spend(by peer: String) -> GatewayProblem? {
     let now = elapsed()
-    return reads.withLock { $0.spend(peer, at: now) }.map {
-      .usageReadsRateLimited(retryAfterSeconds: GatewayProblem.seconds(toWait: $0))
+    guard let wait = reads.withLock({ $0.spend(peer, at: now) }) else { return nil }
+    let seconds = GatewayProblem.seconds(toWait: wait)
+    if lines.withLock({ $0.admit(peer, at: now) }) {
+      logger.notice(
+        "model_usage_reads_rate_limited", metadata: ["peer": "\(peer)", "retry_after_seconds": "\(seconds)"])
     }
+    return .usageReadsRateLimited(retryAfterSeconds: seconds)
   }
 }
 

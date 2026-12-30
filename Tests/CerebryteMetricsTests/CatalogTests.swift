@@ -104,7 +104,7 @@ struct CatalogTests {
     "model_budget_refusals_total", "model_settlements_total", "model_charged_microusd_total",
     "model_released_microusd_total", "model_tokens_total", "model_fleet_month_charged_microusd",
     "model_fleet_month_budget_microusd", "model_unpriced_replies_total", "model_usage_pruned_total",
-    "model_usage_journal_rows",
+    "model_usage_journal_rows", "model_usage_reads_total",
   ]
 
   @Test(.timeLimit(.minutes(1))) func everyReservedNameOfTheOperationsGuideHasAFamily() throws {
@@ -152,15 +152,21 @@ struct CatalogTests {
       "model_unpriced_replies_total": [],
       "model_usage_pruned_total": [],
       "model_usage_journal_rows": [],
+      "model_usage_reads_total": ["result"],
     ]
     for (name, labels) in expected {
       #expect(MetricCatalog.family(named: name)?.labels.map(\.name) == labels, "\(name)")
     }
     // The gateway's refusals take the closed reason enum's values, as every other reason label does.
     #expect(MetricCatalog.modelRefusalsTotal.labels == MetricCatalog.envelopeRejectsTotal.labels)
-    // The gateway's budgets and bases take their own closed enums' values, each the gateway's own.
+    // The gateway's budgets, bases and usage reads' results take their own closed enums' values, each the gateway's
+    // own.
     #expect(BudgetLabel.allCases.map(\.rawValue) == ["device_day", "device_month", "fleet_month"])
     #expect(SettlementBasisLabel.allCases.map(\.rawValue) == ["usage", "reservation", "none"])
+    #expect(
+      UsageReadResult.allCases.map(\.rawValue) == [
+        "served", "denied", "invalid", "rate_limited", "unavailable", "roster_stale",
+      ])
   }
 
   @Test(.timeLimit(.minutes(1))) func theMetricsPlanFamiliesAreAllThere() {

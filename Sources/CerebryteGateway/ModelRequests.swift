@@ -847,7 +847,7 @@ final class ModelRequests: Sendable {
 
 /// The lines logged in the last minute, by what each is of, so a refusal met again and again is logged once a minute
 /// at most. Bounded by what is refused in a minute: every identity of the roster, for each budget.
-private struct RecentLines {
+struct RecentLines {
   static let window: Duration = .seconds(60)
   private var logged: [String: Duration] = [:]
 

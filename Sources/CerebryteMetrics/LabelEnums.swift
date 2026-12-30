@@ -737,3 +737,20 @@ public enum BudgetLabel: String, MetricLabelEnum {
 public enum SettlementBasisLabel: String, MetricLabelEnum {
   case usage, reservation, none
 }
+
+/// What became of a model gateway's usage read, `getModelUsage` (docs/spec/gateway.md, "Reading the journal"):
+/// served, or the refusal it was answered.
+public enum UsageReadResult: String, MetricLabelEnum {
+  /// Answered with the journal's totals.
+  case served
+  /// Refused 403: the peer holds no grant of `model.usage.read` a session meets, or one that does not cover the query.
+  case denied
+  /// Refused 400 `invalid_query`.
+  case invalid
+  /// Refused 429, past `model_usage_reads_per_minute`.
+  case rateLimited = "rate_limited"
+  /// Refused 503 `store_unavailable`: the journal could not be read.
+  case unavailable
+  /// Refused 503, past the roster's bound for other work.
+  case rosterStale = "roster_stale"
+}

@@ -280,7 +280,8 @@ struct Gateway: Sendable {
       try GatewayAPI(
         routes: routes, roster: loaded.roster, clock: clockGuard.clock, metrics: metrics, requests: requests,
         usage: ModelUsage(database: database, settings: settings),
-        reads: UsageReads(perMinute: settings.modelUsageReadsPerMinute, elapsed: { clockGuard.elapsed })
+        reads: UsageReads(
+          perMinute: settings.modelUsageReadsPerMinute, elapsed: { clockGuard.elapsed }, logger: logger)
       ).registerHandlers(on: handlers)
     } catch {
       upstream.close()

@@ -458,6 +458,11 @@ public enum MetricCatalog {
     "model_usage_pruned_total", .counter, "Rows of a gateway's usage journal let go past its retention.")
   public static let modelUsageJournalRows = MetricFamily(
     "model_usage_journal_rows", .gauge, "Rows a gateway's usage journal holds.")
+  public static let modelUsageReadsTotal = MetricFamily(
+    "model_usage_reads_total", .counter,
+    "Usage reads a gateway answered, each once, by result: served, denied, invalid, rate_limited, unavailable or "
+      + "roster_stale.",
+    labels: [.enumeration("result", UsageReadResult.self)])
 
   // MARK: Conversational client
 
@@ -571,6 +576,7 @@ public enum MetricCatalog {
     modelRefusalsTotal, modelRepliesEvictedTotal, modelBudgetRefusalsTotal, modelSettlementsTotal,
     modelChargedMicrousdTotal, modelReleasedMicrousdTotal, modelTokensTotal, modelFleetMonthChargedMicrousd,
     modelFleetMonthBudgetMicrousd, modelUnpricedRepliesTotal, modelUsagePrunedTotal, modelUsageJournalRows,
+    modelUsageReadsTotal,
     tuiModelRequestsTotal, tuiModelRequestSeconds, tuiToolCallSeconds, tuiTokensTotal, tuiToolCallsTotal,
     tuiApprovalsTotal, tuiTurnsTotal, tuiProviderErrorsTotal,
     tuiAuditWriteFailuresTotal, tuiAntEventsTotal,
