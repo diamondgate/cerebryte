@@ -2921,16 +2921,21 @@ private final class ForkingChild {
     return pids
   }
 
-  /// Kills the sleeper if a test left it running, still in the group it was started in, whatever became of the
-  /// test: the shells above it then end on their own.
+  /// Kills the sleeper if a test left it running, still in the group it was started in, and what is left in the
+  /// child's group, whatever became of the test: the shells above the sleeper then end on their own, but the child's
+  /// own sleep, in one leaving the sleeper, outlives a kill that failed.
   func killLeftovers() {
-    guard let sleeper = NotedProcess.noted(in: directory.file("sleeper")).first, let child = pid(in: "child")
-    else { return }
-    let group = sleeperInAGroupOfItsOwn ? sleeper.pid : child
-    if isRunning(sleeper.pid, as: "/bin/sleep", waitingForItsExec: .seconds(5)), getpgid(sleeper.pid) == group
-    {
-      sleeper.killIfStillIt()
+    guard let child = pid(in: "child") else { return }
+    if let sleeper = NotedProcess.noted(in: directory.file("sleeper")).first {
+      let group = sleeperInAGroupOfItsOwn ? sleeper.pid : child
+      if isRunning(sleeper.pid, as: "/bin/sleep", waitingForItsExec: .seconds(5)),
+        getpgid(sleeper.pid) == group
+      {
+        sleeper.killIfStillIt()
+      }
     }
+    NotedGroup(id: child, leaderStarted: NotedProcess.noted(in: directory.file("child")).first?.started)
+      .killMembers(startedBy: microsecondsSince1970())
   }
 
   private func pid(in name: String) -> pid_t? {
