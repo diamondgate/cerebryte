@@ -193,7 +193,8 @@ private struct FakeSession: ClientTransport {
   }
 }
 
-/// Makes start bodies of the right form around a placeholder object, signed by nothing, with a fresh salt each.
+/// Makes start bodies of the right form around a placeholder object, signed by nothing, with a fresh salt each,
+/// expiring the longest lifetime after they were made.
 final class FakeSigner: ModelStartSigner {
   struct Signed: Equatable {
     let route: String
@@ -210,14 +211,16 @@ final class FakeSigner: ModelStartSigner {
     object = objectSize.map { Data(count: $0) } ?? Data("placeholder signed object".utf8)
   }
 
-  func startBody(route: String, body: Data, maxCost: Int64) async throws -> Data {
+  func startBody(route: String, body: Data, maxCost: Int64) async throws -> ModelStartBody {
     state.withLock { $0.append(Signed(route: route, body: body, maxCost: maxCost)) }
     var generator = SystemRandomNumberGenerator()
     var writer = ByteWriter()
     writer.appendLong(object)
     writer.append(Data((0..<32).map { _ in UInt8.random(in: .min ... .max, using: &generator) }))
     writer.append(body)
-    return writer.bytes
+    return ModelStartBody(
+      body: writer.bytes,
+      expiresAt: Date().addingTimeInterval(TimeInterval(ModelRequestObject.maximumLifetime)))
   }
 }
 

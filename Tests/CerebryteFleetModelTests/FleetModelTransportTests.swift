@@ -603,16 +603,38 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
 @Test(.timeLimit(.minutes(1))) func noStartIsSentAgainPastItsLifetime() async throws {
   let clock = RecordingClock()
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .advancing(clock, .seconds(118), .fail), .fail, .started("r1"))
+  gateway.script("startModelRequest", .advancing(clock, .seconds(113), .fail), .fail, .started("r1"))
   let signer = FakeSigner()
 
   await #expect(throws: FinalProviderError(.unreachable)) {
     try await transport(gateway, signer, clock).send(providerRequest())
   }
-  // Sent at 0 s and again at 119 s; the next would go at 121 s.
+  // Sent at 0 s and again at 114 s, with 6 s left; the next would go at 116 s, with 4 s left, under the 5 s margin.
   #expect(gateway.calls("startModelRequest").count == 2)
   #expect(clock.slept == [.seconds(1)])
   #expect(signer.signed.count == 1)
+}
+
+/// A start that waited for its turn until its object was nearly expired is never handed over.
+@Test(.timeLimit(.minutes(1))) func aStartNearItsExpiryWhenItsTurnComesIsNeverSent() async throws {
+  let (gate, clock) = (Gate(), RecordingClock())
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .gated(gate, .advancing(clock, .seconds(116), .started("r1"))))
+  gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
+  let signer = FakeSigner()
+  let fleet = transport(gateway, signer, clock)
+  _ = try? await fleet.send(noRouteRequest)
+  let first = Task { try await fleet.send(providerRequest()) }
+  try await waitFor { gateway.calls("startModelRequest").count == 1 }
+  let second = Task { try await fleet.send(providerRequest()) }
+  try await waitFor { signer.signed.count == 2 }
+  try await Task.sleep(for: .milliseconds(50))
+
+  gate.open()
+
+  _ = await collect(try await first.value)
+  await #expect(throws: ProviderError.unreachable) { try await second.value }
+  #expect(gateway.calls("startModelRequest").count == 1)
 }
 
 /// Reads that fail before the head leave one start and one reservation: the provider does not start it again

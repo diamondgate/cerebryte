@@ -14,9 +14,21 @@ public protocol GatewaySessionOpener: Sendable {
 
 /// Signs model requests (docs/spec/gateway.md, "The model request").
 public protocol ModelStartSigner: Sendable {
-  /// The start body for the provider request `body` on `route`, costing at most `maxCost` millionths of a USD:
-  /// `long(SignedObject) || Salt || Body` (docs/spec/gateway.md, "The start body"), its salt drawn fresh for each call.
-  func startBody(route: String, body: Data, maxCost: Int64) async throws -> Data
+  /// The start body for the provider request `body` on `route`, costing at most `maxCost` millionths of a USD, with
+  /// when its object expires.
+  func startBody(route: String, body: Data, maxCost: Int64) async throws -> ModelStartBody
+}
+
+/// A signed start body: `long(SignedObject) || Salt || Body` (docs/spec/gateway.md, "The start body"), its salt drawn
+/// fresh for each, and when its object expires.
+public struct ModelStartBody: Sendable {
+  public var body: Data
+  public var expiresAt: Date
+
+  public init(body: Data, expiresAt: Date) {
+    self.body = body
+    self.expiresAt = expiresAt
+  }
 }
 
 /// Sends a provider request through the fleet's model gateway (docs/spec/gateway.md, "Model requests"), in place of
@@ -37,8 +49,8 @@ public protocol ModelStartSigner: Sendable {
 /// new start. A `rate_limited` sends the same bytes again once,
 /// after 2 s, and an `over_capacity` after 1 s, then 2 s, then 4 s, as does a failed session. A start is signed
 /// again only after a refusal that says no copy of it was carried out and that the routes may have changed: an
-/// `unknown_route`, a `max_cost_exceeded` or a broken bound, started again once on the routes listed again. No
-/// resend goes after the start's lifetime.
+/// `unknown_route`, a `max_cost_exceeded` or a broken bound, started again once on the routes listed again. No copy
+/// is handed to a session with less than 5 s left before its object expires, by the signer's word.
 ///
 /// A read session that fails or ends is opened again, after the same waits, and the read goes on from its offset,
 /// until three reopens in a row fail. A reply that ends short of its length, or with no length, ends its lines with
@@ -47,8 +59,11 @@ public protocol ModelStartSigner: Sendable {
 public final class FleetModelTransport: ModelTransport {
   /// How long a `rate_limited` start waits before it is started once more.
   static let rateLimitedWait: Duration = .seconds(2)
-  /// How long a signed start may be sent for: its object's lifetime, counted from before it was signed.
+  /// The longest a signed start may be sent for: its object's longest lifetime.
   static let lifetime: Duration = .seconds(ModelRequestObject.maximumLifetime)
+  /// No copy of a start is handed to a session with less than this left before its object expires, so that none
+  /// reaches the gateway expired.
+  static let sendMargin: Duration = .seconds(5)
 
   private let sessions: any GatewaySessionOpener
   private let signer: any ModelStartSigner
@@ -126,15 +141,17 @@ public final class FleetModelTransport: ModelTransport {
   /// A start of `request` on `route`, for the gateway's reservation. One too large for a start body is refused,
   /// unsent.
   private func sign(_ request: ProviderRequest, on route: GatewayRoute) async throws -> SignedStart {
-    let age = clock.stopwatch()
     let reservation = route.reservation(forBodyOf: request.body.count)
-    let body = try await signer.startBody(route: route.name, body: request.body, maxCost: reservation)
-    guard body.count <= ModelRequestObject.maximumStartSize else {
+    let signed = try await signer.startBody(route: route.name, body: request.body, maxCost: reservation)
+    // From here the time left is counted on the transport's clock.
+    let age = clock.stopwatch()
+    let lifetime = min(Self.lifetime, .seconds(signed.expiresAt.timeIntervalSinceNow))
+    guard signed.body.count <= ModelRequestObject.maximumStartSize else {
       throw FinalProviderError(.badRequest("body_too_large"))
     }
     let query = Operations.startModelRequest.Input.Query(
       version: request.version, beta: request.betas.isEmpty ? nil : request.betas)
-    return SignedStart(body: body, query: query, age: age)
+    return SignedStart(body: signed.body, query: query, lifetime: lifetime, age: age)
   }
 
   private enum Started {
@@ -235,13 +252,16 @@ public final class FleetModelTransport: ModelTransport {
   }
 
   /// One exchange of `start`, in a task of its own, so that a cancel does not cut off what may already have left.
-  /// It is withheld, sending nothing, when its turn on the control session comes after it was withdrawn.
+  /// It is withheld, sending nothing, when its turn on the control session comes after it was withdrawn, or with
+  /// too little of its lifetime left.
   private func exchange(
     _ start: SignedStart, unless withdrawn: Withdrawal
   ) async -> Result<Operations.startModelRequest.Output, GatewaySession.Failure> {
     let control = control
     return await Task {
-      await control.attempt(sendingIf: { !withdrawn.isWithdrawn }) { client in
+      await control.attempt(
+        sendingIf: { !withdrawn.isWithdrawn && start.timeLeft >= FleetModelTransport.sendMargin }
+      ) { client in
         try await client.startModelRequest(
           query: start.query,
           body: .application_vnd_period_cerebryte_period_model_hyphen_start(HTTPBody(start.body)))
@@ -273,6 +293,8 @@ final class Withdrawal: Sendable {
 struct SignedStart: Sendable {
   let body: Data
   let query: Operations.startModelRequest.Input.Query
+  /// How long its object had left when it was signed.
+  let lifetime: Duration
   /// How long ago it was signed.
   let age: Stopwatch
   var resends = 0
@@ -281,16 +303,19 @@ struct SignedStart: Sendable {
   /// Whether it was refused `rate_limited` and sent again for it.
   var wasRateLimited = false
 
+  /// How long its object has left.
+  var timeLeft: Duration { lifetime - age.elapsed() }
+
   /// Whether it may be sent again for a `rate_limited`: once, and within its lifetime.
   var mayBeSentAgainForARateLimit: Bool {
-    !wasRateLimited && age.elapsed() + FleetModelTransport.rateLimitedWait < FleetModelTransport.lifetime
+    !wasRateLimited && timeLeft - FleetModelTransport.rateLimitedWait >= FleetModelTransport.sendMargin
   }
 
-  /// The wait before the next resend; nil when none is left, or the resend would go after its lifetime.
+  /// The wait before the next resend; nil when none is left, or the resend would go too near its expiry.
   var nextWait: Duration? {
     guard resends < Reply.backoff.count else { return nil }
     let wait = Reply.backoff[resends]
-    return age.elapsed() + wait < FleetModelTransport.lifetime ? wait : nil
+    return timeLeft - wait >= FleetModelTransport.sendMargin ? wait : nil
   }
 }
 
