@@ -357,3 +357,27 @@ func theSecureEnclaveKeyOpensWhatIsSealedToIt() throws {
   try CredentialKeyFile.write(blob: theirs.dataRepresentation, publicKey: mine.publicKey, at: mixed)
   #expect(throws: CredentialFileError.self) { try CredentialKeyFile.load(at: mixed) }
 }
+
+/// A directory above the state directory that another user owns, which that user could move or replace, is
+/// refused, whatever its mode; one root or the gateway's user owns is not.
+@Test(.timeLimit(.minutes(1))) func aDirectoryAboveAnotherUserOwnsIsRefused() throws {
+  let base = try TemporaryDirectory()
+  let state = base.file("state")
+  #expect(mkdir(state, 0o700) == 0)
+  try CredentialFiles.checkDirectory(state)
+  // Seen as a gateway run by another user, the temporary directory's own user-owned ancestors are another's.
+  var first: String?
+  var info = stat()
+  var path = ""
+  for component in base.path.split(separator: "/") {
+    path += "/\(component)"
+    if lstat(path, &info) == 0, info.st_uid != 0 {
+      first = path
+      break
+    }
+  }
+  let owned = try #require(first)
+  #expect(throws: StorageError.wrongOwner(path: owned)) {
+    try CredentialFiles.checkDirectory(state, owner: geteuid() &+ 4242)
+  }
+}

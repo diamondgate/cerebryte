@@ -241,8 +241,9 @@ package enum CredentialFiles {
 
   /// The state directory, checked as every state directory is (``OwnerOnlyPath/checkDirectory(_:)``), and each
   /// directory above it, from `/`: none may be open to the writes of others, its group's or everyone's, unless it is
-  /// sticky, as `/tmp` is, so no other user can move or replace a directory on the way to the credential's files.
-  static func checkDirectory(_ stateDirectory: String) throws(StorageError) {
+  /// sticky, as `/tmp` is, and each must be owned by root or by `owner`, the gateway's user, so no other user can
+  /// move or replace a directory on the way to the credential's files.
+  static func checkDirectory(_ stateDirectory: String, owner: uid_t = geteuid()) throws(StorageError) {
     try OwnerOnlyPath.checkDirectory(stateDirectory)
     let absolute =
       stateDirectory.hasPrefix("/")
@@ -257,6 +258,8 @@ package enum CredentialFiles {
       guard info.st_mode & 0o022 == 0 || info.st_mode & S_ISVTX != 0 else {
         throw .insecurePermissions(path: ancestor)
       }
+      // As sshd's StrictModes: a directory another user owns, that user could move or replace beneath it.
+      guard info.st_uid == 0 || info.st_uid == owner else { throw .wrongOwner(path: ancestor) }
     }
   }
 
