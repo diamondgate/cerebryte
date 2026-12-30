@@ -294,7 +294,7 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
   #expect(
     try ModelRequestRows.end(
       signer: Fleet.laptop, uniqueID: ids[0], as: .completed, length: 42, settlement: reserved,
-      at: scene.clock.unixSeconds, in: database)?.charged == 1)
+      at: scene.clock.unixSeconds, in: database)?.settled?.charged == 1)
   #expect(
     try ModelRequestRows.end(
       signer: Fleet.laptop, uniqueID: ids[0], as: .canceled, length: 7, settlement: reserved,
@@ -388,7 +388,7 @@ func theRowAndTheReplayRecordAreBothWrittenOrNeither(fault: CommitFault) throws 
     #expect(
       try ModelRequestRows.end(
         signer: Fleet.laptop, uniqueID: before, as: .shutdown, length: 0, settlement: reserved,
-        at: Fleet.start + 1, in: migrated) == ModelRequestRows.RecordedEnd(charged: nil))
+        at: Fleet.start + 1, in: migrated) == ModelRequestRows.RecordedEnd(settled: nil))
     #expect(try journaled(in: migrated) == 0)
   }
   #expect(throws: StorageError.schemaNewerThanEngine(component: "gateway", version: 3)) {

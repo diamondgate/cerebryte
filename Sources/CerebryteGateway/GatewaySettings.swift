@@ -7,7 +7,8 @@ import Logging
 /// answers, how often it reads the directory, and the bounds of its model requests: the most of a provider's reply it
 /// holds, how many replies it holds at once, how many bytes of replies read to their end it keeps, how long it keeps
 /// them, how long it keeps their rows, and how long a request to the provider may take; and the bounds of what they
-/// spend: how many each identity may start a minute, the budgets, and how long the usage journal is kept.
+/// spend: how many each identity may start a minute, the budgets and when the gateway's raises an alert, and how long
+/// the usage journal is kept.
 public struct GatewaySettings: Equatable, Sendable {
   public var sessions = SessionSettings()
   public var rateLimits = RateLimitSettings()
@@ -129,6 +130,13 @@ public struct GatewaySettings: Equatable, Sendable {
   public static let modelBudgetFleetMonthlyName = "model_budget_fleet_monthly_usd"
   public static let modelBudgetFleetMonthlyRange: ClosedRange<Int64> = 1...10_000_000
 
+  /// The percent of `model_budget_fleet_monthly_usd` at which what the gateway's month counts raises
+  /// `model_fleet_budget_threshold`, once a month (docs/spec/gateway.md, "Budgets").
+  public var modelFleetBudgetAlertPercent: Int64 = 80
+
+  public static let modelFleetBudgetAlertPercentName = "model_fleet_budget_alert_percent"
+  public static let modelFleetBudgetAlertPercentRange: ClosedRange<Int64> = 1...100
+
   public init() {}
 
   /// Refuses the first setting outside its range, by its name and range.
@@ -221,6 +229,10 @@ public struct GatewaySettings: Equatable, Sendable {
       (
         Self.modelUsageRetentionName, modelUsageRetentionMonths, Self.modelUsageRetentionRange,
         standard.modelUsageRetentionMonths
+      ),
+      (
+        Self.modelFleetBudgetAlertPercentName, modelFleetBudgetAlertPercent,
+        Self.modelFleetBudgetAlertPercentRange, standard.modelFleetBudgetAlertPercent
       ),
     ]
   }

@@ -96,10 +96,10 @@ enum ModelRequestRows {
     }
   }
 
-  /// An end recorded, with what the request's journal row was charged; nil for a request committed before the
+  /// An end recorded, with how the request's journal row was settled; nil for a request committed before the
   /// journal, which is in none.
   struct RecordedEnd: Equatable, Sendable {
-    let charged: Int64?
+    let settled: ModelUsageRows.Settled?
   }
 
   /// Records `end` for `signer`'s request `uniqueID` at `now`, with its reply's total byte count `length`, and
@@ -119,7 +119,7 @@ enum ModelRequestRows {
           .integer(Int64(length)), .text(running))
         guard connection.changes == 1 else { return nil }
         return RecordedEnd(
-          charged: try ModelUsageRows.settle(
+          settled: try ModelUsageRows.settle(
             signer: signer, uniqueID: uniqueID, by: settlement, at: now, on: connection))
       }
     }

@@ -542,6 +542,13 @@ struct Run: AsyncParsableCommand {
   @Option(help: "Months the usage journal keeps a model request, the current one counted. From 2 to 120.")
   var modelUsageRetentionMonths = GatewaySettings().modelUsageRetentionMonths
 
+  @Option(
+    help: """
+      Percent of the gateway's monthly budget its month may count before model_fleet_budget_threshold is \
+      raised, once a month. From 1 to 100.
+      """)
+  var modelFleetBudgetAlertPercent = GatewaySettings().modelFleetBudgetAlertPercent
+
   /// The settings as given.
   var settings: GatewaySettings {
     var settings = GatewaySettings()
@@ -572,6 +579,7 @@ struct Run: AsyncParsableCommand {
     settings.modelBudgetDeviceMonthlyUSD = modelBudgetDeviceMonthlyUSD.usd
     settings.modelBudgetFleetMonthlyUSD = modelBudgetFleetMonthlyUSD.usd
     settings.modelUsageRetentionMonths = modelUsageRetentionMonths
+    settings.modelFleetBudgetAlertPercent = modelFleetBudgetAlertPercent
     return settings
   }
 

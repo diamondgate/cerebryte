@@ -166,8 +166,8 @@ struct Gateway: Sendable {
     do {
       requests = try ModelRequests(
         gatewayID: loaded.identity.nodeID, routes: routes, roster: loaded.roster, clockGuard: clockGuard,
-        database: database, upstream: upstream, settings: settings, metrics: metrics, logger: logger,
-        interleaving: requestInterleaving)
+        database: database, upstream: upstream, settings: settings, metrics: metrics, alerts: alerts,
+        logger: logger, interleaving: requestInterleaving)
     } catch {
       upstream.close()
       throw .storage(

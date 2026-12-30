@@ -423,6 +423,40 @@ public enum MetricCatalog {
     "model_replies_evicted_total", .counter,
     "Replies read to their end that a gateway let go before their retention passed, to keep model_retained_bytes."
   )
+  public static let modelBudgetRefusalsTotal = MetricFamily(
+    "model_budget_refusals_total", .counter,
+    "Model request starts a gateway refused quota_exceeded, by budget.",
+    labels: [.enumeration("budget", BudgetLabel.self)])
+  public static let modelSettlementsTotal = MetricFamily(
+    "model_settlements_total", .counter, "Model requests a gateway settled against its budgets, by basis.",
+    labels: [.enumeration("basis", SettlementBasisLabel.self)])
+  public static let modelChargedMicrousdTotal = MetricFamily(
+    "model_charged_microusd_total", .counter,
+    "Millionths of a USD a gateway charged its model requests against the budgets as it settled them, by basis.",
+    labels: [.enumeration("basis", SettlementBasisLabel.self)])
+  public static let modelReleasedMicrousdTotal = MetricFamily(
+    "model_released_microusd_total", .counter,
+    "Millionths of a USD of model requests' reservations a gateway let go back to the budgets as it settled them."
+  )
+  public static let modelTokensTotal = MetricFamily(
+    "model_tokens_total", .counter,
+    "Tokens the provider reported for the model requests a gateway settled by their usage, by kind.",
+    labels: [.enumeration("kind", TokenKindLabel.self)])
+  public static let modelFleetMonthChargedMicrousd = MetricFamily(
+    "model_fleet_month_charged_microusd", .gauge,
+    "Millionths of a USD a gateway's UTC month counts against its budget, running requests at their reservation."
+  )
+  public static let modelFleetMonthBudgetMicrousd = MetricFamily(
+    "model_fleet_month_budget_microusd", .gauge,
+    "A gateway's budget for its UTC month in millionths of a USD; absent when it is unlimited.")
+  public static let modelUnpricedRepliesTotal = MetricFamily(
+    "model_unpriced_replies_total", .counter,
+    "Model requests a gateway settled at their reservation for an attempt on a model their route gives no price."
+  )
+  public static let modelUsagePrunedTotal = MetricFamily(
+    "model_usage_pruned_total", .counter, "Rows of a gateway's usage journal let go past its retention.")
+  public static let modelUsageJournalRows = MetricFamily(
+    "model_usage_journal_rows", .gauge, "Rows a gateway's usage journal holds.")
 
   // MARK: Conversational client
 
@@ -533,7 +567,9 @@ public enum MetricCatalog {
     workerOffersTotal, workerVerificationFailuresTotal, workerOutboxResults, workerOutboxRetriesTotal,
     workerRestartRecoveriesTotal, workerAttemptsRunning, workerCapacityMemoryBytes, workerCapacityCpuMillis,
     workerCoordinatorUnansweredSeconds, workerSessionsOpenedTotal, workerSessionReopensTotal,
-    modelRefusalsTotal, modelRepliesEvictedTotal,
+    modelRefusalsTotal, modelRepliesEvictedTotal, modelBudgetRefusalsTotal, modelSettlementsTotal,
+    modelChargedMicrousdTotal, modelReleasedMicrousdTotal, modelTokensTotal, modelFleetMonthChargedMicrousd,
+    modelFleetMonthBudgetMicrousd, modelUnpricedRepliesTotal, modelUsagePrunedTotal, modelUsageJournalRows,
     tuiModelRequestsTotal, tuiModelRequestSeconds, tuiToolCallSeconds, tuiTokensTotal, tuiToolCallsTotal,
     tuiApprovalsTotal, tuiTurnsTotal, tuiProviderErrorsTotal,
     tuiAuditWriteFailuresTotal, tuiAntEventsTotal,

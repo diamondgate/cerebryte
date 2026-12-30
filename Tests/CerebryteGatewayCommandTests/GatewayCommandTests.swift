@@ -163,6 +163,14 @@ func everySettingHasAnOptionThatReachesTheGateway(name: String) throws {
     ("--model-usage-retention-months=1", "model_usage_retention_months is 1; it must be from 2 to 120"),
     ("--model-usage-retention-months=121", "model_usage_retention_months is 121; it must be from 2 to 120"),
     (
+      "--model-fleet-budget-alert-percent=0",
+      "model_fleet_budget_alert_percent is 0; it must be from 1 to 100"
+    ),
+    (
+      "--model-fleet-budget-alert-percent=101",
+      "model_fleet_budget_alert_percent is 101; it must be from 1 to 100"
+    ),
+    (
       "--model-budget-device-daily-usd=0",
       "model_budget_device_daily_usd is 0; it must be from 1 to 100000, or unlimited"
     ),

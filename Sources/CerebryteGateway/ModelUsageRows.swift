@@ -97,12 +97,20 @@ enum ModelUsageRows {
       .text(period.month), .integer(Int64(reservation)))
   }
 
+  /// A request's journal row as it was settled: what it was charged and its reservation, both in millionths of a USD,
+  /// and the tokens it journaled, when it journaled any.
+  struct Settled: Equatable, Sendable {
+    let charged: Int64
+    let reservation: Int64
+    let tokens: TokenCounts?
+  }
+
   /// Settles `signer`'s request `uniqueID` by `settlement` at `now`, on `connection`, in the transaction that
-  /// records its end: charged its usage held to its reservation, the reservation, or nothing. What it is charged;
+  /// records its end: charged its usage held to its reservation, the reservation, or nothing. How it was settled;
   /// nil when it has no reserved row.
   static func settle(
     signer: String, uniqueID: UUID, by settlement: Settlement, at now: Int64, on connection: Connection
-  ) throws -> Int64? {
+  ) throws -> Settled? {
     let usage = settlement.usage
     let model = usage.flatMap { Token.isValid($0.model) ? $0.model : nil }
     let tokens = model == nil ? nil : usage?.tokens
@@ -120,9 +128,9 @@ enum ModelUsageRows {
       .integer(now))
     guard connection.changes == 1 else { return nil }
     return try connection.row(
-      "SELECT charged FROM model_usage WHERE signer = ?1 AND unique_id = ?2",
+      "SELECT charged, reservation FROM model_usage WHERE signer = ?1 AND unique_id = ?2",
       [.text(signer), .blob(ModelRequestRows.bytes(of: uniqueID))]
-    ) { try $0.integer(0) }
+    ) { Settled(charged: try $0.integer(0), reservation: try $0.integer(1), tokens: tokens) }
   }
 
   /// Settles every reserved row at its reservation at `now`, on `connection`, as a start ends what its last run left
