@@ -44,7 +44,7 @@ enum UpstreamTransportError: Error, Equatable {
 /// and bounds each request in time; its delegates follow no redirect and answer no authentication challenge but the
 /// server's trust, which they leave to the system. A redirect's own answer is the reply.
 final class URLSessionUpstreamTransport: UpstreamTransport {
-  private let session: URLSession
+  let session: URLSession
 
   /// - Parameter configuration: ``configuration(_:)``, but in tests, which add a protocol of their own to it.
   init(configuration: URLSessionConfiguration = configuration()) {

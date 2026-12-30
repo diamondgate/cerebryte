@@ -122,6 +122,17 @@ func everyChallengeIsCanceledButTheServersTrust(
   let changed = URLSessionUpstreamTransport.configuration(settings)
   #expect(changed.timeoutIntervalForResource == 3_600)
   #expect(changed.timeoutIntervalForRequest == 30)
+  // The gateway's client sends through a session under its settings.
+  let client = try UpstreamClient(
+    credentials: FakeCredentials([fakeCredential]), settings: settings,
+    alerts: AlertSink(
+      metrics: MetricRegistry(role: .gateway, nodeID: nil, startedAt: 0), clock: SystemWallClock(),
+      logger: CapturedLog().logger),
+    logger: CapturedLog().logger)
+  defer { client.close() }
+  let sent = try #require(client.transport as? URLSessionUpstreamTransport).session.configuration
+  #expect(sent.timeoutIntervalForResource == 3_600)
+  #expect(sent.timeoutIntervalForRequest == 30)
   for (value, allowed) in [(60, true), (3_600, true), (59, false), (3_601, false)] {
     var settings = GatewaySettings()
     settings.modelRequestMaxSeconds = Int64(value)

@@ -10,7 +10,7 @@ import Synchronization
 /// refused: on a 401 it reads the source once more, and a value that comes back the same is held refused until the
 /// gateway stops, and raises `model_credential_refused`.
 public final class UpstreamClient: Sendable {
-  private let transport: any UpstreamTransport
+  let transport: any UpstreamTransport
   private let credentials: any CredentialSource
   private let alerts: AlertSink
   private let logger: Logger
