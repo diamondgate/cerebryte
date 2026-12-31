@@ -27,7 +27,7 @@ import Testing
 // moves, and the two sides judge time by the fleet's clock.
 
 /// The gateway's link to a real coordinator, and the devices that reach the gateway through it.
-@Suite struct GatewayLinkEndToEndTests {
+@Suite(.timeLimit(.minutes(1))) struct GatewayLinkEndToEndTests {
   /// The provider's routes, a model request read across the link, and a cancel, each settled as the settlement table
   /// says: a read with a wait waits for the bytes it was sent for.
   @Test(.timeLimit(.minutes(1))) func routesAReadAndACancelAreAnsweredOverTheLink() async throws {
@@ -250,7 +250,7 @@ import Testing
 
   /// A gateway that leaves serving tells the coordinator `ended roster_changed` for each session it held before it
   /// closes its link with `1000`, `not_serving`: as a roster it adopts ends its standing, or as a request finds its
-  /// binding expired, whose own session's end follows that request's answer.
+  /// binding expired, whose own session's end follows that request's answer on the link.
   @Test(.timeLimit(.minutes(1)), arguments: [false, true])
   func leavingServingTellsEachEndBeforeTheLinkCloses(atARequest: Bool) async throws {
     let linked = try await LinkedScene()
@@ -266,7 +266,15 @@ import Testing
             identity.bindings = [GatewayScene.binding("model-gateway", expires: scene.clock.unixSeconds + 30)]
           })
         scene.clock.advance(by: 60)
-        #expect(try await laptop.session.listing() == .failure(ListingRefusal(503, "session_unavailable")))
+        // The gateway writes the answer before the session's `ended`, but the coordinator may end the session on that
+        // `ended` before it passes the answer back, and then answers the frame `session_unknown`: the client opens a
+        // session again, which no link serves. Either way the session's end is told before the link closes.
+        do {
+          #expect(try await laptop.session.listing() == .failure(ListingRefusal(503, "session_unavailable")))
+        } catch {
+          #expect(refusedReason(error) == "responder_unavailable")
+          #expect(laptop.log.closeReasons == ["session_unknown"])
+        }
       } else {
         try linked.gatewayAdopts(
           try scene.changingGateway(of: scene.roster) { $0.bindings = [GatewayScene.binding("worker")] })
