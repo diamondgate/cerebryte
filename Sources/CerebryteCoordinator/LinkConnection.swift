@@ -150,9 +150,9 @@ final class LinkHandle: Sendable {
     }
   }
 
-  /// Closes the link with `code`, logging `reason`.
-  func close(_ code: LinkCloseCode, reason: String) {
-    eventLoop.execute { [connection] in connection.value?.close(code, reason: reason) }
+  /// Closes the link with `code`, logging `reason`, and carrying `wireText` after the code in the close frame.
+  func close(_ code: LinkCloseCode, reason: String, wireText: String = "") {
+    eventLoop.execute { [connection] in connection.value?.close(code, reason: reason, wireText: wireText) }
   }
 
   /// Checks the link again once `seconds` have passed, nil for never: when its signer may no longer serve. One given
@@ -558,13 +558,15 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
 
   // MARK: Closing
 
-  /// Closes the link with `code`, counted and logged with `reason`, then the connection once the close is sent.
-  fileprivate func close(_ code: LinkCloseCode, reason: String) {
+  /// Closes the link with `code`, counted and logged with `reason`, then the connection once the close is sent. The
+  /// close frame carries `wireText` after the code: none unless a dialer is to be told why.
+  fileprivate func close(_ code: LinkCloseCode, reason: String, wireText: String = "") {
     guard let context, !isClosing else { return }
     environment.instruments.closed(code: code, reason: reason, signer: signer)
     ended()
-    var data = context.channel.allocator.buffer(capacity: 2)
+    var data = context.channel.allocator.buffer(capacity: 2 + wireText.utf8.count)
     data.write(webSocketErrorCode: WebSocketErrorCode(codeNumber: Int(code.rawValue)))
+    data.writeString(wireText)
     let written = context.eventLoop.makePromise(of: Void.self)
     written.futureResult.assumeIsolated().whenComplete { _ in context.close(promise: nil) }
     context.writeAndFlush(

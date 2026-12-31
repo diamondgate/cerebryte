@@ -223,7 +223,9 @@ func aCheckBeforeTheSignInsAnswerKeepsTheEarlierLapse(checked: Int64?, signedIn:
   await link.advance(by: 19)
   #expect(try await link.nothingWritten())
   await link.advance(by: 1)
-  #expect(try await link.closeCode() == 1000)
+  let payload = try await link.closePayload()
+  #expect(payload.code == 1000)
+  #expect(payload.text.isEmpty)
   #expect(link.closes(.normal) == 1)
   #expect(link.closeReasons == ["silent"])
 }
