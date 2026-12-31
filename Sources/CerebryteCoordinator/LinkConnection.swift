@@ -578,7 +578,7 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
     var data = frame.unmaskedData
     let carried = data.readableBytes > 0
     let code = data.readWebSocketErrorCode().map { UInt16(webSocketErrorCode: $0) }
-    let echoed = code.flatMap { Self.maySend($0) ? $0 : nil }
+    let echoed = code.flatMap { LinkCloseCode.mayBeSent($0) ? $0 : nil }
     let refused = carried && echoed == nil
     environment.instruments.closed(
       code: refused ? .protocolError : nil, reason: "peer_closed", signer: signer,
@@ -593,12 +593,6 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
     written.futureResult.assumeIsolated().whenComplete { _ in context.close(promise: nil) }
     context.writeAndFlush(
       wrapOutboundOut(WebSocketFrame(fin: true, opcode: .connectionClose, data: echo)), promise: written)
-  }
-
-  /// Whether an endpoint may send `code` in a close (RFC 6455 §7.4): the codes defined for it or since registered
-  /// with IANA, and those registered or private above them.
-  private static func maySend(_ code: UInt16) -> Bool {
-    [1000...1003, 1007...1014, 3000...4999].contains { $0.contains(code) }
   }
 
   /// Ends the link, once: no timer runs on, every exchange in flight comes to nothing, and the link is let go.

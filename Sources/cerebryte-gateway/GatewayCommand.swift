@@ -370,16 +370,18 @@ struct Run: AsyncParsableCommand {
       For development fleets only: a trust file, or a roster held, that is not a development fleet's refuses the \
       start. A state directory that is not enrolled waits for `enroll` to hand it a bundle, then enrolls before \
       it runs. Each setting and scrape setting below is refused outside its range, and one set to other than its \
-      default is logged as gateway_setting_changed at start (docs/operations.md, "Gateway settings"). Nothing \
-      carries a session to the gateway yet: its link to the coordinator is still to come.
+      default is logged as gateway_setting_changed at start (docs/operations.md, "Gateway settings"). Once it \
+      serves, the gateway dials its link to the coordinator, which carries its routed sessions, and dials it \
+      again whenever it ends (docs/spec/link.md).
       """)
 
   @OptionGroup var state: StateDirectoryOption
 
   @Option(
     help: """
-      The coordinator's address: plain HTTP to an IP address and port, such as http://192.0.2.10:23732 or \
-      http://[2001:db8::10]:23732. Names, localhost among them, are refused.
+      The coordinator's address, which the gateway reads its roster from and dials its link to: plain HTTP to an \
+      IP address and port, such as http://192.0.2.10:23732 or http://[2001:db8::10]:23732. Names, localhost \
+      among them, are refused.
       """)
   var coordinator = CoordinatorAddress.standard
 

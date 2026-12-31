@@ -10,8 +10,8 @@ import Logging
 
 /// A model gateway at work (docs/spec/gateway.md), under development trust only: it enrolls as a node when it has
 /// not, opens its state, keeps its roster current through its own session with the coordinator, sweeps its session
-/// table and its model requests and writes its clock mark on an interval, and holds the table for its routed sessions
-/// until it is canceled. Nothing carries a session to it yet: its link to the coordinator comes later.
+/// table and its model requests and writes its clock mark on an interval, and dials its link to the coordinator, which
+/// carries its routed sessions (``LinkDialer``), until it is canceled.
 public enum GatewayServer {
   /// How often the session table is swept, the standing judged again and the clock's mark written when due.
   static let sweepInterval: Duration = .seconds(5)
@@ -60,7 +60,7 @@ public enum GatewayServer {
       stateDirectory: stateDirectory, carrier: APICarrier(address: coordinator, logger: logger),
       serverURL: coordinator.url, routes: routes, settings: settings,
       credentials: SealedCredentialSource(stateDirectory: stateDirectory), clocks: clocks, logger: logger,
-      sleeper: ContinuousClock(), scrape: scrape)
+      sleeper: ContinuousClock(), scrape: scrape, link: LinkTarget(coordinator))
   }
 
   /// - Parameters:
@@ -75,7 +75,8 @@ public enum GatewayServer {
   ///     or made, or a listener that fails, such as one that cannot bind its address, stops the gateway as
   ///     `metrics_listener_failed`. Its settings not at their defaults are logged as `gateway_setting_changed`.
   ///     `onScrapeListening` is called with its port once it listens.
-  ///   - serving: handed the gateway once it serves, as what carries sessions to it.
+  ///   - serving: handed the gateway once it serves.
+  ///   - link: where the gateway dials its link once it serves; none is dialed without one.
   static func run(
     stateDirectory: String, carrier: any SessionCarrier & EnrollmentTransport, serverURL: URL,
     routes: ModelRoutes, settings: GatewaySettings, credentials: any CredentialSource, clocks: NodeClocks,
@@ -86,7 +87,7 @@ public enum GatewayServer {
     },
     scrape: Scrape? = nil,
     onScrapeListening: @escaping @Sendable (Int?) async -> Void = { _ in },
-    serving: (@Sendable (Gateway) -> Void)? = nil
+    serving: (@Sendable (Gateway) -> Void)? = nil, link: LinkTarget? = nil
   ) async throws(GatewayStartupError) {
     try hardening()
     do {
@@ -119,7 +120,7 @@ public enum GatewayServer {
       try await run(
         stateDirectory: stateDirectory, database: database, clockGuard: clockGuard, metrics: metrics,
         carrier: carrier, serverURL: serverURL, routes: routes, settings: settings, credentials: credentials,
-        logger: logger, sleeper: sleeper, scrape: scrape?.settings, serving: serving)
+        logger: logger, sleeper: sleeper, scrape: scrape?.settings, serving: serving, link: link)
     }
     guard let listener else { return try await serve() }
     do {
@@ -162,7 +163,7 @@ public enum GatewayServer {
     carrier: any SessionCarrier & EnrollmentTransport, serverURL: URL, routes: ModelRoutes,
     settings: GatewaySettings, credentials: any CredentialSource, logger: Logger,
     sleeper: any Clock<Duration>,
-    scrape: ScrapeSettings?, serving: (@Sendable (Gateway) -> Void)?
+    scrape: ScrapeSettings?, serving: (@Sendable (Gateway) -> Void)?, link: LinkTarget?
   ) async throws(GatewayStartupError) {
     let alerts = AlertSink(metrics: metrics, clock: clockGuard.clock, logger: logger)
     let clock = GatewayClock(clockGuard: clockGuard, alerts: alerts, metrics: metrics, logger: logger)
@@ -197,7 +198,15 @@ public enum GatewayServer {
         "development": "true", "routes": "\(routes.routes.count)",
       ])
     serving?(gateway)
+    // The gateway's one dialer, as its sessions take one observer.
+    let dialer = link.map { target in
+      LinkDialer(
+        gateway: gateway, target: target, settings: settings, alerts: alerts, logger: logger,
+        timer: LinkTimer(sleeper),
+        refreshRoster: { await refresh(roster, through: directory, logger: logger) })
+    }
     await withTaskGroup { group in
+      if let dialer { group.addTask { await dialer.run() } }
       group.addTask {
         while (try? await sleeper.sleep(for: sweepInterval)) != nil {
           sessions.sweep()

@@ -30,6 +30,13 @@ public enum LinkCloseCode: UInt16, CaseIterable, Sendable {
   case refused = 1008
   /// A message over ``LinkMessage/maximumCount``.
   case tooLarge = 1009
+
+  /// Whether an endpoint may send `code` in a close (RFC 6455 §7.4): the codes defined for it or since registered
+  /// with IANA, and those registered or private above them. A side answers a close of any other code with
+  /// ``protocolError``.
+  public static func mayBeSent(_ code: UInt16) -> Bool {
+    [1000...1003, 1007...1014, 3000...4999].contains { $0.contains(code) }
+  }
 }
 
 /// A link's two roles. The listener forwards; the dialer answers.
