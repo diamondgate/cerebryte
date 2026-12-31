@@ -373,6 +373,7 @@ func leavingServingAtARequestIsToldOnceItsAnswerIsWritten(written: Bool) async t
   #expect(try await link.harness.reply(to: id).status == 200)
   try await eventually { link.sleepClock.sleeperCount == 1 }
   link.sleepClock.advance(by: .seconds(4))
+  #expect(link.sleepClock.sleeperCount == 1)
   #expect(told.withLock { $0 }.isEmpty)
   link.sleepClock.advance(by: .seconds(1))
   try await eventually { !told.withLock { $0 }.isEmpty }
