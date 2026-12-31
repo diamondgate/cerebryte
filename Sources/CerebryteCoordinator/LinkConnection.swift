@@ -129,16 +129,19 @@ final class LinkHandle: Sendable {
   }
 
   /// Sends `request` as a new exchange and answers what it came to. `beforeWriting` is given its request id once the
-  /// exchange is taken, before anything of it is written; it is not called for an exchange refused.
+  /// exchange is taken, before anything of it is written; it is not called for an exchange refused. `answered` is given
+  /// the gateway's answer on the link's event loop as the link reads it, before the exchange comes to it and before the
+  /// link reads anything after it; it is called for an answered exchange alone.
   func exchange(
-    _ request: LinkRequest, beforeWriting: @escaping @Sendable (UInt64) -> Void = { _ in }
+    _ request: LinkRequest, beforeWriting: @escaping @Sendable (UInt64) -> Void = { _ in },
+    answered: @escaping @Sendable (LinkReply) -> Void = { _ in }
   ) -> EventLoopFuture<LinkExchangeOutcome> {
     eventLoop.flatSubmit { [connection, eventLoop, instruments] in
       guard let link = connection.value else {
         instruments.exchangeEnded(.refused)
         return eventLoop.makeSucceededFuture(.refused)
       }
-      return link.exchange(request, beforeWriting: beforeWriting)
+      return link.exchange(request, beforeWriting: beforeWriting, answered: answered)
     }
   }
 
@@ -190,7 +193,9 @@ final class LinkHandle: Sendable {
 ///   `link_exchanges_in_flight` are in flight, and none is taken past `link_queued_bytes` written and not yet sent;
 ///   one refused comes to ``LinkExchangeOutcome/refused``, one unanswered within `link_exchange_seconds` to
 ///   ``LinkExchangeOutcome/expired``, and one in flight as the link closes to ``LinkExchangeOutcome/abandoned``. An
-///   answer for no exchange in flight, as one that came too late, is counted and ignored.
+///   answer is acted on as it is read, before the link reads its next message, so what the gateway sent after it,
+///   such as the `ended` of its session, finds it acted on. An answer for no exchange in flight, as one that came too
+///   late, is counted and ignored.
 ///
 /// Nothing on the link is authority: each routed message on it authenticates itself, and it acts on nothing else.
 final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
@@ -208,6 +213,7 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
     let kind: LinkMessageKind
     let promise: EventLoopPromise<LinkExchangeOutcome>
     let timeout: Scheduled<Void>
+    let answered: (LinkReply) -> Void
   }
 
   let handle: LinkHandle
@@ -395,7 +401,7 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
   // MARK: Exchanges
 
   fileprivate func exchange(
-    _ request: LinkRequest, beforeWriting: (UInt64) -> Void
+    _ request: LinkRequest, beforeWriting: (UInt64) -> Void, answered: @escaping (LinkReply) -> Void
   ) -> EventLoopFuture<LinkExchangeOutcome> {
     guard let context, case .open = phase, exchanges.count < environment.exchangesInFlight else {
       return refused()
@@ -419,7 +425,7 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
       self.environment.instruments.exchangeEnded(.timedOut)
       exchange.promise.succeed(.expired)
     }
-    exchanges[id] = Exchange(kind: message.kind, promise: promise, timeout: timeout)
+    exchanges[id] = Exchange(kind: message.kind, promise: promise, timeout: timeout, answered: answered)
     environment.instruments.exchangesInFlight(by: 1)
     write(bytes)
     return promise.futureResult
@@ -430,7 +436,8 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
     return handle.eventLoop.makeSucceededFuture(.refused)
   }
 
-  /// Answers the exchange `id` names with `reply`, when it is in flight; an answer of the other kind breaks the link.
+  /// Answers the exchange `id` names with `reply`, when it is in flight, giving it to the exchange's `answered` first;
+  /// an answer of the other kind breaks the link.
   private func settle(_ id: UInt64, _ kind: LinkMessageKind, _ reply: LinkReply) {
     guard let exchange = exchanges[id] else {
       environment.instruments.lateAnswer()
@@ -441,6 +448,7 @@ final class LinkConnection: ChannelInboundHandler, RemovableChannelHandler {
     exchange.timeout.cancel()
     environment.instruments.exchangesInFlight(by: -1)
     environment.instruments.exchangeEnded(.answered)
+    exchange.answered(reply)
     exchange.promise.succeed(.answered(reply))
   }
 

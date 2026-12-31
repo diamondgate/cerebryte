@@ -12,21 +12,31 @@ import OpenAPIRuntime
 /// request a frame carries answered through its operation's own handler for the session's peer, and the routed
 /// sessions forwarded to their gateways over the links they hold (RoutedSessions.swift).
 final class SessionService: Sendable {
+  /// Points where a test runs something of its own, to fix the order of what would otherwise race; nothing outside the
+  /// tests sets one.
+  struct Interleaving: Sendable {
+    /// After the link's answer to a routed hello or frame reached the request waiting on it, before that request
+    /// answers its initiator: the link may have read more meanwhile.
+    var afterLinkAnswer: @Sendable () -> Void = {}
+  }
+
   let store: SessionStore
   /// The gateway links routed sessions are carried on; nil where the coordinator holds none, and routes none.
   let links: GatewayLinks?
   /// The initiators waiting on routed frames: the ends `store` tells of answer them.
   let waiters: RoutedWaiters
+  let interleaving: Interleaving
   private let responder: ResponderIdentity
   private let dispatcher: SessionDispatcher
 
   init(
     store: SessionStore, responder: ResponderIdentity, handlers: RecordedHandlers, links: GatewayLinks? = nil,
-    waiters: RoutedWaiters = RoutedWaiters(), logger: Logger
+    waiters: RoutedWaiters = RoutedWaiters(), interleaving: Interleaving = Interleaving(), logger: Logger
   ) {
     self.store = store
     self.links = links
     self.waiters = waiters
+    self.interleaving = interleaving
     self.responder = responder
     dispatcher = SessionDispatcher(
       handlers: handlers,

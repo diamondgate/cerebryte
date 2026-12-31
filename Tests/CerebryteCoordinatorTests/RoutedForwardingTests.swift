@@ -49,13 +49,15 @@ private struct RoutedScene {
 
   func serving(
     sessions: SessionSettings = SessionSettings(), link: LinkSettings = LinkSettings(),
+    interleaving: SessionService.Interleaving = SessionService.Interleaving(),
     _ body: (_ port: Int) async throws -> Void
   ) async throws {
     let listening = Mutex<Int?>(nil)
     let key = fleet.key(SessionScene.coordinatorID)
     let application = try served.coordinator.application(
       .init(port: 0), log: log, sessionSettings: sessions, linkSettings: link, responderKey: { _ in key },
-      onServerRunning: { channel in listening.withLock { $0 = channel.localAddress?.port } })
+      onServerRunning: { channel in listening.withLock { $0 = channel.localAddress?.port } },
+      sessionInterleaving: interleaving)
     try await CerebryteCoordinatorTests.serving(application, listening: listening, body)
   }
 
@@ -139,6 +141,7 @@ private func response(to answer: TestClient.Response, in session: InitiatorSessi
 private final class FakeGateway: Sendable {
   private struct State {
     var outbound: NIOAsyncChannelOutboundWriter<WebSocketFrame>?
+    var signedIn = false
     var holding = false
     var held: [LinkMessage] = []
     var forgeNext: LinkReply?
@@ -176,12 +179,13 @@ private final class FakeGateway: Sendable {
   var ended: [LinkMessage] { state.withLock { $0.ended } }
   var hellos: Int { state.withLock { $0.hellos } }
   var frames: Int { state.withLock { $0.frames } }
-  var isLinked: Bool { state.withLock { $0.outbound != nil } }
   /// The close code of each link the coordinator closed, nil for none given, in order.
   var closeCodes: [UInt16?] { state.withLock { $0.closeCodes } }
 
-  /// Dials the link on `port` and signs in, returning once the sign-in passed; the link is read until it closes.
+  /// Dials the link on `port` and signs in, returning once the coordinator answered the sign-in with `200`: it closes a
+  /// link that sends anything while it checks the sign-in. The link is read until it closes.
   func link(_ port: Int) async throws {
+    state.withLock { $0.signedIn = false }
     guard case .link(let link, _) = try await dial(port) else {
       throw SessionSceneError.unexpected("no link")
     }
@@ -208,8 +212,7 @@ private final class FakeGateway: Sendable {
       }
     }
     running.withLock { $0 = task }
-    try await eventually { isLinked }
-    try await eventually { scene.metrics.value(MetricCatalog.gatewayLinks) ?? 0 >= 1 }
+    try await eventually { state.withLock { $0.signedIn } }
   }
 
   /// Closes the link from the gateway's side with `1000`, as a network drop would leave it, and waits for it to end.
@@ -271,11 +274,9 @@ private final class FakeGateway: Sendable {
     let answer: LinkMessage
     switch message {
     case .hello(let requestID, let origin, let hello):
-      state.withLock { $0.hellos += 1 }
       answer = .accept(requestID: requestID, reply(opening: hello, from: origin))
     case .frame(let requestID, let frame):
       let forged = state.withLock { state in
-        state.frames += 1
         defer { state.forgeNext = nil }
         return state.forgeNext
       }
@@ -288,10 +289,16 @@ private final class FakeGateway: Sendable {
     case .ping(let requestID, .echo):
       state.withLock { _ = $0.echoes.insert(requestID) }
       return
+    case .signInAnswer(let reply):
+      state.withLock { $0.signedIn = reply.status == 200 }
+      return
     default:
       return
     }
+    // Counted once its answer is held or about to be written, so a test that waits on the count and then releases
+    // finds the answer held.
     let holding = state.withLock { state in
+      if case .accept = answer { state.hellos += 1 } else { state.frames += 1 }
       if state.holding { state.held.append(answer) }
       return state.holding
     }
@@ -691,6 +698,135 @@ private let echoRequest = SessionRequest(method: "GET", path: "/models")
   #expect(gatewaySide.frames == 2)
 }
 
+/// Holds the request waiting on a routed answer, while `armed` says so, until the coordinator has ended its session:
+/// by the gateway's `ended` sent after that answer, unless the answer ended it first. That fixes the order a loaded
+/// coordinator can come to, in which the `ended` is read before the request resumes. It blocks, as an interleaving
+/// point cannot suspend, and no longer than ``testWaitLimit``.
+private func untilSessionEnded(
+  _ scene: RoutedScene, armed: @escaping @Sendable () -> Bool
+) -> SessionService.Interleaving {
+  SessionService.Interleaving(afterLinkAnswer: {
+    guard armed() else { return }
+    let deadline = ContinuousClock.now.advanced(by: testWaitLimit)
+    while scene.log.closeReasons.isEmpty, ContinuousClock.now < deadline {
+      Thread.sleep(forTimeInterval: 0.001)
+    }
+  })
+}
+
+/// A gateway that ends a session as a request of it arrives sends the request's answer, then its `ended`, at once.
+/// The answer settles the request as the coordinator reads it, before the `ended`, so the response still reaches the
+/// initiator, even when the request waiting on it resumes only after the `ended` was read. The session ends once, as
+/// `responder_ended`, and the gateway is told nothing back.
+@Test(.timeLimit(.minutes(1))) func anAnswerFollowedAtOnceByItsEndedStillReachesItsInitiator() async throws {
+  let scene = try await RoutedScene()
+  let gatewaySide = FakeGateway(scene)
+  let armed = Mutex(false)
+  try await scene.serving(interleaving: untilSessionEnded(scene, armed: { armed.withLock { $0 } })) { port in
+    try await gatewaySide.link(port)
+    try await client(port) { client in
+      let session = try await client.openSession(try scene.initiator())
+      gatewaySide.hold()
+      armed.withLock { $0 = true }
+      let request = try session.seal(echoRequest)
+      let waiting = Task {
+        try await CerebryteCoordinatorTests.client(port) { other in try await other.frame(request) }
+      }
+      try await eventually { gatewaySide.frames == 2 }
+      try await gatewaySide.release()
+      try await gatewaySide.send(
+        .ended(requestID: 1, sessionID: session.sessionID.bytes, reason: LinkEndReason.aged.rawValue))
+      let answer = try await value(of: waiting)
+      #expect(answer.status == .ok, "answered \(answer.problem?.reason ?? "no Problem")")
+      if answer.status == .ok {
+        #expect(try response(to: answer, in: session)?.body == Data("/models".utf8))
+      }
+      #expect(
+        try await client.frame(junk(.request, session.sessionID, counter: 2)).problem?.reason
+          == "session_unknown")
+    }
+    try await gatewaySide.drop()
+  }
+  #expect(scene.frames(.opened) == 2)
+  #expect(scene.metrics.value(MetricCatalog.routedSessionsActive) == 0)
+  let closed = scene.log.lines("session_closed")
+  #expect(closed.map { $0["reason"]?.description } == ["responder_ended"])
+  #expect(closed.first?["responder_reason"]?.description == "aged")
+  #expect(gatewaySide.ended.isEmpty)
+  #expect(gatewaySide.frames == 2)
+}
+
+/// A gateway that opens a session's `close` acknowledges it with 204, then sends its `ended`, `peer_closed`, at once.
+/// The acknowledgment settles the close as the coordinator reads it, which ends the session as `peer_closed`, so the
+/// device's close is answered 204 even when the request waiting on it resumes only after the `ended` was read. The
+/// `ended` then finds the session ended, and the gateway is told nothing back.
+@Test(.timeLimit(.minutes(1))) func aCloseAcknowledgedThenEndedAtOnceIsAnsweredNoContent() async throws {
+  let scene = try await RoutedScene()
+  let gatewaySide = FakeGateway(scene)
+  let armed = Mutex(false)
+  try await scene.serving(interleaving: untilSessionEnded(scene, armed: { armed.withLock { $0 } })) { port in
+    try await gatewaySide.link(port)
+    try await client(port) { client in
+      let session = try await client.openSession(try scene.initiator())
+      let close = try #require(session.close())
+      gatewaySide.hold()
+      armed.withLock { $0 = true }
+      let waiting = Task {
+        try await CerebryteCoordinatorTests.client(port) { other in try await other.frame(close) }
+      }
+      try await eventually { gatewaySide.frames == 2 }
+      try await gatewaySide.release()
+      try await gatewaySide.send(
+        .ended(requestID: 1, sessionID: session.sessionID.bytes, reason: LinkEndReason.peerClosed.rawValue))
+      let answer = try await value(of: waiting)
+      #expect(answer.status == .noContent, "answered \(answer.problem?.reason ?? "no Problem")")
+      #expect(
+        try await client.frame(junk(.request, session.sessionID, counter: 2)).problem?.reason
+          == "session_unknown")
+    }
+    try await gatewaySide.drop()
+  }
+  #expect(scene.frames(.opened) == 2)
+  #expect(scene.metrics.value(MetricCatalog.routedSessionsActive) == 0)
+  #expect(scene.log.closeReasons == ["peer_closed"])
+  #expect(gatewaySide.ended.isEmpty)
+  #expect(gatewaySide.frames == 2)
+}
+
+/// A gateway that ends a session as its hello's accept goes out sends the accept, then its `ended`, at once. Whichever
+/// the coordinator settles first, the accept reaches the initiator, whose finish is then answered `session_unknown`,
+/// and the session ends once, pending, as `responder_ended`: its hello counted once, unfinished.
+@Test(.timeLimit(.minutes(1))) func anAcceptFollowedAtOnceByItsEndedStillReachesItsInitiator() async throws {
+  let scene = try await RoutedScene()
+  let gatewaySide = FakeGateway(scene)
+  let armed = Mutex(true)
+  try await scene.serving(interleaving: untilSessionEnded(scene, armed: { armed.withLock { $0 } })) { port in
+    try await gatewaySide.link(port)
+    try await client(port) { client in
+      let handshake = try scene.initiator()
+      gatewaySide.hold()
+      let opening = Task {
+        try await CerebryteCoordinatorTests.client(port) { other in try await other.hello(handshake.hello) }
+      }
+      try await eventually { gatewaySide.hellos == 1 }
+      try await gatewaySide.release()
+      try await gatewaySide.send(
+        .ended(
+          requestID: 1, sessionID: handshake.sessionID.bytes, reason: LinkEndReason.rosterChanged.rawValue))
+      let accepted = try await value(of: opening)
+      #expect(accepted.status == .ok)
+      armed.withLock { $0 = false }
+      let (_, finish) = try handshake.accept(accepted.bytes)
+      #expect(try await client.frame(finish).problem?.reason == "session_unknown")
+    }
+    try await gatewaySide.drop()
+  }
+  #expect(scene.log.closeReasons == ["responder_ended"])
+  #expect(scene.metrics.series(MetricCatalog.handshakesTotal) == [["result": "unfinished"]: 1])
+  #expect(gatewaySide.ended.isEmpty)
+  #expect(gatewaySide.frames == 0)
+}
+
 // MARK: Adversarial
 
 /// Frames that are not the initiator's, or come too late, reach no gateway or move nothing: one over the largest a
@@ -738,10 +874,12 @@ private let echoRequest = SessionRequest(method: "GET", path: "/models")
 }
 
 /// An answer to a written frame that the coordinator cannot pass on, such as one whose frame is not the session's next
-/// or names another session, or that is neither a frame nor a Problem, leaves unknown whether the frame opened: the
-/// session ends as `answer_lost`, told to the gateway, and the frame, and the session's next one, unforwarded, are
-/// answered `session_unknown`.
-@Test(.timeLimit(.minutes(1)), arguments: ["another counter", "another session", "no frame", "no problem"])
+/// or names another session, that is neither a frame nor a Problem, or a Problem over the 64 KiB a Problem may hold,
+/// leaves unknown whether the frame opened: the session ends as `answer_lost`, told to the gateway, and the frame, and
+/// the session's next one, unforwarded, are answered `session_unknown`.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: ["another counter", "another session", "no frame", "no problem", "an oversized problem"])
 func aMalformedAnswerEndsItsSessionAsAnswerLost(answer kind: String) async throws {
   let scene = try await RoutedScene()
   let gatewaySide = FakeGateway(scene)
@@ -756,6 +894,8 @@ func aMalformedAnswerEndsItsSessionAsAnswerLost(answer kind: String) async throw
         case "another counter": LinkReply(status: 200, body: junk(.response, id, counter: 7))
         case "another session": LinkReply(status: 200, body: junk(.response, elsewhere, counter: 0))
         case "no frame": LinkReply(status: 200, body: Data("no frame".utf8))
+        case "an oversized problem":
+          LinkReply(status: 503, body: problem(count: SessionService.problemLimit + 1))
         default: LinkReply(status: 418, body: Data("not a problem".utf8))
         }
       gatewaySide.forgeNextAnswer(forged)
@@ -773,6 +913,35 @@ func aMalformedAnswerEndsItsSessionAsAnswerLost(answer kind: String) async throw
     try await gatewaySide.drop()
   }
   #expect(scene.log.closeReasons == ["answer_lost"])
+}
+
+/// A well-formed Problem, `verification_busy`, whose `detail` pads it to `count` bytes.
+private func problem(count: Int) -> Data {
+  let empty = Data(#"{"reason":"verification_busy","detail":""}"#.utf8)
+  return Data(
+    #"{"reason":"verification_busy","detail":"\#(String(repeating: "x", count: count - empty.count))"}"#.utf8)
+}
+
+/// A Problem as large as a Problem may be is passed back to the initiator, and moves nothing.
+@Test(.timeLimit(.minutes(1))) func aProblemAtItsLimitIsPassedBack() async throws {
+  let scene = try await RoutedScene()
+  let gatewaySide = FakeGateway(scene)
+  try await scene.serving { port in
+    try await gatewaySide.link(port)
+    try await client(port) { client in
+      let session = try await client.openSession(try scene.initiator())
+      let largest = problem(count: SessionService.problemLimit)
+      #expect(largest.count == SessionService.problemLimit)
+      gatewaySide.forgeNextAnswer(LinkReply(status: 503, body: largest))
+      let genuine = try session.seal(echoRequest)
+      let passed = try await client.frame(genuine)
+      #expect(passed.status == .serviceUnavailable)
+      #expect(passed.problem?.reason == "verification_busy")
+      #expect(try response(to: try await client.frame(genuine), in: session)?.body == Data("/models".utf8))
+    }
+    try await gatewaySide.drop()
+  }
+  #expect(scene.frames(.answerLost) == nil)
 }
 
 extension LinkMessage {

@@ -125,7 +125,7 @@ A dialer that ends a session as a frame of it arrives sends that frame's `answer
 - a 200 that holds the dialer's own close;
 - a `session_unknown` Problem.
 
-The copy is logged as `responder_ended`, with `closed` or `session_unknown` as the dialer's reason, and the answer still reaches the initiator. An `ended` that follows finds the session ended and changes nothing. An `ended` read before the answer is settled ends the session first, and the answer then ends nothing more. Either way the session ends once.
+The copy is logged as `responder_ended`, with `closed` or `session_unknown` as the dialer's reason, and the answer still reaches the initiator. The listener settles each answer as it reads it, before it reads the next message on the link, so an answer the dialer sent before its `ended` has settled its frame by then, and reaches the initiator whatever it holds, a response included. An `ended` that follows finds the session ended, or ends it then. An `ended` read before the answer ends the session first, and the answer then ends nothing more. Either way the session ends once.
 
 ### `ping`
 
