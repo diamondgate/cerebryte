@@ -92,12 +92,14 @@ final class LinkScene {
   init(
     _ scene: GatewayScene, chain: [VerifiedRoster]? = nil, settings: GatewaySettings = GatewaySettings(),
     interleaving: RoutedExchanges.Interleaving = RoutedExchanges.Interleaving(),
-    sessionInterleaving: GatewaySessions.Interleaving = GatewaySessions.Interleaving()
+    sessionInterleaving: GatewaySessions.Interleaving = GatewaySessions.Interleaving(),
+    transport: FakeTransport = FakeTransport([])
   ) throws {
     self.scene = scene
     roster = chain?.last ?? scene.roster
     gateway = try scene.gateway(
-      on: try scene.enrolled(chain: chain), settings: settings, interleaving: sessionInterleaving)
+      on: try scene.enrolled(chain: chain), settings: settings, transport: transport,
+      interleaving: sessionInterleaving)
     exchanges = RoutedExchanges(
       sessions: gateway.sessions, settings: settings, metrics: gateway.metrics, interleaving: interleaving)
     link = exchanges.open(harness)
