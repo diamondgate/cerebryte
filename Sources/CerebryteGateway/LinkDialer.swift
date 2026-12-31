@@ -82,6 +82,7 @@ final class LinkDialer: Sendable {
   private let refreshRoster: @Sendable () async -> Void
   private let random: @Sendable () -> Double
   private let timings: DialedLinkTimings
+  private let interleaving: DialedLink.Interleaving
   private let group: any EventLoopGroup
   private let state: Mutex<State>
   private let wakes: (stream: AsyncStream<Void>, continuation: AsyncStream<Void>.Continuation)
@@ -96,6 +97,7 @@ final class LinkDialer: Sendable {
     timer: LinkTimer, refreshRoster: @escaping @Sendable () async -> Void,
     random: @escaping @Sendable () -> Double = { Double.random(in: 0..<1) },
     timings: DialedLinkTimings = DialedLinkTimings(),
+    interleaving: DialedLink.Interleaving = DialedLink.Interleaving(),
     group: any EventLoopGroup = MultiThreadedEventLoopGroup.singleton
   ) {
     self.gateway = gateway
@@ -107,6 +109,7 @@ final class LinkDialer: Sendable {
     self.refreshRoster = refreshRoster
     self.random = random
     self.timings = timings
+    self.interleaving = interleaving
     self.group = group
     exchanges = RoutedExchanges(sessions: gateway.sessions, settings: settings, metrics: gateway.metrics)
     let judged = gateway.sessions.standingJudged
@@ -214,7 +217,8 @@ final class LinkDialer: Sendable {
     }
     let environment = DialedLinkEnvironment(
       signIn: signIn.encoded, exchanges: exchanges, metrics: metrics,
-      signedIn: { [weak self] in self?.signedIn(signIn.signed) }, timings: timings)
+      signedIn: { [weak self] in self?.signedIn(signIn.signed) }, timings: timings,
+      interleaving: interleaving)
     switch await LinkDialing.dial(target, environment, group: group) {
     case .unreachable: return dialFailed(.unreachable, reason: "unreachable", next: .wait(.normal))
     case .notUpgraded: return dialFailed(.notUpgraded, reason: "not_upgraded", next: .wait(.slow))

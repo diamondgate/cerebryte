@@ -8,7 +8,6 @@ import CerebryteTestSupport
 import Foundation
 import Logging
 import NIOCore
-import NIOWebSocket
 import Synchronization
 import Testing
 
@@ -31,13 +30,14 @@ final class DialerScene {
   init(
     settings: GatewaySettings = DialerScene.settings,
     answer: FakeListener.Answer = .upgrade(subprotocol: Link.subprotocol),
-    timings: DialedLinkTimings = DialedLinkTimings(), receiveBuffer: Int32? = nil,
+    timings: DialedLinkTimings = DialedLinkTimings(),
+    interleaving: DialedLink.Interleaving = DialedLink.Interleaving(),
     refresh: @escaping @Sendable (ComposedGateway) -> Void = { _ in }
   ) async throws {
     scene = try GatewayScene()
     let gateway = try scene.gateway(on: try scene.enrolled(), settings: settings)
     self.gateway = gateway
-    listener = try await FakeListener(answer: answer, receiveBuffer: receiveBuffer)
+    listener = try await FakeListener(answer: answer)
     let refreshes = refreshes
     dialer = LinkDialer(
       gateway: gateway.gateway, target: LinkTarget(host: "127.0.0.1", port: listener.port),
@@ -48,7 +48,7 @@ final class DialerScene {
       refreshRoster: {
         refresh(gateway)
         refreshes.add()
-      }, random: { 1 }, timings: timings)
+      }, random: { 1 }, timings: timings, interleaving: interleaving)
   }
 
   /// The settings the scenes dial with: `model_link_down` far enough off that its wait does not end in a test, so
@@ -595,53 +595,56 @@ func eachEndOfALinkIsActedOn(close: LinkEnd.Close, signedIn: Bool, next: LinkDia
   try await dialer.stop()
 }
 
-/// The next dial waits for the old link's connection to close, not only for the link to end: while a coordinator reads
-/// nothing, so the dialer's close cannot be written, no dial follows; one that does finds the old connection closed.
+/// The connection closes a test holds back until it lets them go, as when the dialer's close waits to be written;
+/// those that come after it are not held.
+final class HeldCloses: Sendable {
+  private let state = Mutex<(holding: Bool, held: [@Sendable () -> Void])>((true, []))
+
+  var interleaving: DialedLink.Interleaving {
+    DialedLink.Interleaving { close in
+      let now = self.state.withLock { state in
+        if state.holding { state.held.append(close) }
+        return !state.holding
+      }
+      if now { close() }
+    }
+  }
+
+  /// The closes held.
+  var count: Int { state.withLock { $0.held.count } }
+
+  /// Closes each held, and holds no more.
+  func release() {
+    let held = state.withLock { state in
+      defer { state = (false, []) }
+      return state.held
+    }
+    for close in held { close() }
+  }
+}
+
+/// The next dial waits for the old link's connection to close, not only for the link to end: while that connection
+/// stays open, past every wait between dials, no dial follows.
 @Test(.timeLimit(.minutes(1))) func theNextDialWaitsForTheOldConnectionToClose() async throws {
-  var settings = DialerScene.settings
-  settings.linkExchangesInFlight = GatewaySettings.linkExchangesInFlightRange.lowerBound
-  var timings = DialedLinkTimings()
-  timings.closeWait = .seconds(30)
-  let dialer = try await DialerScene(settings: settings, timings: timings, receiveBuffer: 1024)
+  let closes = HeldCloses()
+  let dialer = try await DialerScene(interleaving: closes.interleaving)
   dialer.start()
   let link = try await dialer.listener.next()
   try await link.answerSignIn()
   _ = try await dialer.line("model_link_signed_in")
-  try await link.channel.setOption(ChannelOptions.autoRead, value: false).get()
-  func refused() -> Double {
-    dialer.metrics.value(MetricCatalog.modelLinkExchangeRefusalsTotal, ["reason": "unknown_origin"]) ?? 0
-  }
-  // Hellos of no origin, each answered at once, until the dialer, its answers unwritten, closes the link and takes no
-  // more of them.
-  var sent: UInt64 = 0
-  var steady = 0
-  while steady < 3, sent < 400_000, link.channel.isActive {
-    let before = refused()
-    for _ in 0..<500 {
-      sent += 1
-      link.channel.write(
-        WebSocketFrame(fin: true, opcode: .binary, data: ByteBuffer(bytes: helloOfUnknownOrigin(sent))),
-        promise: nil)
-    }
-    link.channel.flush()
-    try await Task.sleep(for: .milliseconds(50))
-    steady = refused() == before && before >= Double(RoutedExchanges.answersAtOnceUnwritten) ? steady + 1 : 0
-  }
-  // Long past any wait between dials.
-  for _ in 0..<20 where dialer.listener.requests.count == 1 {
+  try await link.close(1000)
+  #expect(try await link.closeCode() == 1000)
+  try await eventually(timeout: .seconds(10)) { closes.count >= 1 }
+  for _ in 0..<10 {
     dialer.clock.advance(by: .seconds(60))
-    try await Task.sleep(for: .milliseconds(50))
+    try await Task.sleep(for: .milliseconds(20))
   }
-  if dialer.listener.requests.count > 1 {
-    // Dialed again, as when the system's buffers took the close after all: only once the old connection closed.
-    let closed = link.channel.closeFuture
-    try await value(of: Task { try await closed.get() }, within: .seconds(1))
-  } else {
-    #expect(link.channel.isActive)
-    try await link.channel.setOption(ChannelOptions.autoRead, value: true).get()
-  }
-  #expect(try await dialer.line("model_link_closed")["reason"] == "answers_unwritten")
-  try await eventually {
+  #expect(dialer.log.entries("model_link_closed").isEmpty)
+  #expect(dialer.listener.requests.count == 1)
+  #expect(link.channel.isActive)
+  closes.release()
+  #expect(try await dialer.line("model_link_closed")["next"] == "retry")
+  try await eventually(timeout: .seconds(10)) {
     dialer.clock.advance(by: .seconds(1))
     return dialer.listener.requests.count == 2
   }

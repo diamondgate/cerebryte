@@ -55,7 +55,8 @@ struct DialedLinkTimings: Sendable {
   var silenceLimit: TimeAmount = .seconds(Link.silenceLimitSeconds)
 }
 
-/// What a dialed link needs: its sign-in, the exchanges it carries once signed in, and its times.
+/// What a dialed link needs: its sign-in, the exchanges it carries once signed in, its times, and its points of
+/// interleaving.
 struct DialedLinkEnvironment: Sendable {
   /// The sign-in, as signed for this link alone.
   let signIn: Data
@@ -64,6 +65,7 @@ struct DialedLinkEnvironment: Sendable {
   /// Told once, on the link's event loop, as the sign-in passes.
   let signedIn: @Sendable () -> Void
   var timings = DialedLinkTimings()
+  var interleaving = DialedLink.Interleaving()
 }
 
 /// A dialed link as the dialer holds it: each call runs on the link's event loop.
@@ -137,6 +139,13 @@ final class DialedLink: ChannelInboundHandler, RemovableChannelHandler {
 
   /// The most a message may be before the sign-in passes: the header and a status, then a Problem.
   static let answerMaximumCount = LinkMessage.headerCount + 2 + (64 << 10)
+
+  /// Points where a test runs something of its own, to fix the order of what would otherwise race; nothing outside the
+  /// tests sets one.
+  struct Interleaving: Sendable {
+    /// Closes the connection, given the close, once the link's close is written or waited for: a test may hold it.
+    var closingConnection: @Sendable (_ close: @escaping @Sendable () -> Void) -> Void = { $0() }
+  }
 
   /// Adds a link of `environment` to `channel`, and answers its handle. A link that cannot be added, as to a
   /// connection closed meanwhile, fails its ``DialedLinkHandle/ended``, which nothing else would complete.
@@ -454,10 +463,11 @@ final class DialedLink: ChannelInboundHandler, RemovableChannelHandler {
 
   private func closeAfterWriting(_ data: ByteBuffer, _ context: ChannelHandlerContext) {
     let channel = context.channel
+    let closing = environment.interleaving.closingConnection
     let written = context.eventLoop.makePromise(of: Void.self)
-    written.futureResult.whenComplete { _ in channel.close(promise: nil) }
+    written.futureResult.whenComplete { _ in closing { channel.close(promise: nil) } }
     closeWait = context.eventLoop.assumeIsolated().scheduleTask(in: environment.timings.closeWait) {
-      channel.close(promise: nil)
+      closing { channel.close(promise: nil) }
     }
     write(.connectionClose, data, promise: written)
   }

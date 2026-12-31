@@ -42,9 +42,7 @@ final class FakeListener: Sendable {
     set { state.value.withLock { $0.beforeAnswer = newValue } }
   }
 
-  /// - Parameter receiveBuffer: the bytes each connection's socket buffers for reading, when not the system's: few,
-  ///   so a dialer whose connection is not read soon cannot write.
-  init(answer: Answer = .upgrade(subprotocol: Link.subprotocol), receiveBuffer: Int32? = nil) async throws {
+  init(answer: Answer = .upgrade(subprotocol: Link.subprotocol)) async throws {
     let state = Shared(answer)
     let (stream, upgraded) = AsyncStream<FakeLinkConnection>.makeStream()
     self.state = state
@@ -54,14 +52,8 @@ final class FakeListener: Sendable {
       state.value.withLock { $0.connections.append(connection) }
       upgraded.yield(connection)
     }
-    var bootstrap = ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+    channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
       .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
-    if let receiveBuffer {
-      // Set on the listening socket, so each connection takes it before its window is first told.
-      bootstrap = bootstrap.serverChannelOption(.socketOption(.so_rcvbuf), value: receiveBuffer)
-    }
-    channel =
-      try await bootstrap
       .childChannelInitializer { channel in
         channel.eventLoop.makeCompletedFuture {
           try channel.pipeline.syncOperations.addHandler(
