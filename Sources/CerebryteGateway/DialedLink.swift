@@ -43,8 +43,8 @@ struct SignInRefusal: Equatable, Sendable {
 
 /// The fixed times of a dialed link (docs/spec/link.md, "Transport"), none a setting.
 struct DialedLinkTimings: Sendable {
-  /// How long the sign-in's answer is waited for: the coordinator may take twice `link_sign_in_seconds`, at most 60,
-  /// to answer it.
+  /// How long the sign-in's answer is waited for: the sign-in is decided within `link_sign_in_seconds` (at most 60) of
+  /// its arrival, which follows the upgrade at once.
   var answerWait: TimeAmount = .seconds(75)
   /// How long the coordinator's close is waited for after it refused the sign-in.
   var refusalWait: TimeAmount = .seconds(2)
