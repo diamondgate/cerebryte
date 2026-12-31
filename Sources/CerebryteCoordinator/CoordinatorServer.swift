@@ -106,7 +106,8 @@ public enum CoordinatorServer {
     listenerAddressCheckInterval: Int64, logger: Logger,
     services: [any Service], onServerRunning: @escaping @Sendable (any Channel) async -> Void,
     onScrapeListening: @escaping @Sendable (Int?) async -> Void,
-    exemptingPeers: @escaping @Sendable (SocketAddress) -> Bool
+    exemptingPeers: @escaping @Sendable (SocketAddress) -> Bool,
+    sessionInterleaving: SessionService.Interleaving = SessionService.Interleaving()
   ) throws -> some ApplicationProtocol {
     let listenerHost = try ListenerHost(configuration.host)
     try sessionSettings.validate()
@@ -155,7 +156,7 @@ public enum CoordinatorServer {
       responder: ResponderIdentity(
         queue: queue, loadKey: responderKey, clock: clock, logger: logger,
         failureLogWindow: sessionSettings.refusalAlertWindowSeconds),
-      handlers: handlers, links: links, waiters: waiters,
+      handlers: handlers, links: links, waiters: waiters, interleaving: sessionInterleaving,
       logger: logger)
     let signIns = GatewaySignIns(
       links: links, clockGuard: clockGuard, roster: { queue.heldRoster }, replayStore: queue.replayStore,
