@@ -78,7 +78,9 @@ enum RoutedClose: Equatable, Sendable {
 ///   gateway's copy and is told nothing back. It frees the places of the session's exchanges whose answers are not yet
 ///   handed to the link, which are then not written, and cancels their handlers; an answer handed over is written, and
 ///   holds its place until it is.
-///   One of a reason only the gateway sends is a protocol error.
+///   One of a reason only the gateway sends is a protocol error. A change of the standing judged as a request is
+///   answered is told only once that answer is written, and its session's `ended` with it handed to the link, or once
+///   it cannot be, so the close of the link the change brings comes after them.
 /// - **Drops.** As a link ends, every session with an exchange read on it whose answer was not written whole ends,
 ///   `link_closed`, and nothing is sent; every other session goes on over the next link. A frame answered at once
 ///   still names its session, so one whose answer is not written whole as its link ends ends its session too. The
@@ -416,12 +418,15 @@ final class RoutedExchanges: Sendable {
       hold(
         Task {
           let reply: LinkReply
+          var tellChange: @Sendable () -> Void = {}
           do throws(GatewayProblem) {
-            reply = Self.reply(answering: try await self.sessions.answer(request, in: exchange))
+            let answered = try await self.sessions.answerTellingLater(request, in: exchange)
+            reply = Self.reply(answering: answered.frame)
+            tellChange = answered.tell
           } catch {
             reply = Self.reply(error)
           }
-          self.answer(taken, with: reply)
+          self.answer(taken, with: reply, then: tellChange)
         }, answering: taken)
     }
   }
@@ -440,8 +445,9 @@ final class RoutedExchanges: Sendable {
     if !owed { handler.cancel() }
   }
 
-  /// Writes `reply` to a frame taken, while it is still owed one.
-  private func answer(_ taken: Unopened, with reply: LinkReply) {
+  /// Writes `reply` to a frame taken, while it is still owed one, then runs `then`: once the reply and the `ended` it
+  /// releases are handed to the link, or at once when no reply is written.
+  private func answer(_ taken: Unopened, with reply: LinkReply, then: @escaping @Sendable () -> Void = {}) {
     let writer = state.withLock { state -> (any RoutedLinkWriter)? in
       guard var link = state.link, link.generation == taken.generation, link.exchanges[taken.requestID] != nil
       else { return nil }
@@ -450,18 +456,22 @@ final class RoutedExchanges: Sendable {
       state.link = link
       return link.writer
     }
-    guard let writer else { return }
-    write(.answer(requestID: taken.requestID, reply), for: taken.requestID, on: taken.generation, to: writer)
+    guard let writer else { return then() }
+    write(
+      .answer(requestID: taken.requestID, reply), for: taken.requestID, on: taken.generation, to: writer,
+      then: then)
   }
 
-  /// Writes the answer to exchange `requestID`, which is in flight until it is written whole.
+  /// Writes the answer to exchange `requestID`, which is in flight until it is written whole, then runs `then`, once
+  /// the answer is written, and the `ended` it releases handed to the link, or once it cannot be.
   private func write(
-    _ answer: LinkMessage, for requestID: UInt64, on generation: UInt64, to writer: any RoutedLinkWriter
+    _ answer: LinkMessage, for requestID: UInt64, on generation: UInt64, to writer: any RoutedLinkWriter,
+    then: @escaping @Sendable () -> Void = {}
   ) {
     writer.write(answer) { written in
       // One not written whole is still owed: the link's end ends its session.
-      guard written else { return }
-      self.answered(requestID, on: generation)
+      if written { self.answered(requestID, on: generation) }
+      then()
     }
   }
 
