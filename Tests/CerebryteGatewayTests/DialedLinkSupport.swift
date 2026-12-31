@@ -33,8 +33,8 @@ final class HeldWrites: ChannelOutboundHandler, @unchecked Sendable {
   }
 }
 
-/// One dialed link on a testing channel, over a composed gateway's exchanges, its sign-in sent; `signedIns` counts
-/// the passes it was told of.
+/// One dialed link on a testing channel, over a composed gateway's exchanges, its sign-in sent unless `started` is
+/// false; `signedIns` counts the passes it was told of.
 struct TestDialedLink {
   static let signIn = Data("sign-in".utf8)
 
@@ -44,9 +44,10 @@ struct TestDialedLink {
   let held: HeldWrites
   private let passes = Tally()
 
-  init(settings: GatewaySettings = GatewaySettings(), timings: DialedLinkTimings = DialedLinkTimings())
-    async throws
-  {
+  init(
+    settings: GatewaySettings = GatewaySettings(), timings: DialedLinkTimings = DialedLinkTimings(),
+    started: Bool = true
+  ) async throws {
     link = try LinkScene(try GatewayScene(), settings: settings)
     let passes = passes
     let environment = DialedLinkEnvironment(
@@ -61,7 +62,7 @@ struct TestDialedLink {
     }
     (handle, held) = try #require(made.withLock { $0 })
     try await channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 1))
-    handle.start()
+    if started { handle.start() }
   }
 
   var signedIns: Int { passes.count }

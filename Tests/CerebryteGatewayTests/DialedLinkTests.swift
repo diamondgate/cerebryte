@@ -39,6 +39,19 @@ private func problem(_ reason: String) throws -> Data {
   #expect(try await link.nothingWritten())
 }
 
+/// An answer that comes before the sign-in is sent, as one written right behind the `101`, answers nothing: the link
+/// closes with `1002` before it sends any sign-in, and never opens.
+@Test(.timeLimit(.minutes(1))) func anAnswerBeforeTheSignInIsSentClosesTheLink() async throws {
+  let link = try await TestDialedLink(started: false)
+  try await link.send(.signInAnswer(LinkReply(status: 200, body: Data())))
+  link.handle.start()
+  #expect(try await link.closeCode() == 1002)
+  #expect(try await link.ended().close == .dialer(.protocolError, reason: "protocol_error"))
+  await link.channel.testingEventLoop.run()
+  #expect(try await link.channel.readOutbound(as: WebSocketFrame.self) == nil)
+  #expect(link.signedIns == 0)
+}
+
 /// The answer is waited for 75 s: past it the link closes with `1000`, unanswered.
 @Test(.timeLimit(.minutes(1))) func aSignInUnansweredFor75SecondsClosesTheLink() async throws {
   let link = try await TestDialedLink()

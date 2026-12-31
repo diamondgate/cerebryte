@@ -119,7 +119,7 @@ private struct DialedLinkWriter: RoutedLinkWriter {
 ///   byte is neither origin is answered 400 `invalid_body`, and the link stays open.
 /// - **The sign-in.** The sign-in is the first message, and the link sends nothing else, not even a pong, until its
 ///   answer comes, waited for 75 s: no answer closes the link with `1000`. Until then the only message the link takes
-///   is the answer. A refusal is kept for the dialer, and the coordinator's `1008` waited for 2 s, past which the link
+///   is the answer, and only once the sign-in is sent: one before it closes the link with `1002`. A refusal is kept for the dialer, and the coordinator's `1008` waited for 2 s, past which the link
 ///   closes with `1000`.
 /// - **Keeping alive.** Once signed in, a ping is asked each time 20 s pass with no message from the coordinator, and
 ///   60 s with none closes the link with `1000`. A ping the coordinator asks is echoed, a WebSocket ping with a pong.
@@ -272,7 +272,8 @@ final class DialedLink: ChannelInboundHandler, RemovableChannelHandler {
       return
     }
     switch (phase, decoded) {
-    case (.signingIn, .signInAnswer(let reply)): answered(reply)
+    // An answer before the sign-in was sent, as one sent right behind the `101`, answers nothing.
+    case (.signingIn, .signInAnswer(let reply)) where signInSent: answered(reply)
     case (.open(let link), .hello(let id, let origin, let sessionHello)):
       act(on: link.hello(requestID: id, origin: origin, sessionHello: sessionHello))
     case (.open(let link), .frame(let id, let frame)): act(on: link.frame(requestID: id, frame))
