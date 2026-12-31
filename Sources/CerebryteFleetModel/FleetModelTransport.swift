@@ -285,12 +285,20 @@ public final class FleetModelTransport: ModelTransport {
       switch answered.output {
       case .accepted(let accepted):
         // A 202 says that the start was carried out: without its id, what it started is unknown.
-        guard let id = try? accepted.body.json.request_id else { return .failure(.outcomeUnknown) }
+        guard let id = try? accepted.body.json.request_id, Self.isRequestID(id) else {
+          return .failure(.outcomeUnknown)
+        }
         return .success(.accepted(id))
       case .default(let status, let problem):
         return .success(.refused(status: status, problem))
       }
     }
+  }
+
+  /// Whether `id` is a request's id as the gateway gives it: a UUID in lowercase (docs/spec/gateway.md, "Model
+  /// requests"). No other id is read, canceled or put in a path.
+  private static func isRequestID(_ id: String) -> Bool {
+    UUID(uuidString: id)?.uuidString.lowercased() == id
   }
 
   /// A start's answer: the id of the request it started, or a refusal.

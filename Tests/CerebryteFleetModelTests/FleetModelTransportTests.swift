@@ -44,7 +44,7 @@ private let completed = Components.Schemas.ModelRequestEnd(state: "completed", l
 
 @Test(.timeLimit(.minutes(1))) func aWholeReplyInOneReadIsTheProvidersResponse() async throws {
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("startModelRequest", .started(RequestID.r1))
   gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
   let signer = FakeSigner()
   let request = providerRequest()
@@ -70,7 +70,7 @@ private let completed = Components.Schemas.ModelRequestEnd(state: "completed", l
 @Test(.timeLimit(.minutes(1)), arguments: [20, insideACharacter])
 func aReplySplitAcrossReadsIsJoinedWhole(cut: Int) async throws {
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("startModelRequest", .started(RequestID.r1))
   gateway.script(
     "readModelStream", .stream(streamAnswer(reply[..<cut], at: 0)),
     .stream(streamAnswer(reply[cut...], at: cut, end: completed)))
@@ -84,7 +84,7 @@ func aReplySplitAcrossReadsIsJoinedWhole(cut: Int) async throws {
 
 @Test(.timeLimit(.minutes(1))) func anEmptyAnswerIsReadAgain() async throws {
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("startModelRequest", .started(RequestID.r1))
   gateway.script(
     "readModelStream", .stream(.init(offset: 0, bytes: [])),
     .stream(streamAnswer(reply, at: 0, end: completed)))
@@ -100,7 +100,7 @@ func aReplySplitAcrossReadsIsJoinedWhole(cut: Int) async throws {
 @Test(.timeLimit(.minutes(1)), arguments: [Int64(reply.count + 10), nil])
 func aCutReplyEndsItsLinesEarly(length: Int64?) async throws {
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("startModelRequest", .started(RequestID.r1))
   gateway.script(
     "readModelStream", .stream(streamAnswer(reply, at: 0, end: .init(state: "shutdown", length: length))))
 
@@ -115,7 +115,7 @@ func aCutReplyEndsItsLinesEarly(length: Int64?) async throws {
 @Test(.timeLimit(.minutes(1))) func aReadSessionThatFailsIsOpenedAgainAtItsOffset() async throws {
   let cut = 37
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("startModelRequest", .started(RequestID.r1))
   gateway.script(
     "readModelStream", .stream(streamAnswer(reply[..<cut], at: 0)), .fail,
     .stream(streamAnswer(reply[cut...], at: cut, end: completed)))
@@ -135,7 +135,7 @@ func aCutReplyEndsItsLinesEarly(length: Int64?) async throws {
 func aReadGivesUpAfterThreeFailedReopens(failing: Set<Int>, givesUp: Bool) async throws {
   let cut = 37
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("startModelRequest", .started(RequestID.r1))
   gateway.script(
     "readModelStream", .stream(streamAnswer(reply[..<cut], at: 0)), .fail,
     .stream(streamAnswer(reply[cut...], at: cut, end: completed)))
@@ -162,7 +162,7 @@ func aReadGivesUpAfterThreeFailedReopens(failing: Set<Int>, givesUp: Bool) async
 @Test(.timeLimit(.minutes(1))) func aReadThatFailsTwiceGoesOnAtItsOffsetAfterItsWaits() async throws {
   let cut = 37
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("startModelRequest", .started(RequestID.r1))
   gateway.script(
     "readModelStream", .stream(streamAnswer(reply[..<cut], at: 0)), .fail,
     .stream(streamAnswer(reply[cut...], at: cut, end: completed)))
@@ -182,7 +182,7 @@ func aReadGivesUpAfterThreeFailedReopens(failing: Set<Int>, givesUp: Bool) async
 
 @Test(.timeLimit(.minutes(1))) func fourFailedReadsGiveUpAfterSevenSeconds() async throws {
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("startModelRequest", .started(RequestID.r1))
   gateway.script("readModelStream", .stream(streamAnswer(reply[..<37], at: 0)), .fail)
   gateway.failOpens([3, 4, 5])
   let clock = RecordingClock()
@@ -197,7 +197,7 @@ func aReadGivesUpAfterThreeFailedReopens(failing: Set<Int>, givesUp: Bool) async
 /// The cancel goes out while the read waits to open its session again, and ends that wait: none is opened.
 @Test(.timeLimit(.minutes(1))) func cancelingDuringABackoffCancelsOnceAtOnce() async throws {
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("startModelRequest", .started(RequestID.r1))
   gateway.script("readModelStream", .stream(streamAnswer(reply[..<37], at: 0)), .fail)
   let clock = HoldingClock()
   let response = try await transport(gateway, FakeSigner(), clock).send(providerRequest())
@@ -224,7 +224,7 @@ func aReadGivesUpAfterThreeFailedReopens(failing: Set<Int>, givesUp: Bool) async
 func aReadRefusedForNowIsReadAgainAtItsOffset(status: Int, reason: String) async throws {
   let cut = 20
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("startModelRequest", .started(RequestID.r1))
   gateway.script(
     "readModelStream", .stream(streamAnswer(reply[..<cut], at: 0)), .problem(status, .init(reason: reason)),
     .problem(status, .init(reason: reason)), .stream(streamAnswer(reply[cut...], at: cut)),
@@ -247,7 +247,7 @@ func aReadRefusedForNowIsReadAgainAtItsOffset(status: Int, reason: String) async
 
 @Test(.timeLimit(.minutes(1))) func aReadRefusedOtherwiseGivesTheReplyUp() async throws {
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("startModelRequest", .started(RequestID.r1))
   gateway.script(
     "readModelStream", .stream(streamAnswer(reply[..<20], at: 0)), .problem(404, .init(reason: "not_found")))
   let clock = RecordingClock()
@@ -264,7 +264,7 @@ func aReadRefusedForNowIsReadAgainAtItsOffset(status: Int, reason: String) async
 /// never abandoned while its reads fail.
 @Test(.timeLimit(.minutes(1))) func aReadAndItsBackoffStayUnderTheAbandonTime() async throws {
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("startModelRequest", .started(RequestID.r1))
   gateway.script("readModelStream", .stream(streamAnswer(reply[..<37], at: 0)), .fail)
   gateway.failOpens([3, 4, 5])
   let clock = RecordingClock()
@@ -280,7 +280,7 @@ func aReadRefusedForNowIsReadAgainAtItsOffset(status: Int, reason: String) async
 /// again.
 @Test(.timeLimit(.minutes(1))) func aReadThatGivesUpBeforeTheHeadLeavesTheOutcomeUnknown() async throws {
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("startModelRequest", .started(RequestID.r1))
   gateway.script("readModelStream", .fail)
   gateway.failOpens([3, 4, 5])
 
@@ -293,7 +293,7 @@ func aReadRefusedForNowIsReadAgainAtItsOffset(status: Int, reason: String) async
 @Test(.timeLimit(.minutes(1))) func cancelingTheReaderCancelsOnceWhileAReadWaits() async throws {
   let cut = 37
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("startModelRequest", .started(RequestID.r1))
   gateway.script(
     "readModelStream", .stream(streamAnswer(reply[..<cut], at: 0)),
     .holdUntilCanceled(streamAnswer([], at: cut, end: .init(state: "canceled", length: Int64(cut)))))
@@ -310,7 +310,7 @@ func aReadRefusedForNowIsReadAgainAtItsOffset(status: Int, reason: String) async
   #expect(read.error == nil || read.error is CancellationError)
   let cancels = gateway.calls("cancelModelRequest")
   #expect(cancels.map(\.session) == [1])
-  #expect(cancels.first?.path == "/model/requests/r1/cancel")
+  #expect(cancels.first?.path == "/model/requests/\(RequestID.r1)/cancel")
   #expect(gateway.calls("readModelStream").last?.session != 1)
   #expect(!gateway.overlapped)
 }
@@ -318,7 +318,7 @@ func aReadRefusedForNowIsReadAgainAtItsOffset(status: Int, reason: String) async
 /// A stream asked for a line in a task already canceled does not ask the reply for it.
 @Test(.timeLimit(.minutes(1))) func cancelingBetweenLinesCancelsTheRequest() async throws {
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("startModelRequest", .started(RequestID.r1))
   gateway.script(
     "readModelStream", .stream(streamAnswer(reply[..<37], at: 0)),
     .holdUntilCanceled(streamAnswer([], at: 37, end: .init(state: "canceled", length: 37))))
@@ -340,7 +340,7 @@ func aReadRefusedForNowIsReadAgainAtItsOffset(status: Int, reason: String) async
 /// place at the gateway, and is not canceled, which would count it at its reservation.
 @Test(.timeLimit(.minutes(1))) func linesLetGoOfBeforeTheEndAreReadToItWithNoCancel() async throws {
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("startModelRequest", .started(RequestID.r1))
   gateway.script(
     "readModelStream", .stream(streamAnswer(reply, at: 0)),
     .stream(.init(offset: Int64(reply.count), bytes: [], end: completed)))
@@ -366,7 +366,7 @@ func aReadRefusedForNowIsReadAgainAtItsOffset(status: Int, reason: String) async
   let long = Array(String(repeating: line + "\n", count: 1_500).utf8)
   let chunk = 1 << 18
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("startModelRequest", .started(RequestID.r1))
   for start in stride(from: 0, to: long.count, by: chunk) {
     let end = min(start + chunk, long.count)
     let last =
@@ -387,7 +387,7 @@ func aReadRefusedForNowIsReadAgainAtItsOffset(status: Int, reason: String) async
 
 @Test(.timeLimit(.minutes(1))) func cancelingTheSendCancelsTheRequest() async throws {
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("startModelRequest", .started(RequestID.r1))
   gateway.script(
     "readModelStream", .holdUntilCanceled(.init(offset: 0, bytes: [], end: .init(state: "canceled"))))
   let fleet = transport(gateway)
@@ -421,7 +421,7 @@ func aReadRefusedForNowIsReadAgainAtItsOffset(status: Int, reason: String) async
 /// A refusal says nothing was carried out, so the same bytes go again: one signature for the send.
 @Test(.timeLimit(.minutes(1))) func aRateLimitedStartIsSentAgainAsTheSameBytes() async throws {
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .problem(429, .init(reason: "rate_limited")), .started("r1"))
+  gateway.script("startModelRequest", .problem(429, .init(reason: "rate_limited")), .started(RequestID.r1))
   gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
   let (signer, clock) = (FakeSigner(), RecordingClock())
 
@@ -484,7 +484,7 @@ func aRefusedStartEndsTheRequest(status: Int, problem: Components.Schemas.Proble
 /// A refused credential is never a 401, which would ask the provider to replace a credential it does not hold.
 @Test(.timeLimit(.minutes(1))) func aCredentialTheProviderRefusedIsUnauthorized() async throws {
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("startModelRequest", .started(RequestID.r1))
   gateway.script(
     "readModelStream", .stream(.init(offset: 0, bytes: [], end: .init(state: "credential_refused"))))
 
@@ -496,7 +496,7 @@ func aRefusedStartEndsTheRequest(status: Int, problem: Components.Schemas.Proble
 @Test(.timeLimit(.minutes(1))) func anUnknownRouteIsListedAgainOnce() async throws {
   let gateway = FakeGateway()
   let unknown = GatewayAnswer.problem(400, .init(reason: "invalid_body", detail: "unknown_route quick"))
-  gateway.script("startModelRequest", unknown, .started("r1"))
+  gateway.script("startModelRequest", unknown, .started(RequestID.r1))
   gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
   let fleet = transport(gateway)
 
@@ -520,7 +520,7 @@ func aRefusedStartEndsTheRequest(status: Int, problem: Components.Schemas.Proble
 /// control session opened again (lifted from the review's first probe).
 @Test(.timeLimit(.minutes(1))) func aStartWhoseAnswerWasLostIsSentAgainAsTheSameBytes() async throws {
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .fail, .started("r1"))
+  gateway.script("startModelRequest", .fail, .started(RequestID.r1))
   gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
   let (signer, clock) = (FakeSigner(), RecordingClock())
   let provider = AnthropicProvider(transport: transport(gateway, signer, clock), sleeper: RecordingClock())
@@ -541,7 +541,7 @@ func aRefusedStartEndsTheRequest(status: Int, problem: Components.Schemas.Proble
 /// unknown, and the same bytes go again in the background to learn its id and cancel it.
 @Test(.timeLimit(.minutes(1))) func aStartThatMayHaveBeenCarriedOutEndsWithItsOutcomeUnknown() async throws {
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .fail, .started("r1"))
+  gateway.script("startModelRequest", .fail, .started(RequestID.r1))
   gateway.failOpens([2, 3, 4])
   let (signer, clock) = (FakeSigner(), RecordingClock())
   let provider = AnthropicProvider(transport: transport(gateway, signer, clock), sleeper: RecordingClock())
@@ -555,7 +555,7 @@ func aRefusedStartEndsTheRequest(status: Int, problem: Components.Schemas.Proble
   #expect(Set(gateway.calls("startModelRequest").map(\.body)).count == 1)
   #expect(signer.signed.count == 1)
   #expect(clock.slept == [.seconds(1), .seconds(2), .seconds(4), .seconds(1)])
-  #expect(gateway.calls("cancelModelRequest").map(\.path) == ["/model/requests/r1/cancel"])
+  #expect(gateway.calls("cancelModelRequest").map(\.path) == ["/model/requests/\(RequestID.r1)/cancel"])
   #expect(gateway.calls("readModelStream").isEmpty)
 }
 
@@ -566,7 +566,7 @@ func aRefusedStartEndsTheRequest(status: Int, problem: Components.Schemas.Proble
   large.name = "large"
   large.model = "claude-other-5-5"
   let gateway = FakeGateway(routes: [quickRoute, large])
-  gateway.script("startModelRequest", .fail, .fail, .fail, .fail, .started("r2"))
+  gateway.script("startModelRequest", .fail, .fail, .fail, .fail, .started(RequestID.r2))
   gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
   let signer = FakeSigner()
   let provider = AnthropicProvider(transport: transport(gateway, signer), sleeper: RecordingClock())
@@ -587,7 +587,7 @@ func aRefusedStartEndsTheRequest(status: Int, problem: Components.Schemas.Proble
   #expect(signer.signed.map(\.route) == ["quick"])
   #expect(gateway.calls("startModelRequest").count == 5)
   #expect(Set(gateway.calls("startModelRequest").map(\.body)).count == 1)
-  #expect(gateway.calls("cancelModelRequest").map(\.path) == ["/model/requests/r2/cancel"])
+  #expect(gateway.calls("cancelModelRequest").map(\.path) == ["/model/requests/\(RequestID.r2)/cancel"])
   #expect(gateway.calls("readModelStream").isEmpty)
 }
 
@@ -595,7 +595,7 @@ func aRefusedStartEndsTheRequest(status: Int, problem: Components.Schemas.Proble
 /// bytes go again, to be answered with the id.
 @Test(.timeLimit(.minutes(1))) func aStartAnsweredWithoutAnIDIsSentAgain() async throws {
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .startedWithoutAnID, .started("r1"))
+  gateway.script("startModelRequest", .startedWithoutAnID, .started(RequestID.r1))
   gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
   let (signer, clock) = (FakeSigner(), RecordingClock())
 
@@ -609,12 +609,39 @@ func aRefusedStartEndsTheRequest(status: Int, problem: Components.Schemas.Proble
   #expect(clock.slept == [.seconds(1)])
 }
 
+/// The gateway names a request by a lowercase UUID, so a 202 with any other id is taken as one without an id: the
+/// same bytes go again, no read or cancel goes to the id it gave, and the request is read by the id that follows.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    "r1", "", "00000000-0000-4000-8000-00000000000A", "{00000000-0000-4000-8000-000000000001}",
+    "00000000000040008000000000000001", "00000000-0000-4000-8000-000000000001/cancel",
+  ])
+func aStartAnsweredWithAnIDThatIsNoLowercaseUUIDIsSentAgain(id: String) async throws {
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started(id), .started(RequestID.r1))
+  gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
+  let (signer, clock) = (FakeSigner(), RecordingClock())
+
+  let read = await collect(try await transport(gateway, signer, clock).send(providerRequest()))
+
+  #expect(read.lines == replyLines)
+  let starts = gateway.calls("startModelRequest")
+  #expect(starts.count == 2)
+  #expect(Set(starts.map(\.body)).count == 1)
+  #expect(signer.signed.count == 1)
+  #expect(clock.slept == [.seconds(1)])
+  #expect(
+    gateway.calls("readModelStream").allSatisfy { $0.path.hasPrefix("/model/requests/\(RequestID.r1)/") })
+  #expect(gateway.calls("cancelModelRequest").isEmpty)
+}
+
 /// One given up leaves its outcome unknown, and is not started on another route.
 @Test(.timeLimit(.minutes(1))) func aStartNeverAnsweredWithAnIDEndsWithItsOutcomeUnknown() async throws {
   let gateway = FakeGateway()
   gateway.script(
     "startModelRequest", .startedWithoutAnID, .startedWithoutAnID, .startedWithoutAnID, .startedWithoutAnID,
-    .started("r1"))
+    .started(RequestID.r1))
   let signer = FakeSigner()
 
   await #expect(throws: ProviderError.outcomeUnknown) {
@@ -624,7 +651,7 @@ func aRefusedStartEndsTheRequest(status: Int, problem: Components.Schemas.Proble
 
   #expect(signer.signed.count == 1)
   #expect(gateway.calls("startModelRequest").count == 5)
-  #expect(gateway.calls("cancelModelRequest").map(\.path) == ["/model/requests/r1/cancel"])
+  #expect(gateway.calls("cancelModelRequest").map(\.path) == ["/model/requests/\(RequestID.r1)/cancel"])
 }
 
 /// A refusal made before the gateway looks for a repeat says nothing of an earlier copy, so it ends the request,
@@ -632,7 +659,7 @@ func aRefusedStartEndsTheRequest(status: Int, problem: Components.Schemas.Proble
 @Test(.timeLimit(.minutes(1))) func aRefusalAfterALostAnswerIsFinal() async throws {
   let gateway = FakeGateway()
   gateway.script(
-    "startModelRequest", .fail, .problem(403, .init(reason: "presence_required")), .started("r1"))
+    "startModelRequest", .fail, .problem(403, .init(reason: "presence_required")), .started(RequestID.r1))
   let (signer, clock) = (FakeSigner(), RecordingClock())
 
   await #expect(throws: ProviderError.outcomeUnknown) {
@@ -644,7 +671,7 @@ func aRefusedStartEndsTheRequest(status: Int, problem: Components.Schemas.Proble
   #expect(Set(gateway.calls("startModelRequest").map(\.body)).count == 1)
   #expect(signer.signed.count == 1)
   #expect(clock.slept == [.seconds(1), .seconds(1)])
-  #expect(gateway.calls("cancelModelRequest").map(\.path) == ["/model/requests/r1/cancel"])
+  #expect(gateway.calls("cancelModelRequest").map(\.path) == ["/model/requests/\(RequestID.r1)/cancel"])
 }
 
 /// The gateway's request budget and a 503 may pass soon: the same bytes go again after the waits.
@@ -653,7 +680,7 @@ func aRefusedStartEndsTheRequest(status: Int, problem: Components.Schemas.Proble
   arguments: [(429, "rate_limited"), (503, "roster_stale")])
 func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async throws {
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .fail, .problem(status, .init(reason: reason)), .started("r1"))
+  gateway.script("startModelRequest", .fail, .problem(status, .init(reason: reason)), .started(RequestID.r1))
   gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
   let (signer, clock) = (FakeSigner(), RecordingClock())
 
@@ -672,7 +699,7 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
   gateway.script(
     "startModelRequest", .fail,
     .problem(400, .init(reason: "invalid_body", detail: "max_tokens_out_of_range")),
-    .started("r1"))
+    .started(RequestID.r1))
   gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
   let signer = FakeSigner()
 
@@ -687,7 +714,8 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
   let clock = RecordingClock()
   let gateway = FakeGateway()
   gateway.script(
-    "startModelRequest", .advancing(clock, .milliseconds(112_500), .fail), .fail, .fail, .started("r1"))
+    "startModelRequest", .advancing(clock, .milliseconds(112_500), .fail), .fail, .fail,
+    .started(RequestID.r1))
   let signer = FakeSigner()
 
   await #expect(throws: ProviderError.outcomeUnknown) {
@@ -708,7 +736,7 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
 @Test(.timeLimit(.minutes(1))) func aStartNearItsExpiryWhenItsTurnComesIsNeverSent() async throws {
   let (gate, clock) = (Gate(), RecordingClock())
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .gated(gate, .advancing(clock, .seconds(116), .started("r1"))))
+  gateway.script("startModelRequest", .gated(gate, .advancing(clock, .seconds(116), .started(RequestID.r1))))
   gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
   let signer = FakeSigner()
   let fleet = transport(gateway, signer, clock)
@@ -730,7 +758,7 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
 /// (lifted from the review's fourth probe).
 @Test(.timeLimit(.minutes(1))) func readsThatFailBeforeTheHeadLeaveOneStart() async throws {
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .started("r1"), .started("r2"))
+  gateway.script("startModelRequest", .started(RequestID.r1), .started(RequestID.r2))
   gateway.script(
     "readModelStream", .fail, .fail, .fail, .fail, .stream(streamAnswer(reply, at: 0, end: completed)))
   let signer = FakeSigner()
@@ -749,7 +777,7 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
 @Test(.timeLimit(.minutes(1))) func overCapacitySendsTheSameBytesAgain() async throws {
   let full = GatewayAnswer.problem(409, .init(reason: "over_capacity"))
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", full, full, .started("r1"))
+  gateway.script("startModelRequest", full, full, .started(RequestID.r1))
   gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
   let (signer, clock) = (FakeSigner(), RecordingClock())
 
@@ -767,7 +795,7 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
 @Test(.timeLimit(.minutes(1))) func overCapacityAfterALostAnswerProvesNothing() async throws {
   let full = GatewayAnswer.problem(409, .init(reason: "over_capacity"))
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .fail, full, full, full, .started("r1"))
+  gateway.script("startModelRequest", .fail, full, full, full, .started(RequestID.r1))
   let (signer, clock) = (FakeSigner(), RecordingClock())
 
   await #expect(throws: ProviderError.outcomeUnknown) {
@@ -779,7 +807,7 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
   #expect(Set(gateway.calls("startModelRequest").map(\.body)).count == 1)
   #expect(signer.signed.count == 1)
   #expect(clock.slept == [.seconds(1), .seconds(2), .seconds(4), .seconds(1)])
-  #expect(gateway.calls("cancelModelRequest").map(\.path) == ["/model/requests/r1/cancel"])
+  #expect(gateway.calls("cancelModelRequest").map(\.path) == ["/model/requests/\(RequestID.r1)/cancel"])
 }
 
 @Test(.timeLimit(.minutes(1))) func overCapacityPastTheWaitsIsOverloaded() async throws {
@@ -805,7 +833,8 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
   let gateway = FakeGateway()
   gateway.script("listModelRoutes", .routes([quickRoute]), .routes([dearer]))
   gateway.script(
-    "startModelRequest", .problem(409, .init(reason: "max_cost_exceeded", reservation: 999)), .started("r1"))
+    "startModelRequest", .problem(409, .init(reason: "max_cost_exceeded", reservation: 999)),
+    .started(RequestID.r1))
   gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
   let signer = FakeSigner()
 
@@ -847,7 +876,7 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
 /// The routes are listed again once the control session that listed them is opened again.
 @Test(.timeLimit(.minutes(1))) func aReopenedControlSessionListsTheRoutesAgain() async throws {
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .fail, .started("r1"), .started("r2"))
+  gateway.script("startModelRequest", .fail, .started(RequestID.r1), .started(RequestID.r2))
   gateway.script(
     "readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)),
     .stream(streamAnswer(reply, at: 0, end: completed)))
@@ -865,7 +894,7 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
 @Test(.timeLimit(.minutes(1))) func aSendCanceledWhileItsStartIsOutCancelsWhatItStarted() async throws {
   let gate = Gate()
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .gated(gate, .started("r1")))
+  gateway.script("startModelRequest", .gated(gate, .started(RequestID.r1)))
   let fleet = transport(gateway)
   let sending = Task { try await fleet.send(providerRequest()) }
   try await waitFor { gateway.calls("startModelRequest").count == 1 }
@@ -875,7 +904,7 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
 
   await #expect(throws: CancellationError.self) { try await sending.value }
   try await waitFor { !gateway.calls("cancelModelRequest").isEmpty }
-  #expect(gateway.calls("cancelModelRequest").map(\.path) == ["/model/requests/r1/cancel"])
+  #expect(gateway.calls("cancelModelRequest").map(\.path) == ["/model/requests/\(RequestID.r1)/cancel"])
   #expect(gateway.calls("readModelStream").isEmpty)
 }
 
@@ -883,7 +912,7 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
 @Test(.timeLimit(.minutes(1))) func aSendCanceledAsItsStartsAnswerIsLostLearnsTheIdAndCancels() async throws {
   let gate = Gate()
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .gated(gate, .fail), .started("r1"))
+  gateway.script("startModelRequest", .gated(gate, .fail), .started(RequestID.r1))
   let signer = FakeSigner()
   let fleet = transport(gateway, signer)
   let sending = Task { try await fleet.send(providerRequest()) }
@@ -898,7 +927,7 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
   #expect(starts.count == 2)
   #expect(starts.first?.body == starts.last?.body)
   #expect(signer.signed.count == 1)
-  #expect(gateway.calls("cancelModelRequest").map(\.path) == ["/model/requests/r1/cancel"])
+  #expect(gateway.calls("cancelModelRequest").map(\.path) == ["/model/requests/\(RequestID.r1)/cancel"])
   #expect(gateway.calls("readModelStream").isEmpty)
 }
 
@@ -907,7 +936,7 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
 @Test(.timeLimit(.minutes(1))) func aSendCanceledWhileItsStartWaitsForItsTurnSendsNothing() async throws {
   let gate = Gate()
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .gated(gate, .started("rA")), .started("rB"))
+  gateway.script("startModelRequest", .gated(gate, .started(RequestID.rA)), .started(RequestID.rB))
   gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
   let signer = FakeSigner()
   let fleet = transport(gateway, signer)
@@ -934,7 +963,7 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
 @Test(.timeLimit(.minutes(1))) func aSendCanceledWhileItsSessionOpensSendsNothing() async throws {
   let (first, opening) = (Gate(), Gate())
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .gated(first, .fail), .started("rA"))
+  gateway.script("startModelRequest", .gated(first, .fail), .started(RequestID.rA))
   gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
   gateway.holdOpen(2, until: opening)
   let signer = FakeSigner()
@@ -991,7 +1020,7 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
   let gate = Gate()
   let gateway = FakeGateway()
   gateway.script(
-    "startModelRequest", .fail, .fail, .gated(gate, .fail), .fail, .fail, .started("r1"))
+    "startModelRequest", .fail, .fail, .gated(gate, .fail), .fail, .fail, .started(RequestID.r1))
   let signer = FakeSigner()
   let fleet = transport(gateway, signer)
   let sending = Task { try await fleet.send(providerRequest()) }
@@ -1005,13 +1034,13 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
   #expect(gateway.calls("startModelRequest").count == 6)
   #expect(Set(gateway.calls("startModelRequest").map(\.body)).count == 1)
   #expect(signer.signed.count == 1)
-  #expect(gateway.calls("cancelModelRequest").map(\.path) == ["/model/requests/r1/cancel"])
+  #expect(gateway.calls("cancelModelRequest").map(\.path) == ["/model/requests/\(RequestID.r1)/cancel"])
 }
 
 /// A send canceled while it waits to send a refused start again ends at once: nothing of it was carried out.
 @Test(.timeLimit(.minutes(1))) func aSendCanceledInItsWaitEndsAtOnce() async throws {
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .problem(409, .init(reason: "over_capacity")), .started("r1"))
+  gateway.script("startModelRequest", .problem(409, .init(reason: "over_capacity")), .started(RequestID.r1))
   let clock = HoldingClock()
   let fleet = transport(gateway, FakeSigner(), clock)
   let sending = Task { try await fleet.send(providerRequest()) }
@@ -1030,7 +1059,7 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
 @Test(.timeLimit(.minutes(1))) func anUpstreamErrorIsTheProvidersStatus() async throws {
   let body = Array(#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#.utf8)
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("startModelRequest", .started(RequestID.r1))
   gateway.script(
     "readModelStream",
     .stream(streamAnswer(body, at: 0, status: 529, end: .init(state: "completed", length: Int64(body.count))))
@@ -1046,7 +1075,7 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
 /// Only the headers the provider layer reads are handed on: none of the provider's others, such as a cookie.
 @Test(.timeLimit(.minutes(1))) func onlyFourOfTheHeadsHeadersAreHandedOn() async throws {
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("startModelRequest", .started(RequestID.r1))
   var answer = streamAnswer(reply, at: 0, end: completed)
   answer.upstream?.headers.additionalProperties = [
     "Content-Type": "text/event-stream", "Retry-After": "3", "X-Should-Retry": "true", "Request-Id": "req_1",
@@ -1069,7 +1098,7 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
   var kept: Set<String> = []
   for _ in 0..<8 {
     let gateway = FakeGateway()
-    gateway.script("startModelRequest", .started("r1"))
+    gateway.script("startModelRequest", .started(RequestID.r1))
     var answer = streamAnswer(reply, at: 0, end: completed)
     answer.upstream?.headers.additionalProperties = [
       "retry-after": "1", "Retry-After": "2", "RETRY-AFTER": "3",
@@ -1095,7 +1124,7 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
     prices: quickPrices, versions: ["2026-10-21"], betas: ["server-side-fallback-2026-07-01"], efforts: [],
     fallbacks: true, fallback_prices: .init(additionalProperties: ["claude-sonnet-5-5": fallbackPrices]))
   let gateway = FakeGateway(routes: [.init(quickRoute.name, model: "other"), route])
-  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("startModelRequest", .started(RequestID.r1))
   gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
   let signer = FakeSigner()
   let request = providerRequest(
@@ -1114,7 +1143,7 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
 @Test(.timeLimit(.minutes(1))) func noHeaderOfTheRequestReachesTheGateway() async throws {
   let (key, token) = ("fake-key-\(UUID().uuidString)", "fake-token-\(UUID().uuidString)")
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("startModelRequest", .started(RequestID.r1))
   gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
   var request = providerRequest()
   request.headers["x-api-key"] = key
@@ -1170,7 +1199,7 @@ func aRequestPastItsRoutesBoundsIsNeverStarted(
 
 @Test(.timeLimit(.minutes(1))) func aStartBodyAtItsLimitIsSent() async throws {
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("startModelRequest", .started(RequestID.r1))
   gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
   let signer = FakeSigner(objectSize: ModelRequestObject.maximumStartSize - 36 - providerRequest().body.count)
 
@@ -1204,7 +1233,7 @@ func aRequestPastItsRoutesBoundsIsNeverStarted(
 @Test(.timeLimit(.minutes(1))) func aTurnRunsThroughTheGateway() async throws {
   let cut = 50
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .started("r1"))
+  gateway.script("startModelRequest", .started(RequestID.r1))
   gateway.script(
     "readModelStream", .stream(streamAnswer(reply[..<cut], at: 0)),
     .stream(streamAnswer(reply[cut...], at: cut, end: completed)))
