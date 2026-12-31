@@ -147,7 +147,8 @@ final class DialedLink: ChannelInboundHandler, RemovableChannelHandler {
     var closingConnection: @Sendable (_ close: @escaping @Sendable () -> Void) -> Void = { $0() }
     /// Given the link's connection once the link is added to it: a test may close it later, as a network drop would.
     var added: @Sendable (any Channel) -> Void = { _ in }
-    /// What is written in place of each message the exchanges give the link: a test may alter one, as a defect would.
+    /// What is written in place of each message the exchanges give the link, given only those written while the link
+    /// is open, in the order they are written: a test may alter one, as a defect would, or record them.
     var replying: @Sendable (LinkMessage) -> LinkMessage = { $0 }
   }
 
@@ -408,8 +409,8 @@ final class DialedLink: ChannelInboundHandler, RemovableChannelHandler {
   /// Writes a reply, an `ended` or an answer given at once, for the exchanges; `written` is told whether it was
   /// written whole.
   fileprivate func reply(_ message: LinkMessage, written: @escaping @Sendable (Bool) -> Void) {
-    let message = environment.interleaving.replying(message)
-    guard let context, !isClosing, let bytes = try? message.encoded() else { return written(false) }
+    guard let context, !isClosing else { return written(false) }
+    guard let bytes = try? environment.interleaving.replying(message).encoded() else { return written(false) }
     let promise = context.eventLoop.makePromise(of: Void.self)
     promise.futureResult.whenComplete { result in
       switch result {

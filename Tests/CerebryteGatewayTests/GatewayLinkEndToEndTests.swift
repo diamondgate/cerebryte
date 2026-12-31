@@ -260,15 +260,16 @@ import Testing
       #expect(try await laptop.session.listing().isSuccess)
       #expect(try await phone.session.listing().isSuccess)
       let scene = linked.scene
+      let wrote = linked.gatewayWrote.count
       if atARequest {
         try linked.gatewayAdopts(
           try scene.changingGateway(of: scene.roster) { identity in
             identity.bindings = [GatewayScene.binding("model-gateway", expires: scene.clock.unixSeconds + 30)]
           })
         scene.clock.advance(by: 60)
-        // The gateway writes the answer before the session's `ended`, but the coordinator may end the session on that
-        // `ended` before it passes the answer back, and then answers the frame `session_unknown`: the client opens a
-        // session again, which no link serves. Either way the session's end is told before the link closes.
+        // The gateway writes the answer before the session's `ended`, as checked below, but the coordinator may end
+        // the session on that `ended` before it passes the answer back, and then answers the frame `session_unknown`:
+        // the client opens a session again, which no link serves.
         do {
           #expect(try await laptop.session.listing() == .failure(ListingRefusal(503, "session_unavailable")))
         } catch {
@@ -282,6 +283,11 @@ import Testing
 
       let closed = try await linked.gatewayLine("model_link_closed")
       #expect(closed["sent_by"] == "dialer" && closed["code"] == "1000" && closed["reason"] == "not_serving")
+      // What the gateway wrote from then on, in order, none of it after its close: the phone's `ended` at once, and at
+      // a request that request's answer before the laptop's.
+      #expect(
+        linked.gatewayWrote.dropFirst(wrote).map(\.kind)
+          == (atARequest ? [.ended, .answer, .ended] : [.ended, .ended]))
       try await eventually { !linked.coordinatorLog.entries("gateway_link_closed").isEmpty }
       let sessions = [laptop, phone].compactMap(\.log.opened.first)
       #expect(sessions.count == 2)
@@ -315,7 +321,7 @@ final class LinkedScene: Sendable {
   let coordinatorLog = CapturedLog()
   /// What the dialer waits by between dials, and for `model_link_down`.
   let dialClock = ManualSleepClock()
-  let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+  let group: MultiThreadedEventLoopGroup
   private let settings: GatewaySettings
   private let clockGuard: ClockGuard
   private let hooks = Hooks()
@@ -333,6 +339,11 @@ final class LinkedScene: Sendable {
   init(
     settings: GatewaySettings = LinkedScene.settings, provider: SteppedProvider = SteppedProvider(replies: 0)
   ) async throws {
+    let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+    self.group = group
+    var made = false
+    // A scene not made is never run, which would shut its event loops down.
+    defer { if !made { group.shutdownGracefully { _ in } } }
     scene = try GatewayScene()
     self.settings = settings
     gateway = try scene.composed(on: try scene.enrolled(), settings: settings, upstream: provider)
@@ -347,6 +358,7 @@ final class LinkedScene: Sendable {
     let pinning = try await queue.pinCoordinatorIdentity(
       nodeID: GatewayScene.coordinator, publicKey: scene.coordinatorKey.publicKey, requestID: UUID())
     guard case .pinned = pinning else { throw LinkedSceneError.notPinned }
+    made = true
   }
 
   /// The port the coordinator listens on.
@@ -482,16 +494,25 @@ final class LinkedScene: Sendable {
     let client = TestClient(host: "127.0.0.1", port: port, configuration: .init(timeout: .seconds(20)))
     client.connect()
     let type = "application/vnd.cerebryte.signed-object"
-    let published = try await client.put(
-      "/roster", headers: [.contentType: type], body: ByteBuffer(bytes: roster.encoded))
-    let checkpointed = try await client.put(
-      "/roster/checkpoint", headers: [.contentType: type],
-      body: ByteBuffer(bytes: try scene.fleet.checkpoint(of: roster)))
+    let accepted: Result<Bool, any Error>
+    do {
+      let published = try await client.put(
+        "/roster", headers: [.contentType: type], body: ByteBuffer(bytes: roster.encoded))
+      let checkpointed = try await client.put(
+        "/roster/checkpoint", headers: [.contentType: type],
+        body: ByteBuffer(bytes: try scene.fleet.checkpoint(of: roster)))
+      accepted = .success(published.status == .ok && checkpointed.status == .ok)
+    } catch {
+      accepted = .failure(error)
+    }
     try await client.shutdown()
-    #expect(published.status == .ok && checkpointed.status == .ok)
+    #expect(try accepted.get())
   }
 
   // MARK: Reading
+
+  /// Each message the exchanges had the gateway write on its links, in order: none after a link's close.
+  var gatewayWrote: [LinkMessage] { hooks.written }
 
   func gatewayMetric(_ family: MetricFamily, _ labels: [String: String] = [:]) -> Double? {
     gateway.metrics.value(family, labels)
@@ -533,10 +554,13 @@ enum LinkedSceneError: Error {
 /// a test rewrites.
 private final class Hooks: Sendable {
   private let state = Mutex<
-    (connections: [any Channel], rewrite: (@Sendable (LinkMessage) -> LinkMessage?)?)
-  >(([], nil))
+    (connections: [any Channel], rewrite: (@Sendable (LinkMessage) -> LinkMessage?)?, written: [LinkMessage])
+  >(([], nil, []))
 
   var connections: [any Channel] { state.withLock { $0.connections } }
+
+  /// Each message the exchanges had the gateway write, as written, in order.
+  var written: [LinkMessage] { state.withLock { $0.written } }
 
   func rewriteNext(_ rewrite: @escaping @Sendable (LinkMessage) -> LinkMessage?) {
     state.withLock { $0.rewrite = rewrite }
@@ -547,9 +571,10 @@ private final class Hooks: Sendable {
     interleaving.added = { [self] channel in state.withLock { $0.connections.append(channel) } }
     interleaving.replying = { [self] message in
       state.withLock { state in
-        guard let rewritten = state.rewrite?(message) else { return message }
-        state.rewrite = nil
-        return rewritten
+        let rewritten = state.rewrite?(message)
+        if rewritten != nil { state.rewrite = nil }
+        state.written.append(rewritten ?? message)
+        return rewritten ?? message
       }
     }
     return interleaving
