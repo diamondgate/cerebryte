@@ -98,6 +98,8 @@ import Testing
     clock: ManualClock(scene.clock.unixSeconds))
   #expect(try await phone.listing() == .success(["claude-opus", "local-small"]))
   #expect(gateway.metrics.series(MetricCatalog.sessionsActive)[[:]] == 1)
+  let told = Mutex<[GatewayStanding]>([])
+  gateway.sessions.observeStanding { standing, _ in told.withLock { $0.append(standing) } }
 
   scene.clock.advance(by: 60)
   let outcome: String?
@@ -110,6 +112,7 @@ import Testing
     outcome = refusedReason(error).map { "refused \($0)" }
   }
   #expect(outcome == "503 session_unavailable")
+  #expect(told.withLock { $0 } == [.modelServeNotHeld])
   #expect(
     scene.log.entries("gateway_standing_changed").map { $0.metadata["standing"]?.description } == [
       "node_model_serve_not_held"
@@ -118,6 +121,51 @@ import Testing
     scene.log.entries("session_closed").filter { $0.metadata["service"] == nil }
       .map { $0.metadata["reason"]?.description } == ["roster_entry_changed"])
   #expect(gateway.metrics.series(MetricCatalog.sessionsActive)[[:]] == 0)
+}
+
+/// A change of the standing judged as a request is answered is told once, even when the request's session ended while
+/// its handler ran, so the table does not send the answer: here the session ends, and the binding expires, after the
+/// request was judged serving.
+@Test(.timeLimit(.minutes(1))) func leavingServingAtARequestWhoseSessionEndedIsToldOnce() async throws {
+  let scene = try GatewayScene()
+  let expiring = try scene.changingGateway(of: scene.roster) { identity in
+    identity.bindings = [GatewayScene.binding("model-gateway", expires: scene.clock.unixSeconds + 30)]
+  }
+  let chain = [scene.fleet.roster, scene.roster, expiring]
+  let ending = Mutex<(@Sendable () -> Void)?>(nil)
+  var interleaving = GatewaySessions.Interleaving()
+  interleaving.afterRequestJudged = { ending.withLock { $0.take() }?() }
+  let gateway = try scene.gateway(on: try scene.enrolled(chain: chain), interleaving: interleaving)
+  let phone = try scene.device(
+    Fleet.phone, chain: chain, carrier: InProcessGatewayCarrier(gateway.sessions),
+    clock: ManualClock(scene.clock.unixSeconds))
+  #expect(try await phone.listing().isSuccess)
+  let told = Mutex<[GatewayStanding]>([])
+  gateway.sessions.observeStanding { standing, _ in told.withLock { $0.append(standing) } }
+
+  let (store, clock) = (gateway.sessions.store, scene.clock)
+  ending.withLock {
+    $0 = {
+      store.closeAll(.shutdown)
+      clock.advance(by: 60)
+    }
+  }
+  let outcome: String?
+  do {
+    switch try await phone.listing() {
+    case .success: outcome = "listed"
+    case .failure(let refusal): outcome = "\(refusal.status) \(refusal.reason)"
+    }
+  } catch {
+    outcome = refusedReason(error).map { "refused \($0)" }
+  }
+  // The answer is not sent: the device, told `session_unknown`, opens a session again, which the gateway refuses.
+  #expect(outcome == "refused session_unavailable")
+  #expect(ending.withLock { $0 == nil })
+  #expect(told.withLock { $0 } == [.modelServeNotHeld])
+  #expect(
+    scene.log.entries("session_closed").filter { $0.metadata["service"] == nil }
+      .map { $0.metadata["reason"]?.description } == ["shutdown"])
 }
 
 /// A roster that lists the gateway's id with another key, its key rotated, does not let it serve: a running gateway
