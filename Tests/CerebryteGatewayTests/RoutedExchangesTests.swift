@@ -307,9 +307,10 @@ private func fillPlaces(_ link: LinkScene) async throws {
   for case .ended(_, _, let reason) in link.harness.ends { #expect(reason == "peer_closed") }
 }
 
-/// A handler still answering a frame as its link ends is canceled: a model read waiting on its reply stops, so its
-/// request, read no longer, is abandoned as one no one reads.
-@Test(.timeLimit(.minutes(1))) func aHandlerAnsweringAsItsLinkEndsIsCanceled() async throws {
+/// A handler still answering a frame as its link ends, or as the coordinator ends its session, is canceled: a model
+/// read waiting on its reply stops, so its request, read no longer, is abandoned as one no one reads.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func aHandlerAnsweringAsItsLinkEndsIsCanceled(byTheCoordinator: Bool) async throws {
   let scene = try GatewayScene()
   let link = try LinkScene(scene, transport: FakeTransport([], gate: Gate()))
   defer { link.gateway.requests.endAll(because: .stopped) }
@@ -319,7 +320,11 @@ private func fillPlaces(_ link: LinkScene) async throws {
     method: "GET", path: "/model/requests/\(ModelRequests.text(of: id))/stream?offset=0&wait=25")
   #expect(link.link.frame(requestID: link.nextRequestID(), try session.seal(read)) == .taken)
   try await Task.sleep(for: .milliseconds(100))
-  #expect(link.link.end() == 1)
+  if byTheCoordinator {
+    #expect(link.link.ended(sessionID: session.sessionID.bytes, reason: "answer_lost") == .ended)
+  } else {
+    #expect(link.link.end() == 1)
+  }
   try await eventually {
     scene.clock.advance(by: TimeInterval(GatewaySettings().modelReplyAbandonSeconds))
     link.gateway.requests.sweep()
