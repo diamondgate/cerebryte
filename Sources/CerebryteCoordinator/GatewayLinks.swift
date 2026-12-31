@@ -102,7 +102,7 @@ final class GatewayLinks: Sendable {
       metrics.set(MetricCatalog.gatewayLinks, to: Double(held.count))
       return (.held(servesUntil: signIn.servesUntil, replaced: replaced != nil), replaced)
     }
-    replaced?.close(.normal, reason: "replaced")
+    replaced?.close(.normal, reason: "replaced", wireText: "replaced")
     return holding
   }
 

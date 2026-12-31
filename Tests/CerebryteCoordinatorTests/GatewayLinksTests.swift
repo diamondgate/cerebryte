@@ -356,6 +356,21 @@ func aRosterAdoptedDuringTheSignInIsTheOneTheLinkIsHeldUnder(change: String) asy
       == .ended(requestID: 7, sessionID: sessionID.bytes, reason: LinkEndReason.clockReset.rawValue))
 }
 
+/// The close of a replaced link carries the text `replaced` after its code, so a dialer can tell two processes signing in
+/// as one identity; the close of the link that replaced it carries no text.
+@Test(.timeLimit(.minutes(1))) func theCloseOfAReplacedLinkCarriesTheTextReplaced() async throws {
+  let scene = try LinkScene()
+  let old = try await scene.signedIn()
+  let new = try await scene.signedIn()
+  let payload = try await old.closePayload()
+  #expect(payload.code == 1000)
+  #expect(payload.text == "replaced")
+  new.handle.close(.refused, reason: "test")
+  let other = try await new.closePayload()
+  #expect(other.code == 1008)
+  #expect(other.text.isEmpty)
+}
+
 /// Two sign-ins for one gateway at once leave one link held, the other closed as replaced.
 @Test(.timeLimit(.minutes(1))) func twoSignInsAtOnceLeaveOneLinkHeld() async throws {
   let scene = try LinkScene()
