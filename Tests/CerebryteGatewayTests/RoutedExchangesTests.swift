@@ -318,14 +318,18 @@ func aHandlerAnsweringAsItsLinkEndsIsCanceled(byTheCoordinator: Bool) async thro
   let (session, _) = try await link.opened(as: Fleet.laptop)
   let read = SessionRequest(
     method: "GET", path: "/model/requests/\(ModelRequests.text(of: id))/stream?offset=0&wait=25")
-  #expect(link.link.frame(requestID: link.nextRequestID(), try session.seal(read)) == .taken)
+  let readID = link.nextRequestID()
+  #expect(link.link.frame(requestID: readID, try session.seal(read)) == .taken)
   try await Task.sleep(for: .milliseconds(100))
+  // The read waits for bytes of the reply, which the provider never sends.
+  #expect(link.harness.index(ofReplyTo: readID) == nil)
   if byTheCoordinator {
     #expect(link.link.ended(sessionID: session.sessionID.bytes, reason: "answer_lost") == .ended)
   } else {
     #expect(link.link.end() == 1)
   }
-  try await eventually {
+  // Well within the read's own 25 s, which would end an uncanceled read too.
+  try await eventually(timeout: .seconds(10)) {
     scene.clock.advance(by: TimeInterval(GatewaySettings().modelReplyAbandonSeconds))
     link.gateway.requests.sweep()
     return try link.gateway.row(id)?.state == "abandoned"
