@@ -109,6 +109,18 @@ func everySettingHasAnOptionThatReachesTheGateway(name: String) throws {
     ("--roster-refresh-seconds=29", "roster_refresh_seconds is 29; it must be from 30 to 3600"),
     ("--link-exchanges-in-flight=7", "link_exchanges_in_flight is 7; it must be from 8 to 1024"),
     ("--link-exchanges-in-flight=1025", "link_exchanges_in_flight is 1025; it must be from 8 to 1024"),
+    ("--link-retry-initial-seconds=0", "link_retry_initial_seconds is 0; it must be from 1 to 30"),
+    ("--link-retry-initial-seconds=31", "link_retry_initial_seconds is 31; it must be from 1 to 30"),
+    ("--link-retry-max-seconds=9", "link_retry_max_seconds is 9; it must be from 10 to 600"),
+    ("--link-retry-max-seconds=601", "link_retry_max_seconds is 601; it must be from 10 to 600"),
+    (
+      "--link-retry-initial-seconds=20 --link-retry-max-seconds=19",
+      "link_retry_max_seconds is 19; it must be from 20 to 600"
+    ),
+    ("--link-down-alert-seconds=59", "link_down_alert_seconds is 59; it must be from 60 to 3600"),
+    ("--link-down-alert-seconds=3601", "link_down_alert_seconds is 3601; it must be from 60 to 3600"),
+    ("--link-retry-stopped-seconds=299", "link_retry_stopped_seconds is 299; it must be from 300 to 3600"),
+    ("--link-retry-stopped-seconds=3601", "link_retry_stopped_seconds is 3601; it must be from 300 to 3600"),
     ("--sessions-per-identity=1", "sessions_per_identity is 1; it must be from 2 to 16"),
     ("--clock-step-settle-seconds=3601", "clock_step_settle_seconds is 3601; it must be from 30 to 3600"),
     (

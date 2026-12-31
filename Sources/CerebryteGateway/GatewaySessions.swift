@@ -36,7 +36,8 @@ final class GatewaySessions: Sendable {
   private let alerts: AlertSink
   private let metrics: MetricRegistry
   private let logger: Logger
-  private let standing: Mutex<GatewayStanding>
+  /// The standing as last judged, and the sequence of the change that set it.
+  private let standing: Mutex<(standing: GatewayStanding, sequence: UInt64)>
   private let requests: ModelRequests
   private let interleaving: Interleaving
   private let observers: Observers
@@ -44,12 +45,12 @@ final class GatewaySessions: Sendable {
   /// Who is told of the table's ends and of the standing's changes: what carries the sessions, one of each, set once.
   private final class Observers: Sendable {
     private let held = Mutex<
-      (ended: (@Sendable ([OwnEnd]) -> Void)?, standing: (@Sendable (GatewayStanding) -> Void)?)
+      (ended: (@Sendable ([OwnEnd]) -> Void)?, standing: (@Sendable (GatewayStanding, UInt64) -> Void)?)
     >((nil, nil))
 
     var ended: (@Sendable ([OwnEnd]) -> Void)? { held.withLock { $0.ended } }
 
-    var standing: (@Sendable (GatewayStanding) -> Void)? { held.withLock { $0.standing } }
+    var standing: (@Sendable (GatewayStanding, UInt64) -> Void)? { held.withLock { $0.standing } }
 
     func observeEnds(_ observer: @escaping @Sendable ([OwnEnd]) -> Void) {
       held.withLock {
@@ -58,7 +59,7 @@ final class GatewaySessions: Sendable {
       }
     }
 
-    func observeStanding(_ observer: @escaping @Sendable (GatewayStanding) -> Void) {
+    func observeStanding(_ observer: @escaping @Sendable (GatewayStanding, UInt64) -> Void) {
       held.withLock {
         precondition($0.standing == nil, "the standing is observed once")
         $0.standing = observer
@@ -92,7 +93,7 @@ final class GatewaySessions: Sendable {
     self.alerts = alerts
     self.metrics = metrics
     self.logger = logger
-    self.standing = Mutex(standing)
+    self.standing = Mutex((standing, 0))
     self.requests = requests
     self.interleaving = interleaving
   }
@@ -140,15 +141,22 @@ final class GatewaySessions: Sendable {
   /// second is a programming error.
   func observeEnds(_ observer: @escaping @Sendable ([OwnEnd]) -> Void) { observers.observeEnds(observer) }
 
-  /// Tells `observer` of each change of the standing, once the standing's lock is let go, so it may call back into the
-  /// sessions. Two changes judged at once may be told in either order: what the observer does is best judged on
-  /// ``standingNow``, which is the latest. What carries the sessions sets it, once; a second is a programming error.
-  func observeStanding(_ observer: @escaping @Sendable (GatewayStanding) -> Void) {
+  /// Tells `observer` of each change of the standing with its sequence, 1 for the first change and one more for each
+  /// after, once the standing's lock is let go, so it may call back into the sessions. A change away from serving is
+  /// told only once every session has ended and each end was told through ``observeEnds(_:)``, so what carries the
+  /// sessions sends their ends before it closes. Two changes judged at once may be told in either order, so an
+  /// observer acts on the latest only: one told with a lower sequence than the last it acted on is stale, and is
+  /// dropped. What carries the sessions sets it, once; a second is a programming error.
+  func observeStanding(_ observer: @escaping @Sendable (GatewayStanding, UInt64) -> Void) {
     observers.observeStanding(observer)
   }
 
   /// The standing as last judged.
-  var standingNow: GatewayStanding { standing.withLock { $0 } }
+  var standingNow: GatewayStanding { standing.withLock { $0.standing } }
+
+  /// The standing as last judged, with the sequence of the change that set it: 0 for the standing the sessions were
+  /// made with.
+  var standingJudged: (standing: GatewayStanding, sequence: UInt64) { standing.withLock { $0 } }
 
   /// Logs `session_refused` for `hello`, every time. The table counts it, as its session ended unfinished.
   private func refusedAfterSignatures(_ hello: Data) {
@@ -218,26 +226,31 @@ final class GatewaySessions: Sendable {
   func answer(_ request: SessionRequest, in exchange: SessionExchange) async throws(GatewayProblem) -> Data? {
     // The coordinator's SessionService.exchange, less the withdrawal of a claim; a seam both could share is #332.
     let response: SessionResponse
-    var ending = false
+    let ending: Judged?
     if let wait = store.rateLimits?.charge(.request, to: exchange.peer) {
       response = GatewayProblem.session(.rateLimited(retryAfterSeconds: wait)).sessionResponse
+      ending = nil
     } else if let reason = clock.refusalReason {
       response = GatewayProblem.clockRefused(reason: reason).sessionResponse
-    } else if judge() != .serving {
+      ending = nil
+    } else if let judged = notServing() {
       // Answered in the session, which then ends with every other.
       response = GatewayProblem.sessionUnavailable.sessionResponse
-      ending = true
+      ending = judged
     } else {
       interleaving.afterRequestJudged()
       let answered = await dispatcher.answer(request, in: exchange)
       // A roster adopted while the handler ran may have ended the standing: its answer is not sent.
-      if judge() == .serving {
-        response = answered
-      } else {
+      if let judged = notServing() {
         response = GatewayProblem.sessionUnavailable.sessionResponse
-        ending = true
+        ending = judged
+      } else {
+        response = answered
+        ending = nil
       }
     }
+    // Ends every session once the answer is given, or failed, then tells the change of the standing judged.
+    defer { if let ending { closingUnlessServing(after: ending) } }
     let answer: Data?
     do {
       answer = try store.respond(
@@ -245,7 +258,6 @@ final class GatewaySessions: Sendable {
     } catch {
       throw .session(error)
     }
-    if ending { closingUnlessServing() }
     return answer
   }
 
@@ -259,29 +271,54 @@ final class GatewaySessions: Sendable {
   /// Ends every session, as the gateway stops.
   func closeAll() { store.closeAll(.shutdown) }
 
-  /// Whether the gateway is serving, ending every session when it is not.
+  /// Whether the gateway is serving, ending every session when it is not. A change of the standing, this one's or
+  /// `pending`, one judged earlier and not yet told, is told only once the sessions ended, so what carries them sends
+  /// each end before it closes.
   @discardableResult
-  private func closingUnlessServing() -> Bool {
-    guard judge() == .serving else {
-      store.closeAll(.rosterEntryChanged)
-      return false
+  private func closingUnlessServing(after pending: Judged? = nil) -> Bool {
+    let judged = judge()
+    if judged.standing != .serving { store.closeAll(.rosterEntryChanged) }
+    if let pending { tell(pending) }
+    tell(judged)
+    return judged.standing == .serving
+  }
+
+  /// Nil while the gateway is serving, a change of it told; otherwise the standing judged, a change of it for
+  /// ``closingUnlessServing(after:)`` to tell once the sessions ended.
+  private func notServing() -> Judged? {
+    let judged = judge()
+    guard judged.standing != .serving else {
+      tell(judged)
+      return nil
     }
-    return true
+    return judged
+  }
+
+  /// A standing judged, and the sequence of the change it made; nil when it changed nothing.
+  private struct Judged {
+    let standing: GatewayStanding
+    let change: UInt64?
+  }
+
+  /// Tells the observer of the change `judged` made, if it made one.
+  private func tell(_ judged: Judged) {
+    if let change = judged.change { observers.standing?(judged.standing, change) }
   }
 
   /// The gateway's standing under the roster held now. The roster is read, the standing judged and stored, and a
   /// change logged under one lock, so concurrent judges take the rosters in the order they were adopted and a change
   /// is logged once, never undone by a judge of an older roster. Leaving serving raises `gateway_not_serving` and
-  /// ends every model request, `standing_ended`; coming back to it lets them start again.
-  private func judge() -> GatewayStanding {
+  /// ends every model request, `standing_ended`; coming back to it lets them start again. The change is for the caller
+  /// to tell, through ``tell(_:)``, outside the lock.
+  private func judge() -> Judged {
     let key = identity.key.publicKey.rawRepresentation
-    let (now, changed) = standing.withLock { standing -> (GatewayStanding, Bool) in
+    let (now, change) = standing.withLock { standing -> (GatewayStanding, UInt64?) in
       let held = roster.held.head
       let now = GatewayStanding(
         of: identity.id, key: key, in: held, on: clock.clockGuard.clock)
-      let before = standing
-      standing = now
-      guard now != before else { return (now, false) }
+      let before = standing.standing
+      guard now != before else { return (now, nil) }
+      standing = (now, standing.sequence + 1)
       let metadata: Logger.Metadata = [
         "standing": "\(now.rawValue)", "previous": "\(before.rawValue)",
         "roster_version": "\(held.rosterVersion)", "content_hash": "\(held.contentHash.lowercaseHex)",
@@ -298,9 +335,8 @@ final class GatewaySessions: Sendable {
       } else if now == .serving {
         requests.resume()
       }
-      return (now, true)
+      return (now, standing.sequence)
     }
-    if changed { observers.standing?(now) }
-    return now
+    return Judged(standing: now, change: change)
   }
 }

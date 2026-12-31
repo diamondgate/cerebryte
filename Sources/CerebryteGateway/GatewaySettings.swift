@@ -5,11 +5,12 @@ import Logging
 
 /// The gateway's settings (docs/operations.md, "Gateway settings"): the coordinator's session, rate-limit and clock
 /// guard settings, by the same names and in the same ranges, which the gateway applies again to the sessions it
-/// answers, how often it reads the directory, the exchanges its link takes in flight, and the bounds of its model
-/// requests: the most of a provider's reply it holds, how many replies it holds at once, how many bytes of replies read
-/// to their end it keeps, how long it keeps them, how long it keeps their rows, and how long a request to the provider
-/// may take; and the bounds of what they spend: how many each identity may start a minute, the budgets and when the
-/// gateway's raises an alert, and how long the usage journal is kept.
+/// answers, how often it reads the directory, its link to the coordinator: the exchanges it takes in flight, how long it
+/// waits to dial it again and how long it may be down before an alert; and the bounds of its model requests: the most
+/// of a provider's reply it holds, how many replies it holds at once, how many bytes of replies read to their end it
+/// keeps, how long it keeps them, how long it keeps their rows, and how long a request to the provider may take; and
+/// the bounds of what they spend: how many each identity may start a minute, the budgets and when the gateway's raises
+/// an alert, and how long the usage journal is kept.
 public struct GatewaySettings: Equatable, Sendable {
   public var sessions = SessionSettings()
   public var rateLimits = RateLimitSettings()
@@ -30,6 +31,43 @@ public struct GatewaySettings: Equatable, Sendable {
 
   public static let linkExchangesInFlightName = "link_exchanges_in_flight"
   public static let linkExchangesInFlightRange = Link.exchangesInFlightRange
+
+  /// Seconds the shortest wait before the gateway dials its link again is: each wait is drawn at random from this up
+  /// to a bound that starts here and doubles with each dial that fails in turn, up to `link_retry_max_seconds`
+  /// (docs/operations.md, "Gateway settings").
+  public var linkRetryInitialSeconds: Int64 = 1
+
+  public static let linkRetryInitialName = "link_retry_initial_seconds"
+  public static let linkRetryInitialRange: ClosedRange<Int64> = 1...30
+
+  /// Seconds a wait before the gateway dials its link again may be at most; a dial refused for what something else
+  /// has to change first waits from half this to this.
+  public var linkRetryMaxSeconds: Int64 = 60
+
+  public static let linkRetryMaxName = "link_retry_max_seconds"
+  public static let linkRetryMaxMaximum: Int64 = 600
+  /// From 10, and never below `link_retry_initial_seconds`, kept within its range so this is always a range: one out
+  /// of it is refused before this is checked.
+  public var linkRetryMaxRange: ClosedRange<Int64> {
+    let initial = min(
+      max(linkRetryInitialSeconds, Self.linkRetryInitialRange.lowerBound),
+      Self.linkRetryInitialRange.upperBound)
+    return max(10, initial)...Self.linkRetryMaxMaximum
+  }
+
+  /// Seconds the gateway's link may be down, from its start or from when the last link signed in was lost, before
+  /// `model_link_down` is raised, once for each time it is down.
+  public var linkDownAlertSeconds: Int64 = 300
+
+  public static let linkDownAlertName = "link_down_alert_seconds"
+  public static let linkDownAlertRange: ClosedRange<Int64> = 60...3_600
+
+  /// Seconds a wait before the gateway dials its link again may be at most after a refusal only a change to the
+  /// gateway or its configuration mends: each wait is drawn at random from half of this up to all of it.
+  public var linkRetryStoppedSeconds: Int64 = 900
+
+  public static let linkRetryStoppedName = "link_retry_stopped_seconds"
+  public static let linkRetryStoppedRange: ClosedRange<Int64> = 300...3_600
 
   /// Bytes of a provider's reply the gateway holds for a model request at most; past them it cuts the reply
   /// (docs/spec/gateway.md, "The reply").
@@ -179,12 +217,7 @@ public struct GatewaySettings: Equatable, Sendable {
       throw GatewaySettingOutOfRange(
         name: Self.rosterRefreshName, value: rosterRefreshSeconds, range: Self.rosterRefreshRange)
     }
-    guard Self.linkExchangesInFlightRange.contains(linkExchangesInFlight) else {
-      throw GatewaySettingOutOfRange(
-        name: Self.linkExchangesInFlightName, value: linkExchangesInFlight,
-        range: Self.linkExchangesInFlightRange)
-    }
-    for setting in models where !setting.range.contains(setting.value) {
+    for setting in links + models where !setting.range.contains(setting.value) {
       throw GatewaySettingOutOfRange(name: setting.name, value: setting.value, range: setting.range)
     }
     for setting in budgets {
@@ -209,6 +242,27 @@ public struct GatewaySettings: Equatable, Sendable {
       (
         Self.modelBudgetFleetMonthlyName, modelBudgetFleetMonthlyUSD, Self.modelBudgetFleetMonthlyRange,
         standard.modelBudgetFleetMonthlyUSD
+      ),
+    ]
+  }
+
+  /// The link's settings, each with its value, range and default.
+  private var links: [(name: String, value: Int64, range: ClosedRange<Int64>, standard: Int64)] {
+    let standard = GatewaySettings()
+    return [
+      (
+        Self.linkExchangesInFlightName, linkExchangesInFlight, Self.linkExchangesInFlightRange,
+        standard.linkExchangesInFlight
+      ),
+      (
+        Self.linkRetryInitialName, linkRetryInitialSeconds, Self.linkRetryInitialRange,
+        standard.linkRetryInitialSeconds
+      ),
+      (Self.linkRetryMaxName, linkRetryMaxSeconds, linkRetryMaxRange, standard.linkRetryMaxSeconds),
+      (Self.linkDownAlertName, linkDownAlertSeconds, Self.linkDownAlertRange, standard.linkDownAlertSeconds),
+      (
+        Self.linkRetryStoppedName, linkRetryStoppedSeconds, Self.linkRetryStoppedRange,
+        standard.linkRetryStoppedSeconds
       ),
     ]
   }
@@ -269,8 +323,7 @@ public struct GatewaySettings: Equatable, Sendable {
   var values: [(name: String, value: Int64, standard: Int64)] {
     sessions.values + rateLimits.values + clock.values
       + [(Self.rosterRefreshName, rosterRefreshSeconds, GatewaySettings().rosterRefreshSeconds)]
-      + [(Self.linkExchangesInFlightName, linkExchangesInFlight, GatewaySettings().linkExchangesInFlight)]
-      + models.map { ($0.name, $0.value, $0.standard) }
+      + (links + models).map { ($0.name, $0.value, $0.standard) }
   }
 
   /// Warns of each setting not at its default, so a change to one is seen in the log: a budget without a limit as

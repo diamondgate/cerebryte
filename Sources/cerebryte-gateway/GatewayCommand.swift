@@ -370,16 +370,18 @@ struct Run: AsyncParsableCommand {
       For development fleets only: a trust file, or a roster held, that is not a development fleet's refuses the \
       start. A state directory that is not enrolled waits for `enroll` to hand it a bundle, then enrolls before \
       it runs. Each setting and scrape setting below is refused outside its range, and one set to other than its \
-      default is logged as gateway_setting_changed at start (docs/operations.md, "Gateway settings"). Nothing \
-      carries a session to the gateway yet: its link to the coordinator is still to come.
+      default is logged as gateway_setting_changed at start (docs/operations.md, "Gateway settings"). Once it \
+      serves, the gateway dials its link to the coordinator, which carries its routed sessions, and dials it \
+      again whenever it ends (docs/spec/link.md).
       """)
 
   @OptionGroup var state: StateDirectoryOption
 
   @Option(
     help: """
-      The coordinator's address: plain HTTP to an IP address and port, such as http://192.0.2.10:23732 or \
-      http://[2001:db8::10]:23732. Names, localhost among them, are refused.
+      The coordinator's address, which the gateway reads its roster from and dials its link to: plain HTTP to an \
+      IP address and port, such as http://192.0.2.10:23732 or http://[2001:db8::10]:23732. Names, localhost \
+      among them, are refused.
       """)
   var coordinator = CoordinatorAddress.standard
 
@@ -457,6 +459,37 @@ struct Run: AsyncParsableCommand {
       setting of the same name. From 8 to 1024.
       """)
   var linkExchangesInFlight = GatewaySettings().linkExchangesInFlight
+
+  @Option(
+    help: """
+      Seconds the shortest wait before the gateway dials its link to the coordinator again is; each wait is \
+      drawn at random from this up to a bound that starts here and doubles with each failed dial in turn, up to \
+      --link-retry-max-seconds. From 1 to 30.
+      """)
+  var linkRetryInitialSeconds = GatewaySettings().linkRetryInitialSeconds
+
+  @Option(
+    help: """
+      Seconds a wait before the gateway dials its link again may be at most; a dial refused for what something \
+      else has to change first waits from half this to this. From 10, and at least \
+      --link-retry-initial-seconds, to 600.
+      """)
+  var linkRetryMaxSeconds = GatewaySettings().linkRetryMaxSeconds
+
+  @Option(
+    help: """
+      Seconds the gateway's link to the coordinator may be down before model_link_down is raised, once each time \
+      it is down. From 60 to 3600.
+      """)
+  var linkDownAlertSeconds = GatewaySettings().linkDownAlertSeconds
+
+  @Option(
+    help: """
+      Seconds a wait before the gateway dials its link again may be at most after the coordinator refused its \
+      sign-in for what only a change to the gateway or its configuration mends, such as the wrong fleet; each \
+      wait is drawn at random from half of this up to all of it. From 300 to 3600.
+      """)
+  var linkRetryStoppedSeconds = GatewaySettings().linkRetryStoppedSeconds
 
   @Option(
     help: """
@@ -645,6 +678,10 @@ struct Run: AsyncParsableCommand {
     settings.clock = clockGuard.settings
     settings.rosterRefreshSeconds = rosterRefreshSeconds
     settings.linkExchangesInFlight = linkExchangesInFlight
+    settings.linkRetryInitialSeconds = linkRetryInitialSeconds
+    settings.linkRetryMaxSeconds = linkRetryMaxSeconds
+    settings.linkDownAlertSeconds = linkDownAlertSeconds
+    settings.linkRetryStoppedSeconds = linkRetryStoppedSeconds
     settings.modelReplyMaxBytes = modelReplyMaxBytes
     settings.modelStreamsPerIdentity = modelStreamsPerIdentity
     settings.modelStreamsTotal = modelStreamsTotal

@@ -580,6 +580,15 @@ public enum AlertLabel: String, MetricLabelEnum {
   case modelFleetBudgetThreshold = "model_fleet_budget_threshold"
   /// A reply reported an attempt on a model its route gives no price (docs/spec/gateway.md, "Settlement").
   case modelUnpricedModel = "model_unpriced_model"
+  /// A model gateway's link to the coordinator has been down longer than `link_down_alert_seconds`
+  /// (docs/operations.md, "Gateway metrics").
+  case modelLinkDown = "model_link_down"
+  /// The coordinator refused a model gateway's sign-in for what dialing again cannot mend, and the gateway dials no
+  /// more, or for a clock the two do not agree on.
+  case modelLinkSignInRefused = "model_link_sign_in_refused"
+  /// A model gateway's link closed for a protocol error, either side's, or for answers the coordinator kept from
+  /// being written, again and again.
+  case modelLinkProtocolError = "model_link_protocol_error"
 }
 
 /// A node's clock standing against the coordinator's offset limits (docs/spec/time.md, "Limits").
@@ -758,4 +767,79 @@ public enum UsageReadResult: String, MetricLabelEnum {
   case unavailable
   /// Refused 503, past the roster's bound for other work.
   case rosterStale = "roster_stale"
+}
+
+/// What dialing a model gateway's link to the coordinator came to (docs/spec/link.md): signed in, refused, or one of
+/// the ways a dial gets no answer to its sign-in.
+public enum ModelLinkDialResult: String, MetricLabelEnum {
+  case signedIn = "signed_in"
+  case refused
+  /// Upgraded, and no answer to the sign-in came before the link closed or the gateway stopped waiting.
+  case unanswered
+  /// No connection could be made.
+  case unreachable
+  /// Answered with something other than the upgrade, as by a coordinator without the link.
+  case notUpgraded = "not_upgraded"
+  /// Upgraded without naming the link's subprotocol.
+  case subprotocolMismatch = "subprotocol_mismatch"
+  /// The sign-in could not be signed.
+  case signingFailed = "signing_failed"
+}
+
+/// The WebSocket close code a model gateway's link closed with, whichever side sent it (docs/spec/link.md,
+/// "Transport"), as its number: each a link closes with, each a proxy or a server going away closes with, `other` for
+/// any other code, and `none` for a close that carried none.
+public enum ModelLinkCloseCodeLabel: String, MetricLabelEnum {
+  case normal = "1000"
+  case goingAway = "1001"
+  case protocolError = "1002"
+  case textMessage = "1003"
+  case invalidPayload = "1007"
+  case refused = "1008"
+  case tooLarge = "1009"
+  case internalError = "1011"
+  case serviceRestart = "1012"
+  case tryAgainLater = "1013"
+  case badGateway = "1014"
+  case other
+  case noCode = "none"
+}
+
+/// The side of a link that sent what is counted, by the link's names for its two roles.
+public enum LinkSideLabel: String, MetricLabelEnum {
+  case dialer, listener
+}
+
+/// What a hello or a frame the coordinator sent a model gateway on its link is: the gateway's count.
+public enum LinkExchangeKindLabel: String, MetricLabelEnum {
+  case hello, frame
+}
+
+/// What became of a hello or a frame a model gateway took on its link: answered, its answer written whole; abandoned,
+/// its link ended first; or ended, the coordinator ending its session first.
+public enum ModelLinkExchangeResult: String, MetricLabelEnum {
+  case answered, abandoned, ended
+}
+
+/// Why a model gateway answered a hello or a frame on its link at once, doing nothing of it: every place under
+/// `link_exchanges_in_flight` taken, or a hello whose origin byte is neither origin.
+public enum ModelLinkExchangeRefusal: String, MetricLabelEnum {
+  case full
+  case unknownOrigin = "unknown_origin"
+}
+
+/// The reason of an `ended` on a link (docs/spec/link.md, "`ended`"): each the link names, and `other` for a reason
+/// this party does not know.
+public enum LinkEndLabel: String, MetricLabelEnum {
+  case peerClosed = "peer_closed"
+  case closed
+  case frameRejected = "frame_rejected"
+  case frameLimit = "frame_limit"
+  case idle
+  case aged
+  case rosterChanged = "roster_changed"
+  case evicted
+  case clockReset = "clock_reset"
+  case answerLost = "answer_lost"
+  case other
 }

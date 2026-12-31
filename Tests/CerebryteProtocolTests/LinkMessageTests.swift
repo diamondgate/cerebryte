@@ -76,6 +76,18 @@ private let sessionID = Data(repeating: 0xA5, count: 16)
   #expect(LinkEndReason.mayBeSent("a_later_reason", by: .listener))
 }
 
+/// The close codes an endpoint may send are the RFC's and IANA's, and those registered or private above them; each
+/// just outside them is not, and every code the link closes with is one.
+@Test(.timeLimit(.minutes(1))) func linkCloseCodesMayBeSentAsTheRFCSays() {
+  for code: UInt16 in [1000, 1001, 1002, 1003, 1007, 1010, 1014, 3000, 4999] {
+    #expect(LinkCloseCode.mayBeSent(code), "\(code)")
+  }
+  for code: UInt16 in [0, 999, 1004, 1005, 1006, 1015, 2999, 5000, .max] {
+    #expect(!LinkCloseCode.mayBeSent(code), "\(code)")
+  }
+  for code in LinkCloseCode.allCases { #expect(LinkCloseCode.mayBeSent(code.rawValue)) }
+}
+
 @Test(.timeLimit(.minutes(1))) func linkMessageSizeIsTheHeaderAFrameAndItsMargin() throws {
   #expect(LinkMessage.maximumCount == 9 + 4_194_304 + 65_536)
   let room = LinkMessage.maximumCount - LinkMessage.headerCount
