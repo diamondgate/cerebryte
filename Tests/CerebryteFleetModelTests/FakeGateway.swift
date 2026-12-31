@@ -49,6 +49,15 @@ enum RequestID {
   static let rB = "00000000-0000-4000-8000-00000000000b"
 }
 
+/// The adjustments a transport told of, in order.
+final class Adjustments: Sendable {
+  private let state = Mutex<[RequestAdjustment]>([])
+
+  var told: [RequestAdjustment] { state.withLock { $0 } }
+
+  func record(_ adjustment: RequestAdjustment) { state.withLock { $0.append(adjustment) } }
+}
+
 /// Holds whatever waits at it until it is opened.
 final class Gate: Sendable {
   private let state = Mutex((open: false, waiters: [CheckedContinuation<Void, Never>]()))

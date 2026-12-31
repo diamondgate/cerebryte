@@ -54,32 +54,108 @@ struct GatewayRoute: Equatable, Sendable {
     return (tokens * input + maxTokens * output + 999_999) / 1_000_000
   }
 
-  /// The first bound of the route that `request` breaks, as the gateway's detail token for it
-  /// (docs/spec/gateway.md, "The provider request"); nil when it keeps them all. The gateway checks every bound
-  /// again: these are the ones its listing names, checked before anything is signed or started.
-  func brokenBound(by request: ProviderRequest) -> String? {
-    guard versions.contains(request.version) else { return "version_not_allowed" }
-    for beta in request.betas {
-      if !fallbacks, beta.hasPrefix(Self.fallbackBetaPrefix) { return "fallbacks_not_allowed" }
-      guard betas.contains(beta) else { return "beta_not_allowed" }
+  /// The effort levels in order, for the nearest one a route allows.
+  static let effortOrder = ["low", "medium", "high", "xhigh", "max"]
+
+  /// `request` shaped to keep the bounds the route's listing names (docs/spec/gateway.md, "The provider request"),
+  /// before anything is signed: a `max_tokens` above the route's is lowered to it, an effort the route does not
+  /// allow becomes the nearest it does, and on a route without `fallbacks` the request's `fallbacks` and fallback
+  /// betas are dropped. The body is encoded again only when it changed. A bound it cannot keep is refused with the
+  /// gateway's detail token for it. The gateway checks every bound again.
+  func shaped(_ request: ProviderRequest) throws(FinalProviderError) -> ShapedRequest {
+    guard versions.contains(request.version) else { throw Self.refused("version_not_allowed") }
+    var members = request.members
+    var changed = false
+    var betas = request.betas
+    var droppedFallbacks = false
+    if !fallbacks {
+      betas.removeAll { $0.hasPrefix(Self.fallbackBetaPrefix) }
+      droppedFallbacks = betas.count != request.betas.count
+      if members.removeValue(forKey: "fallbacks") != nil { (changed, droppedFallbacks) = (true, true) }
     }
-    if request.hasFallbacks, !fallbacks { return "fallbacks_not_allowed" }
-    guard let maxTokens = request.maxTokens, (1...self.maxTokens).contains(maxTokens) else {
-      return "max_tokens_out_of_range"
+    guard betas.allSatisfy(self.betas.contains) else { throw Self.refused("beta_not_allowed") }
+    guard let asked = request.maxTokens, asked >= 1 else { throw Self.refused("max_tokens_out_of_range") }
+    if asked > maxTokens { (members["max_tokens"], changed) = (.integer(maxTokens), true) }
+    var effort: RequestAdjustment.Effort?
+    if let askedEffort = request.effort, !efforts.contains(askedEffort),
+      case .object(var config) = members["output_config"]
+    {
+      guard let nearest = nearestEffort(to: askedEffort) else { throw Self.refused("effort_not_allowed") }
+      config["effort"] = .string(nearest)
+      (members["output_config"], changed) = (.object(config), true)
+      effort = RequestAdjustment.Effort(from: askedEffort, to: nearest)
     }
-    if let effort = request.effort, !efforts.contains(effort) { return "effort_not_allowed" }
-    return nil
+    let body: Data
+    do {
+      body = changed ? try JSONValue.object(members).encoded() : request.body
+    } catch {
+      throw Self.refused("malformed_body")
+    }
+    guard body.count <= ModelRequestObject.maximumStartSize else { throw Self.refused("body_too_large") }
+    let adjustment =
+      effort != nil || droppedFallbacks
+      ? RequestAdjustment(route: name, effort: effort, droppedFallbacks: droppedFallbacks) : nil
+    return ShapedRequest(body: body, version: request.version, betas: betas, adjustment: adjustment)
+  }
+
+  /// Of the efforts the route allows that are in ``effortOrder``, the one nearest `effort` in that order, the lower
+  /// of two as near; nil for an effort outside the order, or a route that allows none in it.
+  private func nearestEffort(to effort: String) -> String? {
+    guard let asked = Self.effortOrder.firstIndex(of: effort) else { return nil }
+    return Self.effortOrder.indices.filter { efforts.contains(Self.effortOrder[$0]) }
+      .min { (abs($0 - asked), $0) < (abs($1 - asked), $1) }
+      .map { Self.effortOrder[$0] }
+  }
+
+  private static func refused(_ token: String) -> FinalProviderError {
+    FinalProviderError(.badRequest(token))
   }
 }
 
-/// What the transport reads of a provider request: the members a route bounds, and the version and betas its
-/// headers name. Its body is sent as it is, never rewritten, since the start signs its bytes.
+/// A provider request shaped to its route, as it is signed: its bytes are never changed after.
+struct ShapedRequest: Sendable {
+  let body: Data
+  let version: String
+  let betas: [String]
+  /// What shaping changed that the user is told of; nil when nothing was, or only `max_tokens`.
+  let adjustment: RequestAdjustment?
+}
+
+/// What the transport changed of a request to fit its gateway route before signing it, so that the user can be
+/// told: an effort the route does not allow, sent as the nearest it does, or the request's ask for the provider's
+/// fallback to another model, dropped on a route that takes none. It names the route and effort levels only, never
+/// any other part of the request.
+public struct RequestAdjustment: Equatable, Sendable {
+  /// The effort the request named, and the one sent instead.
+  public struct Effort: Equatable, Sendable {
+    public let from: String
+    public let to: String
+
+    public init(from: String, to: String) {
+      self.from = from
+      self.to = to
+    }
+  }
+
+  public let route: String
+  public let effort: Effort?
+  public let droppedFallbacks: Bool
+
+  public init(route: String, effort: Effort?, droppedFallbacks: Bool) {
+    self.route = route
+    self.effort = effort
+    self.droppedFallbacks = droppedFallbacks
+  }
+}
+
+/// What the transport reads of a provider request: its members, those a route bounds read out, and the version and
+/// betas its headers name. Its body is shaped to its route before it is signed, and sent as it was signed.
 struct ProviderRequest: Sendable {
   let body: Data
+  let members: [String: JSONValue]
   let model: String?
   let maxTokens: Int64?
   let effort: String?
-  let hasFallbacks: Bool
   let version: String
   let betas: [String]
 
@@ -94,6 +170,7 @@ struct ProviderRequest: Sendable {
       case .object(let members) = value
     else { throw FinalProviderError(.badRequest("malformed_body")) }
     body = request.body
+    self.members = members
     if case .string(let model) = members["model"] { self.model = model } else { model = nil }
     if case .integer(let maxTokens) = members["max_tokens"] {
       self.maxTokens = maxTokens
@@ -105,7 +182,6 @@ struct ProviderRequest: Sendable {
     } else {
       effort = nil
     }
-    hasFallbacks = members["fallbacks"] != nil
     // Only these two of its headers are read; none is sent.
     let header = { (name: String) in request.headers.first { $0.key.lowercased() == name }?.value }
     guard let version = header("anthropic-version") else {

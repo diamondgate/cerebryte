@@ -858,19 +858,37 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
   #expect(gateway.calls("startModelRequest").count == 2)
 }
 
-/// A bound the routes listed again no longer allow is refused with no further start.
-@Test(.timeLimit(.minutes(1))) func aBoundRefusalListsTheRoutesAgainAndChecksThem() async throws {
+/// A bound the gateway refuses lists the routes again, and the request is shaped again, from what it asked, to the
+/// route listed then.
+@Test(.timeLimit(.minutes(1))) func aBoundRefusalListsTheRoutesAgainAndShapesTheRequestToThem() async throws {
   var smaller = quickRoute
   smaller.max_tokens = 8_000
+  smaller.efforts = ["high"]
   let gateway = FakeGateway()
   gateway.script("listModelRoutes", .routes([quickRoute]), .routes([smaller]))
   gateway.script(
-    "startModelRequest", .problem(400, .init(reason: "invalid_body", detail: "max_tokens_out_of_range")))
+    "startModelRequest", .problem(400, .init(reason: "invalid_body", detail: "max_tokens_out_of_range")),
+    .started(RequestID.r1))
+  gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
+  let (signer, adjustments) = (FakeSigner(), Adjustments())
 
-  await #expect(throws: FinalProviderError(.badRequest("max_tokens_out_of_range"))) {
-    try await transport(gateway).send(providerRequest())
-  }
-  #expect(gateway.calls("startModelRequest").count == 1)
+  let read = await collect(
+    try await transport(gateway, signer, adjustments: adjustments).send(providerRequest()))
+
+  #expect(read.lines == replyLines)
+  #expect(gateway.calls("listModelRoutes").count == 2)
+  #expect(gateway.calls("startModelRequest").count == 2)
+  let signed = try signer.signed.map(signedRequest)
+  #expect(signed.map { $0["max_tokens"] } == [.integer(64_000), .integer(8_000)])
+  #expect(
+    signed.map { $0["output_config"] } == [
+      .object(["effort": .string("low")]), .object(["effort": .string("high")]),
+    ])
+  #expect(signer.signed[1].maxCost < signer.signed[0].maxCost)
+  #expect(
+    adjustments.told == [
+      .init(route: "quick", effort: .init(from: "low", to: "high"), droppedFallbacks: false)
+    ])
 }
 
 /// The routes are listed again once the control session that listed them is opened again.
@@ -1126,18 +1144,20 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
   let gateway = FakeGateway(routes: [.init(quickRoute.name, model: "other"), route])
   gateway.script("startModelRequest", .started(RequestID.r1))
   gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
-  let signer = FakeSigner()
+  let (signer, adjustments) = (FakeSigner(), Adjustments())
   let request = providerRequest(
     [
       "model": .string("claude-opus-5-5"), "max_tokens": .integer(64_000), "fallbacks": .string("default"),
     ], bytes: 101, beta: "server-side-fallback-2026-07-01")
 
-  _ = await collect(try await transport(gateway, signer).send(request))
+  _ = await collect(try await transport(gateway, signer, adjustments: adjustments).send(request))
 
   #expect(request.body.count == 101)
   #expect(signer.signed == [.init(route: "default", body: request.body, maxCost: 640_128)])
   #expect(
     gateway.calls("startModelRequest").map { $0.query("beta") } == [["server-side-fallback-2026-07-01"]])
+  // The route takes fallbacks, so nothing of them was dropped.
+  #expect(adjustments.told.isEmpty)
 }
 
 @Test(.timeLimit(.minutes(1))) func noHeaderOfTheRequestReachesTheGateway() async throws {
@@ -1166,11 +1186,12 @@ func aLostAnswerRefusedForNowIsSentAgain(status: Int, reason: String) async thro
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
-    (["max_tokens": JSONValue.integer(64_001)], nil, "max_tokens_out_of_range"),
-    (["output_config": .object(["effort": .string("max")])], nil, "effort_not_allowed"),
-    (["fallbacks": .string("default")], nil, "fallbacks_not_allowed"),
-    ([:], "server-side-fallback-2026-07-01", "fallbacks_not_allowed"),
+    (["max_tokens": JSONValue.integer(0)], nil, "max_tokens_out_of_range"),
+    (["max_tokens": .integer(-1)], nil, "max_tokens_out_of_range"),
+    (["max_tokens": .string("64000")], nil, "max_tokens_out_of_range"),
+    (["output_config": .object(["effort": .string("turbo")])], nil, "effort_not_allowed"),
     ([:], "context-1m-2025-08-07", "beta_not_allowed"),
+    ([:], "server-side-fallback-2026-07-01, context-1m-2025-08-07", "beta_not_allowed"),
   ])
 func aRequestPastItsRoutesBoundsIsNeverStarted(
   members: [String: JSONValue], beta: String?, refusal: String
@@ -1208,6 +1229,196 @@ func aRequestPastItsRoutesBoundsIsNeverStarted(
   #expect(gateway.calls("startModelRequest").map(\.body.count) == [ModelRequestObject.maximumStartSize])
 }
 
+// MARK: Shaping a request to its route
+
+/// A max_tokens above the route's is lowered to it before the start is signed: the bytes signed and sent, and the
+/// reservation, are those of the request as if it had asked for the route's, and nothing is told of it.
+@Test(.timeLimit(.minutes(1))) func aMaxTokensAboveTheRoutesIsLoweredToIt() async throws {
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started(RequestID.r1))
+  gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
+  let (signer, adjustments) = (FakeSigner(), Adjustments())
+  let asked = providerRequest(["max_tokens": .integer(100_000)], bytes: 201)
+  let bound = providerRequest(bytes: 200)
+
+  _ = await collect(try await transport(gateway, signer, adjustments: adjustments).send(asked))
+
+  #expect(asked.body.count == 201)
+  // 100 tokens at 1 250 000 and 64 000 at 5 000 000: (125 000 000 + 320 000 000 000) / 10^6, rounded up.
+  #expect(signer.signed == [.init(route: "quick", body: bound.body, maxCost: 320_125)])
+  let start = try ModelStart(parsing: try #require(gateway.calls("startModelRequest").first).body)
+  #expect(start.body == bound.body)
+  #expect(adjustments.told.isEmpty)
+}
+
+/// An effort the route does not allow becomes the nearest it does in the order low, medium, high, xhigh, max, the
+/// lower of two as near; one the route lists outside that order is never the nearest.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    ("medium", ["low", "high"], "low"), ("medium", ["high", "max"], "high"),
+    ("xhigh", ["low", "max"], "max"),
+    ("max", ["low", "medium", "high"], "high"), ("low", ["turbo", "high"], "high"),
+  ])
+func anEffortTheRouteDoesNotAllowBecomesTheNearestItDoes(
+  asked: String, allowed: [String], sent: String
+) async throws {
+  var route = quickRoute
+  route.efforts = allowed
+  let gateway = FakeGateway(routes: [route])
+  gateway.script("startModelRequest", .started(RequestID.r1))
+  gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
+  let (signer, adjustments) = (FakeSigner(), Adjustments())
+  let request = providerRequest(["output_config": .object(["effort": .string(asked)])])
+
+  _ = await collect(try await transport(gateway, signer, adjustments: adjustments).send(request))
+
+  var expected = try JSONDecoder().decode(JSONValue.self, from: providerRequest().body)
+  if case .object(var members) = expected {
+    members["output_config"] = .object(["effort": .string(sent)])
+    expected = .object(members)
+  }
+  #expect(try signer.signed.map(signedRequest) == [expected])
+  #expect(
+    adjustments.told == [.init(route: "quick", effort: .init(from: asked, to: sent), droppedFallbacks: false)]
+  )
+}
+
+/// An effort the route lists is sent as it is, whether or not it is in the order.
+@Test(.timeLimit(.minutes(1))) func anEffortTheRouteListsIsSentAsItIs() async throws {
+  var route = quickRoute
+  route.efforts = ["turbo"]
+  let gateway = FakeGateway(routes: [route])
+  gateway.script("startModelRequest", .started(RequestID.r1))
+  gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
+  let (signer, adjustments) = (FakeSigner(), Adjustments())
+  let request = providerRequest(["output_config": .object(["effort": .string("turbo")])])
+
+  _ = await collect(try await transport(gateway, signer, adjustments: adjustments).send(request))
+
+  #expect(signer.signed.map(\.body) == [request.body])
+  #expect(adjustments.told.isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) func anEffortOnARouteWithOnlyEffortsOutsideTheOrderIsNeverStarted()
+  async throws
+{
+  var route = quickRoute
+  route.efforts = ["turbo"]
+  let gateway = FakeGateway(routes: [route])
+  let (signer, adjustments) = (FakeSigner(), Adjustments())
+
+  await #expect(throws: FinalProviderError(.badRequest("effort_not_allowed"))) {
+    try await transport(gateway, signer, adjustments: adjustments).send(providerRequest())
+  }
+  #expect(gateway.calls("startModelRequest").isEmpty)
+  #expect(signer.signed.isEmpty)
+  #expect(adjustments.told.isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) func aRequestWithNoMaxTokensIsNeverStarted() async throws {
+  let gateway = FakeGateway()
+  let signer = FakeSigner()
+  var request = providerRequest()
+  if case .object(var members) = try JSONDecoder().decode(JSONValue.self, from: request.body) {
+    members["max_tokens"] = nil
+    request.body = try JSONValue.object(members).encoded()
+  }
+
+  await #expect(throws: FinalProviderError(.badRequest("max_tokens_out_of_range"))) {
+    try await transport(gateway, signer).send(request)
+  }
+  #expect(gateway.calls("startModelRequest").isEmpty)
+  #expect(signer.signed.isEmpty)
+}
+
+/// On a route that takes no fallbacks, the request's `fallbacks` and its fallback betas are dropped, and told of;
+/// every other beta the route allows is kept, and with none left no beta is named.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (
+      ["fallbacks": JSONValue.string("default")], "server-side-fallback-2026-07-01, context-1m-2025-08-07",
+      ["context-1m-2025-08-07"]
+    ),
+    (["fallbacks": .string("default")], nil, []),
+    ([:], "server-side-fallback-2026-07-01", []),
+  ])
+func aFallbackOnARouteThatTakesNoneIsDropped(
+  members: [String: JSONValue], beta: String?, kept: [String]
+) async throws {
+  var route = quickRoute
+  route.betas = ["context-1m-2025-08-07"]
+  let gateway = FakeGateway(routes: [route])
+  gateway.script("startModelRequest", .started(RequestID.r1))
+  gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
+  let (signer, adjustments) = (FakeSigner(), Adjustments())
+  let request = providerRequest(members, beta: beta)
+
+  _ = await collect(try await transport(gateway, signer, adjustments: adjustments).send(request))
+
+  // Only what was dropped changed: a body with nothing of it dropped is signed as it came.
+  #expect(signer.signed.map(\.body) == [providerRequest().body])
+  #expect(gateway.calls("startModelRequest").map { $0.query("beta") } == [kept])
+  #expect(adjustments.told == [.init(route: "quick", effort: nil, droppedFallbacks: true)])
+}
+
+/// A request that keeps its route's bounds is signed as it came, and nothing is told of it.
+@Test(.timeLimit(.minutes(1))) func nothingIsToldOfARequestThatKeepsItsRoutesBounds() async throws {
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started(RequestID.r1))
+  gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
+  let (signer, adjustments) = (FakeSigner(), Adjustments())
+  let request = providerRequest()
+
+  _ = await collect(try await transport(gateway, signer, adjustments: adjustments).send(request))
+
+  #expect(signer.signed.map(\.body) == [request.body])
+  #expect(adjustments.told.isEmpty)
+}
+
+/// Only a request shaping changed is encoded again: one that keeps its bounds is signed byte for byte, its spacing
+/// and member order as the client wrote them.
+@Test(.timeLimit(.minutes(1))) func aRequestThatKeepsItsBoundsIsSignedByteForByte() async throws {
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", .started(RequestID.r1))
+  gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
+  let signer = FakeSigner()
+  var request = providerRequest()
+  request.body = Data(
+    #"{ "stream": true, "model": "claude-haiku-5-5", "max_tokens": 64000, "output_config": {"effort": "low"} }"#
+      .utf8)
+
+  _ = await collect(try await transport(gateway, signer).send(request))
+
+  #expect(signer.signed.map(\.body) == [request.body])
+}
+
+/// An adjustment is told once for a start, before it is sent, and not again as its bytes are sent again.
+@Test(.timeLimit(.minutes(1))) func anAdjustmentIsToldOnceForAStartAndItsResends() async throws {
+  let full = GatewayAnswer.problem(409, .init(reason: "over_capacity"))
+  let gateway = FakeGateway()
+  gateway.script("startModelRequest", full, full, .started(RequestID.r1))
+  gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
+  let (signer, adjustments) = (FakeSigner(), Adjustments())
+  let fleet = FleetModelTransport(sessions: gateway, signer: signer, clock: RecordingClock()) { adjustment in
+    // Told before anything of the start is sent.
+    #expect(gateway.calls("startModelRequest").isEmpty)
+    adjustments.record(adjustment)
+  }
+
+  _ = await collect(
+    try await fleet.send(providerRequest(["output_config": .object(["effort": .string("max")])])))
+
+  #expect(gateway.calls("startModelRequest").count == 3)
+  #expect(Set(gateway.calls("startModelRequest").map(\.body)).count == 1)
+  #expect(signer.signed.count == 1)
+  #expect(
+    adjustments.told == [
+      .init(route: "quick", effort: .init(from: "max", to: "high"), droppedFallbacks: false)
+    ])
+}
+
 @Test(.timeLimit(.minutes(1))) func anEffortOnARouteWithNoneIsNeverStarted() async throws {
   var route = quickRoute
   route.efforts = []
@@ -1224,10 +1435,13 @@ func aRequestPastItsRoutesBoundsIsNeverStarted(
   var request = providerRequest()
   request.headers["anthropic-version"] = "2023-06-01"
 
+  let signer = FakeSigner()
+
   await #expect(throws: FinalProviderError(.badRequest("version_not_allowed"))) {
-    try await transport(gateway).send(request)
+    try await transport(gateway, signer).send(request)
   }
   #expect(gateway.calls("startModelRequest").isEmpty)
+  #expect(signer.signed.isEmpty)
 }
 
 @Test(.timeLimit(.minutes(1))) func aTurnRunsThroughTheGateway() async throws {
@@ -1265,9 +1479,16 @@ private let turnRequest = ModelRequest(
   route: Route(name: "quick", provider: "anthropic", model: "claude-haiku-5-5", effort: "low"))
 
 private func transport(
-  _ gateway: FakeGateway, _ signer: FakeSigner = FakeSigner(), _ clock: any Clock<Duration> = RecordingClock()
+  _ gateway: FakeGateway, _ signer: FakeSigner = FakeSigner(),
+  _ clock: any Clock<Duration> = RecordingClock(),
+  adjustments: Adjustments = Adjustments()
 ) -> FleetModelTransport {
-  FleetModelTransport(sessions: gateway, signer: signer, clock: clock)
+  FleetModelTransport(sessions: gateway, signer: signer, clock: clock) { adjustments.record($0) }
+}
+
+/// The provider request a start was signed for, as JSON.
+private func signedRequest(_ signed: FakeSigner.Signed) throws -> JSONValue {
+  try JSONDecoder().decode(JSONValue.self, from: signed.body)
 }
 
 /// A request for the `quick` route as the provider makes it, with `members` over its own, padded to `bytes`.
