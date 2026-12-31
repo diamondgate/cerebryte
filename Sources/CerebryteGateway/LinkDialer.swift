@@ -20,8 +20,8 @@ import Synchronization
 ///   epoch, with the gateway's identity key alone and the longest lifetime, 120 s. A refusal is acted on by its
 ///   reason: tried again, at once once for `stale_epoch` and `replayed`, then at the normal tier or the slow; parked,
 ///   for one the gateway's own standing may explain once its roster is read again; or, for one only a change to the
-///   gateway or its configuration mends, the dial loop stops, `model_link_sign_in_refused` is raised, and the gateway
-///   goes on serving all else until it restarts.
+///   gateway or its configuration mends, tried again at the stopped tier, `model_link_sign_in_refused` raised and
+///   firing until a sign-in passes, while the gateway goes on serving all else.
 /// - **Waiting.** Between dials it waits by ``LinkBackoff``, the normal tier unless something else must change first.
 ///   The backoff starts again only after a link stayed signed in for 60 s, so two processes signing in as one identity
 ///   flap slowly.
@@ -39,8 +39,6 @@ final class LinkDialer: Sendable {
     case again
     /// Dial no more until the gateway serves again.
     case park
-    /// Dial no more until the gateway restarts.
-    case stop
     /// The gateway stops.
     case shutdown
   }
@@ -59,6 +57,9 @@ final class LinkDialer: Sendable {
     /// The latest standing acted on, and its sequence.
     var standing: (value: GatewayStanding, sequence: UInt64)
     var parked = false
+    /// Whether the last refusal was one only a change to the gateway or its configuration mends, and no sign-in has
+    /// passed since: `model_link_sign_in_refused` fires.
+    var stopped = false
     var link: DialedLinkHandle?
     var signedInAt: Duration?
     /// Whether a link is signed in, and the outage, counted from 1 at the start, that a link lost begins.
@@ -115,6 +116,9 @@ final class LinkDialer: Sendable {
     gateway.sessions.observeStanding { [weak self] standing, sequence in
       self?.standingChanged(standing, sequence)
     }
+    // A change judged while the observer was set, told to none: the later of it and the one held is acted on.
+    let latest = gateway.sessions.standingJudged
+    standingChanged(latest.standing, latest.sequence)
   }
 
   private var metrics: MetricRegistry { gateway.metrics }
@@ -123,6 +127,7 @@ final class LinkDialer: Sendable {
   /// leaves the gateway up: this returns only once the task is canceled.
   func run() async {
     metrics.set(MetricCatalog.modelLinkUp, to: 0)
+    metrics.set(MetricCatalog.modelLinkSignInRefusedFiring, to: 0)
     outages.continuation.yield((1, .zero))
     await withDiscardingTaskGroup { group in
       group.addTask { await self.watchOutages() }
@@ -181,7 +186,7 @@ final class LinkDialer: Sendable {
       let (next, logged) = await dialOnce(&backoff, retriedAtOnce: retriedAtOnce)
       retriedAtOnce = next == .again
       switch next {
-      case .shutdown, .stop:
+      case .shutdown:
         logged(nil)
         return
       case .again, .park: logged(nil)
@@ -201,15 +206,15 @@ final class LinkDialer: Sendable {
   private func dialOnce(
     _ backoff: inout LinkBackoff, retriedAtOnce: Bool
   ) async -> (Next, (Duration?) -> Void) {
-    let signIn: Data
+    let signIn: (encoded: Data, signed: Logger.Metadata)
     do {
       signIn = try newSignIn()
     } catch {
       return dialFailed(.signingFailed, reason: "signing_failed", next: .wait(.slow))
     }
     let environment = DialedLinkEnvironment(
-      signIn: signIn, exchanges: exchanges, metrics: metrics,
-      signedIn: { [weak self] in self?.signedIn() }, timings: timings)
+      signIn: signIn.encoded, exchanges: exchanges, metrics: metrics,
+      signedIn: { [weak self] in self?.signedIn(signIn.signed) }, timings: timings)
     switch await LinkDialing.dial(target, environment, group: group) {
     case .unreachable: return dialFailed(.unreachable, reason: "unreachable", next: .wait(.normal))
     case .notUpgraded: return dialFailed(.notUpgraded, reason: "not_upgraded", next: .wait(.slow))
@@ -223,18 +228,19 @@ final class LinkDialer: Sendable {
     }
   }
 
-  /// A new sign-in, signed now.
-  private func newSignIn() throws -> Data {
+  /// A new sign-in, signed now, and the epoch and roster version it was signed under, as its pass logs them.
+  private func newSignIn() throws -> (encoded: Data, signed: Logger.Metadata) {
     let held = gateway.roster.held
     let signer = RosterKeySigner(
       id: gateway.identity.nodeID, key: gateway.identity.signingKey, fleetID: held.head.document.fleetID,
       clock: gateway.clock.clockGuard.rawClock)
-    return try signer.sign(
+    let encoded = try signer.sign(
       .gatewaySignIn, body: GatewaySignIn.Body(service: GatewaySignIn.modelService),
       rosterVersion: held.head.rosterVersion, epoch: held.highestEpochSeen,
       lifetime: GatewaySignIn.maximumLifetime,
       audience: GatewaySignIn.audience
     ).encoded
+    return (encoded, ["epoch": "\(held.highestEpochSeen)", "roster_version": "\(held.head.rosterVersion)"])
   }
 
   /// Holds the link on `channel` until it ends and its connection closes, closing it with `1000` should the task be
@@ -253,23 +259,25 @@ final class LinkDialer: Sendable {
     return end
   }
 
-  /// The sign-in passed: the link is up.
-  private func signedIn() {
+  /// The sign-in, signed under `signed`, passed: the link is up, and `model_link_sign_in_refused` firing clears.
+  private func signedIn(_ signed: Logger.Metadata) {
     let now = timer.elapsed()
-    let downFor = state.withLock { state in
+    let (downFor, wasStopped) = state.withLock { state in
+      defer { state.stopped = false }
       state.signedInAt = now
       state.up = true
-      return now - state.downSince
+      return (now - state.downSince, state.stopped)
     }
     metrics.set(MetricCatalog.modelLinkUp, to: 1)
     metrics.increment(MetricCatalog.modelLinkDialsTotal, labels: [LabelValue(ModelLinkDialResult.signedIn)])
-    let head = gateway.roster.held.head
-    logger.info(
-      "model_link_signed_in",
-      metadata: [
-        "coordinator": "\(target.authority)", "epoch": "\(head.document.epoch)",
-        "roster_version": "\(head.rosterVersion)", "after_seconds": "\(downFor.components.seconds)",
-      ])
+    var metadata = signed
+    metadata["coordinator"] = "\(target.authority)"
+    metadata["after_seconds"] = "\(downFor.components.seconds)"
+    logger.info("model_link_signed_in", metadata: metadata)
+    if wasStopped {
+      metrics.set(MetricCatalog.modelLinkSignInRefusedFiring, to: 0)
+      logger.info("model_link_sign_in_refused_cleared", metadata: ["coordinator": "\(target.authority)"])
+    }
   }
 
   /// A link ended: how long it was signed in, nil for one never signed in. A link lost begins an outage.
@@ -365,8 +373,15 @@ final class LinkDialer: Sendable {
       "vault_node_serves", "permission_not_granted", "binding_expired":
       return await judgeStanding(otherwise: .wait(.slow))
     case _ where Self.stopping.contains(reason):
-      alerts.raise(.modelLinkSignInRefused, ["status": "\(refusal.status)", "reason": "\(reason)"])
-      return .stop
+      let firing = state.withLock { state in
+        defer { state.stopped = true }
+        return state.stopped
+      }
+      if !firing {
+        alerts.raise(.modelLinkSignInRefused, ["status": "\(refusal.status)", "reason": "\(reason)"])
+        metrics.set(MetricCatalog.modelLinkSignInRefusedFiring, to: 1)
+      }
+      return .wait(.stopped)
     default: return .wait(.slow)
     }
   }
@@ -376,7 +391,8 @@ final class LinkDialer: Sendable {
   static let brokenFraming: Set<UInt16> = [1002, 1003, 1007, 1009]
 
   /// The refusals only a change to the gateway or its configuration mends: the wrong coordinator, or one that does
-  /// not take what this gateway signs.
+  /// not take what this gateway signs. Each is dialed again at the stopped tier, as a refusal injected on the path, or
+  /// a coordinator mended meanwhile, is mended without a restart.
   static let stopping: Set<String> = [
     "wrong_fleet", "wrong_audience", "development_signer_not_accepted", "malformed",
     "unsupported_protocol_version",
@@ -453,7 +469,14 @@ final class LinkDialer: Sendable {
     case .dropped: break
     case .dialer(let code, _): counted(code.rawValue, .dialer)
     case .listener(let code, let answered, _):
-      counted(code, .listener)
+      // A close too short to hold a code carried something, unlike one with none.
+      if code == nil, answered != nil {
+        metrics.increment(
+          MetricCatalog.modelLinkClosesTotal,
+          labels: [LabelValue(ModelLinkCloseCodeLabel.other), LabelValue(LinkSideLabel.listener)])
+      } else {
+        counted(code, .listener)
+      }
       if let answered, answered != code { counted(answered, .dialer) }
     }
   }
@@ -481,8 +504,10 @@ final class LinkDialer: Sendable {
     metadata["status"] = "\(refusal.status)"
     metadata["reason"] = "\(refusal.reason ?? "other")"
     logger.warning("model_link_sign_in_refused", metadata: metadata)
-    if next == .stop {
-      logger.error("model_link_stopped", metadata: ["reason": "\(refusal.reason ?? "other")"])
+    if next == .wait(.stopped) {
+      var stopped = Self.next(next, wait)
+      stopped["reason"] = "\(refusal.reason ?? "other")"
+      logger.error("model_link_stopped", metadata: stopped)
     }
   }
 
@@ -503,7 +528,7 @@ final class LinkDialer: Sendable {
     case .listener(let received, let answered, let replaced):
       code = received
       metadata["sent_by"] = "listener"
-      metadata["code"] = "\(received.map { "\($0)" } ?? "none")"
+      metadata["code"] = "\(received.map { "\($0)" } ?? (answered == nil ? "none" : "other"))"
       metadata["answered"] = "\(answered.map { "\($0)" } ?? "none")"
       metadata["reason"] = "\(replaced ? "replaced" : "peer_closed")"
     }
@@ -521,7 +546,6 @@ final class LinkDialer: Sendable {
       ["next": "retry", "tier": "\(tier.rawValue)", "retry_in_seconds": "\(wait?.components.seconds ?? 0)"]
     case .again: ["next": "retry", "retry_in_seconds": "0"]
     case .park: ["next": "park"]
-    case .stop: ["next": "stop"]
     case .shutdown: ["next": "shutdown"]
     }
   }

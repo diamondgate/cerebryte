@@ -485,6 +485,14 @@ struct Run: AsyncParsableCommand {
 
   @Option(
     help: """
+      Seconds a wait before the gateway dials its link again may be at most after the coordinator refused its \
+      sign-in for what only a change to the gateway or its configuration mends, such as the wrong fleet; each \
+      wait is drawn at random from --link-retry-initial-seconds up to this. From 300 to 3600.
+      """)
+  var linkRetryStoppedSeconds = GatewaySettings().linkRetryStoppedSeconds
+
+  @Option(
+    help: """
       Bytes of a provider's reply the gateway holds for a model request at most; past them it cuts the reply. \
       From 1048576 (1 MiB) to 134217728 (128 MiB).
       """)
@@ -673,6 +681,7 @@ struct Run: AsyncParsableCommand {
     settings.linkRetryInitialSeconds = linkRetryInitialSeconds
     settings.linkRetryMaxSeconds = linkRetryMaxSeconds
     settings.linkDownAlertSeconds = linkDownAlertSeconds
+    settings.linkRetryStoppedSeconds = linkRetryStoppedSeconds
     settings.modelReplyMaxBytes = modelReplyMaxBytes
     settings.modelStreamsPerIdentity = modelStreamsPerIdentity
     settings.modelStreamsTotal = modelStreamsTotal

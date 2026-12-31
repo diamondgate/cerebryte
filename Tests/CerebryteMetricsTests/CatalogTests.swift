@@ -108,7 +108,7 @@ struct CatalogTests {
     "model_link_up", "model_link_dials_total", "model_link_sign_in_refusals_total", "model_link_closes_total",
     "model_link_exchanges_in_flight", "model_link_exchanges_total", "model_link_exchange_refusals_total",
     "model_link_ends_sent_total", "model_link_ends_received_total", "model_link_unknown_session_ends_total",
-    "model_link_echoes_coalesced_total",
+    "model_link_echoes_coalesced_total", "model_link_sign_in_refused_firing",
   ]
 
   @Test(.timeLimit(.minutes(1))) func everyReservedNameOfTheOperationsGuideHasAFamily() throws {
@@ -169,6 +169,7 @@ struct CatalogTests {
       "model_link_ends_received_total": ["reason"],
       "model_link_unknown_session_ends_total": [],
       "model_link_echoes_coalesced_total": [],
+      "model_link_sign_in_refused_firing": [],
     ]
     for (name, labels) in expected {
       #expect(MetricCatalog.family(named: name)?.labels.map(\.name) == labels, "\(name)")

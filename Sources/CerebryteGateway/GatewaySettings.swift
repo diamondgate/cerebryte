@@ -6,10 +6,11 @@ import Logging
 /// The gateway's settings (docs/operations.md, "Gateway settings"): the coordinator's session, rate-limit and clock
 /// guard settings, by the same names and in the same ranges, which the gateway applies again to the sessions it
 /// answers, how often it reads the directory, its link to the coordinator: the exchanges it takes in flight, how long it
-/// waits to dial it again and how long it may be down before an alert, and the bounds of its model requests: the most of a provider's reply it holds, how many replies it holds at once, how many bytes of replies read
-/// to their end it keeps, how long it keeps them, how long it keeps their rows, and how long a request to the provider
-/// may take; and the bounds of what they spend: how many each identity may start a minute, the budgets and when the
-/// gateway's raises an alert, and how long the usage journal is kept.
+/// waits to dial it again and how long it may be down before an alert; and the bounds of its model requests: the most
+/// of a provider's reply it holds, how many replies it holds at once, how many bytes of replies read to their end it
+/// keeps, how long it keeps them, how long it keeps their rows, and how long a request to the provider may take; and
+/// the bounds of what they spend: how many each identity may start a minute, the budgets and when the gateway's raises
+/// an alert, and how long the usage journal is kept.
 public struct GatewaySettings: Equatable, Sendable {
   public var sessions = SessionSettings()
   public var rateLimits = RateLimitSettings()
@@ -60,6 +61,13 @@ public struct GatewaySettings: Equatable, Sendable {
 
   public static let linkDownAlertName = "link_down_alert_seconds"
   public static let linkDownAlertRange: ClosedRange<Int64> = 60...3_600
+
+  /// Seconds a wait before the gateway dials its link again may be at most after a refusal only a change to the
+  /// gateway or its configuration mends: each wait is drawn at random from `link_retry_initial_seconds` up to this.
+  public var linkRetryStoppedSeconds: Int64 = 900
+
+  public static let linkRetryStoppedName = "link_retry_stopped_seconds"
+  public static let linkRetryStoppedRange: ClosedRange<Int64> = 300...3_600
 
   /// Bytes of a provider's reply the gateway holds for a model request at most; past them it cuts the reply
   /// (docs/spec/gateway.md, "The reply").
@@ -252,6 +260,10 @@ public struct GatewaySettings: Equatable, Sendable {
       ),
       (Self.linkRetryMaxName, linkRetryMaxSeconds, linkRetryMaxRange, standard.linkRetryMaxSeconds),
       (Self.linkDownAlertName, linkDownAlertSeconds, Self.linkDownAlertRange, standard.linkDownAlertSeconds),
+      (
+        Self.linkRetryStoppedName, linkRetryStoppedSeconds, Self.linkRetryStoppedRange,
+        standard.linkRetryStoppedSeconds
+      ),
     ]
   }
 

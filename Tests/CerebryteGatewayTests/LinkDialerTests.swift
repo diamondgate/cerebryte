@@ -7,6 +7,7 @@ import CerebryteTestSupport
 import Foundation
 import Logging
 import NIOCore
+import NIOWebSocket
 import Synchronization
 import Testing
 
@@ -29,13 +30,13 @@ final class DialerScene {
   init(
     settings: GatewaySettings = DialerScene.settings,
     answer: FakeListener.Answer = .upgrade(subprotocol: Link.subprotocol),
-    timings: DialedLinkTimings = DialedLinkTimings(),
+    timings: DialedLinkTimings = DialedLinkTimings(), receiveBuffer: Int32? = nil,
     refresh: @escaping @Sendable (ComposedGateway) -> Void = { _ in }
   ) async throws {
     scene = try GatewayScene()
     let gateway = try scene.gateway(on: try scene.enrolled(), settings: settings)
     self.gateway = gateway
-    listener = try await FakeListener(answer: answer)
+    listener = try await FakeListener(answer: answer, receiveBuffer: receiveBuffer)
     let refreshes = refreshes
     dialer = LinkDialer(
       gateway: gateway.gateway, target: LinkTarget(host: "127.0.0.1", port: listener.port),
@@ -212,12 +213,20 @@ func aDialThatDoesNotUpgradeToTheLinkWaitsAtTheSlowTier(answer: FakeListener.Ans
 }
 
 /// The backoff's waits: the normal tier from the shortest wait up to a bound doubling with each failure to the
-/// longest, the slow tier from half the longest to all of it, and back to the start once reset.
+/// longest, the slow tier from half the longest to all of it, the stopped tier from the shortest wait to the stopped
+/// one, and back to the start once reset.
 @Test(.timeLimit(.minutes(1))) func theBackoffsTiers() {
   var settings = GatewaySettings()
   settings.linkRetryInitialSeconds = 2
   settings.linkRetryMaxSeconds = 20
+  settings.linkRetryStoppedSeconds = 300
   var backoff = LinkBackoff(settings)
+  #expect(backoff.next(.stopped) { 0 } == .seconds(2) && backoff.next(.stopped) { 1 } == .seconds(300))
+  for _ in 0..<1_000 {
+    let wait = backoff.next(.stopped) { Double.random(in: 0..<1) }
+    #expect(wait >= .seconds(2) && wait < .seconds(300))
+  }
+  backoff.reset()
   #expect((0..<6).map { _ in backoff.next(.normal) { 1 } } == [2, 4, 8, 16, 20, 20].map { .seconds($0) })
   #expect(backoff.next(.normal) { 0 } == .seconds(2))
   #expect(backoff.next(.slow) { 0 } == .seconds(10) && backoff.next(.slow) { 1 } == .seconds(20))
@@ -276,23 +285,39 @@ func aDialThatDoesNotUpgradeToTheLinkWaitsAtTheSlowTier(answer: FakeListener.Ans
   try await dialer.stop()
 }
 
-/// A refusal the dialer cannot mend by dialing again stops the dial loop, raising `model_link_sign_in_refused`: no
-/// dial follows, however long the gateway runs on.
-@Test(.timeLimit(.minutes(1))) func aStopClassRefusalDialsNoMore() async throws {
+/// A refusal only a change to the gateway or its configuration mends is dialed again at the stopped tier, each
+/// attempt logged `model_link_stopped`: `model_link_sign_in_refused` is raised once and fires until a sign-in passes,
+/// which clears it and holds the link.
+@Test(.timeLimit(.minutes(1))) func aStopClassRefusalIsDialedAgainAtTheStoppedTierUntilASignInPasses()
+  async throws
+{
   let dialer = try await DialerScene()
+  func firing() -> Double? { dialer.metrics.value(MetricCatalog.modelLinkSignInRefusedFiring) }
   dialer.start()
+  for attempt in 1...2 {
+    let link = try await dialer.listener.next()
+    try await link.answerSignIn(LinkReply(status: 401, body: try problem("wrong_fleet")))
+    try await link.close(1008)
+    let stopped = try await dialer.line("model_link_stopped", attempt)
+    #expect(stopped["reason"] == "wrong_fleet" && stopped["tier"] == "stopped")
+    #expect(stopped["retry_in_seconds"] == "\(GatewaySettings().linkRetryStoppedSeconds)")
+    #expect(try await dialer.line("model_link_sign_in_refused", attempt)["tier"] == "stopped")
+    #expect(dialer.raised(.modelLinkSignInRefused) == 1 && firing() == 1)
+    try await dialer.waiting()
+    dialer.clock.advance(by: .seconds(GatewaySettings().linkRetryStoppedSeconds - 1))
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(dialer.listener.requests.count == attempt)
+    dialer.clock.advance(by: .seconds(1))
+  }
   let link = try await dialer.listener.next()
-  try await link.answerSignIn(LinkReply(status: 401, body: try problem("wrong_fleet")))
-  try await link.close(1008)
-  let stopped = try await dialer.line("model_link_stopped")
-  #expect(stopped["reason"] == "wrong_fleet")
-  #expect(try await dialer.line("model_link_sign_in_refused")["next"] == "stop")
-  #expect(dialer.raised(.modelLinkSignInRefused) == 1)
-  try await eventually { dialer.clock.sleeperCount == 1 }
-  dialer.clock.advance(by: .seconds(600))
+  try await link.answerSignIn()
+  _ = try await dialer.line("model_link_sign_in_refused_cleared")
+  #expect(firing() == 0 && dialer.raised(.modelLinkSignInRefused) == 1)
+  #expect(dialer.metrics.value(MetricCatalog.modelLinkUp) == 1)
+  dialer.clock.advance(by: .seconds(GatewaySettings().linkRetryStoppedSeconds))
   try await Task.sleep(for: .milliseconds(50))
-  #expect(dialer.listener.requests.count == 1)
-  #expect(dialer.metrics.value(MetricCatalog.modelLinkSignInRefusalsTotal, ["reason": "wrong_fleet"]) == 1)
+  #expect(dialer.listener.requests.count == 3)
+  #expect(dialer.metrics.value(MetricCatalog.modelLinkSignInRefusalsTotal, ["reason": "wrong_fleet"]) == 2)
   try await dialer.stop()
 }
 
@@ -313,7 +338,7 @@ func aRefusalTriedAgainAtOnceIsDialedWithoutWaiting(reason: String) async throws
 }
 
 /// Every refusal is acted on by its reason: dialed again at the normal tier or the slow, at once once, or the roster
-/// read again and the standing judged, or the dial loop stopped.
+/// read again and the standing judged, or, for one only a change to the gateway mends, at the stopped tier.
 @Test(
   .timeLimit(.minutes(1)),
   arguments: [
@@ -327,7 +352,7 @@ func aRefusalTriedAgainAtOnceIsDialedWithoutWaiting(reason: String) async throws
     ("vault_node_serves", .wait(.slow)),
     ("permission_not_granted", .wait(.slow)), ("binding_expired", .wait(.slow)),
     ("a_later_reason", .wait(.slow)),
-  ] + LinkDialer.stopping.sorted().map { ($0, .stop) })
+  ] + LinkDialer.stopping.sorted().map { ($0, .wait(.stopped)) })
 func eachRefusalIsActedOnByItsReason(reason: String, next: LinkDialer.Next) async throws {
   let dialer = try await DialerScene()
   let end = LinkEnd(
@@ -339,8 +364,10 @@ func eachRefusalIsActedOnByItsReason(reason: String, next: LinkDialer.Next) asyn
     "vault_node_serves", "permission_not_granted", "binding_expired", "stale_epoch",
   ]
   #expect(dialer.refreshes.count == (judged.contains(reason) ? 1 : 0))
-  let alerted = next == .stop || ["not_yet_valid", "expired"].contains(reason)
+  let alerted = next == .wait(.stopped) || ["not_yet_valid", "expired"].contains(reason)
   #expect(dialer.raised(.modelLinkSignInRefused) == (alerted ? 1 : 0))
+  #expect(
+    dialer.metrics.value(MetricCatalog.modelLinkSignInRefusedFiring) == (next == .wait(.stopped) ? 1 : nil))
   #expect(Reason(rawValue: reason) != nil || reason == "a_later_reason")
   try await dialer.listener.close()
 }
@@ -453,6 +480,116 @@ func eachEndOfALinkIsActedOn(close: LinkEnd.Close, signedIn: Bool, next: LinkDia
   try await dialer.stop()
 }
 
+/// An outage that ends before `link_down_alert_seconds` raises no `model_link_down`, however long the link then holds.
+@Test(.timeLimit(.minutes(1))) func anOutageEndedInTimeRaisesNoAlert() async throws {
+  var settings = DialerScene.settings
+  settings.linkDownAlertSeconds = 60
+  let dialer = try await DialerScene(settings: settings)
+  dialer.start()
+  let first = try await dialer.listener.next()
+  try await first.answerSignIn()
+  _ = try await dialer.line("model_link_signed_in")
+  try await first.close(1000)
+  try await dialer.waiting()
+  dialer.clock.advance(by: .seconds(1))
+  try await dialer.listener.next().answerSignIn()
+  _ = try await dialer.line("model_link_signed_in", 2)
+  dialer.clock.advance(by: .seconds(120))
+  try await eventually { dialer.clock.sleeperCount == 0 }
+  #expect(dialer.raised(.modelLinkDown) == 0)
+  try await dialer.stop()
+}
+
+/// A standing left as the link is dialed, after its upgrade was asked and before the link is held, is acted on once it
+/// is: the link is closed with `1000` and the dialer parks, until the gateway serves again.
+@Test(.timeLimit(.minutes(1))) func aStandingLeftAsTheLinkIsDialedClosesItAndParks() async throws {
+  let dialer = try await DialerScene()
+  let linkDialer = dialer.dialer
+  dialer.listener.beforeAnswer = { linkDialer.standingChanged(.notActive, 10) }
+  dialer.start()
+  let link = try await dialer.listener.next()
+  #expect(try await link.closeCode() == 1000)
+  let closed = try await dialer.line("model_link_closed")
+  #expect(closed["reason"] == "not_serving" && closed["next"] == "park")
+  _ = try await dialer.line("model_link_parked")
+  dialer.listener.beforeAnswer = nil
+  dialer.clock.advance(by: .seconds(600))
+  try await Task.sleep(for: .milliseconds(50))
+  #expect(dialer.listener.requests.count == 1)
+  dialer.dialer.standingChanged(.serving, 11)
+  try await dialer.listener.next().answerSignIn()
+  _ = try await dialer.line("model_link_signed_in")
+  try await dialer.stop()
+}
+
+/// The next dial waits for the old link's connection to close, not only for the link to end: a close the dialer cannot
+/// write, to a coordinator that reads nothing, holds it until the connection closes.
+@Test(.timeLimit(.minutes(1))) func theNextDialWaitsForTheOldConnectionToClose() async throws {
+  var settings = DialerScene.settings
+  settings.linkExchangesInFlight = GatewaySettings.linkExchangesInFlightRange.lowerBound
+  var timings = DialedLinkTimings()
+  timings.closeWait = .seconds(30)
+  let dialer = try await DialerScene(settings: settings, timings: timings, receiveBuffer: 1024)
+  dialer.start()
+  let link = try await dialer.listener.next()
+  try await link.answerSignIn()
+  _ = try await dialer.line("model_link_signed_in")
+  try await link.channel.setOption(ChannelOptions.autoRead, value: false).get()
+  func refused() -> Double {
+    dialer.metrics.value(MetricCatalog.modelLinkExchangeRefusalsTotal, ["reason": "unknown_origin"]) ?? 0
+  }
+  // Hellos of no origin, each answered at once, until the dialer, its answers unwritten, closes the link and takes no
+  // more of them.
+  var sent: UInt64 = 0
+  var steady = 0
+  while steady < 3, sent < 400_000 {
+    let before = refused()
+    for _ in 0..<500 {
+      sent += 1
+      link.channel.write(
+        WebSocketFrame(fin: true, opcode: .binary, data: ByteBuffer(bytes: helloOfUnknownOrigin(sent))),
+        promise: nil)
+    }
+    link.channel.flush()
+    try await Task.sleep(for: .milliseconds(50))
+    steady = refused() == before && before >= Double(RoutedExchanges.answersAtOnceUnwritten) ? steady + 1 : 0
+  }
+  dialer.clock.advance(by: .seconds(60))
+  try await Task.sleep(for: .milliseconds(100))
+  #expect(dialer.log.entries("model_link_closed").isEmpty)
+  #expect(dialer.listener.requests.count == 1 && link.channel.isActive)
+  try await link.channel.setOption(ChannelOptions.autoRead, value: true).get()
+  #expect(try await link.closeCode() == 1008)
+  #expect(try await dialer.line("model_link_closed")["reason"] == "answers_unwritten")
+  try await dialer.waiting()
+  dialer.clock.advance(by: .seconds(1))
+  try await dialer.listener.next().answerSignIn()
+  #expect(dialer.listener.requests.count == 2)
+  try await dialer.stop()
+}
+
+/// A close the coordinator sends with a code no endpoint may send, or too short to hold one, is counted as `other`, and
+/// the dialer's answer of `1002` beside it.
+@Test(.timeLimit(.minutes(1)), arguments: [closePayload(999), [3]])
+func aCloseNoEndpointMaySendIsCountedWithItsAnswer(payload: [UInt8]) async throws {
+  let dialer = try await DialerScene()
+  dialer.start()
+  let link = try await dialer.listener.next()
+  try await link.answerSignIn()
+  _ = try await dialer.line("model_link_signed_in")
+  try await link.close(payload: payload)
+  #expect(try await link.closeCode() == 1002)
+  let closed = try await dialer.line("model_link_closed")
+  #expect(closed["code"] == (payload.count == 1 ? "other" : "999") && closed["answered"] == "1002")
+  #expect(
+    dialer.metrics.value(MetricCatalog.modelLinkClosesTotal, ["code": "1002", "sent_by": "dialer"]) == 1)
+  #expect(
+    dialer.metrics.value(MetricCatalog.modelLinkClosesTotal, ["code": "other", "sent_by": "listener"]) == 1)
+  #expect(
+    dialer.metrics.value(MetricCatalog.modelLinkClosesTotal, ["code": "none", "sent_by": "listener"]) == nil)
+  try await dialer.stop()
+}
+
 /// The standing: leaving serving closes the link with `1000` and parks the dialer, and coming back to it dials again;
 /// a change told after a later one, as two judged at once may be, is not acted on.
 @Test(.timeLimit(.minutes(1))) func theDialerParksWhileNotServingAndActsOnTheLatestStandingOnly() async throws
@@ -556,6 +693,7 @@ func eachEndOfALinkIsActedOn(close: LinkEnd.Close, signedIn: Bool, next: LinkDia
   #expect(settings.linkRetryInitialSeconds == 1 && GatewaySettings.linkRetryInitialRange == 1...30)
   #expect(settings.linkRetryMaxSeconds == 60 && settings.linkRetryMaxRange == 10...600)
   #expect(settings.linkDownAlertSeconds == 300 && GatewaySettings.linkDownAlertRange == 60...3_600)
+  #expect(settings.linkRetryStoppedSeconds == 900 && GatewaySettings.linkRetryStoppedRange == 300...3_600)
   #expect(DialedLinkTimings().answerWait == .seconds(75) && DialedLinkTimings().refusalWait == .seconds(2))
   #expect(LinkDialer.stableAfter == .seconds(60) && LinkDialing.upgradeWait == .seconds(10))
 }

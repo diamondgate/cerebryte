@@ -119,6 +119,8 @@ func everySettingHasAnOptionThatReachesTheGateway(name: String) throws {
     ),
     ("--link-down-alert-seconds=59", "link_down_alert_seconds is 59; it must be from 60 to 3600"),
     ("--link-down-alert-seconds=3601", "link_down_alert_seconds is 3601; it must be from 60 to 3600"),
+    ("--link-retry-stopped-seconds=299", "link_retry_stopped_seconds is 299; it must be from 300 to 3600"),
+    ("--link-retry-stopped-seconds=3601", "link_retry_stopped_seconds is 3601; it must be from 300 to 3600"),
     ("--sessions-per-identity=1", "sessions_per_identity is 1; it must be from 2 to 16"),
     ("--clock-step-settle-seconds=3601", "clock_step_settle_seconds is 3601; it must be from 30 to 3600"),
     (

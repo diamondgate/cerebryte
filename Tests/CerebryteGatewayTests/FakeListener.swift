@@ -36,7 +36,15 @@ final class FakeListener: Sendable {
     set { state.value.withLock { $0.answer = newValue } }
   }
 
-  init(answer: Answer = .upgrade(subprotocol: Link.subprotocol)) async throws {
+  /// Run as each upgrade request is read, before it is answered.
+  var beforeAnswer: (@Sendable () -> Void)? {
+    get { state.value.withLock { $0.beforeAnswer } }
+    set { state.value.withLock { $0.beforeAnswer = newValue } }
+  }
+
+  /// - Parameter receiveBuffer: the bytes each connection's socket buffers for reading, when not the system's: few,
+  ///   so a dialer whose connection is not read soon cannot write.
+  init(answer: Answer = .upgrade(subprotocol: Link.subprotocol), receiveBuffer: Int32? = nil) async throws {
     let state = Shared(answer)
     let (stream, upgraded) = AsyncStream<FakeLinkConnection>.makeStream()
     self.state = state
@@ -46,15 +54,25 @@ final class FakeListener: Sendable {
       state.value.withLock { $0.connections.append(connection) }
       upgraded.yield(connection)
     }
-    channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+    var bootstrap = ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
       .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
+    if let receiveBuffer {
+      // Set on the listening socket, so each connection takes it before its window is first told.
+      bootstrap = bootstrap.serverChannelOption(.socketOption(.so_rcvbuf), value: receiveBuffer)
+    }
+    channel =
+      try await bootstrap
       .childChannelInitializer { channel in
         channel.eventLoop.makeCompletedFuture {
           try channel.pipeline.syncOperations.addHandler(
             FakeHandshake(
               answer: { state.value.withLock { $0.answer } },
               read: { request in
-                state.value.withLock { $0.requests.append(request) }
+                let before = state.value.withLock { state in
+                  state.requests.append(request)
+                  return state.beforeAnswer
+                }
+                before?()
               }, upgraded: accepted))
         }
       }
@@ -85,10 +103,17 @@ final class FakeListener: Sendable {
 }
 
 extension FakeListener {
-  /// What the listener's connections share: its answer, the requests read and the connections upgraded.
+  /// What the listener's connections share: its answer, the requests read, the connections upgraded, and what runs
+  /// before each answer.
   fileprivate final class Shared: Sendable {
-    let value: Mutex<(answer: Answer, requests: [String], connections: [FakeLinkConnection])>
-    init(_ answer: Answer) { value = Mutex((answer, [], [])) }
+    let value:
+      Mutex<
+        (
+          answer: Answer, requests: [String], connections: [FakeLinkConnection],
+          beforeAnswer: (@Sendable () -> Void)?
+        )
+      >
+    init(_ answer: Answer) { value = Mutex((answer, [], [], nil)) }
   }
 }
 
@@ -145,9 +170,13 @@ final class FakeLinkConnection: Sendable {
 
   /// Closes the link with `code`, and `text` as its reason.
   func close(_ code: UInt16, _ text: String = "") async throws {
-    var data = ByteBuffer(bytes: [UInt8(code >> 8), UInt8(code & 0xff)])
-    data.writeString(text)
-    try await channel.writeAndFlush(WebSocketFrame(fin: true, opcode: .connectionClose, data: data))
+    try await close(payload: closePayload(code, text))
+  }
+
+  /// Closes the link with a close carrying `payload`.
+  func close(payload: [UInt8]) async throws {
+    try await channel.writeAndFlush(
+      WebSocketFrame(fin: true, opcode: .connectionClose, data: ByteBuffer(bytes: payload)))
   }
 }
 

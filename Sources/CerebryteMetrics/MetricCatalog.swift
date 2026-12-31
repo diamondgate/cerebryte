@@ -580,6 +580,9 @@ public enum MetricCatalog {
     "model_link_echoes_coalesced_total", .counter,
     "Pings a model gateway left unanswered on its link while it could not write, a later one answered instead."
   )
+  public static let modelLinkSignInRefusedFiring = MetricFamily(
+    "model_link_sign_in_refused_firing", .gauge,
+    "1 from a raise of model_link_sign_in_refused a dial cannot mend until a sign-in passes, 0 otherwise.")
 
   /// Every family, in the order above.
   public static let all: [MetricFamily] = [
@@ -634,6 +637,7 @@ public enum MetricCatalog {
     modelLinkExchangesInFlight, modelLinkExchangesTotal, modelLinkExchangeRefusalsTotal,
     modelLinkEndsSentTotal,
     modelLinkEndsReceivedTotal, modelLinkUnknownSessionEndsTotal, modelLinkEchoesCoalescedTotal,
+    modelLinkSignInRefusedFiring,
   ]
 
   /// The families a worker reports to the coordinator: the worker section.
