@@ -480,7 +480,8 @@ func eachEndOfALinkIsActedOn(close: LinkEnd.Close, signedIn: Bool, next: LinkDia
   try await dialer.stop()
 }
 
-/// An outage that ends before `link_down_alert_seconds` raises no `model_link_down`, however long the link then holds.
+/// An outage that ends before `link_down_alert_seconds` raises no `model_link_down` at its time, nor once the link
+/// holds past it.
 @Test(.timeLimit(.minutes(1))) func anOutageEndedInTimeRaisesNoAlert() async throws {
   var settings = DialerScene.settings
   settings.linkDownAlertSeconds = 60
@@ -492,11 +493,42 @@ func eachEndOfALinkIsActedOn(close: LinkEnd.Close, signedIn: Bool, next: LinkDia
   try await first.close(1000)
   try await dialer.waiting()
   dialer.clock.advance(by: .seconds(1))
-  try await dialer.listener.next().answerSignIn()
+  let second = try await dialer.listener.next()
+  try await second.answerSignIn()
   _ = try await dialer.line("model_link_signed_in", 2)
-  dialer.clock.advance(by: .seconds(120))
+  // Past both outages' times, the link held.
+  dialer.clock.advance(by: .seconds(60))
   try await eventually { dialer.clock.sleeperCount == 0 }
+  try await Task.sleep(for: .milliseconds(50))
   #expect(dialer.raised(.modelLinkDown) == 0)
+  // A third outage, whose wait follows the second's handling.
+  dialer.listener.answer = .status(404)
+  try await second.close(1000)
+  try await dialer.waiting()
+  #expect(dialer.raised(.modelLinkDown) == 0)
+  try await dialer.stop()
+}
+
+/// An outage that begins before an earlier one's time is alerted at its own time, not at the earlier one's.
+@Test(.timeLimit(.minutes(1))) func aLaterOutageIsAlertedAtItsOwnTime() async throws {
+  var settings = DialerScene.settings
+  settings.linkDownAlertSeconds = 60
+  let dialer = try await DialerScene(settings: settings)
+  dialer.start()
+  let link = try await dialer.listener.next()
+  try await link.answerSignIn()
+  _ = try await dialer.line("model_link_signed_in")
+  dialer.clock.advance(by: .seconds(30))
+  dialer.listener.answer = .status(404)
+  try await link.close(1000)
+  try await dialer.waiting()
+  // The first outage's time: the second is 30 s old.
+  dialer.clock.advance(by: .seconds(30))
+  _ = try await dialer.line("model_link_dial_failed")
+  try await dialer.waiting()
+  #expect(dialer.raised(.modelLinkDown) == 0)
+  dialer.clock.advance(by: .seconds(30))
+  try await eventually { dialer.raised(.modelLinkDown) == 1 }
   try await dialer.stop()
 }
 
