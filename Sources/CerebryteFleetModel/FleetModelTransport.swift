@@ -39,11 +39,12 @@ public struct ModelStartBody: Sendable {
 /// rest, a credential among them, are dropped. The request is shaped to its route, the listed one of its `model`,
 /// before it is signed, and its bytes never change after: a `max_tokens` above the route's is lowered to it, an
 /// effort the route does not allow becomes the nearest it does, or is dropped on a route that lists none, and on a
-/// route without `fallbacks` the ask for the provider's fallback is dropped. A changed effort or a dropped fallback is told, as a ``RequestAdjustment``,
-/// before the start is sent, and not again for its resends. A version or another beta the route does not allow, a
-/// `max_tokens` missing or below 1, or an effort with no nearest the route allows, is refused before anything is
-/// signed. Starts, cancels and the route listing go through one control session; each reply is read through a
-/// session of its own, since a read waits, so a cancel never waits behind one.
+/// route without `fallbacks` the ask for the provider's fallback is dropped. A changed effort or a dropped fallback
+/// is told, as a ``RequestAdjustment``, before the start is sent, and not again for its resends. A version or
+/// another beta the route does not allow, a `max_tokens` missing or below 1, or an effort with no nearest the route
+/// allows, is refused before anything is signed. Starts, cancels and the route listing go through one control
+/// session; each reply is read through a session of its own, since a read waits, so a cancel never waits behind
+/// one.
 ///
 /// A start is signed once, and its bytes are sent again, never signed again, while the gateway may have carried
 /// them out (docs/spec/gateway.md, "Repeats"): after its session failed, or after a refusal the gateway makes before

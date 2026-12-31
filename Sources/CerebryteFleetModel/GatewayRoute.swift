@@ -60,8 +60,9 @@ struct GatewayRoute: Equatable, Sendable {
   /// `request` shaped to keep the bounds the route's listing names (docs/spec/gateway.md, "The provider request"),
   /// before anything is signed: a `max_tokens` above the route's is lowered to it, an effort the route does not
   /// allow becomes the nearest it does, or is dropped on a route that lists none, which runs at the model's default,
-  /// and on a route without `fallbacks` the request's `fallbacks` and fallback betas are dropped. The body is encoded again only when it changed. A bound it cannot keep is refused with the
-  /// gateway's detail token for it. The gateway checks every bound again.
+  /// and on a route without `fallbacks` the request's `fallbacks` and fallback betas are dropped. The body is
+  /// encoded again only when it changed. A bound it cannot keep is refused with the gateway's detail token for it.
+  /// The gateway checks every bound again.
   func shaped(_ request: ProviderRequest) throws(FinalProviderError) -> ShapedRequest {
     guard versions.contains(request.version) else { throw Self.refused("version_not_allowed") }
     var members = request.members
@@ -128,8 +129,8 @@ struct ShapedRequest: Sendable {
 
 /// What the transport changed of a request to fit its gateway route before signing it, so that the user can be
 /// told: an effort the route does not allow, sent as the nearest it does or dropped, or the request's ask for the
-/// provider's fallback to another model, dropped on a route that takes none. It names the route and effort levels only, never
-/// any other part of the request.
+/// provider's fallback to another model, dropped on a route that takes none. It names the route and effort levels
+/// only, never any other part of the request.
 public struct RequestAdjustment: Equatable, Sendable {
   /// The effort the request named, and the one sent instead.
   public struct Effort: Equatable, Sendable {
