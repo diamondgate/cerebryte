@@ -36,10 +36,15 @@ public struct ModelStartBody: Sendable {
 /// whose reply is read back as the provider's stream, with the provider's status and headers.
 ///
 /// No header of the request is sent: its `anthropic-version` and `anthropic-beta` go in the start's query, and the
-/// rest, a credential among them, are dropped. The request must keep its route's bounds, the route being the listed
-/// one of its `model`, or it is refused before anything is signed. Starts, cancels and the route listing go through
-/// one control session; each reply is read through a session of its own, since a read waits, so a cancel never
-/// waits behind one.
+/// rest, a credential among them, are dropped. The request is shaped to its route, the listed one of its `model`,
+/// before it is signed, and its bytes never change after: a `max_tokens` above the route's is lowered to it, an
+/// effort the route does not allow becomes the nearest it does, or is dropped on a route that lists none, and on a
+/// route without `fallbacks` the ask for the provider's fallback is dropped. A changed effort or a dropped fallback
+/// is told, as a ``RequestAdjustment``, before the start is sent, and not again for its resends. A version or
+/// another beta the route does not allow, a `max_tokens` missing or below 1, or an effort with no nearest the route
+/// allows, is refused before anything is signed. Starts, cancels and the route listing go through one control
+/// session; each reply is read through a session of its own, since a read waits, so a cancel never waits behind
+/// one.
 ///
 /// A start is signed once, and its bytes are sent again, never signed again, while the gateway may have carried
 /// them out (docs/spec/gateway.md, "Repeats"): after its session failed, or after a refusal the gateway makes before
@@ -47,11 +52,13 @@ public struct ModelStartBody: Sendable {
 /// session when its send is canceled is never sent. Once a start may have been
 /// carried out, or its id is known, a request that does not end with the provider's reply ends as
 /// ``ProviderError/outcomeUnknown``, so that no route sends it again as a new start, and one given up with no id
-/// known is sent again in the background to learn its id and cancel it. A `rate_limited` sends the same bytes
+/// known, its resends run out or a refusal ending it, is sent again in the background to learn its id and cancel
+/// it. A `rate_limited` sends the same bytes
 /// again once,
 /// after 2 s, and an `over_capacity` after 1 s, then 2 s, then 4 s, as does a failed session. A start is signed
 /// again only after a refusal that says no copy of it was carried out and that the routes may have changed: an
-/// `unknown_route`, a `max_cost_exceeded` or a broken bound, started again once on the routes listed again. No copy
+/// `unknown_route`, a `max_cost_exceeded` or a broken bound, shaped and started again once on the routes listed
+/// again. No copy
 /// is handed to a session with less than 5 s left before its object expires, by the signer's word.
 ///
 /// A read session that fails or ends is opened again, after the same waits, and the read goes on from its offset,
@@ -71,16 +78,20 @@ public final class FleetModelTransport: ModelTransport {
   private let signer: any ModelStartSigner
   private let clock: any Clock<Duration>
   private let control: GatewaySession
+  private let onAdjustment: @Sendable (RequestAdjustment) -> Void
   /// The routes the gateway listed, with the control session that listed them.
   private let listed = Mutex<(routes: [GatewayRoute], session: Int)?>(nil)
 
+  /// `onAdjustment` is told what shaping changed of a request, once for each start signed with a change.
   public init(
     sessions: any GatewaySessionOpener, signer: any ModelStartSigner,
-    clock: any Clock<Duration> = ContinuousClock()
+    clock: any Clock<Duration> = ContinuousClock(),
+    onAdjustment: @escaping @Sendable (RequestAdjustment) -> Void = { _ in }
   ) {
     self.sessions = sessions
     self.signer = signer
     self.clock = clock
+    self.onAdjustment = onAdjustment
     control = GatewaySession(sessions)
   }
 
@@ -89,7 +100,9 @@ public final class FleetModelTransport: ModelTransport {
     var listedAgain = false
     var route = try await self.route(for: asked, listedAgain: &listedAgain)
     while true {
-      var start = try await sign(asked, on: route)
+      let shaped = try route.shaped(asked)
+      var start = try await sign(shaped, on: route)
+      if let adjustment = shaped.adjustment { onAdjustment(adjustment) }
       switch try await run(&start) {
       case .started(let id):
         let reading = GatewaySession(sessions)
@@ -104,7 +117,7 @@ public final class FleetModelTransport: ModelTransport {
     }
   }
 
-  /// The listed route of the request's `model`, listed again once when none is, and checked against its bounds.
+  /// The listed route of the request's `model`, listed again once when none is.
   private func route(for request: ProviderRequest, listedAgain: inout Bool) async throws -> GatewayRoute {
     var routes = try await self.routes()
     if !routes.contains(where: { $0.model == request.model }), !listedAgain {
@@ -115,7 +128,6 @@ public final class FleetModelTransport: ModelTransport {
     guard let route = routes.first(where: { $0.model == request.model }) else {
       throw FinalProviderError(.badRequest("no_route_for_model"))
     }
-    if let broken = route.brokenBound(by: request) { throw FinalProviderError(.badRequest(broken)) }
     return route
   }
 
@@ -140,9 +152,9 @@ public final class FleetModelTransport: ModelTransport {
     return routes
   }
 
-  /// A start of `request` on `route`, for the gateway's reservation. One too large for a start body is refused,
-  /// unsent.
-  private func sign(_ request: ProviderRequest, on route: GatewayRoute) async throws -> SignedStart {
+  /// A start of the shaped `request` on `route`, for the gateway's reservation. One too large for a start body is
+  /// refused, unsent.
+  private func sign(_ request: ShapedRequest, on route: GatewayRoute) async throws -> SignedStart {
     let reservation = route.reservation(forBodyOf: request.body.count)
     let signed = try await signer.startBody(route: route.name, body: request.body, maxCost: reservation)
     // From here the time left is counted on the transport's clock.
@@ -186,7 +198,7 @@ public final class FleetModelTransport: ModelTransport {
       case .success(.refused(let status, let problem)):
         let refusal = try Refusal(status: status, problem)
         if start.mayHaveCommitted, !refusal.settles {
-          guard refusal.mayPass else { throw ProviderError.outcomeUnknown }
+          guard refusal.mayPass else { throw gaveUp(start) }
           try await backOff(&start)
           continue
         }
@@ -284,12 +296,20 @@ public final class FleetModelTransport: ModelTransport {
       switch answered.output {
       case .accepted(let accepted):
         // A 202 says that the start was carried out: without its id, what it started is unknown.
-        guard let id = try? accepted.body.json.request_id else { return .failure(.outcomeUnknown) }
+        guard let id = try? accepted.body.json.request_id, Self.isRequestID(id) else {
+          return .failure(.outcomeUnknown)
+        }
         return .success(.accepted(id))
       case .default(let status, let problem):
         return .success(.refused(status: status, problem))
       }
     }
+  }
+
+  /// Whether `id` is a request's id as the gateway gives it: a UUID in lowercase (docs/spec/gateway.md, "Model
+  /// requests"). No other id is read, canceled or put in a path.
+  private static func isRequestID(_ id: String) -> Bool {
+    UUID(uuidString: id)?.uuidString.lowercased() == id
   }
 
   /// A start's answer: the id of the request it started, or a refusal.
