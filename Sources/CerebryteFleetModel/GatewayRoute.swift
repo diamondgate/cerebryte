@@ -75,6 +75,9 @@ struct GatewayRoute: Equatable, Sendable {
     }
     guard betas.allSatisfy(self.betas.contains) else { throw Self.refused("beta_not_allowed") }
     guard let asked = request.maxTokens, asked >= 1 else { throw Self.refused("max_tokens_out_of_range") }
+    // Lowered without a note: a reply that reaches the output limit is told already, by the conversation's notice
+    // for a `.maxTokens` stop (CerebryteAgent, Conversation.swift). That notice is not to be removed without a
+    // RequestAdjustment for this added here.
     if asked > maxTokens { (members["max_tokens"], changed) = (.integer(maxTokens), true) }
     var effort: RequestAdjustment.Effort?
     if let askedEffort = request.effort, !efforts.contains(askedEffort),
