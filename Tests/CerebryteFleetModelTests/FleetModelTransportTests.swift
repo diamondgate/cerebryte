@@ -627,17 +627,24 @@ func aRefusedStartEndsTheRequest(status: Int, problem: Components.Schemas.Proble
   #expect(gateway.calls("cancelModelRequest").map(\.path) == ["/model/requests/r1/cancel"])
 }
 
-/// A refusal made before the gateway looks for a repeat says nothing of an earlier copy, so it ends the request.
+/// A refusal made before the gateway looks for a repeat says nothing of an earlier copy, so it ends the request,
+/// and the same bytes go again in the background to learn the earlier copy's id and cancel it.
 @Test(.timeLimit(.minutes(1))) func aRefusalAfterALostAnswerIsFinal() async throws {
   let gateway = FakeGateway()
-  gateway.script("startModelRequest", .fail, .problem(403, .init(reason: "presence_required")))
-  let signer = FakeSigner()
+  gateway.script(
+    "startModelRequest", .fail, .problem(403, .init(reason: "presence_required")), .started("r1"))
+  let (signer, clock) = (FakeSigner(), RecordingClock())
 
   await #expect(throws: ProviderError.outcomeUnknown) {
-    try await transport(gateway, signer).send(providerRequest())
+    try await transport(gateway, signer, clock).send(providerRequest())
   }
-  #expect(gateway.calls("startModelRequest").count == 2)
+  try await waitFor { !gateway.calls("cancelModelRequest").isEmpty }
+
+  #expect(gateway.calls("startModelRequest").count == 3)
+  #expect(Set(gateway.calls("startModelRequest").map(\.body)).count == 1)
   #expect(signer.signed.count == 1)
+  #expect(clock.slept == [.seconds(1), .seconds(1)])
+  #expect(gateway.calls("cancelModelRequest").map(\.path) == ["/model/requests/r1/cancel"])
 }
 
 /// The gateway's request budget and a 503 may pass soon: the same bytes go again after the waits.

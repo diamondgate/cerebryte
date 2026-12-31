@@ -47,7 +47,8 @@ public struct ModelStartBody: Sendable {
 /// session when its send is canceled is never sent. Once a start may have been
 /// carried out, or its id is known, a request that does not end with the provider's reply ends as
 /// ``ProviderError/outcomeUnknown``, so that no route sends it again as a new start, and one given up with no id
-/// known is sent again in the background to learn its id and cancel it. A `rate_limited` sends the same bytes
+/// known, its resends run out or a refusal ending it, is sent again in the background to learn its id and cancel
+/// it. A `rate_limited` sends the same bytes
 /// again once,
 /// after 2 s, and an `over_capacity` after 1 s, then 2 s, then 4 s, as does a failed session. A start is signed
 /// again only after a refusal that says no copy of it was carried out and that the routes may have changed: an
@@ -186,7 +187,7 @@ public final class FleetModelTransport: ModelTransport {
       case .success(.refused(let status, let problem)):
         let refusal = try Refusal(status: status, problem)
         if start.mayHaveCommitted, !refusal.settles {
-          guard refusal.mayPass else { throw ProviderError.outcomeUnknown }
+          guard refusal.mayPass else { throw gaveUp(start) }
           try await backOff(&start)
           continue
         }
