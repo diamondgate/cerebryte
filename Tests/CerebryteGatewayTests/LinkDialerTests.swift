@@ -2,6 +2,7 @@ import CerebryteAPI
 import CerebryteDeviceEnrollment
 import CerebryteMetrics
 import CerebryteProtocol
+import CerebryteSession
 import CerebryteSessionServer
 import CerebryteTestSupport
 import Foundation
@@ -551,6 +552,46 @@ func eachEndOfALinkIsActedOn(close: LinkEnd.Close, signedIn: Bool, next: LinkDia
   dialer.dialer.standingChanged(.serving, 11)
   try await dialer.listener.next().answerSignIn()
   _ = try await dialer.line("model_link_signed_in")
+  try await dialer.stop()
+}
+
+/// A roster that ends the gateway's standing ends its sessions, each told to the coordinator as `roster_changed`
+/// before the link closes with `1000`, `not_serving`.
+@Test(.timeLimit(.minutes(1))) func leavingServingTellsEachSessionsEndBeforeTheLinkCloses() async throws {
+  let dialer = try await DialerScene()
+  let scene = dialer.scene
+  dialer.start()
+  let link = try await dialer.listener.next()
+  try await link.answerSignIn()
+  _ = try await dialer.line("model_link_signed_in")
+  var sessions: [UInt64: Data] = [:]
+  for (index, id) in [Fleet.phone, Fleet.laptop].enumerated() {
+    let initiator = try SessionInitiator(
+      identity: SessionIdentity(id: id, key: scene.fleet.key(id)), responder: GatewayScene.gateway,
+      service: .model, roster: scene.roster, highestEpochSeen: scene.roster.document.epoch,
+      clock: scene.clock)
+    let helloID = UInt64(2 * index + 1)
+    try await link.send(.hello(requestID: helloID, origin: .direct, sessionHello: initiator.hello))
+    guard case .accept(helloID, let accept) = try await link.next() else { throw Undialed() }
+    let (_, finish) = try initiator.accept(accept.body)
+    try await link.send(.frame(requestID: helloID + 1, finish))
+    #expect(try await link.next() == .answer(requestID: helloID + 1, LinkReply(status: 204, body: Data())))
+    sessions[helloID] = initiator.sessionID.bytes
+  }
+  let worker = try scene.changingGateway(of: scene.roster) { $0.bindings = [GatewayScene.binding("worker")] }
+  _ = try dialer.gateway.roster.receive(
+    DeliveredRosters(
+      rosters: [worker.encoded], rosterVersion: worker.rosterVersion,
+      checkpoint: try scene.fleet.checkpoint(of: worker)))
+  dialer.gateway.sessions.sweep()
+  var told: [UInt64: Data] = [:]
+  while told.count < sessions.count {
+    guard case .ended(let requestID, let sessionID, "roster_changed") = try await link.next() else { break }
+    told[requestID] = sessionID
+  }
+  #expect(told == sessions)
+  #expect(try await link.closeCode() == 1000)
+  #expect(try await dialer.line("model_link_closed")["reason"] == "not_serving")
   try await dialer.stop()
 }
 

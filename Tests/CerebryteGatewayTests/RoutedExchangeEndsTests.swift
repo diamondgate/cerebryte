@@ -289,3 +289,33 @@ func anEndedForASessionNotHeldIsCountedAndNothingElse(reason: String) async thro
   #expect(changes.count == 1)
   #expect(changes.first != .serving)
 }
+
+/// A change away from serving is told only once each session it ends was told to the link, so the link's close,
+/// which the change brings, never goes before them: judged at a sweep, or at a request, whose own session's end
+/// follows its answer.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func leavingServingIsToldOnceTheSessionsEndsAreTold(byARequest: Bool) async throws {
+  let scene = try GatewayScene()
+  let expiring = try scene.changingGateway(of: scene.roster) { identity in
+    identity.bindings = [GatewayScene.binding("model-gateway", expires: scene.clock.unixSeconds + 30)]
+  }
+  let link = try LinkScene(scene, chain: [scene.fleet.roster, scene.roster, expiring])
+  let (session, _) = try await link.opened()
+  _ = try await link.opened(as: Fleet.laptop)
+  let told = Mutex<[(GatewayStanding, Int)]>([])
+  let harness = link.harness
+  link.gateway.sessions.observeStanding { standing, _ in
+    told.withLock { $0.append((standing, harness.ends.count)) }
+  }
+  scene.clock.advance(by: 60)
+  if byARequest {
+    #expect(try await link.frame(try session.seal(LinkScene.request)).status == 200)
+  } else {
+    link.gateway.sessions.sweep()
+  }
+  let changes = told.withLock { $0 }
+  #expect(changes.count == 1)
+  #expect(changes.first?.0 != .serving)
+  #expect(changes.first?.1 == (byARequest ? 1 : 2))
+  try await eventually { harness.ends.count == 2 }
+}
