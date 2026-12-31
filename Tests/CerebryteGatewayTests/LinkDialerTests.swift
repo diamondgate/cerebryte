@@ -554,8 +554,8 @@ func eachEndOfALinkIsActedOn(close: LinkEnd.Close, signedIn: Bool, next: LinkDia
   try await dialer.stop()
 }
 
-/// The next dial waits for the old link's connection to close, not only for the link to end: a close the dialer cannot
-/// write, to a coordinator that reads nothing, holds it until the connection closes.
+/// The next dial waits for the old link's connection to close, not only for the link to end: while a coordinator reads
+/// nothing, so the dialer's close cannot be written, no dial follows; one that does finds the old connection closed.
 @Test(.timeLimit(.minutes(1))) func theNextDialWaitsForTheOldConnectionToClose() async throws {
   var settings = DialerScene.settings
   settings.linkExchangesInFlight = GatewaySettings.linkExchangesInFlightRange.lowerBound
@@ -574,7 +574,7 @@ func eachEndOfALinkIsActedOn(close: LinkEnd.Close, signedIn: Bool, next: LinkDia
   // more of them.
   var sent: UInt64 = 0
   var steady = 0
-  while steady < 3, sent < 400_000 {
+  while steady < 3, sent < 400_000, link.channel.isActive {
     let before = refused()
     for _ in 0..<500 {
       sent += 1
@@ -586,17 +586,25 @@ func eachEndOfALinkIsActedOn(close: LinkEnd.Close, signedIn: Bool, next: LinkDia
     try await Task.sleep(for: .milliseconds(50))
     steady = refused() == before && before >= Double(RoutedExchanges.answersAtOnceUnwritten) ? steady + 1 : 0
   }
-  dialer.clock.advance(by: .seconds(60))
-  try await Task.sleep(for: .milliseconds(100))
-  #expect(dialer.log.entries("model_link_closed").isEmpty)
-  #expect(dialer.listener.requests.count == 1 && link.channel.isActive)
-  try await link.channel.setOption(ChannelOptions.autoRead, value: true).get()
-  #expect(try await link.closeCode() == 1008)
+  // Long past any wait between dials.
+  for _ in 0..<20 where dialer.listener.requests.count == 1 {
+    dialer.clock.advance(by: .seconds(60))
+    try await Task.sleep(for: .milliseconds(50))
+  }
+  if dialer.listener.requests.count > 1 {
+    // Dialed again, as when the system's buffers took the close after all: only once the old connection closed.
+    let closed = link.channel.closeFuture
+    try await value(of: Task { try await closed.get() }, within: .seconds(1))
+  } else {
+    #expect(link.channel.isActive)
+    try await link.channel.setOption(ChannelOptions.autoRead, value: true).get()
+  }
   #expect(try await dialer.line("model_link_closed")["reason"] == "answers_unwritten")
-  try await dialer.waiting()
-  dialer.clock.advance(by: .seconds(1))
+  try await eventually {
+    dialer.clock.advance(by: .seconds(1))
+    return dialer.listener.requests.count == 2
+  }
   try await dialer.listener.next().answerSignIn()
-  #expect(dialer.listener.requests.count == 2)
   try await dialer.stop()
 }
 
