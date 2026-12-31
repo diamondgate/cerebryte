@@ -80,7 +80,8 @@ enum RoutedClose: Equatable, Sendable {
 ///   holds its place until it is.
 ///   One of a reason only the gateway sends is a protocol error. A change of the standing judged as a request is
 ///   answered is told only once that answer is written, and its session's `ended` with it handed to the link, or once
-///   it cannot be, so the close of the link the change brings comes after them.
+///   it cannot be, so the close of the link the change brings comes after them; and after the link's close wait at the
+///   latest, so a coordinator that stops reading does not hold the link open until its silence limit.
 /// - **Drops.** As a link ends, every session with an exchange read on it whose answer was not written whole ends,
 ///   `link_closed`, and nothing is sent; every other session goes on over the next link. A frame answered at once
 ///   still names its session, so one whose answer is not written whole as its link ends ends its session too. The
@@ -200,16 +201,24 @@ final class RoutedExchanges: Sendable {
   private let exchangesInFlight: Int
   private let metrics: MetricRegistry
   private let interleaving: Interleaving
+  private let timer: LinkTimer
+  private let closeWait: Duration
   private let state = Mutex(State())
 
   /// Observes the ends of `sessions`' table, which only one may: one for the gateway.
+  ///
+  /// - Parameters:
+  ///   - timer: what the wait for an answer that carries a change of the standing sleeps by.
+  ///   - closeWait: the longest that change waits for its answer to be written: the link's own close wait.
   init(
-    sessions: GatewaySessions, settings: GatewaySettings, metrics: MetricRegistry,
-    interleaving: Interleaving = Interleaving()
+    sessions: GatewaySessions, settings: GatewaySettings, metrics: MetricRegistry, timer: LinkTimer,
+    closeWait: Duration, interleaving: Interleaving = Interleaving()
   ) {
     self.sessions = sessions
     exchangesInFlight = Int(settings.linkExchangesInFlight)
     self.metrics = metrics
+    self.timer = timer
+    self.closeWait = closeWait
     self.interleaving = interleaving
     sessions.observeEnds { [weak self] in self?.sessionsEnded($0) }
   }
@@ -420,7 +429,7 @@ final class RoutedExchanges: Sendable {
       hold(
         Task {
           let reply: LinkReply
-          var tellChange: @Sendable () -> Void = {}
+          var tellChange: (@Sendable () -> Void)?
           do throws(GatewayProblem) {
             let answered = try await self.sessions.answerTellingLater(request, in: exchange)
             reply = Self.reply(answering: answered.frame)
@@ -429,7 +438,16 @@ final class RoutedExchanges: Sendable {
             reply = Self.reply(error)
           }
           self.interleaving.beforeAnswering()
-          self.answer(taken, with: reply, then: tellChange)
+          guard let tellChange else { return self.answer(taken, with: reply) }
+          let told = Once(tellChange)
+          let wait = Task {
+            guard (try? await self.timer.sleep(self.closeWait)) != nil else { return }
+            told.run()
+          }
+          self.answer(taken, with: reply) {
+            wait.cancel()
+            told.run()
+          }
         }, answering: taken)
     }
   }
@@ -669,4 +687,13 @@ extension RequestOrigin {
 extension LinkEndLabel {
   /// The label of an `ended`'s reason: its own, or `other` for one this party does not know.
   init(_ reason: String) { self = LinkEndLabel(rawValue: reason) ?? .other }
+}
+
+/// Runs what it holds once, whichever of those given it runs first.
+private final class Once: Sendable {
+  private let held: Mutex<(@Sendable () -> Void)?>
+
+  init(_ run: @escaping @Sendable () -> Void) { held = Mutex(run) }
+
+  func run() { held.withLock { $0.take() }?() }
 }

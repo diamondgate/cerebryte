@@ -226,7 +226,7 @@ final class GatewaySessions: Sendable {
   /// The rest of ``exchange(_:from:)``: `request` answered in its session, and the frame to send back.
   func answer(_ request: SessionRequest, in exchange: SessionExchange) async throws(GatewayProblem) -> Data? {
     let answered = try await answerTellingLater(request, in: exchange)
-    answered.tell()
+    answered.tell?()
     return answered.frame
   }
 
@@ -234,9 +234,9 @@ final class GatewaySessions: Sendable {
   struct Answered: Sendable {
     /// The frame to send back; nil for none.
     let frame: Data?
-    /// Tells the change of the standing judged as the answer was given, if it made one, once the sessions it ended
-    /// have ended. Called once.
-    let tell: @Sendable () -> Void
+    /// Tells the change of the standing judged as the answer was given, once the sessions it ended have ended; nil
+    /// when the answer judged the gateway serving, with nothing to tell. Called once.
+    let tell: (@Sendable () -> Void)?
   }
 
   /// ``answer(_:in:)``, the change of the standing it judged left to tell: what carries the answer tells it once the
@@ -280,7 +280,7 @@ final class GatewaySessions: Sendable {
       if let ending { closingUnlessServing(after: ending) }
       throw .session(error)
     }
-    guard let ending else { return Answered(frame: answer, tell: {}) }
+    guard let ending else { return Answered(frame: answer, tell: nil) }
     return Answered(frame: answer, tell: closeUnlessServing(after: ending).untold)
   }
 

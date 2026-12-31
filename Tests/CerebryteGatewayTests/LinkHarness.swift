@@ -84,6 +84,8 @@ final class LinkScene {
   let gateway: ComposedGateway
   let exchanges: RoutedExchanges
   let harness = LinkHarness()
+  /// What the wait for an answer carrying a change of the standing sleeps by.
+  let sleepClock = ManualSleepClock()
   let link: RoutedExchanges.Link
   /// The roster the initiators hold.
   let roster: VerifiedRoster
@@ -101,7 +103,8 @@ final class LinkScene {
       on: try scene.enrolled(chain: chain), settings: settings, transport: transport,
       interleaving: sessionInterleaving)
     exchanges = RoutedExchanges(
-      sessions: gateway.sessions, settings: settings, metrics: gateway.metrics, interleaving: interleaving)
+      sessions: gateway.sessions, settings: settings, metrics: gateway.metrics, timer: LinkTimer(sleepClock),
+      closeWait: .nanoseconds(DialedLinkTimings().closeWait.nanoseconds), interleaving: interleaving)
     link = exchanges.open(harness)
   }
 
