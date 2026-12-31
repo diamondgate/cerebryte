@@ -63,7 +63,7 @@ public struct GatewaySettings: Equatable, Sendable {
   public static let linkDownAlertRange: ClosedRange<Int64> = 60...3_600
 
   /// Seconds a wait before the gateway dials its link again may be at most after a refusal only a change to the
-  /// gateway or its configuration mends: each wait is drawn at random from `link_retry_initial_seconds` up to this.
+  /// gateway or its configuration mends: each wait is drawn at random from half of this up to all of it.
   public var linkRetryStoppedSeconds: Int64 = 900
 
   public static let linkRetryStoppedName = "link_retry_stopped_seconds"

@@ -487,7 +487,7 @@ struct Run: AsyncParsableCommand {
     help: """
       Seconds a wait before the gateway dials its link again may be at most after the coordinator refused its \
       sign-in for what only a change to the gateway or its configuration mends, such as the wrong fleet; each \
-      wait is drawn at random from --link-retry-initial-seconds up to this. From 300 to 3600.
+      wait is drawn at random from half of this up to all of it. From 300 to 3600.
       """)
   var linkRetryStoppedSeconds = GatewaySettings().linkRetryStoppedSeconds
 

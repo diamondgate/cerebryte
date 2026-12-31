@@ -214,18 +214,18 @@ func aDialThatDoesNotUpgradeToTheLinkWaitsAtTheSlowTier(answer: FakeListener.Ans
 }
 
 /// The backoff's waits: the normal tier from the shortest wait up to a bound doubling with each failure to the
-/// longest, the slow tier from half the longest to all of it, the stopped tier from the shortest wait to the stopped
-/// one, and back to the start once reset.
+/// longest, the slow tier from half the longest to all of it, the stopped tier from half the stopped wait to all of
+/// it, and back to the start once reset.
 @Test(.timeLimit(.minutes(1))) func theBackoffsTiers() {
   var settings = GatewaySettings()
   settings.linkRetryInitialSeconds = 2
   settings.linkRetryMaxSeconds = 20
   settings.linkRetryStoppedSeconds = 300
   var backoff = LinkBackoff(settings)
-  #expect(backoff.next(.stopped) { 0 } == .seconds(2) && backoff.next(.stopped) { 1 } == .seconds(300))
+  #expect(backoff.next(.stopped) { 0 } == .seconds(150) && backoff.next(.stopped) { 1 } == .seconds(300))
   for _ in 0..<1_000 {
     let wait = backoff.next(.stopped) { Double.random(in: 0..<1) }
-    #expect(wait >= .seconds(2) && wait < .seconds(300))
+    #expect(wait >= .seconds(150) && wait < .seconds(300))
   }
   backoff.reset()
   #expect((0..<6).map { _ in backoff.next(.normal) { 1 } } == [2, 4, 8, 16, 20, 20].map { .seconds($0) })

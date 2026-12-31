@@ -32,8 +32,8 @@ struct LinkTarget: Equatable, Sendable {
 /// How long the dialer waits before it dials again (docs/operations.md, "Gateway settings"): with full jitter, from
 /// `link_retry_initial_seconds` up to a ceiling that doubles with each failure from it to `link_retry_max_seconds`;
 /// for what something else must change first, the slow tier, from half of `link_retry_max_seconds` to all of it; or,
-/// for a refusal only a change to the gateway or its configuration mends, the stopped tier, from
-/// `link_retry_initial_seconds` to `link_retry_stopped_seconds`.
+/// for a refusal only a change to the gateway or its configuration mends, the stopped tier, from half of
+/// `link_retry_stopped_seconds` to all of it.
 struct LinkBackoff: Sendable {
   enum Tier: String, Sendable {
     case normal
@@ -62,7 +62,7 @@ struct LinkBackoff: Sendable {
     case .slow:
       return maximum / 2 + (maximum / 2) * random()
     case .stopped:
-      return initial + (stopped - initial) * random()
+      return stopped / 2 + (stopped / 2) * random()
     }
   }
 
