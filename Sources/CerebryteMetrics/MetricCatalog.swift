@@ -537,6 +537,50 @@ public enum MetricCatalog {
       + "roster_stale.",
     labels: [.enumeration("result", UsageReadResult.self)])
 
+  // MARK: Model gateway link
+
+  public static let modelLinkUp = MetricFamily(
+    "model_link_up", .gauge, "1 while a model gateway's link to the coordinator is signed in, 0 otherwise.")
+  public static let modelLinkDialsTotal = MetricFamily(
+    "model_link_dials_total", .counter,
+    "Dials of a model gateway's link to the coordinator, by what each came to.",
+    labels: [.enumeration("result", ModelLinkDialResult.self)])
+  public static let modelLinkSignInRefusalsTotal = MetricFamily(
+    "model_link_sign_in_refusals_total", .counter,
+    "Sign-ins of a model gateway's link the coordinator refused, by reason.",
+    labels: [.enumeration("reason", Reason.self)])
+  public static let modelLinkClosesTotal = MetricFamily(
+    "model_link_closes_total", .counter,
+    "Closes of a model gateway's link to the coordinator, by close code and the side that sent it.",
+    labels: [.enumeration("code", ModelLinkCloseCodeLabel.self), .enumeration("sent_by", LinkSideLabel.self)])
+  public static let modelLinkExchangesInFlight = MetricFamily(
+    "model_link_exchanges_in_flight", .gauge,
+    "Hellos and frames a model gateway took on its link whose answers are not yet written whole.")
+  public static let modelLinkExchangesTotal = MetricFamily(
+    "model_link_exchanges_total", .counter,
+    "Hellos and frames a model gateway took on its link, by kind and by what each came to.",
+    labels: [
+      .enumeration("kind", LinkExchangeKindLabel.self), .enumeration("result", ModelLinkExchangeResult.self),
+    ])
+  public static let modelLinkExchangeRefusalsTotal = MetricFamily(
+    "model_link_exchange_refusals_total", .counter,
+    "Hellos and frames a model gateway answered at once on its link, doing nothing of them, by reason.",
+    labels: [.enumeration("reason", ModelLinkExchangeRefusal.self)])
+  public static let modelLinkEndsSentTotal = MetricFamily(
+    "model_link_ends_sent_total", .counter, "Ends of sessions a model gateway told on its link, by reason.",
+    labels: [.enumeration("reason", LinkEndLabel.self)])
+  public static let modelLinkEndsReceivedTotal = MetricFamily(
+    "model_link_ends_received_total", .counter,
+    "Ends of sessions the coordinator told a model gateway on its link, by reason.",
+    labels: [.enumeration("reason", LinkEndLabel.self)])
+  public static let modelLinkUnknownSessionEndsTotal = MetricFamily(
+    "model_link_unknown_session_ends_total", .counter,
+    "Ends the coordinator told a model gateway on its link of sessions the gateway did not hold, ignored.")
+  public static let modelLinkEchoesCoalescedTotal = MetricFamily(
+    "model_link_echoes_coalesced_total", .counter,
+    "Pings a model gateway left unanswered on its link while it could not write, a later one answered instead."
+  )
+
   /// Every family, in the order above.
   public static let all: [MetricFamily] = [
     startTimeSeconds, buildInfo, metricsSeries, metricsSeriesDroppedTotal, metricsReadsTotal,
@@ -586,6 +630,10 @@ public enum MetricCatalog {
     modelBudgetRefusalsTotal, modelSettlementsTotal, modelChargedMicrousdTotal, modelReleasedMicrousdTotal,
     modelTokensTotal, modelFleetMonthChargedMicrousd, modelFleetMonthBudgetMicrousd,
     modelUnpricedRepliesTotal, modelUsagePrunedTotal, modelUsageJournalRows, modelUsageReadsTotal,
+    modelLinkUp, modelLinkDialsTotal, modelLinkSignInRefusalsTotal, modelLinkClosesTotal,
+    modelLinkExchangesInFlight, modelLinkExchangesTotal, modelLinkExchangeRefusalsTotal,
+    modelLinkEndsSentTotal,
+    modelLinkEndsReceivedTotal, modelLinkUnknownSessionEndsTotal, modelLinkEchoesCoalescedTotal,
   ]
 
   /// The families a worker reports to the coordinator: the worker section.

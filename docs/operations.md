@@ -1338,6 +1338,22 @@ It records the session table's families as the coordinator does ([Sessions](#ses
 
 Its usage reads are counted in `model_usage_reads_total{result}`, each `getModelUsage` read once, under one result: `served`; `denied`, 403 for a grant of `model.usage.read` a session does not meet or one that does not cover the query; `invalid`, 400 `invalid_query`; `rate_limited`, 429 past `model_usage_reads_per_minute`; `unavailable`, 503 `store_unavailable`; or `roster_stale`, 503 past the roster's bound ([gateway.md](spec/gateway.md#reading-the-journal)). It counts reads, where `authz_decisions_total` with `permission` `model.usage.read` counts grant decisions: a read makes one decision at most, and none when it is refused `roster_stale` or `invalid`, before a grant is evaluated, while one refused `rate_limited` or `unavailable` was first `allowed`.
 
+Its link to the coordinator ([link.md](spec/link.md)) is counted in families of its own, apart from the coordinator's `gateway_link_*`, none with an identity or a session among its labels:
+
+| Family | Labels | Counts or reads |
+|---|---|---|
+| `model_link_up` | none | 1 while a link is signed in, 0 otherwise |
+| `model_link_dials_total` | `result` (`signed_in`, `refused`, `unanswered`, `unreachable`, `not_upgraded`, `subprotocol_mismatch`, `signing_failed`) | each dial, by what it came to: `unanswered` for a link upgraded that ended before its sign-in's answer came, within 75 s or not |
+| `model_link_sign_in_refusals_total` | `reason` | the sign-ins the coordinator refused, by the reason of its Problem, `other` for one with none |
+| `model_link_closes_total` | `code` (`1000`, `1001`, `1002`, `1003`, `1007`, `1008`, `1009`, `1011`, `1012`, `1013`, `1014`, `other`, `none`), `sent_by` (`dialer`, `listener`) | each close, by the code its side sent, `none` for a close that carried none; a close answered is not counted again, but the gateway's `1002` answering a code no endpoint may send is. A link that drops with no close counts none. `{code="1000",sent_by="listener"}` rising steadily, the log showing `replaced`, says two gateways sign in as one identity |
+| `model_link_exchanges_in_flight` | none | the hellos and frames taken on the link whose answers are not yet written whole |
+| `model_link_exchanges_total` | `kind` (`hello`, `frame`), `result` (`answered`, `abandoned` as its link ended first, `ended` as the coordinator ended its session first) | the hellos and frames taken, by what each came to |
+| `model_link_exchange_refusals_total` | `reason` (`full`, `unknown_origin`) | the hellos and frames answered at once, doing nothing of them: 503 `responder_unavailable` with every place under `link_exchanges_in_flight` taken, or 400 `invalid_body` for an origin byte that is neither origin |
+| `model_link_ends_sent_total` | `reason` (each of link.md's `ended` reasons, and `other`) | the ends of sessions the gateway told on its link |
+| `model_link_ends_received_total` | `reason` | the `ended`s the coordinator sent, `other` for a reason the gateway does not know |
+| `model_link_unknown_session_ends_total` | none | the coordinator's `ended`s for sessions the gateway did not hold, ignored, as when two ends cross |
+| `model_link_echoes_coalesced_total` | none | the pings left unanswered while the gateway could not write, a later one answered in their place |
+
 Its alerts, each counted in `alerts_total{alert}` and logged as a warning with `alert` `true`, are each raised once for its period or condition, held in memory, so a restart may raise one once more. A month's alert is raised only for a month later than the last it was raised for, so a clock reset that takes guarded time back into a month already passed raises it for none:
 
 | Alert | Raised when | Metadata |
@@ -1345,6 +1361,9 @@ Its alerts, each counted in `alerts_total{alert}` and logged as a warning with `
 | `model_fleet_budget_reached` | a start is refused as it does not fit the gateway's own month, whether the refusal names it or the device's month, once that month | `budget` (`fleet_month`), `limit_usd`, `resets_at` |
 | `model_fleet_budget_threshold` | as it starts or at a sweep, the gateway finds the month counting `model_fleet_budget_alert_percent` of its budget or more, once that month | `percent`, `charged`, `limit_usd`, `resets_at` |
 | `model_unpriced_model` | a reply first reports a model its route gives no price, once for each model, for at most 64 models | `model` (`unnamed` when it is not a token) |
+| `model_link_down` | no link has been signed in for `link_down_alert_seconds`, from the start or from when the last link was lost; once each time it is down, its end logged `model_link_signed_in` | `down_seconds` |
+| `model_link_sign_in_refused` | the coordinator refused the sign-in for a reason only a change to the gateway or its configuration mends, such as `wrong_fleet`, `wrong_audience` or a version floor, and the gateway dials no more until it restarts, logged `model_link_stopped`, though it runs on; or for `not_yet_valid` or `expired`, a clock the two disagree on, at most once each 10 minutes | `status`, `reason` |
+| `model_link_protocol_error` | a link closed for broken framing, `1002`, `1003`, `1007` or `1009`, whichever side sent it, at most once each 10 minutes; or the gateway closed its link for its answers going unwritten for the third time within `link_down_alert_seconds` | `sent_by`, `close` (the code, or the gateway's reason), and `closes` for answers unwritten |
 
 The refusals' `reason` takes only the cases of the engine's closed reason enum, the one `envelope_rejects_total` and `authz_decisions_total` label with, so no value a request carries becomes a series ([metrics.md](spec/metrics.md#labels-and-cardinality)). Each hello is counted in `handshakes_total` once, under one result: a hello the gateway refuses itself, for its clock, its standing or its roster's bound before the session table takes it, counts as `refused`; one it refuses just after the table took it counts as `unfinished`, as the table counts its session, which ends pending with every other, and is logged `session_refused`; a session the gateway ends just after its finish, as a roster that ends its standing was adopted, counts as `opened`, as the table counted it, and is logged `session_refused`.
 

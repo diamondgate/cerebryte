@@ -105,6 +105,10 @@ struct CatalogTests {
     "model_released_microusd_total", "model_tokens_total", "model_fleet_month_charged_microusd",
     "model_fleet_month_budget_microusd", "model_unpriced_replies_total", "model_usage_pruned_total",
     "model_usage_journal_rows", "model_usage_reads_total",
+    "model_link_up", "model_link_dials_total", "model_link_sign_in_refusals_total", "model_link_closes_total",
+    "model_link_exchanges_in_flight", "model_link_exchanges_total", "model_link_exchange_refusals_total",
+    "model_link_ends_sent_total", "model_link_ends_received_total", "model_link_unknown_session_ends_total",
+    "model_link_echoes_coalesced_total",
   ]
 
   @Test(.timeLimit(.minutes(1))) func everyReservedNameOfTheOperationsGuideHasAFamily() throws {
@@ -153,6 +157,18 @@ struct CatalogTests {
       "model_usage_pruned_total": [],
       "model_usage_journal_rows": [],
       "model_usage_reads_total": ["result"],
+      // The gateway's link: no identity, the gateway's own or any other, and no session either.
+      "model_link_up": [],
+      "model_link_dials_total": ["result"],
+      "model_link_sign_in_refusals_total": ["reason"],
+      "model_link_closes_total": ["code", "sent_by"],
+      "model_link_exchanges_in_flight": [],
+      "model_link_exchanges_total": ["kind", "result"],
+      "model_link_exchange_refusals_total": ["reason"],
+      "model_link_ends_sent_total": ["reason"],
+      "model_link_ends_received_total": ["reason"],
+      "model_link_unknown_session_ends_total": [],
+      "model_link_echoes_coalesced_total": [],
     ]
     for (name, labels) in expected {
       #expect(MetricCatalog.family(named: name)?.labels.map(\.name) == labels, "\(name)")
@@ -167,6 +183,24 @@ struct CatalogTests {
       UsageReadResult.allCases.map(\.rawValue) == [
         "served", "denied", "invalid", "rate_limited", "unavailable", "roster_stale",
       ])
+    // The link's sign-in refusals take the closed reason enum's values, as the coordinator's count of them does.
+    #expect(
+      MetricCatalog.modelLinkSignInRefusalsTotal.labels == MetricCatalog.gatewayLinkSignInRefusalsTotal.labels
+    )
+    #expect(
+      ModelLinkDialResult.allCases.map(\.rawValue) == [
+        "signed_in", "refused", "unanswered", "unreachable", "not_upgraded", "subprotocol_mismatch",
+        "signing_failed",
+      ])
+    #expect(
+      ModelLinkCloseCodeLabel.allCases.map(\.rawValue) == [
+        "1000", "1001", "1002", "1003", "1007", "1008", "1009", "1011", "1012", "1013", "1014", "other",
+        "none",
+      ])
+    #expect(LinkSideLabel.allCases.map(\.rawValue) == ["dialer", "listener"])
+    #expect(LinkExchangeKindLabel.allCases.map(\.rawValue) == ["hello", "frame"])
+    #expect(ModelLinkExchangeResult.allCases.map(\.rawValue) == ["answered", "abandoned", "ended"])
+    #expect(ModelLinkExchangeRefusal.allCases.map(\.rawValue) == ["full", "unknown_origin"])
   }
 
   @Test(.timeLimit(.minutes(1))) func theMetricsPlanFamiliesAreAllThere() {
