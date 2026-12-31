@@ -19,7 +19,11 @@ import hashlib
 import re
 import sys
 
-REAL_PROCESS = re.compile(r"^(CerebryteWorkerTests|CerebryteCoordinatorTests)\.")
+# The groups that drive a real coordinator or worker: two whole modules, and the gateway's suite that serves a
+# coordinator on a loopback port and dials it.
+REAL_PROCESS = re.compile(
+    r"^(?:(?:CerebryteWorkerTests|CerebryteCoordinatorTests)\.|CerebryteGatewayTests\.GatewayLinkEndToEndTests$)"
+)
 # `swift test list` shows a test outside any suite as `Module.name()`, with `/File.swift:line:column` appended
 # only when two files declare the same name.
 SOURCE_LOCATION = re.compile(r"/[^/]*\.swift:\d+:\d+$")

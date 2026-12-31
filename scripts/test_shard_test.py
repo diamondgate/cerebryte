@@ -15,6 +15,9 @@ TESTS = [
     "CerebryteWorkerTests.aWorkerTest()/W.swift:1:2",
     "CerebryteWorkerTests.WorkerSuite/one()",
     "CerebryteCoordinatorTests.CoordinatorSuite/one()",
+    "CerebryteGatewayTests.GatewayLinkEndToEndTests/one()",
+    "CerebryteGatewayTests.GatewayLinkEndToEndTestsLater/one()",
+    "CerebryteGatewayTests.Suite/one()",
 ] + [f"CerebryteProtocolTests.test{i}()" for i in range(40)]
 
 
@@ -33,8 +36,18 @@ class ShardTests(unittest.TestCase):
                 "CerebryteWorkerTests.aWorkerTest()/W.swift:1:2",
                 "CerebryteWorkerTests.WorkerSuite/one()",
                 "CerebryteCoordinatorTests.CoordinatorSuite/one()",
+                "CerebryteGatewayTests.GatewayLinkEndToEndTests/one()",
             ],
         )
+
+    def test_the_gateways_link_suite_is_a_real_process_one_and_its_other_suites_are_not(self):
+        total = 4
+        self.assertEqual(
+            test_shard.shard_of(test_shard.group_of("CerebryteGatewayTests.GatewayLinkEndToEndTests/one()"), total),
+            total,
+        )
+        for other in ("CerebryteGatewayTests.GatewayLinkEndToEndTestsLater/one()", "CerebryteGatewayTests.Suite/one()"):
+            self.assertNotEqual(test_shard.shard_of(test_shard.group_of(other), total), total, other)
 
     def test_a_suite_stays_in_one_shard(self):
         patterns = [re.compile(test_shard.filter_for(TESTS, 3, i)) for i in (1, 2, 3)]
