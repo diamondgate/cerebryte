@@ -874,10 +874,12 @@ private func untilSessionEnded(
 }
 
 /// An answer to a written frame that the coordinator cannot pass on, such as one whose frame is not the session's next
-/// or names another session, or that is neither a frame nor a Problem, leaves unknown whether the frame opened: the
-/// session ends as `answer_lost`, told to the gateway, and the frame, and the session's next one, unforwarded, are
-/// answered `session_unknown`.
-@Test(.timeLimit(.minutes(1)), arguments: ["another counter", "another session", "no frame", "no problem"])
+/// or names another session, that is neither a frame nor a Problem, or a Problem over the 64 KiB a Problem may hold,
+/// leaves unknown whether the frame opened: the session ends as `answer_lost`, told to the gateway, and the frame, and
+/// the session's next one, unforwarded, are answered `session_unknown`.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: ["another counter", "another session", "no frame", "no problem", "an oversized problem"])
 func aMalformedAnswerEndsItsSessionAsAnswerLost(answer kind: String) async throws {
   let scene = try await RoutedScene()
   let gatewaySide = FakeGateway(scene)
@@ -892,6 +894,8 @@ func aMalformedAnswerEndsItsSessionAsAnswerLost(answer kind: String) async throw
         case "another counter": LinkReply(status: 200, body: junk(.response, id, counter: 7))
         case "another session": LinkReply(status: 200, body: junk(.response, elsewhere, counter: 0))
         case "no frame": LinkReply(status: 200, body: Data("no frame".utf8))
+        case "an oversized problem":
+          LinkReply(status: 503, body: problem(count: SessionService.problemLimit + 1))
         default: LinkReply(status: 418, body: Data("not a problem".utf8))
         }
       gatewaySide.forgeNextAnswer(forged)
@@ -909,6 +913,35 @@ func aMalformedAnswerEndsItsSessionAsAnswerLost(answer kind: String) async throw
     try await gatewaySide.drop()
   }
   #expect(scene.log.closeReasons == ["answer_lost"])
+}
+
+/// A well-formed Problem, `verification_busy`, whose `detail` pads it to `count` bytes.
+private func problem(count: Int) -> Data {
+  let empty = Data(#"{"reason":"verification_busy","detail":""}"#.utf8)
+  return Data(
+    #"{"reason":"verification_busy","detail":"\#(String(repeating: "x", count: count - empty.count))"}"#.utf8)
+}
+
+/// A Problem as large as a Problem may be is passed back to the initiator, and moves nothing.
+@Test(.timeLimit(.minutes(1))) func aProblemAtItsLimitIsPassedBack() async throws {
+  let scene = try await RoutedScene()
+  let gatewaySide = FakeGateway(scene)
+  try await scene.serving { port in
+    try await gatewaySide.link(port)
+    try await client(port) { client in
+      let session = try await client.openSession(try scene.initiator())
+      let largest = problem(count: SessionService.problemLimit)
+      #expect(largest.count == SessionService.problemLimit)
+      gatewaySide.forgeNextAnswer(LinkReply(status: 503, body: largest))
+      let genuine = try session.seal(echoRequest)
+      let passed = try await client.frame(genuine)
+      #expect(passed.status == .serviceUnavailable)
+      #expect(passed.problem?.reason == "verification_busy")
+      #expect(try response(to: try await client.frame(genuine), in: session)?.body == Data("/models".utf8))
+    }
+    try await gatewaySide.drop()
+  }
+  #expect(scene.frames(.answerLost) == nil)
 }
 
 extension LinkMessage {

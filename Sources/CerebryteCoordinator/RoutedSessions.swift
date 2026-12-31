@@ -124,6 +124,10 @@ extension SessionService {
   /// The most an accept a responder answers with may hold (docs/spec/link.md, "Size").
   static let acceptLimit = 64 << 10
 
+  /// The most a Problem a responder answers a frame with may hold (docs/spec/link.md, "Size"): one larger is no answer
+  /// the coordinator passes on, and is refused before it is decoded.
+  static let problemLimit = 64 << 10
+
   /// Whether `body` is laid out as a `session-accept` within ``acceptLimit``: the initiator checks the rest, as only it
   /// can.
   static func isAccept(_ body: Data) -> Bool {
@@ -210,7 +214,7 @@ extension SessionService {
   /// request arrived, which does not; a close's answer of 200 holds the responder's close. Either must name the
   /// frame's session and carry the counter the responder's direction has reached, or the answer is
   /// `responder_unavailable`, which ``passBack(_:to:)`` takes as the answer lost. So is any answer that is not a
-  /// well-formed Problem. `ended` is the reason the responder
+  /// well-formed Problem within ``problemLimit``. `ended` is the reason the responder
   /// no longer holds the session, which ends the coordinator's copy: `closed` for its close, `session_unknown` for a
   /// Problem of that reason.
   static func answer(
@@ -227,7 +231,9 @@ extension SessionService {
       return header.type == .response
         ? (true, .success(reply.body), nil) : (false, .success(reply.body), LinkEndReason.closed.rawValue)
     default:
-      guard let problem = RoutedProblem(reply) else { return (false, .failure(.responderUnavailable), nil) }
+      guard reply.body.count <= problemLimit, let problem = RoutedProblem(reply) else {
+        return (false, .failure(.responderUnavailable), nil)
+      }
       let unknown = Reason.sessionUnknown.rawValue
       return (false, .failure(.routed(problem)), problem.reason == unknown ? unknown : nil)
     }
