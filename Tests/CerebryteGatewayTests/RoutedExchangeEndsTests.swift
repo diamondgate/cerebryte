@@ -340,6 +340,7 @@ func leavingServingAtARequestIsToldOnceItsAnswerIsWritten(written: Bool) async t
   #expect(answer.status == 200)
   #expect(told.withLock { $0 }.isEmpty)
   #expect(link.harness.ends.isEmpty)
+  try await eventually { link.sleepClock.sleeperCount == 1 }
   link.harness.releaseOne(written: written)
   try await eventually { told.withLock { !$0.isEmpty } }
   #expect(told.withLock { $0 }.count == 1)
@@ -348,7 +349,7 @@ func leavingServingAtARequestIsToldOnceItsAnswerIsWritten(written: Bool) async t
     requestID: helloID, sessionID: session.sessionID.bytes, reason: "roster_changed")
   #expect(link.harness.ends == (written ? [ended] : []))
   if written { #expect(link.harness.messages.suffix(2) == [.answer(requestID: id, answer), ended]) }
-  // The wait for the link's close wait ends with the tell.
+  // The close wait, pending until then, is canceled with the tell.
   try await eventually { link.sleepClock.sleeperCount == 0 }
   link.harness.release()
 }
