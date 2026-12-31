@@ -151,12 +151,16 @@ struct TestLink {
   }
 
   /// The code of the close the link wrote next, once it has closed.
-  func closeCode() async throws -> UInt16? {
+  func closeCode() async throws -> UInt16? { try await closePayload().code }
+
+  /// The code and the text after it of the close the link wrote next, once it has closed.
+  func closePayload() async throws -> (code: UInt16?, text: String) {
     let frame = try await nextFrame()
     #expect(frame.opcode == .connectionClose)
     var data = frame.data
     try await channel.closeFuture.get()
-    return data.readWebSocketErrorCode().map { UInt16(webSocketErrorCode: $0) }
+    let code = data.readWebSocketErrorCode().map { UInt16(webSocketErrorCode: $0) }
+    return (code, data.readString(length: data.readableBytes) ?? "")
   }
 
   /// The code of the close the link wrote, past a sign-in's answer it may have written first.
