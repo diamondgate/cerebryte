@@ -139,6 +139,7 @@ private func response(to answer: TestClient.Response, in session: InitiatorSessi
 private final class FakeGateway: Sendable {
   private struct State {
     var outbound: NIOAsyncChannelOutboundWriter<WebSocketFrame>?
+    var signedIn = false
     var holding = false
     var held: [LinkMessage] = []
     var forgeNext: LinkReply?
@@ -176,12 +177,13 @@ private final class FakeGateway: Sendable {
   var ended: [LinkMessage] { state.withLock { $0.ended } }
   var hellos: Int { state.withLock { $0.hellos } }
   var frames: Int { state.withLock { $0.frames } }
-  var isLinked: Bool { state.withLock { $0.outbound != nil } }
   /// The close code of each link the coordinator closed, nil for none given, in order.
   var closeCodes: [UInt16?] { state.withLock { $0.closeCodes } }
 
-  /// Dials the link on `port` and signs in, returning once the sign-in passed; the link is read until it closes.
+  /// Dials the link on `port` and signs in, returning once the coordinator answered the sign-in with `200`: it closes a
+  /// link that sends anything while it checks the sign-in. The link is read until it closes.
   func link(_ port: Int) async throws {
+    state.withLock { $0.signedIn = false }
     guard case .link(let link, _) = try await dial(port) else {
       throw SessionSceneError.unexpected("no link")
     }
@@ -208,8 +210,7 @@ private final class FakeGateway: Sendable {
       }
     }
     running.withLock { $0 = task }
-    try await eventually { isLinked }
-    try await eventually { scene.metrics.value(MetricCatalog.gatewayLinks) ?? 0 >= 1 }
+    try await eventually { state.withLock { $0.signedIn } }
   }
 
   /// Closes the link from the gateway's side with `1000`, as a network drop would leave it, and waits for it to end.
@@ -287,6 +288,9 @@ private final class FakeGateway: Sendable {
       return try await write(.ping(requestID: requestID, .echo))
     case .ping(let requestID, .echo):
       state.withLock { _ = $0.echoes.insert(requestID) }
+      return
+    case .signInAnswer(let reply):
+      state.withLock { $0.signedIn = reply.status == 200 }
       return
     default:
       return
