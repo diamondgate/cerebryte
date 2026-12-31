@@ -274,11 +274,9 @@ private final class FakeGateway: Sendable {
     let answer: LinkMessage
     switch message {
     case .hello(let requestID, let origin, let hello):
-      state.withLock { $0.hellos += 1 }
       answer = .accept(requestID: requestID, reply(opening: hello, from: origin))
     case .frame(let requestID, let frame):
       let forged = state.withLock { state in
-        state.frames += 1
         defer { state.forgeNext = nil }
         return state.forgeNext
       }
@@ -297,7 +295,10 @@ private final class FakeGateway: Sendable {
     default:
       return
     }
+    // Counted once its answer is held or about to be written, so a test that waits on the count and then releases
+    // finds the answer held.
     let holding = state.withLock { state in
+      if case .accept = answer { state.hellos += 1 } else { state.frames += 1 }
       if state.holding { state.held.append(answer) }
       return state.holding
     }
@@ -697,16 +698,17 @@ private let echoRequest = SessionRequest(method: "GET", path: "/models")
   #expect(gatewaySide.frames == 2)
 }
 
-/// Holds the request waiting on a routed answer, while `armed` says so, until the coordinator has read the gateway's
-/// `ended` sent after that answer: the order a loaded coordinator can come to, fixed. It blocks, as an interleaving
+/// Holds the request waiting on a routed answer, while `armed` says so, until the coordinator has ended its session:
+/// by the gateway's `ended` sent after that answer, unless the answer ended it first. That fixes the order a loaded
+/// coordinator can come to, in which the `ended` is read before the request resumes. It blocks, as an interleaving
 /// point cannot suspend, and no longer than ``testWaitLimit``.
-private func untilEndedRead(
+private func untilSessionEnded(
   _ scene: RoutedScene, armed: @escaping @Sendable () -> Bool
 ) -> SessionService.Interleaving {
   SessionService.Interleaving(afterLinkAnswer: {
     guard armed() else { return }
     let deadline = ContinuousClock.now.advanced(by: testWaitLimit)
-    while !scene.log.closeReasons.contains("responder_ended"), ContinuousClock.now < deadline {
+    while scene.log.closeReasons.isEmpty, ContinuousClock.now < deadline {
       Thread.sleep(forTimeInterval: 0.001)
     }
   })
@@ -720,7 +722,7 @@ private func untilEndedRead(
   let scene = try await RoutedScene()
   let gatewaySide = FakeGateway(scene)
   let armed = Mutex(false)
-  try await scene.serving(interleaving: untilEndedRead(scene, armed: { armed.withLock { $0 } })) { port in
+  try await scene.serving(interleaving: untilSessionEnded(scene, armed: { armed.withLock { $0 } })) { port in
     try await gatewaySide.link(port)
     try await client(port) { client in
       let session = try await client.openSession(try scene.initiator())
@@ -754,6 +756,43 @@ private func untilEndedRead(
   #expect(gatewaySide.frames == 2)
 }
 
+/// A gateway that opens a session's `close` acknowledges it with 204, then sends its `ended`, `peer_closed`, at once.
+/// The acknowledgment settles the close as the coordinator reads it, which ends the session as `peer_closed`, so the
+/// device's close is answered 204 even when the request waiting on it resumes only after the `ended` was read. The
+/// `ended` then finds the session ended, and the gateway is told nothing back.
+@Test(.timeLimit(.minutes(1))) func aCloseAcknowledgedThenEndedAtOnceIsAnsweredNoContent() async throws {
+  let scene = try await RoutedScene()
+  let gatewaySide = FakeGateway(scene)
+  let armed = Mutex(false)
+  try await scene.serving(interleaving: untilSessionEnded(scene, armed: { armed.withLock { $0 } })) { port in
+    try await gatewaySide.link(port)
+    try await client(port) { client in
+      let session = try await client.openSession(try scene.initiator())
+      let close = try #require(session.close())
+      gatewaySide.hold()
+      armed.withLock { $0 = true }
+      let waiting = Task {
+        try await CerebryteCoordinatorTests.client(port) { other in try await other.frame(close) }
+      }
+      try await eventually { gatewaySide.frames == 2 }
+      try await gatewaySide.release()
+      try await gatewaySide.send(
+        .ended(requestID: 1, sessionID: session.sessionID.bytes, reason: LinkEndReason.peerClosed.rawValue))
+      let answer = try await value(of: waiting)
+      #expect(answer.status == .noContent, "answered \(answer.problem?.reason ?? "no Problem")")
+      #expect(
+        try await client.frame(junk(.request, session.sessionID, counter: 2)).problem?.reason
+          == "session_unknown")
+    }
+    try await gatewaySide.drop()
+  }
+  #expect(scene.frames(.opened) == 2)
+  #expect(scene.metrics.value(MetricCatalog.routedSessionsActive) == 0)
+  #expect(scene.log.closeReasons == ["peer_closed"])
+  #expect(gatewaySide.ended.isEmpty)
+  #expect(gatewaySide.frames == 2)
+}
+
 /// A gateway that ends a session as its hello's accept goes out sends the accept, then its `ended`, at once. Whichever
 /// the coordinator settles first, the accept reaches the initiator, whose finish is then answered `session_unknown`,
 /// and the session ends once, pending, as `responder_ended`: its hello counted once, unfinished.
@@ -761,7 +800,7 @@ private func untilEndedRead(
   let scene = try await RoutedScene()
   let gatewaySide = FakeGateway(scene)
   let armed = Mutex(true)
-  try await scene.serving(interleaving: untilEndedRead(scene, armed: { armed.withLock { $0 } })) { port in
+  try await scene.serving(interleaving: untilSessionEnded(scene, armed: { armed.withLock { $0 } })) { port in
     try await gatewaySide.link(port)
     try await client(port) { client in
       let handshake = try scene.initiator()
