@@ -98,7 +98,8 @@ final class LinkScene {
     roster = chain?.last ?? scene.roster
     gateway = try scene.gateway(
       on: try scene.enrolled(chain: chain), settings: settings, interleaving: sessionInterleaving)
-    exchanges = RoutedExchanges(sessions: gateway.sessions, settings: settings, interleaving: interleaving)
+    exchanges = RoutedExchanges(
+      sessions: gateway.sessions, settings: settings, metrics: gateway.metrics, interleaving: interleaving)
     link = exchanges.open(harness)
   }
 

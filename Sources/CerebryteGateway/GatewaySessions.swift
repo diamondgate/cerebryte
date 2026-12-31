@@ -36,7 +36,8 @@ final class GatewaySessions: Sendable {
   private let alerts: AlertSink
   private let metrics: MetricRegistry
   private let logger: Logger
-  private let standing: Mutex<GatewayStanding>
+  /// The standing as last judged, and the sequence of the change that set it.
+  private let standing: Mutex<(standing: GatewayStanding, sequence: UInt64)>
   private let requests: ModelRequests
   private let interleaving: Interleaving
   private let observers: Observers
@@ -44,12 +45,12 @@ final class GatewaySessions: Sendable {
   /// Who is told of the table's ends and of the standing's changes: what carries the sessions, one of each, set once.
   private final class Observers: Sendable {
     private let held = Mutex<
-      (ended: (@Sendable ([OwnEnd]) -> Void)?, standing: (@Sendable (GatewayStanding) -> Void)?)
+      (ended: (@Sendable ([OwnEnd]) -> Void)?, standing: (@Sendable (GatewayStanding, UInt64) -> Void)?)
     >((nil, nil))
 
     var ended: (@Sendable ([OwnEnd]) -> Void)? { held.withLock { $0.ended } }
 
-    var standing: (@Sendable (GatewayStanding) -> Void)? { held.withLock { $0.standing } }
+    var standing: (@Sendable (GatewayStanding, UInt64) -> Void)? { held.withLock { $0.standing } }
 
     func observeEnds(_ observer: @escaping @Sendable ([OwnEnd]) -> Void) {
       held.withLock {
@@ -58,7 +59,7 @@ final class GatewaySessions: Sendable {
       }
     }
 
-    func observeStanding(_ observer: @escaping @Sendable (GatewayStanding) -> Void) {
+    func observeStanding(_ observer: @escaping @Sendable (GatewayStanding, UInt64) -> Void) {
       held.withLock {
         precondition($0.standing == nil, "the standing is observed once")
         $0.standing = observer
@@ -92,7 +93,7 @@ final class GatewaySessions: Sendable {
     self.alerts = alerts
     self.metrics = metrics
     self.logger = logger
-    self.standing = Mutex(standing)
+    self.standing = Mutex((standing, 0))
     self.requests = requests
     self.interleaving = interleaving
   }
@@ -140,15 +141,20 @@ final class GatewaySessions: Sendable {
   /// second is a programming error.
   func observeEnds(_ observer: @escaping @Sendable ([OwnEnd]) -> Void) { observers.observeEnds(observer) }
 
-  /// Tells `observer` of each change of the standing, once the standing's lock is let go, so it may call back into the
-  /// sessions. Two changes judged at once may be told in either order: what the observer does is best judged on
-  /// ``standingNow``, which is the latest. What carries the sessions sets it, once; a second is a programming error.
-  func observeStanding(_ observer: @escaping @Sendable (GatewayStanding) -> Void) {
+  /// Tells `observer` of each change of the standing with its sequence, 1 for the first change and one more for each
+  /// after, once the standing's lock is let go, so it may call back into the sessions. Two changes judged at once may
+  /// be told in either order, so an observer acts on the latest only: one told with a lower sequence than the last it
+  /// acted on is stale, and is dropped. What carries the sessions sets it, once; a second is a programming error.
+  func observeStanding(_ observer: @escaping @Sendable (GatewayStanding, UInt64) -> Void) {
     observers.observeStanding(observer)
   }
 
   /// The standing as last judged.
-  var standingNow: GatewayStanding { standing.withLock { $0 } }
+  var standingNow: GatewayStanding { standing.withLock { $0.standing } }
+
+  /// The standing as last judged, with the sequence of the change that set it: 0 for the standing the sessions were
+  /// made with.
+  var standingJudged: (standing: GatewayStanding, sequence: UInt64) { standing.withLock { $0 } }
 
   /// Logs `session_refused` for `hello`, every time. The table counts it, as its session ended unfinished.
   private func refusedAfterSignatures(_ hello: Data) {
@@ -275,13 +281,13 @@ final class GatewaySessions: Sendable {
   /// ends every model request, `standing_ended`; coming back to it lets them start again.
   private func judge() -> GatewayStanding {
     let key = identity.key.publicKey.rawRepresentation
-    let (now, changed) = standing.withLock { standing -> (GatewayStanding, Bool) in
+    let (now, change) = standing.withLock { standing -> (GatewayStanding, UInt64?) in
       let held = roster.held.head
       let now = GatewayStanding(
         of: identity.id, key: key, in: held, on: clock.clockGuard.clock)
-      let before = standing
-      standing = now
-      guard now != before else { return (now, false) }
+      let before = standing.standing
+      guard now != before else { return (now, nil) }
+      standing = (now, standing.sequence + 1)
       let metadata: Logger.Metadata = [
         "standing": "\(now.rawValue)", "previous": "\(before.rawValue)",
         "roster_version": "\(held.rosterVersion)", "content_hash": "\(held.contentHash.lowercaseHex)",
@@ -298,9 +304,9 @@ final class GatewaySessions: Sendable {
       } else if now == .serving {
         requests.resume()
       }
-      return (now, true)
+      return (now, standing.sequence)
     }
-    if changed { observers.standing?(now) }
+    if let change { observers.standing?(now, change) }
     return now
   }
 }

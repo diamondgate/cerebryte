@@ -273,9 +273,9 @@ func anEndedForASessionNotHeldIsCountedAndNothingElse(reason: String) async thro
   let gateway = try scene.gateway(on: try scene.enrolled())
   let sessions = gateway.sessions
   let told = Mutex<[GatewayStanding]>([])
-  sessions.observeStanding { standing in
+  sessions.observeStanding { standing, sequence in
     sessions.sweep()
-    #expect(sessions.standingNow == standing)
+    #expect(sessions.standingJudged == (standing, sequence))
     told.withLock { $0.append(standing) }
   }
   gateway.sessions.sweep()
