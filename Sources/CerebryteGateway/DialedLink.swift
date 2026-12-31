@@ -140,11 +140,16 @@ final class DialedLink: ChannelInboundHandler, RemovableChannelHandler {
   /// The most a message may be before the sign-in passes: the header and a status, then a Problem.
   static let answerMaximumCount = LinkMessage.headerCount + 2 + (64 << 10)
 
-  /// Points where a test runs something of its own, to fix the order of what would otherwise race; nothing outside the
-  /// tests sets one.
+  /// Points where a test runs something of its own, to fix the order of what would otherwise race or to do what a
+  /// fault would; nothing outside the tests sets one.
   struct Interleaving: Sendable {
     /// Closes the connection, given the close, once the link's close is written or waited for: a test may hold it.
     var closingConnection: @Sendable (_ close: @escaping @Sendable () -> Void) -> Void = { $0() }
+    /// Given the link's connection once the link is added to it: a test may close it later, as a network drop would.
+    var added: @Sendable (any Channel) -> Void = { _ in }
+    /// What is written in place of each message the exchanges give the link, given only those written while the link
+    /// is open, in the order they are written: a test may alter one, as a defect would, or record them.
+    var replying: @Sendable (LinkMessage) -> LinkMessage = { $0 }
   }
 
   /// Adds a link of `environment` to `channel`, and answers its handle. A link that cannot be added, as to a
@@ -157,6 +162,7 @@ final class DialedLink: ChannelInboundHandler, RemovableChannelHandler {
       link.ended.fail(error)
       throw error
     }
+    environment.interleaving.added(channel)
     return link.handle
   }
 
@@ -403,7 +409,8 @@ final class DialedLink: ChannelInboundHandler, RemovableChannelHandler {
   /// Writes a reply, an `ended` or an answer given at once, for the exchanges; `written` is told whether it was
   /// written whole.
   fileprivate func reply(_ message: LinkMessage, written: @escaping @Sendable (Bool) -> Void) {
-    guard let context, !isClosing, let bytes = try? message.encoded() else { return written(false) }
+    guard let context, !isClosing else { return written(false) }
+    guard let bytes = try? environment.interleaving.replying(message).encoded() else { return written(false) }
     let promise = context.eventLoop.makePromise(of: Void.self)
     promise.futureResult.whenComplete { result in
       switch result {

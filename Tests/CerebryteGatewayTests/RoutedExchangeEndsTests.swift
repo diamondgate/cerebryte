@@ -292,7 +292,7 @@ func anEndedForASessionNotHeldIsCountedAndNothingElse(reason: String) async thro
 
 /// A change away from serving is told only once each session it ends was told to the link, so the link's close,
 /// which the change brings, never goes before them: judged at a sweep, or at a request, whose own session's end
-/// follows its answer.
+/// follows its answer, and is told then.
 @Test(.timeLimit(.minutes(1)), arguments: [false, true])
 func leavingServingIsToldOnceTheSessionsEndsAreTold(byARequest: Bool) async throws {
   let scene = try GatewayScene()
@@ -313,9 +313,103 @@ func leavingServingIsToldOnceTheSessionsEndsAreTold(byARequest: Bool) async thro
   } else {
     link.gateway.sessions.sweep()
   }
+  try await eventually { told.withLock { !$0.isEmpty } }
   let changes = told.withLock { $0 }
   #expect(changes.count == 1)
   #expect(changes.first?.0 != .serving)
-  #expect(changes.first?.1 == (byARequest ? 1 : 2))
-  try await eventually { harness.ends.count == 2 }
+  #expect(changes.first?.1 == 2)
+}
+
+/// A change away from serving judged as a request is answered is told only once that answer is written, and its
+/// session's `ended` after it; and, when the answer is not written, as on a link that ended, once it is not.
+@Test(.timeLimit(.minutes(1)), arguments: [true, false])
+func leavingServingAtARequestIsToldOnceItsAnswerIsWritten(written: Bool) async throws {
+  let scene = try GatewayScene()
+  let expiring = try scene.changingGateway(of: scene.roster) { identity in
+    identity.bindings = [GatewayScene.binding("model-gateway", expires: scene.clock.unixSeconds + 30)]
+  }
+  let link = try LinkScene(scene, chain: [scene.fleet.roster, scene.roster, expiring])
+  let (session, helloID) = try await link.opened()
+  let told = Mutex<[GatewayStanding]>([])
+  link.gateway.sessions.observeStanding { standing, _ in told.withLock { $0.append(standing) } }
+  scene.clock.advance(by: 60)
+  link.harness.hold()
+  let id = link.nextRequestID()
+  #expect(link.link.frame(requestID: id, try session.seal(LinkScene.request)) == .taken)
+  let answer = try await link.harness.reply(to: id)
+  #expect(answer.status == 200)
+  #expect(told.withLock { $0 }.isEmpty)
+  #expect(link.harness.ends.isEmpty)
+  try await eventually { link.sleepClock.sleeperCount == 1 }
+  link.harness.releaseOne(written: written)
+  try await eventually { told.withLock { !$0.isEmpty } }
+  #expect(told.withLock { $0 }.count == 1)
+  #expect(told.withLock { $0 }.first != .serving)
+  let ended = LinkMessage.ended(
+    requestID: helloID, sessionID: session.sessionID.bytes, reason: "roster_changed")
+  #expect(link.harness.ends == (written ? [ended] : []))
+  if written { #expect(link.harness.messages.suffix(2) == [.answer(requestID: id, answer), ended]) }
+  // The close wait, pending until then, is canceled with the tell.
+  try await eventually { link.sleepClock.sleeperCount == 0 }
+  link.harness.release()
+}
+
+/// A change of the standing judged as a request is answered is told once the link's close wait has passed when that
+/// answer is still not written, as to a coordinator that stops reading, and not told again once it is.
+@Test(.timeLimit(.minutes(1))) func leavingServingAtARequestIsToldAfterTheCloseWaitWhileItsAnswerIsUnwritten()
+  async throws
+{
+  let scene = try GatewayScene()
+  let expiring = try scene.changingGateway(of: scene.roster) { identity in
+    identity.bindings = [GatewayScene.binding("model-gateway", expires: scene.clock.unixSeconds + 30)]
+  }
+  let link = try LinkScene(scene, chain: [scene.fleet.roster, scene.roster, expiring])
+  let (session, helloID) = try await link.opened()
+  let told = Mutex<[GatewayStanding]>([])
+  link.gateway.sessions.observeStanding { standing, _ in told.withLock { $0.append(standing) } }
+  scene.clock.advance(by: 60)
+  link.harness.hold()
+  let id = link.nextRequestID()
+  #expect(link.link.frame(requestID: id, try session.seal(LinkScene.request)) == .taken)
+  #expect(try await link.harness.reply(to: id).status == 200)
+  try await eventually { link.sleepClock.sleeperCount == 1 }
+  link.sleepClock.advance(by: .seconds(4))
+  #expect(link.sleepClock.sleeperCount == 1)
+  #expect(told.withLock { $0 }.isEmpty)
+  link.sleepClock.advance(by: .seconds(1))
+  try await eventually { !told.withLock { $0 }.isEmpty }
+  #expect(told.withLock { $0 } == [.modelServeNotHeld])
+  #expect(link.harness.ends.isEmpty)
+  link.harness.release()
+  #expect(
+    link.harness.ends == [
+      .ended(requestID: helloID, sessionID: session.sessionID.bytes, reason: "roster_changed")
+    ])
+  #expect(told.withLock { $0 }.count == 1)
+}
+
+/// A change of the standing judged as a request is answered is told even when that answer finds no link to be handed
+/// to, as when the link ended after the handler gave it: nothing is written, and the change is told at once.
+@Test(.timeLimit(.minutes(1))) func leavingServingAtARequestIsToldWhenItsAnswerFindsNoLink() async throws {
+  let scene = try GatewayScene()
+  let expiring = try scene.changingGateway(of: scene.roster) { identity in
+    identity.bindings = [GatewayScene.binding("model-gateway", expires: scene.clock.unixSeconds + 30)]
+  }
+  let ending = Mutex<RoutedExchanges.Link?>(nil)
+  var interleaving = RoutedExchanges.Interleaving()
+  interleaving.beforeAnswering = { _ = ending.withLock { $0.take() }?.end() }
+  let link = try LinkScene(
+    scene, chain: [scene.fleet.roster, scene.roster, expiring], interleaving: interleaving)
+  let (session, _) = try await link.opened()
+  let told = Mutex<[GatewayStanding]>([])
+  link.gateway.sessions.observeStanding { standing, _ in told.withLock { $0.append(standing) } }
+  scene.clock.advance(by: 60)
+  ending.withLock { $0 = link.link }
+  let id = link.nextRequestID()
+  #expect(link.link.frame(requestID: id, try session.seal(LinkScene.request)) == .taken)
+  try await eventually(timeout: .seconds(10)) { told.withLock { !$0.isEmpty } }
+  #expect(told.withLock { $0 }.count == 1)
+  #expect(told.withLock { $0 }.first != .serving)
+  #expect(link.harness.index(ofReplyTo: id) == nil)
+  #expect(link.harness.ends.isEmpty)
 }

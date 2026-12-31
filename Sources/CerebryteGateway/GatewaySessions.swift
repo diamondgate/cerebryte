@@ -144,9 +144,10 @@ final class GatewaySessions: Sendable {
   /// Tells `observer` of each change of the standing with its sequence, 1 for the first change and one more for each
   /// after, once the standing's lock is let go, so it may call back into the sessions. A change away from serving is
   /// told only once every session has ended and each end was told through ``observeEnds(_:)``, so what carries the
-  /// sessions sends their ends before it closes. Two changes judged at once may be told in either order, so an
-  /// observer acts on the latest only: one told with a lower sequence than the last it acted on is stale, and is
-  /// dropped. What carries the sessions sets it, once; a second is a programming error.
+  /// sessions sends their ends before it closes; one judged as a request is answered through
+  /// ``answerTellingLater(_:in:)``, only once what carries that answer tells it. Two changes judged at once may be
+  /// told in either order, so an observer acts on the latest only: one told with a lower sequence than the last it
+  /// acted on is stale, and is dropped. What carries the sessions sets it, once; a second is a programming error.
   func observeStanding(_ observer: @escaping @Sendable (GatewayStanding, UInt64) -> Void) {
     observers.observeStanding(observer)
   }
@@ -224,6 +225,27 @@ final class GatewaySessions: Sendable {
 
   /// The rest of ``exchange(_:from:)``: `request` answered in its session, and the frame to send back.
   func answer(_ request: SessionRequest, in exchange: SessionExchange) async throws(GatewayProblem) -> Data? {
+    let answered = try await answerTellingLater(request, in: exchange)
+    answered.tell?()
+    return answered.frame
+  }
+
+  /// A request's answer, and the change of the standing judged as it was given, not yet told.
+  struct Answered: Sendable {
+    /// The frame to send back; nil for none.
+    let frame: Data?
+    /// Tells the change of the standing judged as the answer was given, once the sessions it ended have ended; nil
+    /// when the answer judged the gateway serving, with nothing to tell. Called once.
+    let tell: (@Sendable () -> Void)?
+  }
+
+  /// ``answer(_:in:)``, the change of the standing it judged left to tell: what carries the answer tells it once the
+  /// answer is written, or can no longer be, so the end of the request's own session, held for that answer, goes
+  /// before what the change brings, such as a link closed as the gateway no longer serves. A refusal the table gives
+  /// tells it at once.
+  func answerTellingLater(
+    _ request: SessionRequest, in exchange: SessionExchange
+  ) async throws(GatewayProblem) -> Answered {
     // The coordinator's SessionService.exchange, less the withdrawal of a claim; a seam both could share is #332.
     let response: SessionResponse
     let ending: Judged?
@@ -249,16 +271,17 @@ final class GatewaySessions: Sendable {
         ending = nil
       }
     }
-    // Ends every session once the answer is given, or failed, then tells the change of the standing judged.
-    defer { if let ending { closingUnlessServing(after: ending) } }
+    // Every session ends once the answer is given, or failed; the change of the standing judged is told after.
     let answer: Data?
     do {
       answer = try store.respond(
         response, to: exchange, fallback: GatewayProblem.responseTooLarge.sessionResponse)
     } catch {
+      if let ending { closingUnlessServing(after: ending) }
       throw .session(error)
     }
-    return answer
+    guard let ending else { return Answered(frame: answer, tell: nil) }
+    return Answered(frame: answer, tell: closeUnlessServing(after: ending).untold)
   }
 
   /// Judges the standing again, then ends every session that has to end now: all of them while the gateway is not
@@ -276,11 +299,20 @@ final class GatewaySessions: Sendable {
   /// each end before it closes.
   @discardableResult
   private func closingUnlessServing(after pending: Judged? = nil) -> Bool {
+    let (serving, untold) = closeUnlessServing(after: pending)
+    untold()
+    return serving
+  }
+
+  /// ``closingUnlessServing(after:)``, the changes of the standing left to tell, in order, through `untold`.
+  private func closeUnlessServing(after pending: Judged?) -> (serving: Bool, untold: @Sendable () -> Void) {
     let judged = judge()
     if judged.standing != .serving { store.closeAll(.rosterEntryChanged) }
-    if let pending { tell(pending) }
-    tell(judged)
-    return judged.standing == .serving
+    let untold = { @Sendable [self] in
+      if let pending { tell(pending) }
+      tell(judged)
+    }
+    return (judged.standing == .serving, untold)
   }
 
   /// Nil while the gateway is serving, a change of it told; otherwise the standing judged, a change of it for
@@ -295,7 +327,7 @@ final class GatewaySessions: Sendable {
   }
 
   /// A standing judged, and the sequence of the change it made; nil when it changed nothing.
-  private struct Judged {
+  private struct Judged: Sendable {
     let standing: GatewayStanding
     let change: UInt64?
   }

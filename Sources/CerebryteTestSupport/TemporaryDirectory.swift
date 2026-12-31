@@ -9,7 +9,7 @@ import Foundation
 #endif
 
 /// A fresh owner-only directory per test, removed when released.
-public final class TemporaryDirectory {
+public final class TemporaryDirectory: Sendable {
   public let path: String
 
   /// Under the resolved temporary directory: on macOS it is reached through the `/var` symbolic link, and

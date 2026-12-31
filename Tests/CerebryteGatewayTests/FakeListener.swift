@@ -248,7 +248,7 @@ private final class FakeHandshake: ChannelInboundHandler, RemovableChannelHandle
 }
 
 /// Hands each frame read on to the test, and finishes once the connection closes.
-private final class FrameSink: ChannelInboundHandler {
+final class FrameSink: ChannelInboundHandler {
   typealias InboundIn = WebSocketFrame
 
   private let continuation: AsyncStream<WebSocketFrame>.Continuation

@@ -107,6 +107,20 @@ private func problem(_ reply: LinkReply) throws -> RoutedProblem { try #require(
   #expect(try await link.frame(try session.seal(LinkScene.request)).status == 200)
 }
 
+/// A hello the coordinator took through the relay is held to the relay's rule: one whose signer's roster entry is not
+/// marked `client` is refused `relay_not_allowed`, while the same identity's hello taken directly opens.
+@Test(.timeLimit(.minutes(1))) func aRelayedHelloIsHeldToTheRelaysRule() async throws {
+  let scene = try GatewayScene()
+  let relayed = try scene.fleet.successor(of: scene.roster) { document in
+    document.relay = RosterRelay(id: "0123456789abcdef0123456789abcdef", origins: ["https://example.com"])
+  }
+  let link = try LinkScene(scene, chain: [scene.fleet.roster, scene.roster, relayed])
+  let (_, refused) = try await link.hello(try link.initiator(), origin: .relay)
+  #expect(refused.status == 403)
+  #expect(try problem(refused).reason == "relay_not_allowed")
+  _ = try await link.opened()
+}
+
 /// Every Problem the gateway can answer on the link: each refusal of its session table, each it makes itself as a hello
 /// opens or a frame is taken, and those of the link's own, an exchange with no place free and an unknown origin.
 private let problemsOnTheLink: [GatewayProblem] =

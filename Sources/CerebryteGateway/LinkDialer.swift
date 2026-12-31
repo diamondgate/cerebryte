@@ -111,7 +111,9 @@ final class LinkDialer: Sendable {
     self.timings = timings
     self.interleaving = interleaving
     self.group = group
-    exchanges = RoutedExchanges(sessions: gateway.sessions, settings: settings, metrics: gateway.metrics)
+    exchanges = RoutedExchanges(
+      sessions: gateway.sessions, settings: settings, metrics: gateway.metrics, timer: timer,
+      closeWait: .nanoseconds(timings.closeWait.nanoseconds))
     let judged = gateway.sessions.standingJudged
     state = Mutex(State(standing: (judged.standing, judged.sequence)))
     wakes = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))

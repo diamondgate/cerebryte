@@ -78,7 +78,10 @@ enum RoutedClose: Equatable, Sendable {
 ///   gateway's copy and is told nothing back. It frees the places of the session's exchanges whose answers are not yet
 ///   handed to the link, which are then not written, and cancels their handlers; an answer handed over is written, and
 ///   holds its place until it is.
-///   One of a reason only the gateway sends is a protocol error.
+///   One of a reason only the gateway sends is a protocol error. A change of the standing judged as a request is
+///   answered is told only once that answer is written, and its session's `ended` with it handed to the link, or once
+///   it cannot be, so the close of the link the change brings comes after them; and after the link's close wait at the
+///   latest, so a coordinator that stops reading does not hold the link open until its silence limit.
 /// - **Drops.** As a link ends, every session with an exchange read on it whose answer was not written whole ends,
 ///   `link_closed`, and nothing is sent; every other session goes on over the next link. A frame answered at once
 ///   still names its session, so one whose answer is not written whole as its link ends ends its session too. The
@@ -96,6 +99,8 @@ final class RoutedExchanges: Sendable {
   struct Interleaving: Sendable {
     /// After a hello opened its session in the table, before the session is held here.
     var afterOpened: @Sendable (SessionID) -> Void = { _ in }
+    /// After a frame's handler gave its answer, before the answer is handed to the link.
+    var beforeAnswering: @Sendable () -> Void = {}
   }
 
   /// A link the exchanges are carried on: the one held now, or one that has ended.
@@ -196,16 +201,24 @@ final class RoutedExchanges: Sendable {
   private let exchangesInFlight: Int
   private let metrics: MetricRegistry
   private let interleaving: Interleaving
+  private let timer: LinkTimer
+  private let closeWait: Duration
   private let state = Mutex(State())
 
   /// Observes the ends of `sessions`' table, which only one may: one for the gateway.
+  ///
+  /// - Parameters:
+  ///   - timer: what the wait for an answer that carries a change of the standing sleeps by.
+  ///   - closeWait: the longest that change waits for its answer to be written: the link's own close wait.
   init(
-    sessions: GatewaySessions, settings: GatewaySettings, metrics: MetricRegistry,
-    interleaving: Interleaving = Interleaving()
+    sessions: GatewaySessions, settings: GatewaySettings, metrics: MetricRegistry, timer: LinkTimer,
+    closeWait: Duration, interleaving: Interleaving = Interleaving()
   ) {
     self.sessions = sessions
     exchangesInFlight = Int(settings.linkExchangesInFlight)
     self.metrics = metrics
+    self.timer = timer
+    self.closeWait = closeWait
     self.interleaving = interleaving
     sessions.observeEnds { [weak self] in self?.sessionsEnded($0) }
   }
@@ -416,12 +429,25 @@ final class RoutedExchanges: Sendable {
       hold(
         Task {
           let reply: LinkReply
+          var tellChange: (@Sendable () -> Void)?
           do throws(GatewayProblem) {
-            reply = Self.reply(answering: try await self.sessions.answer(request, in: exchange))
+            let answered = try await self.sessions.answerTellingLater(request, in: exchange)
+            reply = Self.reply(answering: answered.frame)
+            tellChange = answered.tell
           } catch {
             reply = Self.reply(error)
           }
-          self.answer(taken, with: reply)
+          self.interleaving.beforeAnswering()
+          guard let tellChange else { return self.answer(taken, with: reply) }
+          let told = Once(tellChange)
+          let wait = Task {
+            guard (try? await self.timer.sleep(self.closeWait)) != nil else { return }
+            told.run()
+          }
+          self.answer(taken, with: reply) {
+            wait.cancel()
+            told.run()
+          }
         }, answering: taken)
     }
   }
@@ -440,8 +466,9 @@ final class RoutedExchanges: Sendable {
     if !owed { handler.cancel() }
   }
 
-  /// Writes `reply` to a frame taken, while it is still owed one.
-  private func answer(_ taken: Unopened, with reply: LinkReply) {
+  /// Writes `reply` to a frame taken, while it is still owed one, then runs `then`: once the reply and the `ended` it
+  /// releases are handed to the link, or at once when no reply is written.
+  private func answer(_ taken: Unopened, with reply: LinkReply, then: @escaping @Sendable () -> Void = {}) {
     let writer = state.withLock { state -> (any RoutedLinkWriter)? in
       guard var link = state.link, link.generation == taken.generation, link.exchanges[taken.requestID] != nil
       else { return nil }
@@ -450,18 +477,22 @@ final class RoutedExchanges: Sendable {
       state.link = link
       return link.writer
     }
-    guard let writer else { return }
-    write(.answer(requestID: taken.requestID, reply), for: taken.requestID, on: taken.generation, to: writer)
+    guard let writer else { return then() }
+    write(
+      .answer(requestID: taken.requestID, reply), for: taken.requestID, on: taken.generation, to: writer,
+      then: then)
   }
 
-  /// Writes the answer to exchange `requestID`, which is in flight until it is written whole.
+  /// Writes the answer to exchange `requestID`, which is in flight until it is written whole, then runs `then`, once
+  /// the answer is written, and the `ended` it releases handed to the link, or once it cannot be.
   private func write(
-    _ answer: LinkMessage, for requestID: UInt64, on generation: UInt64, to writer: any RoutedLinkWriter
+    _ answer: LinkMessage, for requestID: UInt64, on generation: UInt64, to writer: any RoutedLinkWriter,
+    then: @escaping @Sendable () -> Void = {}
   ) {
     writer.write(answer) { written in
       // One not written whole is still owed: the link's end ends its session.
-      guard written else { return }
-      self.answered(requestID, on: generation)
+      if written { self.answered(requestID, on: generation) }
+      then()
     }
   }
 
@@ -656,4 +687,13 @@ extension RequestOrigin {
 extension LinkEndLabel {
   /// The label of an `ended`'s reason: its own, or `other` for one this party does not know.
   init(_ reason: String) { self = LinkEndLabel(rawValue: reason) ?? .other }
+}
+
+/// Runs what it holds once, whichever of those given it runs first.
+private final class Once: Sendable {
+  private let held: Mutex<(@Sendable () -> Void)?>
+
+  init(_ run: @escaping @Sendable () -> Void) { held = Mutex(run) }
+
+  func run() { held.withLock { $0.take() }?() }
 }
