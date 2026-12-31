@@ -423,6 +423,40 @@ func aFrameThatBreaksTheFramingClosesTheLink(breaking: String, code: UInt16) asy
   #expect(link.metrics.value(MetricCatalog.linkQueuedBytes) == 0)
 }
 
+/// An answer is given to its exchange's `answered` as the link reads it, before the exchange comes to it and before
+/// the link reads its next message: an `ended` the gateway sent after it is told after it. An exchange that expires, is
+/// abandoned or is refused is given none, nor is an answer that comes too late.
+@Test(.timeLimit(.minutes(1))) func anAnswerIsGivenToItsExchangeBeforeTheLinkReadsOn() async throws {
+  let events = Mutex<[String]>([])
+  let link = try await TestLink(
+    exchangeSeconds: 30, ended: { _, _, reason in events.withLock { $0.append("ended \(reason)") } })
+  try await link.signIn()
+  let record = { @Sendable (event: String) in events.withLock { $0.append(event) } }
+  let answering = { @Sendable (reply: LinkReply) in record("answered \(reply.status)") }
+  let answered = link.handle.exchange(request, answered: answering)
+  answered.whenComplete { _ in record("came to it") }
+  _ = try await link.next()
+  try await link.send(.answer(requestID: 1, LinkReply(status: 204, body: Data())))
+  try await link.send(.ended(requestID: 1, sessionID: Data(repeating: 7, count: 16), reason: "idle"))
+  #expect(try await answered.get() == .answered(LinkReply(status: 204, body: Data())))
+  #expect(events.withLock { $0 } == ["answered 204", "came to it", "ended idle"])
+
+  events.withLock { $0 = [] }
+  let expired = link.handle.exchange(request, answered: answering)
+  _ = try await link.next()
+  await link.advance(by: 30)
+  #expect(try await expired.get() == .expired)
+  try await link.send(.answer(requestID: 2, LinkReply(status: 204, body: Data())))
+  let abandoned = link.handle.exchange(request, answered: answering)
+  #expect(try await link.nextPastPings().requestID == 3)
+  link.handle.close(.normal, reason: "replaced")
+  #expect(try await link.closeCode() == 1000)
+  #expect(try await abandoned.get() == .abandoned)
+  let refused = link.handle.exchange(request, answered: answering)
+  #expect(try await refused.get() == .refused)
+  #expect(events.withLock { $0 }.isEmpty)
+}
+
 /// An answer of the other kind than its exchange breaks the link.
 @Test(.timeLimit(.minutes(1))) func anAcceptForAFrameBreaksTheLink() async throws {
   let link = try await TestLink()

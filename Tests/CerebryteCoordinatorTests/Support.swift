@@ -65,7 +65,8 @@ struct Coordinator {
     limits: SignedRequestLimits? = nil,
     responderKey: (@Sendable (CoordinatorIdentity) throws -> any CompositeSigningKey)? = nil,
     onServerRunning: @escaping @Sendable (any Channel) async -> Void = { _ in },
-    exemptingPeers: @escaping @Sendable (SocketAddress) -> Bool = PeerConnectionLimit.isLoopback
+    exemptingPeers: @escaping @Sendable (SocketAddress) -> Bool = PeerConnectionLimit.isLoopback,
+    sessionInterleaving: SessionService.Interleaving = SessionService.Interleaving()
   ) throws -> some ApplicationProtocol {
     let logger =
       log.map { log in Logger(label: "test") { _ in log } } ?? Logger(label: "cerebryte-coordinator")
@@ -80,7 +81,7 @@ struct Coordinator {
       clockResetRefusalLogWindow: CoordinatorServer.defaultClockResetRefusalLogWindow,
       listenerAddressCheckInterval: CoordinatorServer.defaultListenerAddressCheckInterval, logger: logger,
       services: [], onServerRunning: onServerRunning, onScrapeListening: { _ in },
-      exemptingPeers: exemptingPeers)
+      exemptingPeers: exemptingPeers, sessionInterleaving: sessionInterleaving)
   }
 
   /// Limits made of `settings` as `makeApplication` makes them, over the queue's metrics and the guard's monotonic

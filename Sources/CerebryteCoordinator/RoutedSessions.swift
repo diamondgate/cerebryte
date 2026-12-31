@@ -11,13 +11,21 @@ import Synchronization
 // what it may; this forwards what it took, unchanged, and passes the gateway's answer back.
 
 /// The initiators waiting on the frames of routed sessions forwarded to their gateways, by the ticket the session table
-/// took each frame under. Each is answered once: by its gateway's answer, or at once with `session_unknown` when its
-/// session ends first (``RoutedEnd/tickets``).
+/// took each frame under. Each is answered once: by what its gateway's answer settled, or what its link gave in its
+/// place, or at once with `session_unknown` when its session ends first (``RoutedEnd/tickets``).
 final class RoutedWaiters: Sendable {
+  /// What a frame's initiator is answered: the frame to send back, none, or a Problem.
+  typealias Answer = Result<Data?, APIProblem>
+
   /// What a frame forwarded came to.
   enum Outcome: Sendable {
-    /// What its link gave.
-    case link(LinkExchangeOutcome)
+    /// Its gateway answered, which settled it as its link read the answer: what its initiator is answered.
+    case answered(Answer)
+    /// Its link did not take it, and wrote nothing of it.
+    case refused
+    /// Written, and its answer lost, for this reason: no answer came within `link_exchange_seconds`, or its link
+    /// closed first.
+    case lost(SessionCloseReason)
     /// Its session ended before its link gave anything.
     case ended
   }
@@ -25,16 +33,24 @@ final class RoutedWaiters: Sendable {
   private let waiting = Mutex<[UInt64: CheckedContinuation<Outcome, Never>]>([:])
 
   /// Waits for what the frame taken as `ticket` comes to: `forward` sends it, unless `isOut` says its session ended
-  /// already, as one whose end was told before this waited.
+  /// already, as one whose end was told before this waited. `forward` is given what answers the waiter with what the
+  /// frame's answer settled, to call as its link reads that answer.
   func forward(
-    _ ticket: UInt64, isOut: () -> Bool, _ forward: () -> EventLoopFuture<LinkExchangeOutcome>
+    _ ticket: UInt64, isOut: () -> Bool,
+    _ forward: (_ settled: @escaping @Sendable (Answer) -> Void) -> EventLoopFuture<LinkExchangeOutcome>
   ) async -> Outcome {
     await withCheckedContinuation { continuation in
       waiting.withLock { $0[ticket] = continuation }
       guard isOut() else { return answer(ticket, .ended) }
-      forward().whenComplete { result in
+      forward { self.answer(ticket, .answered($0)) }.whenComplete { result in
         // A link's exchange always succeeds; a failure is its event loop gone, and the link with it.
-        self.answer(ticket, .link((try? result.get()) ?? .abandoned))
+        switch (try? result.get()) ?? .abandoned {
+        // Answered already, as its link read the answer.
+        case .answered: break
+        case .refused: self.answer(ticket, .refused)
+        case .expired: self.answer(ticket, .lost(.answerLost))
+        case .abandoned: self.answer(ticket, .lost(.linkClosed))
+        }
       }
     }
   }
@@ -86,6 +102,7 @@ extension SessionService {
       store.routedHelloRefused(id, reason: Reason.responderUnavailable.rawValue, checkedHere: true)
       throw .responderUnavailable
     }
+    interleaving.afterLinkAnswer()
     guard reply.status != 200 || Self.isAccept(reply.body) else {
       store.routedHelloRefused(id, reason: Reason.responderUnavailable.rawValue, checkedHere: true)
       throw .responderUnavailable
@@ -121,7 +138,8 @@ extension SessionService {
   /// only when the answer shows it did; `session_unknown`, at once, when its session ends while it waits, or ended
   /// before it was settled. A frame written whose answer is lost, past `link_exchange_seconds`, as its link closes, or
   /// as no answer the coordinator can pass on, ends its session (``SessionStore/answerLost(to:_:)``), and is answered
-  /// `session_unknown`.
+  /// `session_unknown`. The answer settles the frame as the link reads it, before the link reads what the responder
+  /// sent after it, such as the session's `ended`.
   func exchangeRouted(
     _ frame: Data, from origin: RequestOrigin, over links: GatewayLinks
   ) async throws(APIProblem) -> Data? {
@@ -136,10 +154,12 @@ extension SessionService {
       try settle(admitted, opened: false)
       throw .responderUnavailable
     }
-    let outcome = await waiters.forward(admitted.ticket, isOut: { store.isOut(admitted) }) {
+    let outcome = await waiters.forward(admitted.ticket, isOut: { store.isOut(admitted) }) { settled in
       link.exchange(.frame(frame)) { [store] _ in
         store.metrics.increment(
           MetricCatalog.routedFramesTotal, labels: [LabelValue(RoutedFrameResult.forwarded)])
+      } answered: { reply in
+        settled(Result { () throws(APIProblem) in try self.passBack(reply, to: admitted) })
       }
     }
     switch outcome {
@@ -147,28 +167,28 @@ extension SessionService {
       // Settled with its session as it ended; settling it again finds it out no more.
       try? store.settleRouted(admitted, opened: false)
       throw .sessionUnknown
-    case .link(.refused):
+    case .refused:
       count(.refusedUnavailable)
       try settle(admitted, opened: false)
       throw .responderUnavailable
     // Written, and its answer lost: the responder may have opened it, so the session cannot go on at either end
     // (docs/spec/link.md, "Link drops"). Its initiator opens a new one.
-    case .link(.expired):
-      store.answerLost(to: admitted, .answerLost)
+    case .lost(let reason):
+      store.answerLost(to: admitted, reason)
       throw .sessionUnknown
-    case .link(.abandoned):
-      store.answerLost(to: admitted, .linkClosed)
-      throw .sessionUnknown
-    case .link(.answered(let reply)): return try passBack(reply, to: admitted)
+    case .answered(let answer):
+      interleaving.afterLinkAnswer()
+      return try answer.get()
     }
   }
 
-  /// Settles `frame` by its responder's `reply` and answers what its initiator is sent. A reply showing the responder
-  /// holds the session no more, its close or its `session_unknown`, ends the coordinator's copy at once, freeing its
-  /// initiator's place, and is passed back all the same. The responder's `ended` may have ended the copy already, or
-  /// may follow: either way it ends once. A reply that is no answer the coordinator can pass on leaves the frame's
-  /// outcome unknown, as a lost answer does: the session ends as `answer_lost`, and the frame is answered
-  /// `session_unknown`.
+  /// Settles `frame` by its responder's `reply` and answers what its initiator is sent, on its link's event loop as the
+  /// link reads the reply: before anything the link reads after it, as the session's `ended`, is acted on. A reply
+  /// showing the responder holds the session no more, its close or its `session_unknown`, ends the coordinator's copy
+  /// at once, freeing its initiator's place, and is passed back all the same. The responder's `ended` may have ended
+  /// the copy already, or may follow: either way it ends once. A reply that is no answer the coordinator can pass on
+  /// leaves the frame's outcome unknown, as a lost answer does: the session ends as `answer_lost`, and the frame is
+  /// answered `session_unknown`.
   func passBack(_ reply: LinkReply, to frame: AdmittedRoutedFrame) throws(APIProblem) -> Data? {
     let answer = Self.answer(reply, to: frame)
     if case .failure(.responderUnavailable) = answer.result {

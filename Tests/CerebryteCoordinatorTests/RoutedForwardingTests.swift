@@ -49,13 +49,15 @@ private struct RoutedScene {
 
   func serving(
     sessions: SessionSettings = SessionSettings(), link: LinkSettings = LinkSettings(),
+    interleaving: SessionService.Interleaving = SessionService.Interleaving(),
     _ body: (_ port: Int) async throws -> Void
   ) async throws {
     let listening = Mutex<Int?>(nil)
     let key = fleet.key(SessionScene.coordinatorID)
     let application = try served.coordinator.application(
       .init(port: 0), log: log, sessionSettings: sessions, linkSettings: link, responderKey: { _ in key },
-      onServerRunning: { channel in listening.withLock { $0 = channel.localAddress?.port } })
+      onServerRunning: { channel in listening.withLock { $0 = channel.localAddress?.port } },
+      sessionInterleaving: interleaving)
     try await CerebryteCoordinatorTests.serving(application, listening: listening, body)
   }
 
@@ -693,6 +695,97 @@ private let echoRequest = SessionRequest(method: "GET", path: "/models")
   #expect(closed.first?["responder_reason"]?.description == "closed")
   #expect(gatewaySide.ended.isEmpty)
   #expect(gatewaySide.frames == 2)
+}
+
+/// Holds the request waiting on a routed answer, while `armed` says so, until the coordinator has read the gateway's
+/// `ended` sent after that answer: the order a loaded coordinator can come to, fixed. It blocks, as an interleaving
+/// point cannot suspend, and no longer than ``testWaitLimit``.
+private func untilEndedRead(
+  _ scene: RoutedScene, armed: @escaping @Sendable () -> Bool
+) -> SessionService.Interleaving {
+  SessionService.Interleaving(afterLinkAnswer: {
+    guard armed() else { return }
+    let deadline = ContinuousClock.now.advanced(by: testWaitLimit)
+    while !scene.log.closeReasons.contains("responder_ended"), ContinuousClock.now < deadline {
+      Thread.sleep(forTimeInterval: 0.001)
+    }
+  })
+}
+
+/// A gateway that ends a session as a request of it arrives sends the request's answer, then its `ended`, at once.
+/// The answer settles the request as the coordinator reads it, before the `ended`, so the response still reaches the
+/// initiator, even when the request waiting on it resumes only after the `ended` was read. The session ends once, as
+/// `responder_ended`, and the gateway is told nothing back.
+@Test(.timeLimit(.minutes(1))) func anAnswerFollowedAtOnceByItsEndedStillReachesItsInitiator() async throws {
+  let scene = try await RoutedScene()
+  let gatewaySide = FakeGateway(scene)
+  let armed = Mutex(false)
+  try await scene.serving(interleaving: untilEndedRead(scene, armed: { armed.withLock { $0 } })) { port in
+    try await gatewaySide.link(port)
+    try await client(port) { client in
+      let session = try await client.openSession(try scene.initiator())
+      gatewaySide.hold()
+      armed.withLock { $0 = true }
+      let request = try session.seal(echoRequest)
+      let waiting = Task {
+        try await CerebryteCoordinatorTests.client(port) { other in try await other.frame(request) }
+      }
+      try await eventually { gatewaySide.frames == 2 }
+      try await gatewaySide.release()
+      try await gatewaySide.send(
+        .ended(requestID: 1, sessionID: session.sessionID.bytes, reason: LinkEndReason.aged.rawValue))
+      let answer = try await value(of: waiting)
+      #expect(answer.status == .ok, "answered \(answer.problem?.reason ?? "no Problem")")
+      if answer.status == .ok {
+        #expect(try response(to: answer, in: session)?.body == Data("/models".utf8))
+      }
+      #expect(
+        try await client.frame(junk(.request, session.sessionID, counter: 2)).problem?.reason
+          == "session_unknown")
+    }
+    try await gatewaySide.drop()
+  }
+  #expect(scene.frames(.opened) == 2)
+  #expect(scene.metrics.value(MetricCatalog.routedSessionsActive) == 0)
+  let closed = scene.log.lines("session_closed")
+  #expect(closed.map { $0["reason"]?.description } == ["responder_ended"])
+  #expect(closed.first?["responder_reason"]?.description == "aged")
+  #expect(gatewaySide.ended.isEmpty)
+  #expect(gatewaySide.frames == 2)
+}
+
+/// A gateway that ends a session as its hello's accept goes out sends the accept, then its `ended`, at once. Whichever
+/// the coordinator settles first, the accept reaches the initiator, whose finish is then answered `session_unknown`,
+/// and the session ends once, pending, as `responder_ended`: its hello counted once, unfinished.
+@Test(.timeLimit(.minutes(1))) func anAcceptFollowedAtOnceByItsEndedStillReachesItsInitiator() async throws {
+  let scene = try await RoutedScene()
+  let gatewaySide = FakeGateway(scene)
+  let armed = Mutex(true)
+  try await scene.serving(interleaving: untilEndedRead(scene, armed: { armed.withLock { $0 } })) { port in
+    try await gatewaySide.link(port)
+    try await client(port) { client in
+      let handshake = try scene.initiator()
+      gatewaySide.hold()
+      let opening = Task {
+        try await CerebryteCoordinatorTests.client(port) { other in try await other.hello(handshake.hello) }
+      }
+      try await eventually { gatewaySide.hellos == 1 }
+      try await gatewaySide.release()
+      try await gatewaySide.send(
+        .ended(
+          requestID: 1, sessionID: handshake.sessionID.bytes, reason: LinkEndReason.rosterChanged.rawValue))
+      let accepted = try await value(of: opening)
+      #expect(accepted.status == .ok)
+      armed.withLock { $0 = false }
+      let (_, finish) = try handshake.accept(accepted.bytes)
+      #expect(try await client.frame(finish).problem?.reason == "session_unknown")
+    }
+    try await gatewaySide.drop()
+  }
+  #expect(scene.log.closeReasons == ["responder_ended"])
+  #expect(scene.metrics.series(MetricCatalog.handshakesTotal) == [["result": "unfinished"]: 1])
+  #expect(gatewaySide.ended.isEmpty)
+  #expect(gatewaySide.frames == 0)
 }
 
 // MARK: Adversarial
