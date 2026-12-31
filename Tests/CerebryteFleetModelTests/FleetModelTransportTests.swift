@@ -1504,17 +1504,19 @@ func anEffortOnARouteWithNoneIsDropped(asked: JSONValue, sent: JSONValue?, effor
 
 /// A condition that never holds fails the test once the wait's limit passes, well before the test's own.
 @Test(.timeLimit(.minutes(1))) func aWaitForAConditionThatNeverHoldsFailsWithinItsLimit() async throws {
+  let limit: Duration = .milliseconds(200)
   let start = ContinuousClock.now
 
   try await withKnownIssue {
-    try await waitFor { false }
+    try await waitFor(within: limit) { false }
   } matching: { issue in
     issue.comments.contains { $0.rawValue.contains("did not hold within") }
   }
 
   let waited = ContinuousClock.now - start
-  #expect(waited >= waitLimit)
-  #expect(waited < waitLimit + .seconds(5))
+  #expect(waited >= limit)
+  // The limit given, not the default.
+  #expect(waited < waitLimit)
 }
 
 // MARK: Helpers
@@ -1582,20 +1584,22 @@ private func collect(_ response: HTTPStreamResponse) async -> (lines: [String], 
   }
 }
 
-/// Waits, a few milliseconds at a time, until `condition` holds.
-/// How long ``waitFor(sourceLocation:_:)`` waits: what it waits for is in this process and needs no network or real
-/// signing, so a condition still false after it is one that will not hold.
-private let waitLimit: Duration = .seconds(5)
+/// How long ``waitFor(within:sourceLocation:_:)`` waits unless told otherwise, as CerebryteTestSupport's
+/// `testWaitLimit` does: every test target shares one process, and other targets' signing, in debug builds, can
+/// starve the shared thread pool for over 10 s, so a task here may wait that long to run. Well under the 1-minute
+/// test limit.
+private let waitLimit: Duration = .seconds(30)
 
-/// Polls `condition` until it holds. One that does not within ``waitLimit`` fails the test at the call, the line
-/// that names the condition, and throws, rather than hold the test until its time limit.
+/// Polls `condition`, a few milliseconds apart, until it holds. One that does not within `limit` fails the test at
+/// the call, the line that names the condition, and throws, rather than hold the test until its time limit.
 private func waitFor(
-  sourceLocation: SourceLocation = #_sourceLocation, _ condition: () -> Bool
+  within limit: Duration = waitLimit, sourceLocation: SourceLocation = #_sourceLocation,
+  _ condition: () -> Bool
 ) async throws {
-  let deadline = ContinuousClock.now + waitLimit
+  let deadline = ContinuousClock.now + limit
   while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
   try #require(
-    condition(), "the condition waited for at this line did not hold within \(waitLimit)",
+    condition(), "the condition waited for at this line did not hold within \(limit)",
     sourceLocation: sourceLocation)
 }
 
