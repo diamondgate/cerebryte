@@ -15,10 +15,11 @@ import Testing
 
 @testable import CerebryteGateway
 
-/// What a test logger was given.
+/// What a test logger was given. One is shared by every copy of its logger, which a server's connections set metadata
+/// on at once, so the metadata is behind a lock.
 final class CapturedLog: LogHandler, @unchecked Sendable {
   private let entries = Mutex<[(level: Logger.Level, message: String, metadata: Logger.Metadata)]>([])
-  var metadata: Logger.Metadata = [:]
+  private let heldMetadata = Mutex<Logger.Metadata>([:])
   var metadataProvider: Logger.MetadataProvider?
   var logLevel: Logger.Level = .trace
 
@@ -29,9 +30,14 @@ final class CapturedLog: LogHandler, @unchecked Sendable {
     all.filter { $0.message == message }
   }
 
+  var metadata: Logger.Metadata {
+    get { heldMetadata.withLock { $0 } }
+    set { heldMetadata.withLock { $0 = newValue } }
+  }
+
   subscript(metadataKey key: String) -> Logger.Metadata.Value? {
-    get { metadata[key] }
-    set { metadata[key] = newValue }
+    get { heldMetadata.withLock { $0[key] } }
+    set { heldMetadata.withLock { $0[key] = newValue } }
   }
 
   func log(event: LogEvent) {
@@ -203,12 +209,14 @@ struct GatewayScene {
   }
 
   /// A device's session client with the gateway, as `id`, holding `chain`, by default versions 1 and 2, with a
-  /// checkpoint of its head issued now, over `carrier`, judging time by `clock`, by default the fleet's.
+  /// checkpoint of its head issued now, over `carrier`, judging time by `clock`, by default the fleet's, and logging to
+  /// `logger`, by default the scene's.
   func device(
     _ id: String, key: (any CompositeSigningKey)? = nil, chain: [VerifiedRoster]? = nil,
-    carrier: any SessionCarrier, clock deviceClock: ManualClock? = nil
+    carrier: any SessionCarrier, clock deviceClock: ManualClock? = nil, logger: Logger? = nil
   ) throws -> DeviceSession {
     let clock = deviceClock ?? clock
+    let logger = logger ?? log.logger
     let chain = chain ?? [fleet.roster, roster]
     let directory = try TemporaryDirectory()
     let database = try StateDatabase.open(GatewayDatabase.kind, in: directory.path, at: clock.unixSeconds)
@@ -218,10 +226,10 @@ struct GatewayScene {
     let identity = SessionIdentity(id: id, key: key ?? fleet.key(id))
     let deviceRoster = try GatewayRoster(
       database: database, trust: fleet.fleetTrust, identity: identity, clock: clock, signingClock: clock,
-      metrics: MetricRegistry(role: .client, nodeID: nil, startedAt: 0), logger: log.logger)
+      metrics: MetricRegistry(role: .client, nodeID: nil, startedAt: 0), logger: logger)
     let client = SessionClient(
       identity: identity, roster: deviceRoster, carrier: carrier,
-      responder: .serving(.model, id: gatewayID), clock: clock, logger: log.logger)
+      responder: .serving(.model, id: gatewayID), clock: clock, logger: logger)
     return DeviceSession(
       directory: directory, client: client,
       api: Client(serverURL: Self.serverURL, transport: SessionClientTransport(client: client)))
