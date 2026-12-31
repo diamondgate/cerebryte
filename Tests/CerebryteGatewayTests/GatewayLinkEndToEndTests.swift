@@ -64,7 +64,7 @@ import Testing
       // A close is answered 204, then its session's `ended peer_closed` written at once: the device has its 204.
       let wrote = linked.gatewayWrote.count
       await laptop.session.client.close()
-      #expect(laptop.answers.outcomes.last == "none")
+      #expect(laptop.carrier.outcomes.last == "none")
       #expect(laptop.log.closeReasons == ["closed"])
       try await eventually {
         linked.gatewayMetric(MetricCatalog.modelLinkEndsSentTotal, ["reason": "peer_closed"]) == 1
@@ -240,7 +240,12 @@ import Testing
       try linked.gatewayAdopts(relabeled)
       #expect(linked.gatewayCloseReasons(of: crossed) == ["roster_entry_changed"])
       #expect(linked.gatewayMetric(MetricCatalog.modelLinkEndsSentTotal, ["reason": "roster_changed"]) == nil)
+      // The roster alone ends the session at the coordinator, and the device, opening one again, would read it
+      // without its checkpoint, as stale: it reads the directory only once the checkpoint is published too.
+      laptop.carrier.holdDirectory()
+      defer { laptop.carrier.releaseDirectory() }
       try await linked.coordinatorPublishes(relabeled)
+      laptop.carrier.releaseDirectory()
       try await eventually { linked.gatewayMetric(MetricCatalog.modelLinkUnknownSessionEndsTotal) == 1 }
       #expect(linked.coordinatorCloseReasons(of: crossed) == ["roster_entry_changed"])
       #expect(
@@ -415,10 +420,10 @@ final class LinkedScene: Sendable {
   // MARK: The devices
 
   /// A device's session with the gateway as `id`, over the coordinator's API, logging apart from either side, and
-  /// what each of its frames was answered.
-  func device(_ id: String) throws -> (session: DeviceSession, log: CapturedLog, answers: AnsweredFrames) {
+  /// its carrier.
+  func device(_ id: String) throws -> (session: DeviceSession, log: CapturedLog, carrier: DeviceCarrier) {
     let log = CapturedLog()
-    let carrier = AnsweredFrames(
+    let carrier = DeviceCarrier(
       APICarrier(address: try CoordinatorAddress("http://127.0.0.1:\(port)"), logger: log.logger))
     let session = try scene.device(id, carrier: carrier, logger: log.logger)
     devices.withLock { $0.append(session) }
@@ -588,18 +593,41 @@ private final class Hooks: Sendable {
 }
 
 /// A device's carrier, recording what each frame it sends is answered: `frame`, `none` for an answer with no frame,
-/// such as a close's 204, or `refused` and the reason.
-final class AnsweredFrames: SessionCarrier {
+/// such as a close's 204, or `refused` and the reason. Its directory reads can be held, to wait for the test.
+final class DeviceCarrier: SessionCarrier {
   private let inner: any SessionCarrier
-  private let held = Mutex<[String]>([])
+  private let state = Mutex<(outcomes: [String], holding: Bool, held: [CheckedContinuation<Void, Never>])>(
+    ([], false, []))
 
   init(_ inner: any SessionCarrier) { self.inner = inner }
 
   /// What each frame was answered, in order.
-  var outcomes: [String] { held.withLock { $0 } }
+  var outcomes: [String] { state.withLock { $0.outcomes } }
+
+  /// Holds each directory read from now on, until ``releaseDirectory()``.
+  func holdDirectory() { state.withLock { $0.holding = true } }
+
+  /// Lets each directory read held go on, and holds none from now on.
+  func releaseDirectory() {
+    let held = state.withLock { state in
+      defer {
+        state.held = []
+        state.holding = false
+      }
+      return state.held
+    }
+    for read in held { read.resume() }
+  }
 
   func directory(_ request: Data) async throws -> CarrierAnswer<DeliveredRosters> {
-    try await inner.directory(request)
+    await withCheckedContinuation { (read: CheckedContinuation<Void, Never>) in
+      let now = state.withLock { state in
+        if state.holding { state.held.append(read) }
+        return !state.holding
+      }
+      if now { read.resume() }
+    }
+    return try await inner.directory(request)
   }
 
   func responder() async throws -> CarrierAnswer<ResponderHint> { try await inner.responder() }
@@ -614,7 +642,7 @@ final class AnsweredFrames: SessionCarrier {
       case .answer(nil): "none"
       case .refused(let problem): "refused \(problem.reason)"
       }
-    held.withLock { $0.append(outcome) }
+    state.withLock { $0.outcomes.append(outcome) }
     return answer
   }
 }
