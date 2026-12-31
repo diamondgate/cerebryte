@@ -460,6 +460,29 @@ struct Run: AsyncParsableCommand {
 
   @Option(
     help: """
+      Seconds the shortest wait before the gateway dials its link to the coordinator again is; each wait is \
+      drawn at random from this up to a bound that starts here and doubles with each failed dial in turn, up to \
+      --link-retry-max-seconds. From 1 to 30.
+      """)
+  var linkRetryInitialSeconds = GatewaySettings().linkRetryInitialSeconds
+
+  @Option(
+    help: """
+      Seconds a wait before the gateway dials its link again may be at most; a dial refused for what something \
+      else has to change first waits from half this to this. From 10, and at least \
+      --link-retry-initial-seconds, to 600.
+      """)
+  var linkRetryMaxSeconds = GatewaySettings().linkRetryMaxSeconds
+
+  @Option(
+    help: """
+      Seconds the gateway's link to the coordinator may be down before model_link_down is raised, once each time \
+      it is down. From 60 to 3600.
+      """)
+  var linkDownAlertSeconds = GatewaySettings().linkDownAlertSeconds
+
+  @Option(
+    help: """
       Bytes of a provider's reply the gateway holds for a model request at most; past them it cuts the reply. \
       From 1048576 (1 MiB) to 134217728 (128 MiB).
       """)
@@ -645,6 +668,9 @@ struct Run: AsyncParsableCommand {
     settings.clock = clockGuard.settings
     settings.rosterRefreshSeconds = rosterRefreshSeconds
     settings.linkExchangesInFlight = linkExchangesInFlight
+    settings.linkRetryInitialSeconds = linkRetryInitialSeconds
+    settings.linkRetryMaxSeconds = linkRetryMaxSeconds
+    settings.linkDownAlertSeconds = linkDownAlertSeconds
     settings.modelReplyMaxBytes = modelReplyMaxBytes
     settings.modelStreamsPerIdentity = modelStreamsPerIdentity
     settings.modelStreamsTotal = modelStreamsTotal
