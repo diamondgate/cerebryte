@@ -29,7 +29,8 @@ import Testing
 /// The gateway's link to a real coordinator, and the devices that reach the gateway through it.
 @Suite(.timeLimit(.minutes(1))) struct GatewayLinkEndToEndTests {
   /// The provider's routes, a model request read across the link, and a cancel, each settled as the settlement table
-  /// says: a read with a wait waits for the bytes it was sent for.
+  /// says: a read with a wait waits for the bytes it was sent for. Then the session's close, whose 204 reaches the
+  /// device though the gateway's `ended` follows it at once.
   @Test(.timeLimit(.minutes(1))) func routesAReadAndACancelAreAnsweredOverTheLink() async throws {
     let provider = SteppedProvider(replies: 2)
     let linked = try await LinkedScene(provider: provider)
@@ -59,6 +60,16 @@ import Testing
       let reservation = ModelRequests.reservation(forBodyOf: opusRequest.count, on: route)
       #expect(
         linked.settlements == [["usage", "\(SteppedProvider.charge)"], ["reservation", "\(reservation)"]])
+
+      // A close is answered 204, then its session's `ended peer_closed` written at once: the device has its 204.
+      let wrote = linked.gatewayWrote.count
+      await laptop.session.client.close()
+      #expect(laptop.answers.outcomes.last == "none")
+      #expect(laptop.log.closeReasons == ["closed"])
+      try await eventually {
+        linked.gatewayMetric(MetricCatalog.modelLinkEndsSentTotal, ["reason": "peer_closed"]) == 1
+      }
+      #expect(linked.gatewayWrote.dropFirst(wrote).map(\.kind) == [.answer, .ended])
       #expect(linked.coordinatorLog.entries("gateway_link_closed").isEmpty)
     }
   }
@@ -267,15 +278,8 @@ import Testing
             identity.bindings = [GatewayScene.binding("model-gateway", expires: scene.clock.unixSeconds + 30)]
           })
         scene.clock.advance(by: 60)
-        // The gateway writes the answer before the session's `ended`, as checked below, but the coordinator may end
-        // the session on that `ended` before it passes the answer back, and then answers the frame `session_unknown`:
-        // the client opens a session again, which no link serves.
-        do {
-          #expect(try await laptop.session.listing() == .failure(ListingRefusal(503, "session_unavailable")))
-        } catch {
-          #expect(refusedReason(error) == "responder_unavailable")
-          #expect(laptop.log.closeReasons == ["session_unknown"])
-        }
+        // The answer reaches the device though the session's `ended` follows it at once.
+        #expect(try await laptop.session.listing() == .failure(ListingRefusal(503, "session_unavailable")))
       } else {
         try linked.gatewayAdopts(
           try scene.changingGateway(of: scene.roster) { $0.bindings = [GatewayScene.binding("worker")] })
@@ -410,13 +414,15 @@ final class LinkedScene: Sendable {
 
   // MARK: The devices
 
-  /// A device's session with the gateway as `id`, over the coordinator's API, logging apart from either side.
-  func device(_ id: String) throws -> (session: DeviceSession, log: CapturedLog) {
+  /// A device's session with the gateway as `id`, over the coordinator's API, logging apart from either side, and
+  /// what each of its frames was answered.
+  func device(_ id: String) throws -> (session: DeviceSession, log: CapturedLog, answers: AnsweredFrames) {
     let log = CapturedLog()
-    let carrier = APICarrier(address: try CoordinatorAddress("http://127.0.0.1:\(port)"), logger: log.logger)
+    let carrier = AnsweredFrames(
+      APICarrier(address: try CoordinatorAddress("http://127.0.0.1:\(port)"), logger: log.logger))
     let session = try scene.device(id, carrier: carrier, logger: log.logger)
     devices.withLock { $0.append(session) }
-    return (session, log)
+    return (session, log, carrier)
   }
 
   // MARK: The link
@@ -578,6 +584,38 @@ private final class Hooks: Sendable {
       }
     }
     return interleaving
+  }
+}
+
+/// A device's carrier, recording what each frame it sends is answered: `frame`, `none` for an answer with no frame,
+/// such as a close's 204, or `refused` and the reason.
+final class AnsweredFrames: SessionCarrier {
+  private let inner: any SessionCarrier
+  private let held = Mutex<[String]>([])
+
+  init(_ inner: any SessionCarrier) { self.inner = inner }
+
+  /// What each frame was answered, in order.
+  var outcomes: [String] { held.withLock { $0 } }
+
+  func directory(_ request: Data) async throws -> CarrierAnswer<DeliveredRosters> {
+    try await inner.directory(request)
+  }
+
+  func responder() async throws -> CarrierAnswer<ResponderHint> { try await inner.responder() }
+
+  func open(_ hello: Data) async throws -> CarrierAnswer<Data> { try await inner.open(hello) }
+
+  func exchange(_ frame: Data) async throws -> CarrierAnswer<Data?> {
+    let answer = try await inner.exchange(frame)
+    let outcome =
+      switch answer {
+      case .answer(.some): "frame"
+      case .answer(nil): "none"
+      case .refused(let problem): "refused \(problem.reason)"
+      }
+    held.withLock { $0.append(outcome) }
+    return answer
   }
 }
 
