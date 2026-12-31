@@ -38,8 +38,8 @@ public struct ModelStartBody: Sendable {
 /// No header of the request is sent: its `anthropic-version` and `anthropic-beta` go in the start's query, and the
 /// rest, a credential among them, are dropped. The request is shaped to its route, the listed one of its `model`,
 /// before it is signed, and its bytes never change after: a `max_tokens` above the route's is lowered to it, an
-/// effort the route does not allow becomes the nearest it does, and on a route without `fallbacks` the ask for the
-/// provider's fallback is dropped. A changed effort or a dropped fallback is told, as a ``RequestAdjustment``,
+/// effort the route does not allow becomes the nearest it does, or is dropped on a route that lists none, and on a
+/// route without `fallbacks` the ask for the provider's fallback is dropped. A changed effort or a dropped fallback is told, as a ``RequestAdjustment``,
 /// before the start is sent, and not again for its resends. A version or another beta the route does not allow, a
 /// `max_tokens` missing or below 1, or an effort with no nearest the route allows, is refused before anything is
 /// signed. Starts, cancels and the route listing go through one control session; each reply is read through a

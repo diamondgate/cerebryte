@@ -59,8 +59,8 @@ struct GatewayRoute: Equatable, Sendable {
 
   /// `request` shaped to keep the bounds the route's listing names (docs/spec/gateway.md, "The provider request"),
   /// before anything is signed: a `max_tokens` above the route's is lowered to it, an effort the route does not
-  /// allow becomes the nearest it does, and on a route without `fallbacks` the request's `fallbacks` and fallback
-  /// betas are dropped. The body is encoded again only when it changed. A bound it cannot keep is refused with the
+  /// allow becomes the nearest it does, or is dropped on a route that lists none, which runs at the model's default,
+  /// and on a route without `fallbacks` the request's `fallbacks` and fallback betas are dropped. The body is encoded again only when it changed. A bound it cannot keep is refused with the
   /// gateway's detail token for it. The gateway checks every bound again.
   func shaped(_ request: ProviderRequest) throws(FinalProviderError) -> ShapedRequest {
     guard versions.contains(request.version) else { throw Self.refused("version_not_allowed") }
@@ -83,10 +83,12 @@ struct GatewayRoute: Equatable, Sendable {
     if let askedEffort = request.effort, !efforts.contains(askedEffort),
       case .object(var config) = members["output_config"]
     {
-      guard let nearest = nearestEffort(to: askedEffort) else { throw Self.refused("effort_not_allowed") }
-      config["effort"] = .string(nearest)
-      (members["output_config"], changed) = (.object(config), true)
-      effort = RequestAdjustment.Effort(from: askedEffort, to: nearest)
+      // A route that lists none takes no request that names an effort (docs/spec/gateway.md, "Routes").
+      let sent = efforts.isEmpty ? nil : nearestEffort(to: askedEffort)
+      guard sent != nil || efforts.isEmpty else { throw Self.refused("effort_not_allowed") }
+      config["effort"] = sent.map(JSONValue.string)
+      (members["output_config"], changed) = (config.isEmpty ? nil : .object(config), true)
+      effort = RequestAdjustment.Effort(from: askedEffort, to: sent)
     }
     let body: Data
     do {
@@ -125,16 +127,17 @@ struct ShapedRequest: Sendable {
 }
 
 /// What the transport changed of a request to fit its gateway route before signing it, so that the user can be
-/// told: an effort the route does not allow, sent as the nearest it does, or the request's ask for the provider's
-/// fallback to another model, dropped on a route that takes none. It names the route and effort levels only, never
+/// told: an effort the route does not allow, sent as the nearest it does or dropped, or the request's ask for the
+/// provider's fallback to another model, dropped on a route that takes none. It names the route and effort levels only, never
 /// any other part of the request.
 public struct RequestAdjustment: Equatable, Sendable {
   /// The effort the request named, and the one sent instead.
   public struct Effort: Equatable, Sendable {
     public let from: String
-    public let to: String
+    /// Nil when none was sent, on a route that lists no effort: the model's default runs.
+    public let to: String?
 
-    public init(from: String, to: String) {
+    public init(from: String, to: String?) {
       self.from = from
       self.to = to
     }

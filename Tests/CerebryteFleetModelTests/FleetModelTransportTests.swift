@@ -1319,11 +1319,7 @@ func anEffortTheRouteDoesNotAllowBecomesTheNearestItDoes(
 @Test(.timeLimit(.minutes(1))) func aRequestWithNoMaxTokensIsNeverStarted() async throws {
   let gateway = FakeGateway()
   let signer = FakeSigner()
-  var request = providerRequest()
-  if case .object(var members) = try JSONDecoder().decode(JSONValue.self, from: request.body) {
-    members["max_tokens"] = nil
-    request.body = try JSONValue.object(members).encoded()
-  }
+  let request = try removing("max_tokens", from: providerRequest())
 
   await #expect(throws: FinalProviderError(.badRequest("max_tokens_out_of_range"))) {
     try await transport(gateway, signer).send(request)
@@ -1419,15 +1415,52 @@ func aFallbackOnARouteThatTakesNoneIsDropped(
     ])
 }
 
-@Test(.timeLimit(.minutes(1))) func anEffortOnARouteWithNoneIsNeverStarted() async throws {
+/// A route that lists no effort runs at the model's default, so a request's effort is dropped on it, whether or not
+/// it is in the order, and told of; an `output_config` with nothing else in it goes with it.
+@Test(
+  .timeLimit(.minutes(1)),
+  arguments: [
+    (JSONValue.object(["effort": .string("low")]), nil as JSONValue?, "low"),
+    (.object(["effort": .string("turbo")]), nil, "turbo"),
+    (.object(["effort": .string("max"), "format": .string("x")]), .object(["format": .string("x")]), "max"),
+  ])
+func anEffortOnARouteWithNoneIsDropped(asked: JSONValue, sent: JSONValue?, effort: String) async throws {
   var route = quickRoute
   route.efforts = []
   let gateway = FakeGateway(routes: [route])
+  gateway.script("startModelRequest", .started(RequestID.r1))
+  gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
+  let (signer, adjustments) = (FakeSigner(), Adjustments())
 
-  await #expect(throws: FinalProviderError(.badRequest("effort_not_allowed"))) {
-    try await transport(gateway).send(providerRequest())
+  _ = await collect(
+    try await transport(gateway, signer, adjustments: adjustments).send(
+      providerRequest(["output_config": asked])))
+
+  var expected = try JSONDecoder().decode(JSONValue.self, from: providerRequest().body)
+  if case .object(var members) = expected {
+    members["output_config"] = sent
+    expected = .object(members)
   }
-  #expect(gateway.calls("startModelRequest").isEmpty)
+  #expect(try signer.signed.map(signedRequest) == [expected])
+  #expect(
+    adjustments.told == [.init(route: "quick", effort: .init(from: effort, to: nil), droppedFallbacks: false)]
+  )
+}
+
+/// A request that names no effort is sent as it came on a route that lists none.
+@Test(.timeLimit(.minutes(1))) func aRequestWithNoEffortOnARouteWithNoneIsSentAsItIs() async throws {
+  var route = quickRoute
+  route.efforts = []
+  let gateway = FakeGateway(routes: [route])
+  gateway.script("startModelRequest", .started(RequestID.r1))
+  gateway.script("readModelStream", .stream(streamAnswer(reply, at: 0, end: completed)))
+  let (signer, adjustments) = (FakeSigner(), Adjustments())
+  let request = try removing("output_config", from: providerRequest())
+
+  _ = await collect(try await transport(gateway, signer, adjustments: adjustments).send(request))
+
+  #expect(signer.signed.map(\.body) == [request.body])
+  #expect(adjustments.told.isEmpty)
 }
 
 @Test(.timeLimit(.minutes(1))) func aVersionTheRouteDoesNotListIsNeverStarted() async throws {
@@ -1484,6 +1517,16 @@ private func transport(
   adjustments: Adjustments = Adjustments()
 ) -> FleetModelTransport {
   FleetModelTransport(sessions: gateway, signer: signer, clock: clock) { adjustments.record($0) }
+}
+
+/// `request` without its body's member `name`.
+private func removing(_ name: String, from request: HTTPRequestParts) throws -> HTTPRequestParts {
+  var request = request
+  if case .object(var members) = try JSONDecoder().decode(JSONValue.self, from: request.body) {
+    members[name] = nil
+    request.body = try JSONValue.object(members).encoded()
+  }
+  return request
 }
 
 /// The provider request a start was signed for, as JSON.
