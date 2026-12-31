@@ -350,3 +350,29 @@ func leavingServingAtARequestIsToldOnceItsAnswerIsWritten(written: Bool) async t
   if written { #expect(link.harness.messages.suffix(2) == [.answer(requestID: id, answer), ended]) }
   link.harness.release()
 }
+
+/// A change of the standing judged as a request is answered is told even when that answer finds no link to be handed
+/// to, as when the link ended after the handler gave it: nothing is written, and the change is told at once.
+@Test(.timeLimit(.minutes(1))) func leavingServingAtARequestIsToldWhenItsAnswerFindsNoLink() async throws {
+  let scene = try GatewayScene()
+  let expiring = try scene.changingGateway(of: scene.roster) { identity in
+    identity.bindings = [GatewayScene.binding("model-gateway", expires: scene.clock.unixSeconds + 30)]
+  }
+  let ending = Mutex<RoutedExchanges.Link?>(nil)
+  var interleaving = RoutedExchanges.Interleaving()
+  interleaving.beforeAnswering = { _ = ending.withLock { $0.take() }?.end() }
+  let link = try LinkScene(
+    scene, chain: [scene.fleet.roster, scene.roster, expiring], interleaving: interleaving)
+  let (session, _) = try await link.opened()
+  let told = Mutex<[GatewayStanding]>([])
+  link.gateway.sessions.observeStanding { standing, _ in told.withLock { $0.append(standing) } }
+  scene.clock.advance(by: 60)
+  ending.withLock { $0 = link.link }
+  let id = link.nextRequestID()
+  #expect(link.link.frame(requestID: id, try session.seal(LinkScene.request)) == .taken)
+  try await eventually(timeout: .seconds(10)) { told.withLock { !$0.isEmpty } }
+  #expect(told.withLock { $0 }.count == 1)
+  #expect(told.withLock { $0 }.first != .serving)
+  #expect(link.harness.index(ofReplyTo: id) == nil)
+  #expect(link.harness.ends.isEmpty)
+}

@@ -98,6 +98,8 @@ final class RoutedExchanges: Sendable {
   struct Interleaving: Sendable {
     /// After a hello opened its session in the table, before the session is held here.
     var afterOpened: @Sendable (SessionID) -> Void = { _ in }
+    /// After a frame's handler gave its answer, before the answer is handed to the link.
+    var beforeAnswering: @Sendable () -> Void = {}
   }
 
   /// A link the exchanges are carried on: the one held now, or one that has ended.
@@ -426,6 +428,7 @@ final class RoutedExchanges: Sendable {
           } catch {
             reply = Self.reply(error)
           }
+          self.interleaving.beforeAnswering()
           self.answer(taken, with: reply, then: tellChange)
         }, answering: taken)
     }
