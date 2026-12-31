@@ -340,3 +340,16 @@ func theCoordinatorsCloseIsAnswered(payload: [UInt8], answered: UInt16?, close: 
   #expect(
     link.metrics.value(MetricCatalog.modelLinkExchangesTotal, ["kind": "hello", "result": "abandoned"]) == 1)
 }
+
+/// A link that cannot be added to its connection, as one closed right behind its `101`, fails its end rather than
+/// leave it for no one to complete.
+@Test(.timeLimit(.minutes(1))) func aLinkAddedToAClosedConnectionFailsItsEnd() async throws {
+  let link = try LinkScene(try GatewayScene())
+  let environment = DialedLinkEnvironment(
+    signIn: TestDialedLink.signIn, exchanges: link.exchanges, metrics: link.gateway.metrics, signedIn: {})
+  let channel = EmbeddedChannel()
+  try await channel.close()
+  // The closed pipeline lets go of its handlers on the loop's next turn.
+  channel.embeddedEventLoop.run()
+  #expect(throws: ChannelError.self) { try DialedLink.add(environment, to: channel) }
+}

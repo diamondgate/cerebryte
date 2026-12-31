@@ -155,9 +155,7 @@ enum LinkDialing {
           return channel.close().map { .subprotocolMismatch }.recover { _ in .subprotocolMismatch }
         }
         return channel.eventLoop.makeCompletedFuture {
-          let link = DialedLink(environment: environment, eventLoop: channel.eventLoop)
-          try channel.pipeline.syncOperations.addHandler(link)
-          return .linked(channel, link.handle)
+          .linked(channel, try DialedLink.add(environment, to: channel))
         }
       })
     var configuration = NIOUpgradableHTTPClientPipelineConfiguration(

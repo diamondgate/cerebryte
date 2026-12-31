@@ -138,6 +138,19 @@ final class DialedLink: ChannelInboundHandler, RemovableChannelHandler {
   /// The most a message may be before the sign-in passes: the header and a status, then a Problem.
   static let answerMaximumCount = LinkMessage.headerCount + 2 + (64 << 10)
 
+  /// Adds a link of `environment` to `channel`, and answers its handle. A link that cannot be added, as to a
+  /// connection closed meanwhile, fails its ``DialedLinkHandle/ended``, which nothing else would complete.
+  static func add(_ environment: DialedLinkEnvironment, to channel: any Channel) throws -> DialedLinkHandle {
+    let link = DialedLink(environment: environment, eventLoop: channel.eventLoop)
+    do {
+      try channel.pipeline.syncOperations.addHandler(link)
+    } catch {
+      link.ended.fail(error)
+      throw error
+    }
+    return link.handle
+  }
+
   private enum Phase {
     case signingIn
     /// The sign-in was refused: the coordinator's close is waited for.
