@@ -42,6 +42,22 @@ Take these steps on every Mac that will be a node. The System Settings steps nee
 
 Every node is an Apple silicon Mac on macOS 26 or later. Install macOS, or update it from System Settings, General, Software Update ([Apple's guide](https://support.apple.com/en-us/102662)). To see which version a Mac runs, choose About This Mac from the Apple menu, or run `sw_vers -productVersion` in Terminal. `preflight` checks it too ([below](#check-the-mac-with-preflight)).
 
+### Name the Mac and connect it
+
+A Mac has three names: ComputerName, LocalHostName (its Bonjour name, `<name>.local`) and HostName. They are separate settings, so set all three to the same name:
+
+```sh
+sudo scutil --set ComputerName <name>
+sudo scutil --set LocalHostName <name>
+sudo scutil --set HostName <name>
+```
+
+Connect each node to the network by Ethernet, and by one path only. If the Mac is also on the same network through Wi-Fi, it can hear its own Bonjour announcements come back from the other interface, for example through a wireless network that relays Bonjour between networks. It takes them for another Mac and renames itself by adding or raising a number at the end of its name, which can take another node's name. Wi-Fi may stay on, for AirDrop, as long as it is not joined to any network: in System Settings, Wi-Fi, turn off "Automatically join" for each network, and disconnect. Turn off Thunderbolt Bridge in System Settings, Network, unless the Macs are cabled for cluster mode.
+
+Give each node an address that does not change, so you can reach it: reserve one on your network's DHCP server, or set one in System Settings, Network, under the interface's Details, TCP/IP. The coordinator needs one ([below](#the-coordinators-address)).
+
+At the end of setup, check `scutil --get LocalHostName` again. If it has a number added, something on the network still answers for the name: a relay or a sleep proxy can keep an old announcement after the Mac that made it has changed its name or left. Reset the name once that record is gone, or macOS renames the Mac again. Connect to nodes by address, not by `.local` name, so a rename does not break anything.
+
 ### Time sync
 
 Keep network time on for every node: in System Settings, General, Date & Time, turn on "Set time and date automatically". To choose the time server it uses, click Set, enter the server, then click Done ([Apple's guide](https://support.apple.com/guide/mac-help/mchlp2996/26/mac/26)). Every signed object is judged against the verifier's clock within 120 s either way. The coordinator also gives no new work to a node whose clock is certainly more than `clock_offset_refuse_milliseconds` (5 s by default) off its own, and a worker takes none while its own estimate is that far off. So a node with network time off works until it drifts, and then sits idle until its clock is corrected.
@@ -52,12 +68,33 @@ How the engine judges time, and what each clock state means, is in [Time sync](o
 
 ### Harden the Mac
 
-- **FileVault.** In System Settings, Privacy & Security, FileVault, click Turn on FileVault, then choose how the disk is unlocked if the password is forgotten ([Apple's guide](https://support.apple.com/guide/mac-help/mh11785/26/mac/26)). FileVault protects a Mac that is powered off ([vault.md](vault.md)). A recovery key, if you make one, belongs off the Mac and out of every repository.
+- **FileVault.** In System Settings, Privacy & Security, FileVault, click Turn on FileVault, then choose how the disk is unlocked if the password is forgotten ([Apple's guide](https://support.apple.com/guide/mac-help/mh11785/26/mac/26)). FileVault protects a Mac that is powered off ([vault.md](vault.md)). A recovery key, if you make one, belongs off the Mac and out of every repository. `fdesetup status` shows whether it is on. `sudo fdesetup list` shows which accounts can unlock the disk at startup: an account an administrator adds can, by default. Remove any that should not, such as an account reached over SSH, with `sudo fdesetup remove -user <account>`.
 - **Firewall.** In System Settings, Network, Firewall, turn on Firewall ([Apple's guide](https://support.apple.com/guide/mac-help/mh34041/26/mac/26)). Only a coordinator that listens beyond loopback needs incoming connections allowed: on its Mac alone, click Options, add `cerebryte-coordinator` and allow it incoming connections, or allow it when macOS asks ([The coordinator's address](#the-coordinators-address)). No other node needs any: workers and operator devices only connect out, and the scrape listeners are on loopback only.
 - **Automatic security updates.** In System Settings, General, Software Update, click the Info button next to Automatic Updates, turn on "Download new updates when available" and "Install Security Responses and system files", then click Done ([Apple's guide](https://support.apple.com/guide/mac-help/mchlpx1065/26/mac/26)). Leave "Install macOS updates" off and install those yourself, so you choose when each node is updated.
-- **A Touch ID keyboard of its own** on any Mac that may hold the deploy tier or be promoted to vault primary: connected to that Mac, not shared through a KVM, since Touch ID proves presence at the sensor only ([vault.md](vault.md#touch-id-rules)). Add a fingerprint in System Settings, Touch ID & Password, Add Fingerprint ([Apple's guide](https://support.apple.com/guide/mac-help/mchl16fbf90a/26/mac/26)).
+- **A Touch ID keyboard of its own** on any Mac that may hold the deploy tier or be promoted to vault primary: connected to that Mac, not shared through a KVM, since Touch ID proves presence at the sensor only ([vault.md](vault.md#touch-id-rules)). Add a fingerprint in System Settings, Touch ID & Password, Add Fingerprint ([Apple's guide](https://support.apple.com/guide/mac-help/mchl16fbf90a/26/mac/26)). The setup assistant adds only one; add any others there. macOS allows three per account and five per Mac, so leave room for accounts still to come. `bioutil -c` counts the fingerprints of the current account.
+- **Remote Login off**, unless you need it. If you do, allow only named accounts, by key only. macOS reads `/etc/ssh/sshd_config.d/` before its own settings, files in name order, and the first value read wins, so put the policy in a file whose name sorts first (check with `ls /etc/ssh/sshd_config.d`):
+
+  ```sh
+  sudo tee /etc/ssh/sshd_config.d/050-node-policy.conf >/dev/null <<'EOF'
+  AllowUsers <account>
+  PermitRootLogin no
+  PasswordAuthentication no
+  KbdInteractiveAuthentication no
+  EOF
+  sudo ssh-keygen -A
+  sudo sshd -t
+  ```
+
+  `sshd -t` prints nothing when the file is valid. On a Mac where Remote Login has never been on, the host keys do not exist yet (macOS makes them at the first connection), and `sshd -t` stops with `no hostkeys available` before it checks the file. `ssh-keygen -A` makes only the missing host keys. Then, in System Settings, General, Sharing, click the Info button next to Remote Login: turn off "Allow full disk access for remote users", set "Allow access for" to only the named accounts, and turn Remote Login on ([Apple's guide](https://support.apple.com/guide/mac-help/mchlp1066/26/mac/26)). On your first connection, compare the host key fingerprint SSH shows with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`, read at the Mac's console. With Remote Login on, FileVault can also be unlocked over SSH after a restart ([Apple Platform Security](https://support.apple.com/guide/security/sec8447f5049/web)); there is no setting that separates the two.
+- **Sharing off.** In System Settings, General, Sharing, turn off every service the node does not need.
 
 *The full guides for vault nodes and for the environment: to be written* ([Vault-node hardening](operations.md#vault-node-hardening), [Environment hardening](operations.md#environment-hardening)). For cluster mode, also turn on RDMA over Thunderbolt, as the [node bootstrap outline](operations.md#node-bootstrap-outline) describes.
+
+### Keep the Mac on
+
+A node is always on. In System Settings, Energy, turn on "Prevent automatic sleeping when the display is off". Where it is offered, set "Start up when power is connected" to Always: it also starts the Mac when power returns after a failure ([Apple's guide](https://support.apple.com/125517)). The display may sleep. `pmset -g` shows `sleep 0` when sleep is prevented and `autorestartatconnect 1` when the Mac starts on power.
+
+With FileVault on, a Mac that starts after a power failure stops at the unlock screen. It runs nothing until someone unlocks it, at its console or over SSH if Remote Login is on. Plan for that: the node rejoins the fleet only once it is unlocked and the engine started.
 
 ### Copy the engine to the Mac
 
